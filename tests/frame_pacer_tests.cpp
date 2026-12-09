@@ -20,6 +20,25 @@ void require(bool condition, std::string_view message) {
   }
 }
 
+void testDisplayLinkTracksActualPresentation() {
+  video::MetalDisplayLinkProgress progress;
+  require(!progress.stalled(10.0), "an idle link has no outstanding presentation");
+  require(progress.shouldObserve(10.0) && progress.shouldObserve(10.02),
+          "another submission can confirm progress after a dropped probe");
+  progress.displayed(10.02);
+  progress.displayed(10.0); // Older Metal completion arrives out of order.
+  require(!progress.shouldObserve(10.1) && !progress.stalled(20.0),
+          "a displayed frame keeps a healthy or idle link attached");
+  require(progress.shouldObserve(20.0) && !progress.stalled(20.1),
+          "resuming after idle starts a fresh observation window");
+  progress.displayed(10.02);
+  require(progress.shouldObserve(20.4) && progress.stalled(20.51),
+          "late feedback and further submissions cannot postpone fallback");
+  progress.displayed(20.4);
+  progress.displayed(10.0);
+  require(!progress.stalled(20.52), "a displayed frame restores progress");
+}
+
 void testDisplayLinkWakeDoesNotAddTimerSleep() {
   FramePacer explicitPacer, presentationPacer;
   const auto now = Clock::time_point{};
@@ -345,6 +364,7 @@ void testIdleGateRetainsWaitWithoutGpuVsync() {
 } // namespace
 
 int main() {
+  testDisplayLinkTracksActualPresentation();
   testDisplayLinkWakeDoesNotAddTimerSleep();
   testDisplayLinkFallbackIgnoresAccumulatedCallbacks();
   testDisplayLinkRatePreservesCapSemantics();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
@@ -15,6 +16,38 @@ inline float metalDisplayLinkRate(float refreshRate, std::uint32_t cap) noexcept
   return std::abs(divisor - std::round(divisor)) < 0.001F
       ? static_cast<float>(cap) : 0.0F;
 }
+
+// One instance per attachment. Only displayed() runs on Metal's callback threads.
+class MetalDisplayLinkProgress {
+public:
+  bool shouldObserve(double submittedAt) noexcept {
+    const double confirmed = lastDisplayedSubmissionAt_.load(std::memory_order_relaxed);
+    if (confirmed >= firstUnconfirmedAt_) {
+      // Between healthy probes there is no deadline. While awaiting proof of
+      // display, any subsequent frame can recover from an isolated drop.
+      if (confirmed > 0 && submittedAt - confirmed < kProbeIntervalSeconds) return false;
+      firstUnconfirmedAt_ = submittedAt;
+    }
+    return true;
+  }
+
+  void displayed(double submittedAt) noexcept {
+    double previous = lastDisplayedSubmissionAt_.load(std::memory_order_relaxed);
+    while (previous < submittedAt && !lastDisplayedSubmissionAt_.compare_exchange_weak(
+        previous, submittedAt, std::memory_order_relaxed)) {}
+  }
+
+  bool stalled(double now) const noexcept {
+    return firstUnconfirmedAt_ > 0 && now - firstUnconfirmedAt_ >= kStallTimeoutSeconds &&
+        lastDisplayedSubmissionAt_.load(std::memory_order_relaxed) < firstUnconfirmedAt_;
+  }
+
+private:
+  static constexpr double kProbeIntervalSeconds = 0.25;
+  static constexpr double kStallTimeoutSeconds = 0.5;
+  double firstUnconfirmedAt_ = 0;
+  std::atomic<double> lastDisplayedSubmissionAt_{0};
+};
 
 // One worker-owned lease per scene iteration. A rejected managed lease must
 // remain managed until finish(), so bgfx cannot acquire a replacement drawable.
