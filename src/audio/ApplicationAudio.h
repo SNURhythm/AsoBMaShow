@@ -13,6 +13,7 @@ public:
   ApplicationAudio(Stopwatch *gameplayClock, std::unique_ptr<IBackendFactory> factory);
   AudioWrapper &gameplay() noexcept { return gameplay_; }
   AudioWrapper &systemSounds() noexcept { return system_; }
+  void recoverStalledGameplayOutput() { output_.recoverStalledOutput(0); }
   Capabilities capabilities() const override;
   RuntimeState runtimeState() const override;
   std::optional<bool> outputIsBluetooth(bool refresh = false) const override;

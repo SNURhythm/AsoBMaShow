@@ -10,6 +10,19 @@ enum class Resume { None, Player, Automatic };
 std::atomic<Resume> pending{Resume::None};
 }
 
+bool IOSGameplayAudioProgress::shouldCheckOutput(
+    bool playing, long long songMicros, std::uint64_t nowMillis) {
+  if (!playing || pending.load() != Resume::None) {
+    nextCheckMillis = 0;
+    return false;
+  }
+  if (nowMillis < nextCheckMillis) return false;
+  const bool stalled = nextCheckMillis != 0 && songMicros == lastSongMicros;
+  lastSongMicros = songMicros;
+  nextCheckMillis = nowMillis + 1000;
+  return stalled;
+}
+
 void observeIOSGameplayAudioInterruptions() {
   static dispatch_once_t once;
   dispatch_once(&once, ^{

@@ -271,4 +271,9 @@ bool SharedAudioOutput::start(std::string &error) {
   state_->deferStart = false;
   return state_->ensureStarted(error);
 }
+void SharedAudioOutput::recoverStalledOutput(std::size_t submix) {
+  std::unique_lock lock(state_->mutex, std::try_to_lock);
+  if (lock && state_->backend && !state_->deferStart && state_->nodes.at(submix).enabled())
+    state_->backend->recoverStalledOutput();
+}
 }

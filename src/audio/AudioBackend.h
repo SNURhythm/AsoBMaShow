@@ -87,6 +87,7 @@ public:
   }
   [[nodiscard]] virtual RuntimeState runtimeState() const = 0;
   [[nodiscard]] virtual std::optional<bool> outputIsBluetooth(bool = false) const { return std::nullopt; }
+  virtual void recoverStalledOutput() {}
 };
 
 class IBackendFactory {

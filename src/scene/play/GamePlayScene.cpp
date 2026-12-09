@@ -77,7 +77,7 @@
 #endif
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
 #include "../../iOSNatives.hpp"
-#include "../../audio/IOSGameplayAudioRecovery.h"
+#include "../../platform/IOSApplicationRuntime.h"
 #endif
 #include "../../view/Button.h"
 #include "../../view/UiTheme.h"
@@ -7689,11 +7689,15 @@ void GamePlayScene::update(float dt) {
     return;
   }
 
-#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  if (!context.appInBackground.load(std::memory_order_acquire) && !context.jukebox.isPaused())
-    recoverInterruptedAudio(false);
-#endif
   const long long rawSongTimeMicros = context.jukebox.getTimeMicros();
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  const bool audioShouldPlay = !context.appInBackground.load(std::memory_order_acquire) &&
+                               !context.jukebox.isPaused();
+  if (audioShouldPlay) recoverInterruptedAudio(false);
+  if (iosAudioProgress.shouldCheckOutput(audioShouldPlay, rawSongTimeMicros, SDL_GetTicks()) &&
+      IOSApplicationActive())
+    context.applicationAudio.recoverStalledGameplayOutput();
+#endif
   long long gameplayTimeMicros = getGameplayTimeMicros(rawSongTimeMicros);
   bool practiceSectionComplete = false;
   if (options.practiceSession != nullptr) {

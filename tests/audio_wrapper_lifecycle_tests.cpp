@@ -273,6 +273,7 @@ struct FactoryControl {
   std::deque<bool> stopResults{true};
   bool rejectConcurrentStreams = false;
   int liveStreams = 0;
+  unsigned stalledOutputChecks = 0;
   std::optional<audio::playback::BackendRunState> authoritativeState;
   std::optional<std::uint32_t> authoritativeSampleRate;
   audio::RenderTimingCallback timingCallback = nullptr;
@@ -295,6 +296,7 @@ public:
   }
 
   ~FakeConfigurableStream() override { --control_->liveStreams; }
+  void recoverStalledOutput() override { ++control_->stalledOutputChecks; }
 
   void setRenderTimingCallback(audio::RenderTimingCallback callback,
                                void *userData) override {
@@ -3564,9 +3566,13 @@ void testSharedOutputPreservesFloatHeadroomAndCallbackTiming() {
   auto a = output.createSubmixFactory(0)->open({}, render, &first, error);
   auto b = output.createSubmixFactory(1)->open({}, render, &second, error);
   require(a && b, "software nodes attach without opening native devices");
+  output.recoverStalledOutput(0);
+  require(control->stalledOutputChecks == 0, "disabled gameplay leaves native output alone");
   a->setRenderTimingCallback(timing, &first);
   b->setRenderTimingCallback(timing, &second);
   require(a->start(error) && b->start(error), "software nodes start");
+  output.recoverStalledOutput(0);
+  require(control->stalledOutputChecks == 1, "active gameplay checks its shared native output");
   control->timingCallback({.outputSteadyMicros = 1'000'000, .outputTimestampKnown = true},
                           control->timingUserData);
   std::vector<short> pcm(5000 * 2);

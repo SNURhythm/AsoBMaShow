@@ -26,6 +26,7 @@ public:
   // all processors must commit their new PCM formats before start().
   bool reopen(const StreamRequest &request, std::string &error);
   bool start(std::string &error);
+  void recoverStalledOutput(std::size_t submix);
 
 private:
   struct State;
