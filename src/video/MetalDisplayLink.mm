@@ -36,6 +36,14 @@ struct MetalDisplayLinkState {
   MTLPixelFormat pixelFormat = MTLPixelFormatInvalid;
   std::uint64_t geometryGeneration = 0;
 };
+
+static bool drawableMatchesLayer(id<CAMetalDrawable> drawable, CAMetalLayer *layer) {
+  if (drawable == nil || drawable.layer != layer) return false;
+  const auto texture = drawable.texture;
+  const auto size = layer.drawableSize;
+  return texture != nil && texture.width == size.width && texture.height == size.height &&
+         texture.pixelFormat == layer.pixelFormat;
+}
 }
 
 API_AVAILABLE(macos(14.0), ios(17.0))
@@ -48,10 +56,13 @@ API_AVAILABLE(macos(14.0), ios(17.0))
 @implementation AsoMetalDisplayLinkDelegate
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link
             needsUpdate:(CAMetalDisplayLinkUpdate *)update {
-  if (state->link == link && state->isCurrent && state->isCurrent() &&
-      update.drawable != nil &&
+  if (state->link != link || !state->isCurrent || !state->isCurrent()) return;
+  // An on-time update can still supply an old-sized texture. Leave the wait
+  // running so a usable update can win or the existing timeout can detach.
+  const auto drawable = update.drawable;
+  if (video::drawableMatchesLayer(drawable, state->layer) &&
       state->frame.receive(CACurrentMediaTime(), update.targetTimestamp)) {
-    state->drawable = update.drawable;
+    state->drawable = drawable;
     CFRunLoopStop(CFRunLoopGetCurrent());
   }
 }
@@ -89,22 +100,14 @@ void invalidate(MetalDisplayLinkState &state) {
     if (state.attachmentChanged) state.attachmentChanged(false);
   }
 }
-bool geometryMatches(const MetalDisplayLinkState &state, void *layer) {
-  if (layer != (__bridge void *)state.layer || state.drawable == nil ||
-      state.drawable.layer != state.layer) return false;
-  const auto texture = state.drawable.texture;
-  const auto size = state.layer.drawableSize;
-  return texture.width == size.width && texture.height == size.height &&
-         texture.pixelFormat == state.layer.pixelFormat;
-}
 bool acquireDrawable(void *layer, void **drawable) {
   // The attachment owns the layer even between leases and after rejection.
   // Returning false here would illegally call nextDrawable on that layer.
   if (current == nullptr || current->link == nil ||
       layer != (__bridge void *)current->layer) return false;
   auto &state = *current;
-  const bool claimed = state.frame.claim(state.isCurrent && state.isCurrent(),
-                                         state.generation, geometryMatches(state, layer));
+  const bool claimed = state.frame.claim(state.isCurrent && state.isCurrent(), state.generation,
+                                         drawableMatchesLayer(state.drawable, state.layer));
   state.claimed = state.claimed || claimed;
   *drawable = claimed ? (__bridge void *)state.drawable : nullptr;
   return true;
@@ -138,8 +141,8 @@ bool shouldPresent(void *layer, void *drawable) {
       layer != (__bridge void *)current->layer) return true;
   auto &state = *current;
   const bool allowed = state.claimed && !state.scheduled &&
-      drawable == (__bridge void *)state.drawable && geometryMatches(state, layer) &&
-      state.isCurrent && state.isCurrent();
+      drawable == (__bridge void *)state.drawable &&
+      drawableMatchesLayer(state.drawable, state.layer) && state.isCurrent && state.isCurrent();
   state.scheduled = state.scheduled || allowed;
   return allowed;
 }

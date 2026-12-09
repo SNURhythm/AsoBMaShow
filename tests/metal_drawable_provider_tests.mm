@@ -27,6 +27,13 @@
 - (void)addPresentedHandler:(void (^)(id<MTLDrawable>))handler { self.handler = handler; }
 @end
 
+@interface AsoUpdateProbe : NSObject
+@property(nonatomic, strong) id<CAMetalDrawable> drawable;
+@property(nonatomic) CFTimeInterval targetTimestamp;
+@end
+@implementation AsoUpdateProbe
+@end
+
 namespace {
 void require(bool value, const char *message) {
   if (!value) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
@@ -135,16 +142,23 @@ int main() {
       require(state.link == nil, "submission alone does not attach the link");
       probe.handler((id<MTLDrawable>)probe);
       require(!link.needsOrdinaryFrame(), "displayed ordinary frame completes handoff");
-      CFRunLoopTimerRef wake = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault,
-          CFAbsoluteTimeGetCurrent(), 0, 0, 0, ^(CFRunLoopTimerRef) {
-        const double now = CACurrentMediaTime();
-        if (owner->frame.receive(now, now + 1.0)) owner->drawable = leased;
-      });
-      CFRunLoopAddTimer(CFRunLoopGetCurrent(), wake, kCFRunLoopDefaultMode);
-      const bool attached = link.beginFrame((__bridge void *)layer, 120, 0, 8,
-                                            [&] { return active; });
-      CFRunLoopTimerInvalidate(wake);
-      CFRelease(wake);
+      auto attachWithValidUpdate = [&] {
+        CFRunLoopTimerRef wake = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault,
+            CFAbsoluteTimeGetCurrent(), 0, 0, 0, ^(CFRunLoopTimerRef) {
+          auto *validUpdate = [AsoUpdateProbe new];
+          validUpdate.drawable = leased;
+          validUpdate.targetTimestamp = CACurrentMediaTime() + 1.0;
+          auto *nativeLink = (CAMetalDisplayLink *)owner->link;
+          [nativeLink.delegate metalDisplayLink:nativeLink needsUpdate:(CAMetalDisplayLinkUpdate *)validUpdate];
+        });
+        CFRunLoopAddTimer(CFRunLoopGetCurrent(), wake, kCFRunLoopDefaultMode);
+        const bool managed = link.beginFrame((__bridge void *)layer, 120, 0, 8,
+                                             [&] { return active; });
+        CFRunLoopTimerInvalidate(wake);
+        CFRelease(wake);
+        return managed;
+      };
+      const bool attached = attachWithValidUpdate();
       require(attached && attachmentChanges == std::vector<bool>{true},
               "displayed ordinary frame permits native link attachment");
       const auto attachedAcquisitions = layer.acquisitions;
@@ -211,6 +225,43 @@ int main() {
       render();
       require(layer.acquisitions == attachedAcquisitions + 2,
               "timer fallback leaves layer unmanaged");
+      active = true;
+      require(!link.beginFrame((__bridge void *)layer, 120, 0, 8, [&] { return active; }) &&
+                  link.needsOrdinaryFrame(), "new run requests a displayed ordinary frame");
+      video::shouldPresent((__bridge void *)layer, (__bridge void *)probe);
+      probe.handler((id<MTLDrawable>)probe);
+      require(attachWithValidUpdate(), "new run attaches with a compatible drawable");
+      const auto beforeRejection = layer.acquisitions;
+      // Keep the foreground, layer and settings stable while the link offers
+      // only old-sized textures. Their timestamps are fresh on every callback.
+      auto *oldSize = [AsoPresentedProbe new];
+      oldSize.layer = layer;
+      oldSize.texture = [layer.device newTextureWithDescriptor:
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:leased.texture.pixelFormat
+              width:8 height:16 mipmapped:NO]];
+      require(oldSize.texture != nil, "old-size Metal test texture allocated");
+      auto *update = [AsoUpdateProbe new];
+      update.drawable = (id<CAMetalDrawable>)oldSize;
+      auto *nativeLink = (CAMetalDisplayLink *)state.link;
+      auto *delegate = nativeLink.delegate;
+      nativeLink.delegate = nil; // Drive the actual delegate only from the test timer.
+      __block unsigned callbacks = 0;
+      auto staleUpdates = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault,
+          CFAbsoluteTimeGetCurrent(), 0.001, 0, 0, ^(CFRunLoopTimerRef) {
+        ++callbacks;
+        update.targetTimestamp = CACurrentMediaTime() + 0.016;
+        [delegate metalDisplayLink:nativeLink needsUpdate:(CAMetalDisplayLinkUpdate *)update];
+      });
+      CFRunLoopAddTimer(CFRunLoopGetCurrent(), staleUpdates, kCFRunLoopDefaultMode);
+      const double waitStarted = CACurrentMediaTime();
+      const bool managed = link.beginFrame((__bridge void *)layer, 120, 0, 8, [] { return true; });
+      CFRunLoopTimerInvalidate(staleUpdates);
+      CFRelease(staleUpdates);
+      require(callbacks > 0 && !managed && state.link == nil && state.retryAfter > waitStarted,
+              "fresh callbacks with incompatible textures must time out to ordinary pacing");
+      render();
+      require(layer.acquisitions == beforeRejection + 1,
+              "fallback must reacquire an ordinary drawable after rejected callbacks");
       std::puts("deterministic native attachment/lease checks passed (callbacks were seeded)");
     } else {
       std::puts("native attachment checks unavailable before macOS 14/iOS 17; provider checks passed");
