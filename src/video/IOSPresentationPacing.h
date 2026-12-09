@@ -28,9 +28,15 @@ inline std::chrono::steady_clock::duration iosFramePacingWait(
   // Drawable acquisition can already block for a refresh. Count that wait
   // and rendering against this frame's budget, rather than starting another
   // interval when submission returns. Idle frames still wait the remainder.
+  if (displayLinkClocked) {
+    // Display callbacks own this cadence. Start the timer at the first
+    // fallback frame so earlier callbacks cannot accumulate a future deadline.
+    explicitPacer.reset(frameStartedAt);
+    presentationPacer.reset(frameStartedAt);
+    return std::chrono::steady_clock::duration::zero();
+  }
   explicitPacer.framePresented(frameStartedAt);
   presentationPacer.framePresented(frameStartedAt);
-  if (displayLinkClocked) return std::chrono::steady_clock::duration::zero();
   return std::max(explicitPacer.remaining(submissionFinishedAt),
                   presentationPacer.remaining(submissionFinishedAt));
 }

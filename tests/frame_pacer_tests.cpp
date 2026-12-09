@@ -29,8 +29,25 @@ void testDisplayLinkWakeDoesNotAddTimerSleep() {
           "display-link wake must not be followed by another frame-cap sleep");
   const auto fallback = video::iosFramePacingWait(
       explicitPacer, presentationPacer, now + 20ms, now + 21ms, false);
-  require(fallback > 12ms && fallback < 13ms,
+  require(fallback > 15ms && fallback < 16ms,
           "timer fallback retains the explicit cap after a display-link frame");
+}
+
+void testDisplayLinkFallbackIgnoresAccumulatedCallbacks() {
+  FramePacer explicitPacer, presentationPacer;
+  for (auto *timer : {&explicitPacer, &presentationPacer}) {
+    timer->setCap(60);
+    Clock::time_point now{};
+    for (int frame = 0; frame < 1440; ++frame, now += 8333333ns) {
+      video::iosFramePacingWait(explicitPacer, presentationPacer, now, now + 1ms, true);
+    }
+    now += 50ms; // Missing display-link callback during foreground gameplay.
+    const auto wait = video::iosFramePacingWait(
+        explicitPacer, presentationPacer, now, now + 1ms, false);
+    require(wait >= Clock::duration::zero() && wait <= 17ms,
+            "first fallback sleep must fit one frame even after faster managed callbacks");
+    timer->setCap(0);
+  }
 }
 
 void testDisplayLinkRatePreservesCapSemantics() {
@@ -329,6 +346,7 @@ void testIdleGateRetainsWaitWithoutGpuVsync() {
 
 int main() {
   testDisplayLinkWakeDoesNotAddTimerSleep();
+  testDisplayLinkFallbackIgnoresAccumulatedCallbacks();
   testDisplayLinkRatePreservesCapSemantics();
   testDisplayLinkFrameRejectsStaleAndRepeatedDrawables();
   testDisplayLinkFrameRejectsInterruptionAndResize();
