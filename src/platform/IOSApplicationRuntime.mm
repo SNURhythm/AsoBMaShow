@@ -29,6 +29,7 @@ struct Runtime {
   std::atomic_uint64_t completedPumpLifecycleGeneration{0};
   std::mutex viewportMutex;
   IOSWindowSnapshot viewport;
+  IOSNormalizedSafeAreaInsets safeArea;
   unsigned geometryTransitions = 0; // UIKit main only; transitions may overlap.
   std::mutex wakeMutex;
   std::condition_variable wake;
@@ -55,7 +56,7 @@ bool SDLCALL lifecycleWatch(void *opaque, SDL_Event *event) {
   return true;
 }
 
-void updateViewport(Runtime &state, SDL_Window *window) {
+void updateViewport(Runtime &state, SDL_Window *window, bool refreshSafeArea = true) {
   IOSWindowSnapshot next;
   next.window = window;
   next.id = SDL_GetWindowID(window);
@@ -64,7 +65,12 @@ void updateViewport(Runtime &state, SDL_Window *window) {
   if (const auto mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window))) {
     next.refreshRate = mode->refresh_rate;
   }
+  // Window events include safe-area changes with unchanged dimensions.
+  // Sample UIKit outside the lock and before publishing the event.
+  const auto insets = refreshSafeArea ? GetIOSSafeAreaInsetsNormalized()
+                                      : IOSNormalizedSafeAreaInsets{};
   const std::lock_guard lock(state.viewportMutex);
+  if (refreshSafeArea) state.safeArea = insets;
   next.generation = state.viewport.generation + 1;
   next.geometryGeneration = state.viewport.geometryGeneration;
   next.geometryChanging = state.viewport.geometryChanging;
@@ -153,7 +159,7 @@ int RunIOSApplication(SDL_Window *window, std::function<int()> application) {
         }
         state->wake.notify_one();
       }
-      updateViewport(*state, window);
+      updateViewport(*state, window, false);
       state->events.endProducerBatch();
       if (state->finishInputSuppression) {
         state->inputSuppressed = false;
@@ -222,6 +228,14 @@ std::optional<IOSWindowSnapshot> GetIOSWindowSnapshot(SDL_Window *window) {
   const std::lock_guard lock(state->viewportMutex);
   if (window != state->viewport.window) return std::nullopt;
   return state->viewport;
+}
+
+bool ReadIOSPublishedSafeArea(IOSNormalizedSafeAreaInsets &insets) {
+  const auto state = currentRuntime();
+  if (!state) return false;
+  const std::lock_guard lock(state->viewportMutex);
+  insets = state->safeArea;
+  return true;
 }
 
 std::uint64_t GetIOSCompletedPumpLifecycleGeneration() {

@@ -38,6 +38,8 @@ bool WaitIOSApplicationEvent(SDL_Event *event, int timeoutMs);
 bool IOSApplicationActive();
 platform::IOSPresentationState GetIOSPresentationState();
 std::optional<IOSWindowSnapshot> GetIOSWindowSnapshot(SDL_Window *window);
+struct IOSNormalizedSafeAreaInsets;
+bool ReadIOSPublishedSafeArea(IOSNormalizedSafeAreaInsets &insets);
 std::uint64_t GetIOSCompletedPumpLifecycleGeneration();
 void ResumeIOSGameplayTouchInput(std::uint64_t expectedGeneration);
 bool TakeIOSApplicationOverflow();

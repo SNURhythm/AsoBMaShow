@@ -6125,9 +6125,7 @@ ipad_hardware::ButtonLocation GetIOSHardwareButtonLocation() {
   return locateButton(model, orientation, applicationDisplay && fillsScreen);
 }
 
-IOSNormalizedSafeAreaInsets GetIOSSafeAreaInsetsNormalized() {
-  if (!platform::isMainThread())
-    return platform::onMain([&] { return GetIOSSafeAreaInsetsNormalized(); });
+static IOSNormalizedSafeAreaInsets ReadUIKitSafeAreaInsets() {
   IOSNormalizedSafeAreaInsets insets;
   UIWindow *window = FindActiveWindow();
   if (window == nil) {
@@ -6145,6 +6143,13 @@ IOSNormalizedSafeAreaInsets GetIOSSafeAreaInsetsNormalized() {
   insets.bottom = safeInsets.bottom / bounds.size.height;
   insets.right = safeInsets.right / bounds.size.width;
   return insets;
+}
+
+IOSNormalizedSafeAreaInsets GetIOSSafeAreaInsetsNormalized() {
+  if (platform::isMainThread()) return ReadUIKitSafeAreaInsets();
+  IOSNormalizedSafeAreaInsets insets;
+  if (ReadIOSPublishedSafeArea(insets)) return insets;
+  return platform::onMain(ReadUIKitSafeAreaInsets);
 }
 
 IOSSystemTextMetrics GetIOSSystemTextMetrics(int fontSize) {
