@@ -3,6 +3,7 @@
 #include "ApplicationEventQueue.h"
 #include "ApplicationThreadHost.h"
 #include "../RAII.h"
+#include "../audio/IOSGameplayAudioRecovery.h"
 #include "../iOSNatives.hpp"
 #include "../input/IOSTouchInput.h"
 #include "../input/InputLifecycle.h"
@@ -91,6 +92,7 @@ void RunIOSMainThread(std::function<void()> operation) {
 int RunIOSApplication(SDL_Window *window, std::function<int()> application) {
   NSCAssert([NSThread isMainThread], @"Application bootstrap must own UIKit");
   InitializeIOSNativeMusicControls();
+  audio::observeIOSGameplayAudioInterruptions();
   auto state = std::make_shared<Runtime>();
   updateViewport(*state, window);
   auto *center = [NSNotificationCenter defaultCenter];

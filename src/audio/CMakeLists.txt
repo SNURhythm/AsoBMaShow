@@ -9,5 +9,5 @@ target_sources(main PRIVATE AudioBackend.cpp DesktopAudioRoute.cpp LinuxAudioRou
                             SkinSystemSoundService.cpp)
 
 if(IOS)
-    target_sources(main PRIVATE IOSMusicStream.mm)
+    target_sources(main PRIVATE IOSMusicStream.mm IOSGameplayAudioRecovery.mm)
 endif()

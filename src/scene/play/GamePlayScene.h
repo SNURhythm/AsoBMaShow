@@ -201,6 +201,9 @@ private:
                                    bool startLaneIndicatorsVisible,
                                    bool practiceCountInActive,
                                    bool selectedSkinActive);
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  bool recoverInterruptedAudio(bool playerRequested);
+#endif
   void showPauseMenu(bool pausePlayback);
   void closePauseMenu();
   void togglePauseMenuFromInput();
