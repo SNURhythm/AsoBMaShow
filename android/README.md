@@ -52,6 +52,14 @@ member/total limits documented in `docs/find-bms-archive-limits.md`.
 Renderer order on Android is Vulkan first, then OpenGLES fallback. Package both
 `shaders/spirv` and `shaders/essl` into the APK.
 
+The player supports `arm64-v8a`. Keep the ABI filter in `defaultConfig.ndk`
+so it covers native dependencies from AARs as well as CMake targets. The
+release workflow checks both packages for the game, translation and language
+identification libraries before upload. Run the same check locally with
+`python3 tests/android_native_libraries_tests.py <apk> <aab>`.
+See [build storage](../docs/build-storage.md) for native debug information
+and cleanup of obsolete vcpkg installations.
+
 Build from the repository root with a configured Android SDK/NDK, `VCPKG_ROOT`,
 and Ninja on `PATH`. Gradle uses that Ninja executable, matching desktop builds
 and shell diagnostics instead of the SDK-bundled copy. Changing Ninja versions

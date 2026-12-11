@@ -1,12 +1,41 @@
 # Build storage
 
+## Choosing debug information
+
+The normal optimized desktop Debug build and CMake RelWithDebInfo builds
+use Clang line tables or GCC `-g1` for the application. This retains source
+breakpoints and symbolized call stacks. For variable and type inspection,
+configure the existing build directory with the appropriate option and rebuild
+the target you want to debug.
+
+```sh
+cmake -S . -B cmake-build-debug -DASOBMASHOW_APP_FULL_DEBUG_INFO=ON
+cmake --build cmake-build-debug --target main -j 6
+```
+
+Use `ASOBMASHOW_TEST_FULL_DEBUG_INFO` for native tests and their support
+archives. Set either option back to `OFF` to restore compact objects.
+Unoptimized desktop Debug and Android Debug retain full application debugging.
+The normal Release compiler settings are unchanged. On MSVC, native tests keep
+PDBs and skip incremental linking to avoid one .ilk file per executable.
+
+Android release variants use RelWithDebInfo. The NDK linker also compresses
+debug sections from the app and static libraries before Gradle copies the
+unstripped native library. For iOS, only the unsigned
+`scripts/ios_firebase_deploy.sh --build-only` check requests line tables and
+skips the index store and separate dSYM. Xcode IDE settings, Firebase archive
+reuse and TestFlight clean archives keep their existing behavior.
+
+## Shared objects and dependencies
+
 Desktop tests share selected production objects through
 `cmake/SharedTestDependencies.cmake`. The source and consumer lists are explicit;
 `SharedTestSources.cmake` shares a source only between executables with matching
 compile settings and link dependency requirements. Tests keep their own fixtures,
-entry points, processes, and link dependencies. Full debug information remains
-enabled. PIC/PIE, precompiled-header, exported, and target-sensitive configurations
-retain their original compilations.
+entry points, processes, and link dependencies. For position-independent
+executables, the helper preserves the executable's `-fPIE` flag on shared
+objects. It skips reuse for other PIE flag sets, precompiled headers, exports
+and target-sensitive configurations.
 
 Add new candidates to the explicit source and consumer lists after comparing
 their generated compile commands. Sources that are absent from a consumer are
@@ -35,12 +64,70 @@ do not delete an installation referenced by an active build or clean the entire
 desktop tree just to remove replaced objects. A new dependency identity also
 invalidates CMake package-discovery paths referring to the previous installation.
 
+After changing a dependency, build the Android configurations you still use.
+With all builds and IDE syncs stopped, preview unused installs and then apply
+the same check to reclaim space.
+
+```sh
+cmake -P cmake/PruneAndroidDependencies.cmake
+cmake -DAPPLY=ON -P cmake/PruneAndroidDependencies.cmake
+```
+
+This only removes `installed` directories with a matching identity manifest.
+It checks the caches and Ninja graphs under `android/app/.cxx` and top-level
+`cmake-build-*` directories. If you maintain other build paths, check those
+references yourself before applying. The install lock protects configuration
+only. A compiler may still be reading the installation after the lock is
+released. A future checkout of an older revision can restore its dependencies
+through vcpkg. No automatic pruning occurs during a build.
+
 The focused build-configuration tests run as part of CTest, or independently:
 
 ```sh
 python3 tests/shared_test_sources_tests.py -v
 python3 tests/android_dependency_cache_tests.py -v
 ```
+
+## Local measurements on 2026-12-12
+
+The existing macOS Debug tree and Android restricted release used the same
+app source lists before and after the change. The Android baseline came from
+an older local build. These are local build sizes. They do not predict store
+download sizes or the space available on a different filesystem.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Desktop compile database entries | 5,558 | 4,458 |
+| Desktop app objects, 527 files | 1,275 MiB | 217 MiB |
+| Android app objects, 524 files | 1,383 MiB | 435 MiB |
+| Android unstripped `libmain.so`, each of two copies | 760 MiB | 150 MiB |
+| Android APK | 177.9 MiB | 130.6 MiB |
+
+Object sizes sum active files from the compile database. The test graph
+replaced 1,459 separate compilations (603 MiB) with 359 shared objects
+(133 MiB). For all 441 desktop executables, the compiler commands for their
+link inputs matched after accounting for output paths and the intended debug
+flags. The desktop Debug directory fell from
+6.48 GiB to 4.54 GiB including cleanup of 746 MiB of superseded and obsolete
+outputs. An incremental check needed no compilation or linking. LLDB mapped
+a breakpoint to the requested source line in `main.cpp`.
+
+The Android APK previously included 47.24 MiB of ML Kit libraries for
+architectures without a game binary. Both rebuilt packages contained the
+ARM64 translation and language identification libraries. The NDK's
+`llvm-addr2line` resolved `SDL_main` to its source line in the unstripped library.
+The Android `.cxx`, app `build` and checkout-local dependency directories
+together occupied 11.97 GiB before the build, 10.00 GiB after rebuilding, and
+3.22 GiB after cleanup (`du -sk`). The one-time cleanup retired an SDL2
+configuration, obsolete Firebase flavor intermediates, orphaned objects and
+five superseded dependency installations. The next APK build compiled no
+native sources. The directory totals overlap the individual file measurements
+and exclude a 264 MiB backup of the previous signed APK and AAB.
+
+The unsigned iOS build passed the artifact audit. In fresh DerivedData,
+`Build/Intermediates.noindex` occupied 418 MiB, including 220 MiB of app
+objects. Xcode generated no index store or separate dSYM. There was no
+comparable iOS baseline for measuring savings.
 
 ## Validation and measured reduction (2026-09-24)
 

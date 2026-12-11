@@ -183,6 +183,8 @@ run_build_only() {
 
   cd "${IOS_DIR}"
   echo "Building iOS app only from ${GITHUB_HEAD_REF} (${GITHUB_SHA})"
+  # Unsigned verification needs line records, but no archive dSYM or IDE index.
+  # Distribution lanes and interactive Xcode builds keep their project settings.
   xcodebuild \
     -workspace AsoBMaShow.xcworkspace \
     -scheme AsoBMaShow \
@@ -191,6 +193,9 @@ run_build_only() {
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_IDENTITY= \
+    COMPILER_INDEX_STORE_ENABLE=NO \
+    DEBUG_INFORMATION_FORMAT=dwarf \
+    CLANG_DEBUG_INFORMATION_LEVEL=line-tables-only \
     IPHONEOS_DEPLOYMENT_TARGET=15.0 \
     SDL_PREPROCESSOR_DEFINITIONS=SDL_CAMERA_DISABLED=1 \
     build

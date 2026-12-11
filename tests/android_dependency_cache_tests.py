@@ -94,6 +94,35 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/found.txt" "${{Fixture_PACKAGE_DIR}}")
             self.assertNotIn("Re-running CMake", result.stdout)
             self.assertIn("no work to do", result.stdout)
 
+    def test_prune_requires_a_live_install_and_preserves_referenced_or_unknown_entries(self):
+        script = self.root / "cmake/PruneAndroidDependencies.cmake"
+        script.parent.mkdir()
+        shutil.copyfile(MODULE.with_name(script.name), script)
+        command = ["cmake", "-DAPPLY=ON", "-P", str(script)]
+        build = "android/app/.cxx/Debug/fixture/arm64-v8a"
+        stale = Path(self.configure(build))
+        stale.mkdir()
+        (stale / "file").touch()
+        manifest = self.root / "vcpkg.json"
+        manifest.write_text(manifest.read_text() + "\n")
+        live = Path(self.configure(build))
+        # A missing installation must not turn every old identity into a deletion.
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(stale.is_dir())
+        live.mkdir()
+        unknown = live.parents[1] / ("a" * 64)
+        (unknown / "installed").mkdir(parents=True)
+        shutil.copyfile(stale.parent / "inputs.txt", unknown / "inputs.txt")
+        preview = subprocess.run(["cmake", "-P", str(script)], check=True,
+                                 capture_output=True, text=True)
+        self.assertIn(f"Would remove {stale.resolve().as_posix()}", preview.stdout)
+        self.assertTrue((stale / "file").exists())
+        subprocess.run(command, check=True, capture_output=True)
+        self.assertFalse(stale.exists())
+        self.assertTrue(live.is_dir())
+        self.assertTrue((unknown / "installed").is_dir())
+
     def test_adding_registry_configuration_invalidates_on_build(self):
         previous = self.configure()
         (self.root / "vcpkg-configuration.json").write_text('{"registries": []}\n')

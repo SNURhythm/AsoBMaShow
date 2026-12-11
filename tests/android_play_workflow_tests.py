@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -212,14 +213,20 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
         build = next(step for step in workflow["jobs"]["android-release"]["steps"]
                      if step.get("id") == "build")
         self.prepare_build_fixture()
+        (self.root / "tests").mkdir()
+        checker = "tests/android_native_libraries_tests.py"
+        shutil.copyfile(ROOT / checker, self.root / checker)
         self.env["GITHUB_RUN_NUMBER"] = "42"
         (self.root / ".env.local").write_text("ANDROID_VERSION_CODE=99\nGITHUB_RUN_NUMBER=99\n")
         gradle = self.root / "android/gradlew"
         script = gradle.read_text().replace('exit "${FIXTURE_GRADLE_EXIT:-0}"', '')
-        for output in (APK, AAB):
+        for output, prefix in ((APK, "lib"), (AAB, "base/lib")):
             artifact = self.root / output
             artifact.parent.mkdir(parents=True, exist_ok=True)
-            script += f'printf fresh > "{artifact}"\n'
+            with zipfile.ZipFile(self.root / artifact.name, "w") as package:
+                for library in ("libmain.so", "libtranslate_jni.so", "liblanguage_id_l2c_jni.so"):
+                    package.writestr(f"{prefix}/arm64-v8a/{library}", b"fresh")
+            script += f'cp "{artifact.name}" "{artifact}"\n'
         gradle.write_text(script)
         result = subprocess.run(["bash", "-e", "-c", build["run"]], cwd=self.root,
                                 env=self.env, text=True, capture_output=True)
@@ -227,7 +234,16 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
         self.assertEqual((self.root / "version-code.txt").read_text(), "42")
         self.assertEqual((self.root / "gradle-calls.txt").read_text(), "call\n")
         for output in (APK, AAB):
-            self.assertEqual((self.root / output).read_bytes(), b"fresh")
+            self.assertEqual((self.root / output).read_bytes(),
+                             (self.root / Path(output).name).read_bytes())
+
+        # A dependency shipping an extra ABI must fail the build before upload.
+        with zipfile.ZipFile(self.root / Path(AAB).name, "a") as package:
+            package.writestr("base/lib/x86/libtranslate_jni.so", b"unused")
+        result = subprocess.run(["bash", "-e", "-c", build["run"]], cwd=self.root,
+                                env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("x86/libtranslate_jni.so", result.stderr)
 
         # A successful command that omits an artifact must not reuse a prior run's output.
         gradle.write_text("#!/bin/sh\nexit 0\n")

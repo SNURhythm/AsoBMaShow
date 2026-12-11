@@ -44,9 +44,14 @@ function(asobmashow_share_test_sources group)
         get_target_property(pch ${consumer} PRECOMPILE_HEADERS)
         get_target_property(exports ${consumer} ENABLE_EXPORTS)
         get_target_property(pic ${consumer} POSITION_INDEPENDENT_CODE)
-        # An executable uses PIE while an object library uses PIC. Copying the
-        # property would change compilation, so retain these sources in-place.
-        if(contract MATCHES "\\$<TARGET_(PROPERTY|POLICY|OBJECTS):" OR pch OR exports OR pic)
+        if(contract MATCHES "\\$<TARGET_(PROPERTY|POLICY|OBJECTS):" OR pch OR exports)
+            continue()
+        endif()
+        # Executables use PIE where object libraries would get PIC. Only
+        # share these objects when we can reproduce the executable flag for
+        # every enabled language in the C/C++ source list.
+        if(pic AND (NOT CMAKE_CXX_COMPILE_OPTIONS_PIE STREQUAL "-fPIE" OR
+                    (CMAKE_C_COMPILER_LOADED AND NOT CMAKE_C_COMPILE_OPTIONS_PIE STREQUAL "-fPIE")))
             continue()
         endif()
         string(SHA256 signature "${contract}")
@@ -77,6 +82,10 @@ function(asobmashow_share_test_sources group)
                 set_property(TARGET ${object_target} PROPERTY ${property} "${value}")
             endif()
         endforeach()
+        if(${reference}_POSITION_INDEPENDENT_CODE)
+            set_property(TARGET ${object_target} PROPERTY POSITION_INDEPENDENT_CODE OFF)
+            target_compile_options(${object_target} BEFORE PRIVATE -fPIE)
+        endif()
         foreach(consumer IN LISTS owners_${key})
             get_target_property(sources ${consumer} SOURCES)
             list(REMOVE_ITEM sources "${source_${key}}")

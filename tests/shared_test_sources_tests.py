@@ -12,6 +12,11 @@ from pathlib import Path
 MODULE = Path(__file__).resolve().parents[1] / "cmake/SharedTestSources.cmake"
 
 
+def position_flags(entry):
+    return [flag for flag in entry["command"].split()
+            if flag in ("-fPIC", "-fPIE", "-fpic", "-fpie")]
+
+
 @unittest.skipUnless(shutil.which("cmake") and shutil.which("ninja"), "CMake/Ninja required")
 class SharedTestSourcesTests(unittest.TestCase):
     def run_command(self, *args):
@@ -73,8 +78,13 @@ asobmashow_share_test_sources(fixture
                         self.assertEqual(self.run_command(str(build / executable)), expected)
                     commands = json.loads((build / "compile_commands.json").read_text())
                     common = [e for e in commands if Path(e["file"]).name == "common.cpp"]
-                    self.assertEqual(len(common), 3 if configuration == "PIC" else 2,
-                                     "reuse must preserve executable PIE compilation")
+                    fixture = next(e for e in commands if Path(e["file"]).name == "a.cpp")
+                    expected_flags = position_flags(fixture)
+                    can_share = configuration != "PIC" or expected_flags == ["-fPIE"]
+                    self.assertEqual(len(common), 2 if can_share else 3)
+                    for entry in common:
+                        self.assertEqual(position_flags(entry), expected_flags,
+                                         "reuse must preserve executable PIE compilation")
                     self.assertIn("no work to do", self.run_command("cmake", "--build", str(build)))
 
 

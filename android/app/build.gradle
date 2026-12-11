@@ -117,9 +117,14 @@ android {
         versionName androidVersionNameText.toString()
         testInstrumentationRunner 'com.snurhythm.asobmashow.PlatformBoundaryInstrumentation'
 
+        // Restrict both native builds and packaged AARs. A CMake-only filter
+        // still ships ML Kit libraries for ABIs without a playable libmain.
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
         externalNativeBuild {
             cmake {
-                abiFilters 'arm64-v8a'
                 targets 'main'
                 arguments(
                     "-DCMAKE_MAKE_PROGRAM=${ninjaExecutable.absolutePath}",

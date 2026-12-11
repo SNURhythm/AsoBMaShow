@@ -19,6 +19,8 @@ option(ASOBMASHOW_ENABLE_SKIN_ACCEPTANCE_CAPTURE
        "Build developer-only skin acceptance capture infrastructure" OFF)
 option(ASOBMASHOW_TEST_FULL_DEBUG_INFO
        "Keep full variable/type debug information in Clang/GCC test objects" OFF)
+option(ASOBMASHOW_APP_FULL_DEBUG_INFO
+       "Keep full variable/type debug information in optimized Clang/GCC app objects" OFF)
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 
 # Set C++ standard
@@ -453,6 +455,33 @@ target_compile_definitions(main PRIVATE
 option(ENABLE_DEBUG_OPTIMIZED_BUILD
        "Use lightweight optimization in Debug builds for runtime profiling"
        ON)
+
+# Keep source breakpoints and symbolized stacks without repeating full STL and
+# JSON type information in each object. Leave plain Release flags untouched.
+function(asobmashow_use_line_tables target_name configurations)
+    if(MSVC)
+        return()
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(${target_name} PRIVATE
+            $<$<CONFIG:${configurations}>:-gline-tables-only>)
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(${target_name} PRIVATE
+            $<$<CONFIG:${configurations}>:-g1>)
+    endif()
+endfunction()
+
+if(NOT ASOBMASHOW_APP_FULL_DEBUG_INFO)
+    if(ENABLE_DEBUG_OPTIMIZED_BUILD AND NOT ANDROID)
+        asobmashow_use_line_tables(main "Debug,RelWithDebInfo")
+    else()
+        asobmashow_use_line_tables(main RelWithDebInfo)
+    endif()
+endif()
+if(ANDROID)
+    # Gradle retains both the linked and merged libraries before stripping.
+    # Compress DWARF from the app and statically linked dependencies in both.
+    target_link_options(main PRIVATE "LINKER:--compress-debug-sections=zlib")
+endif()
 if (ENABLE_DEBUG_OPTIMIZED_BUILD AND NOT MSVC)
     target_compile_options(main PRIVATE
         $<$<CONFIG:Debug>:-O1 -fno-omit-frame-pointer>
@@ -9100,17 +9129,8 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
                 )
             else()
                 target_compile_options(${target_name} PRIVATE -UNDEBUG)
-                # Line tables retain source breakpoints and symbolized stacks
-                # without repeating full STL/JSON type information per fixture.
-                # Opt back into full debug info for local-variable inspection.
                 if(NOT ASOBMASHOW_TEST_FULL_DEBUG_INFO)
-                    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-                        target_compile_options(${target_name} PRIVATE
-                            $<$<CONFIG:Debug,RelWithDebInfo>:-gline-tables-only>)
-                    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-                        target_compile_options(${target_name} PRIVATE
-                            $<$<CONFIG:Debug,RelWithDebInfo>:-g1>)
-                    endif()
+                    asobmashow_use_line_tables(${target_name} "Debug,RelWithDebInfo")
                 endif()
                 # Use the same optimized-Debug policy as main, including in
                 # fixture translation units that instantiate STL/JSON helpers.
@@ -9119,9 +9139,6 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
                     target_compile_options(${target_name} PRIVATE
                         $<$<CONFIG:Debug>:-O1 -fno-omit-frame-pointer>)
                 endif()
-            endif()
-            if(APPLE AND NOT IOS)
-                target_link_options(${target_name} PRIVATE "LINKER:-dead_strip")
             endif()
             set_property(TARGET ${target_name}
                 PROPERTY ASOBMASHOW_TEST_TARGET_PREPARED TRUE)
@@ -10198,6 +10215,32 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_link_libraries(play_recap_tests PRIVATE SQLite3)
     asobmashow_register_test(play_recap_tests)
     set_tests_properties(play_recap_tests PROPERTIES ENVIRONMENT "TZ=UTC")
+
+    # Standalone add_test() fixtures and support archives bypass the registration
+    # helper. Apply the same storage policy without changing their assertions,
+    # per-source optimization, or the compile contracts used for object sharing.
+    get_property(test_candidates DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(candidate IN LISTS test_candidates)
+        get_target_property(prepared ${candidate} ASOBMASHOW_TEST_TARGET_PREPARED)
+        if(NOT prepared AND NOT candidate MATCHES "(_tests|_test_support)$")
+            continue()
+        endif()
+        get_target_property(kind ${candidate} TYPE)
+        if(NOT kind MATCHES "^(EXECUTABLE|STATIC_LIBRARY)$")
+            continue()
+        endif()
+        if(NOT prepared AND NOT ASOBMASHOW_TEST_FULL_DEBUG_INFO)
+            asobmashow_use_line_tables(${candidate} "Debug,RelWithDebInfo")
+        endif()
+        if(kind STREQUAL "EXECUTABLE")
+            if(APPLE AND NOT IOS)
+                target_link_options(${candidate} PRIVATE "LINKER:-dead_strip")
+            elseif(MSVC)
+                # Avoid hundreds of .ilk files while keeping debugger PDBs.
+                target_link_options(${candidate} PRIVATE /INCREMENTAL:NO /OPT:REF)
+            endif()
+        endif()
+    endforeach()
     include("${CMAKE_SOURCE_DIR}/cmake/TestGroupCatalog.cmake")
 endif()
 

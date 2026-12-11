@@ -197,7 +197,10 @@ contains examples and timing context if needed.
   inspection. For a debugging session that needs it, configure with
   `cmake -S . -B cmake-build-debug -DASOBMASHOW_TEST_FULL_DEBUG_INFO=ON`
   and rebuild the desired test target. Set the option back to `OFF` to restore
-  compact test objects. Application debug information is unaffected.
+  compact test objects. Optimized desktop Debug and RelWithDebInfo app builds
+  have a separate `ASOBMASHOW_APP_FULL_DEBUG_INFO` switch. See
+  [build storage](docs/build-storage.md) for debugging and the optional
+  Android dependency cleanup command.
 - Run only one Ninja/CMake build at a time per build directory. Combine targets
   in one invocation; concurrent builds can corrupt `.ninja_deps` and cause
   repeated recompilation of unchanged files.
