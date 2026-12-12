@@ -2362,9 +2362,13 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     parseCurrent += static_cast<int>(before - pendingCharts.size());
     reportProgress(parseCurrent, parseTotal, ChartScanProgressStage::ParsingCharts);
   }
-  // Once traversal has succeeded, an interrupted indexing pass can commit
-  // its applied prefix. The unzip journal stays pending until completion.
   if (!storageHealthy || !discoveryHealthy.load(std::memory_order_relaxed)) return {};
+  // Workers can first observe cancellation while the writer waits for the
+  // ordinary tail. Keep an applied prefix for recovery, but never publish
+  // folder synchronization alone when no chart change has made it through.
+  if (interrupted.load(std::memory_order_relaxed) && scanBatch->ChangedCount() == 0) {
+    return {};
+  }
   // On resume there is no initial archive checkpoint to satisfy a pending
   // flush. Commit the loose-file changes without altering the resume cursor.
   if (!shouldStop() && resumePlan.valid && !archiveBatchOrder.empty() &&

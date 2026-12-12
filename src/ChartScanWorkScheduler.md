@@ -168,7 +168,9 @@ The first write during discovery opens a transaction. Other sessions see the
 previous library throughout discovery. An interruption, failed traversal or
 unreadable index during discovery rolls back staged changes and leaves pending
 flush requests unacknowledged. After successful traversal and indexing, the
-scanner drains the remaining ordinary results. An archive checkpoint or final
+scanner drains the remaining ordinary results. If workers cancel during that
+drain before any chart change is applied, the scanner rolls back the folder
+updates too. An archive checkpoint or final
 commit makes those changes durable. On resume, a pending flush can also commit
 ordinary changes without moving the archive cursor. Ordinary chart count alone
 never triggers a checkpoint.

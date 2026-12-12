@@ -3306,7 +3306,16 @@ void testConcurrentPauseInterruptionStopsScanCleanly() {
   std::mutex rendezvousMutex;
   std::condition_variable rendezvousCv;
   std::set<std::thread::id> workerThreads;
+  bool indexing = false;
   bool timedOut = false;
+  // Hold the workers until the scanner has synchronized the folder and
+  // is waiting for its first chart. Earlier cancellation skips that race.
+  const auto onProgress = [&](const ChartScanProgress &progress) {
+    if (progress.stage != ChartScanProgressStage::ParsingCharts) return;
+    std::lock_guard lock(rendezvousMutex);
+    indexing = true;
+    rendezvousCv.notify_all();
+  };
   const auto pauseCallback = [&]() {
     const std::thread::id currentThread = std::this_thread::get_id();
     if (currentThread == callerThread) {
@@ -3315,19 +3324,23 @@ void testConcurrentPauseInterruptionStopsScanCleanly() {
     std::unique_lock lock(rendezvousMutex);
     workerThreads.insert(currentThread);
     rendezvousCv.notify_all();
-    if (!rendezvousCv.wait_for(lock, std::chrono::seconds(2),
-                               [&] { return workerThreads.size() >= 2; })) {
+    if (!rendezvousCv.wait_for(lock, std::chrono::seconds(5),
+                               [&] { return indexing && workerThreads.size() >= 2; })) {
       timedOut = true;
       rendezvousCv.notify_all();
     }
     return false;
   };
 
+  const auto revision = repository.GetLibraryRevision();
   const ChartScanResult result =
-      scanner.ScanWithResult(*session, {root}, nullptr, nullptr,
-                             pauseCallback);
+      scanner.ScanWithResult(*session, {root}, nullptr, onProgress, pauseCallback);
   assert(!result.completed);
   assert(!result.committed);
+  assert(session->CountAllChartMeta() == 0);
+  assert(session->SelectFolderRecords().empty());
+  assert(repository.GetLibraryRevision() == revision);
+  assert(indexing);
   assert(workerThreads.size() >= 2);
   assert(!timedOut);
 }
