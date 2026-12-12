@@ -46,13 +46,6 @@
 #define ASOBMSHOW_HAS_LIBARCHIVE 0
 #endif
 
-#if !TARGET_OS_ANDROID && __has_include(<iconv.h>)
-#include <iconv.h>
-#define ASOBMSHOW_HAS_ICONV 1
-#else
-#define ASOBMSHOW_HAS_ICONV 0
-#endif
-
 #if !ASOBMSHOW_HAS_LIBARCHIVE
 #include "../../third_party/miniz/miniz.h"
 #endif

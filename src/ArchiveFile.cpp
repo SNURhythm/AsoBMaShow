@@ -1,6 +1,8 @@
 #include "ArchiveFile.h"
 #include "archive/ArchiveEntryFilter.h"
+#include "text/Utf8.h"
 #include "StableHash.h"
+#include "archive/CacheFile.h"
 #include "archive/TemporaryCache.h"
 #include "archive/UnzipOutput.h"
 #include "archive/IndexBuildCoordinator.h"
@@ -41,6 +43,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <shared_mutex>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -64,6 +67,7 @@
 
 #if ASOBMSHOW_ARCHIVEFILE_HAS_LIBARCHIVE
 #include "ArchiveRAII.h"
+#include "archive/ArchiveEntryName.h"
 #endif
 
 #if __has_include(<unarr.h>) && \
@@ -89,13 +93,6 @@
 #define ASOBMSHOW_ARCHIVEFILE_HAS_SEVENZIP 1
 #else
 #define ASOBMSHOW_ARCHIVEFILE_HAS_SEVENZIP 0
-#endif
-
-#if !TARGET_OS_ANDROID && __has_include(<iconv.h>)
-#include <iconv.h>
-#define ASOBMSHOW_ARCHIVEFILE_HAS_ICONV 1
-#else
-#define ASOBMSHOW_ARCHIVEFILE_HAS_ICONV 0
 #endif
 
 #if __has_include("../third_party/miniz/miniz.h")
@@ -567,9 +564,12 @@ void accountIndexMetadata(CachedIndex &index) {
 }
 
 // Directory for persisting archive entry indexes across app restarts. Empty
-// means disk persistence is disabled. Guarded by gIndexCacheMutex.
+// means disk persistence is disabled. Guarded by gIndexCacheDirectoryMutex.
 std::mutex gIndexCacheDirectoryMutex;
 std::filesystem::path gArchiveIndexCacheDirectory;
+// Writers run concurrently. Skip stale temporary cleanup during a write,
+// even if the clock changes or the app has been suspended for a long time.
+std::shared_mutex gIndexWritesMutex;
 
 // Single-flight coordination: while one thread is building an archive index
 // for a key, concurrent requesters wait and reuse the finished index instead
@@ -1551,7 +1551,9 @@ std::string sevenZipResultMessage(HRESULT result) {
 }
 
 struct SevenZipPropVariant : PROPVARIANT {
-  SevenZipPropVariant() { std::memset(this, 0, sizeof(PROPVARIANT)); }
+  SevenZipPropVariant() : PROPVARIANT{} {}
+  SevenZipPropVariant(const SevenZipPropVariant &) = delete;
+  SevenZipPropVariant &operator=(const SevenZipPropVariant &) = delete;
   ~SevenZipPropVariant() {
 #if defined(_WIN32)
     PropVariantClear(this);
@@ -2950,154 +2952,10 @@ bool listSevenZipEntries(const std::filesystem::path &archivePath,
 
 #if ASOBMSHOW_ARCHIVEFILE_HAS_LIBARCHIVE
 
-bool isValidUtf8(std::string_view value) {
-  const auto *bytes = reinterpret_cast<const unsigned char *>(value.data());
-  size_t i = 0;
-  while (i < value.size()) {
-    const unsigned char c = bytes[i];
-    if (c <= 0x7f) {
-      ++i;
-      continue;
-    }
-    if (c >= 0xc2 && c <= 0xdf) {
-      if (i + 1 >= value.size() || (bytes[i + 1] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 2;
-      continue;
-    }
-    if (c == 0xe0) {
-      if (i + 2 >= value.size() || bytes[i + 1] < 0xa0 ||
-          bytes[i + 1] > 0xbf || (bytes[i + 2] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 3;
-      continue;
-    }
-    if ((c >= 0xe1 && c <= 0xec) || c == 0xee || c == 0xef) {
-      if (i + 2 >= value.size() || (bytes[i + 1] & 0xc0) != 0x80 ||
-          (bytes[i + 2] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 3;
-      continue;
-    }
-    if (c == 0xed) {
-      if (i + 2 >= value.size() || bytes[i + 1] < 0x80 ||
-          bytes[i + 1] > 0x9f || (bytes[i + 2] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 3;
-      continue;
-    }
-    if (c == 0xf0) {
-      if (i + 3 >= value.size() || bytes[i + 1] < 0x90 ||
-          bytes[i + 1] > 0xbf || (bytes[i + 2] & 0xc0) != 0x80 ||
-          (bytes[i + 3] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 4;
-      continue;
-    }
-    if (c >= 0xf1 && c <= 0xf3) {
-      if (i + 3 >= value.size() || (bytes[i + 1] & 0xc0) != 0x80 ||
-          (bytes[i + 2] & 0xc0) != 0x80 ||
-          (bytes[i + 3] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 4;
-      continue;
-    }
-    if (c == 0xf4) {
-      if (i + 3 >= value.size() || bytes[i + 1] < 0x80 ||
-          bytes[i + 1] > 0x8f || (bytes[i + 2] & 0xc0) != 0x80 ||
-          (bytes[i + 3] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 4;
-      continue;
-    }
-    return false;
-  }
-  return true;
-}
-
-#if ASOBMSHOW_ARCHIVEFILE_HAS_ICONV
-std::optional<std::string> convertTextToUtf8(const std::string &input,
-                                             const char *fromEncoding) {
-  iconv_t converter = iconv_open("UTF-8", fromEncoding);
-  if (converter == reinterpret_cast<iconv_t>(-1)) {
-    return std::nullopt;
-  }
-
-  std::string output(std::max<size_t>(input.size() * 4, 32), '\0');
-  char *inputPtr = const_cast<char *>(input.data());
-  size_t inputBytes = input.size();
-  size_t outputOffset = 0;
-
-  while (inputBytes > 0) {
-    char *outputPtr = output.data() + outputOffset;
-    size_t outputBytes = output.size() - outputOffset;
-    const size_t status =
-        iconv(converter, &inputPtr, &inputBytes, &outputPtr, &outputBytes);
-    outputOffset = output.size() - outputBytes;
-    if (status != static_cast<size_t>(-1)) {
-      continue;
-    }
-    if (errno != E2BIG) {
-      iconv_close(converter);
-      return std::nullopt;
-    }
-    output.resize(output.size() * 2);
-  }
-
-  iconv_close(converter);
-  output.resize(outputOffset);
-  if (!isValidUtf8(output)) {
-    return std::nullopt;
-  }
-  return output;
-}
-#endif
-
-std::string wideToUtf8(const wchar_t *input) {
-  if (input == nullptr) {
-    return "";
-  }
-  return wideStringToUtf8(input, std::wcslen(input));
-}
-
 std::string entryPathnameUtf8(archive_entry *entry) {
-  if (entry == nullptr) {
-    return "";
-  }
-  if (const char *utf8Name = archive_entry_pathname_utf8(entry);
-      utf8Name != nullptr && utf8Name[0] != '\0') {
-    return utf8Name;
-  }
-  if (const wchar_t *wideName = archive_entry_pathname_w(entry);
-      wideName != nullptr && wideName[0] != L'\0') {
-    return wideToUtf8(wideName);
-  }
-
-  const char *rawName = archive_entry_pathname(entry);
-  if (rawName == nullptr || rawName[0] == '\0') {
-    return "";
-  }
-
-  const std::string raw(rawName);
-  if (isValidUtf8(raw)) {
-    return raw;
-  }
-
-#if ASOBMSHOW_ARCHIVEFILE_HAS_ICONV
-  for (const char *encoding : {"CP932", "SHIFT_JIS", "SHIFT-JIS", "SJIS"}) {
-    if (const auto converted = convertTextToUtf8(raw, encoding)) {
-      return *converted;
-    }
-  }
-#endif
-  return raw;
+  return entry_name::pathnameUtf8(entry, [](const wchar_t *name) {
+    return wideStringToUtf8(name, std::wcslen(name));
+  });
 }
 
 struct ArchiveEntryInfo {
@@ -3977,64 +3835,47 @@ void buildIndexLookups(const CachedIndex &index) {
 // archive's size, mtime, and source identity still match.
 // ---------------------------------------------------------------------------
 
-std::filesystem::path archiveIndexCacheFilePath(const std::string &key) {
-  return archiveIndexCacheDirectory() /
+std::filesystem::path archiveIndexCacheFilePath(
+    const std::filesystem::path &directory, const std::string &key) {
+  return directory /
          ("archive-index-" + stable_hash::hex64(stable_hash::fnv1a64(key)) + ".idx");
 }
 
-// Internal implementation of pruneArchiveIndexCache; kept in the anonymous
-// namespace because it uses anonymous helpers (archiveKey). The public
-// entry point below delegates to this.
+std::optional<std::uint64_t> archiveIndexFileHash(std::string_view name) {
+  constexpr std::string_view prefix = "archive-index-";
+  constexpr std::string_view digits = "0123456789abcdef";
+  if (!name.starts_with(prefix)) return std::nullopt;
+  name.remove_prefix(prefix.size());
+  if (name.size() < 16 || name.substr(0, 16).find_first_not_of(digits) != std::string_view::npos)
+    return std::nullopt;
+  // Include both legacy temporary siblings and interrupted exclusive writes.
+  const auto suffix = name.substr(16);
+  constexpr std::string_view staging = ".idx.tmp-";
+  if (suffix != ".idx" && suffix != ".idx.tmp" &&
+      !(suffix.starts_with(staging) && suffix.size() == staging.size() + 16 &&
+        suffix.substr(staging.size()).find_first_not_of(digits) == std::string_view::npos))
+    return std::nullopt;
+  std::uint64_t value = 0;
+  std::from_chars(name.data(), name.data() + 16, value, 16);
+  return value;
+}
+
 std::size_t pruneArchiveIndexCacheImpl(
     const std::vector<std::filesystem::path> &liveArchivePaths) {
-  const std::filesystem::path directory = archiveIndexCacheDirectory();
-  if (directory.empty()) {
-    return 0;
-  }
-  std::unordered_set<std::string> liveArchiveKeys;
+  const auto directory = archiveIndexCacheDirectory();
+  if (directory.empty() || !cache_file::isDirectory(directory)) return 0;
+
+  // Readers validate the full key and source identity. A refresh only needs
+  // the names, so leave live indexes and in-flight writes unopened.
   std::unordered_set<std::uint64_t> liveArchiveHashes;
-  liveArchiveKeys.reserve(liveArchivePaths.size());
   liveArchiveHashes.reserve(liveArchivePaths.size());
   for (const auto &path : liveArchivePaths) {
-    const std::string key = archiveKey(path);
-    liveArchiveKeys.insert(key);
-    liveArchiveHashes.insert(stable_hash::fnv1a64(key));
+    liveArchiveHashes.insert(stable_hash::fnv1a64(archiveKey(path)));
   }
-  const auto parseHashFromFileName = [](const std::string &fileName)
-      -> std::optional<std::uint64_t> {
-    constexpr std::string_view prefix = "archive-index-";
-    // A crash between the temporary write and the rename in
-    // writeCachedIndexToDisk leaves an orphaned "<name>.idx.tmp" sibling; prune
-    // those the same way, so they cannot accumulate across refreshes.
-    constexpr std::string_view suffixes[] = {".idx", ".idx.tmp"};
-    std::uint64_t value = 0;
-    for (const auto &suffix : suffixes) {
-      if (fileName.size() != prefix.size() + 16 + suffix.size() ||
-          fileName.compare(0, prefix.size(), prefix) != 0 ||
-          fileName.compare(fileName.size() - suffix.size(), suffix.size(),
-                           suffix) != 0) {
-        continue;
-      }
-      value = 0;
-      const std::size_t hexStart = prefix.size();
-      for (std::size_t i = 0; i < 16; ++i) {
-        const char character = fileName[hexStart + i];
-        const unsigned digit =
-            (character >= '0' && character <= '9')
-                ? static_cast<unsigned>(character - '0')
-                : (character >= 'a' && character <= 'f')
-                      ? static_cast<unsigned>(character - 'a' + 10)
-                      : 16;
-        if (digit >= 16) {
-          return std::nullopt;
-        }
-        value = (value << 4) | digit;
-      }
-      return value;
-    }
-    return std::nullopt;
-  };
 
+  // A crashed write may leave a unique sibling even for a live archive.
+  // Give other processes time to publish, including archives unseen here.
+  const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24);
   std::size_t removed = 0;
   std::error_code error;
   std::filesystem::directory_iterator iterator(
@@ -4042,148 +3883,54 @@ std::size_t pruneArchiveIndexCacheImpl(
       error);
   for (const auto end = std::filesystem::directory_iterator();
        !error && iterator != end; iterator.increment(error)) {
-    std::error_code typeError;
-    if (!iterator->is_regular_file(typeError) || typeError) {
-      continue;
+    const auto name = fspath_to_utf8(iterator->path().filename());
+    const auto hash = archiveIndexFileHash(name);
+    const bool staging = !name.ends_with(".idx");
+    if (!hash || (!staging && liveArchiveHashes.contains(*hash))) continue;
+    std::error_code entryError;
+    if (!std::filesystem::is_regular_file(iterator->symlink_status(entryError))) continue;
+    std::unique_lock pruneGuard(gIndexWritesMutex, std::defer_lock);
+    if (staging) {
+      const auto modified = iterator->last_write_time(entryError);
+      if (entryError || modified >= cutoff || !pruneGuard.try_lock()) continue;
     }
-    const std::filesystem::path filePath = iterator->path();
-    const std::string fileName = filePath.filename().string();
-    const bool orphanTmpIndex = fileName.ends_with(".idx.tmp");
-    if (filePath.extension() != ".idx" && !orphanTmpIndex) {
-      continue;
-    }
-    const auto fileNameHash = parseHashFromFileName(fileName);
-    if (fileNameHash.has_value() &&
-        !liveArchiveHashes.contains(*fileNameHash)) {
-      // The file name encodes a hash no live archive produces, so the key
-      // cannot match; remove it without reading the stored key.
-      std::error_code removeError;
-      std::filesystem::remove(filePath, removeError);
-      if (!removeError) {
-        ++removed;
-      }
-      continue;
-    }
-    // A live archive's ".idx.tmp" may be mid-write (writeCachedIndexToDisk
-    // holds no lock against prune), so its header may be partial and
-    // unreadable. Never remove a live archive's temp file here; the writer
-    // cleans it up itself, and only truly orphaned temps (no live hash) are
-    // removed above.
-    if (orphanTmpIndex && fileNameHash.has_value()) {
-      continue;
-    }
-    archive_source::InputFile file(filePath, std::ios::binary);
-    if (!file) {
-      continue;
-    }
-    std::error_code sizeError;
-    const std::uintmax_t fileBytes =
-        std::filesystem::file_size(filePath, sizeError);
-    std::uint8_t version = 0;
-    file.read(reinterpret_cast<char *>(&version), sizeof(version));
-    std::uint64_t keyLen = 0;
-    file.read(reinterpret_cast<char *>(&keyLen), sizeof(keyLen));
-    bool shouldRemove = true;
-    if (file.good() && version == kArchiveIndexCacheVersion &&
-        (!sizeError && keyLen <= fileBytes) &&
-        keyLen <= (1024ull * 1024ull * 1024ull)) {
-      std::string storedKey(static_cast<std::size_t>(keyLen), '\0');
-      file.read(storedKey.data(), static_cast<std::streamsize>(keyLen));
-      if (file.good() && liveArchiveKeys.contains(storedKey)) {
-        shouldRemove = false;
-      }
-    }
-    if (shouldRemove) {
-      std::error_code removeError;
-      std::filesystem::remove(filePath, removeError);
-      if (!removeError) {
-        ++removed;
-      }
-    }
+    if (std::filesystem::remove(iterator->path(), entryError)) ++removed;
   }
   return removed;
 }
 
 bool writeCachedIndexToDisk(const std::string &key,
                             const CachedIndex &index) {
-  const std::filesystem::path directory = archiveIndexCacheDirectory();
-  if (directory.empty() || index.sourceIdentity.empty()) {
-    return false;
-  }
+  const auto directory = archiveIndexCacheDirectory();
+  if (directory.empty() || index.sourceIdentity.empty()) return false;
   std::error_code error;
   std::filesystem::create_directories(directory, error);
-  if (error) {
-    return false;
-  }
-  const std::filesystem::path filePath = archiveIndexCacheFilePath(key);
-  const auto serialize = [&](std::ostream &stream) {
-    auto writeU64 = [&](std::uint64_t value) {
-      stream.write(reinterpret_cast<const char *>(&value), sizeof(value));
+  if (error || !cache_file::isDirectory(directory)) return false;
+
+  std::shared_lock writing(gIndexWritesMutex);
+  return cache_file::publish(archiveIndexCacheFilePath(directory, key), [&](std::FILE *file) {
+    const auto writeU64 = [&](std::uint64_t value) {
+      return std::fwrite(&value, sizeof(value), 1, file) == 1;
     };
-    auto writeU8 = [&](std::uint8_t value) {
-      stream.write(reinterpret_cast<const char *>(&value), sizeof(value));
+    const auto writeU8 = [&](std::uint8_t value) {
+      return std::fwrite(&value, sizeof(value), 1, file) == 1;
     };
-    writeU8(kArchiveIndexCacheVersion);
-    writeU64(key.size());
-    stream.write(key.data(), static_cast<std::streamsize>(key.size()));
-    writeU64(static_cast<std::uint64_t>(index.size));
-    writeU64(static_cast<std::uint64_t>(
-        index.mtime.time_since_epoch().count()));
-    writeU8(static_cast<std::uint8_t>(index.backend));
-    writeU8(index.sevenZipFormat);
-    writeU64(index.entries.size());
+    const auto writeString = [&](const std::string &text) {
+      return writeU64(text.size()) &&
+             std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    };
+    if (!writeU8(kArchiveIndexCacheVersion) || !writeString(key) ||
+        !writeU64(index.size) || !writeU64(index.mtime.time_since_epoch().count()) ||
+        !writeU8(static_cast<std::uint8_t>(index.backend)) ||
+        !writeU8(index.sevenZipFormat) || !writeU64(index.entries.size())) return false;
     for (const auto &entry : index.entries) {
-      const std::string pathText = genericPathUtf8(entry.path);
-      writeU64(pathText.size());
-      stream.write(pathText.data(),
-                   static_cast<std::streamsize>(pathText.size()));
-      writeU8(entry.directory ? 1 : 0);
-      writeU64(entry.size);
-      writeU64(entry.order);
-      writeU64(static_cast<std::uint64_t>(entry.offset));
-      writeU8(entry.solid ? 1 : 0);
+      if (!writeString(genericPathUtf8(entry.path)) || !writeU8(entry.directory) ||
+          !writeU64(entry.size) || !writeU64(entry.order) ||
+          !writeU64(static_cast<std::uint64_t>(entry.offset)) ||
+          !writeU8(entry.solid)) return false;
     }
-    writeU64(index.sourceIdentity.size());
-    stream.write(index.sourceIdentity.data(),
-                 static_cast<std::streamsize>(index.sourceIdentity.size()));
-    writeU8(index.hasEncryptedEntries ? 1 : 0);
-    stream.flush();
-    return stream.good();
-  };
-  // Write to a temporary sibling and rename atomically so a crash mid-write
-  // never leaves a partial file that future reads would have to re-validate
-  // and rebuild.
-  std::filesystem::path tmpPath = filePath;
-  tmpPath += ".tmp";
-  {
-    std::ofstream file(tmpPath, std::ios::binary | std::ios::trunc);
-    if (!file) {
-      return false;
-    }
-    if (!serialize(file)) {
-      std::error_code removeError;
-      std::filesystem::remove(tmpPath, removeError);
-      return false;
-    }
-  }
-  std::filesystem::rename(tmpPath, filePath, error);
-  if (!error) {
-    return true;
-  }
-  // Some filesystems cannot atomically replace an existing file; fall back
-  // to a direct write so the cache still persists.
-  std::ofstream direct(filePath, std::ios::binary | std::ios::trunc);
-  if (!direct) {
-    std::error_code removeError;
-    std::filesystem::remove(tmpPath, removeError);
-    return false;
-  }
-  const bool directOk = serialize(direct);
-  // The tmp sibling is no longer needed; leave no orphaned .tmp files whether
-  // or not the direct write succeeded.
-  std::error_code removeError;
-  std::filesystem::remove(tmpPath, removeError);
-  return directOk;
+    return writeString(index.sourceIdentity) && writeU8(index.hasEncryptedEntries);
+  });
 }
 
 bool readCachedIndexRecords(
@@ -4192,11 +3939,12 @@ bool readCachedIndexRecords(
     std::uint64_t maximumEntries, CachedIndex &index,
     const std::function<bool(const Entry &)> &visitor = {},
     const PauseCallback &pauseCallback = {}) {
-  if (archiveIndexCacheDirectory().empty() || sourceIdentity.empty()) return false;
-  const auto filePath = archiveIndexCacheFilePath(key);
+  const auto directory = archiveIndexCacheDirectory();
+  if (directory.empty() || sourceIdentity.empty() || !cache_file::isDirectory(directory)) return false;
+  const auto filePath = archiveIndexCacheFilePath(directory, key);
   std::error_code error;
-  const auto fileBytes = std::filesystem::file_size(filePath, error);
-  if (error || fileBytes == 0) return false;
+  const auto fileBytes = cache_file::reusableSize(filePath, error).value_or(0);
+  if (fileBytes == 0) return false;
   const auto cacheModified = std::filesystem::last_write_time(filePath, error);
   if (error) return false;
   archive_source::InputFile file(filePath, std::ios::binary);
@@ -4265,8 +4013,7 @@ bool readCachedIndexRecords(
     else index.entries.push_back(std::move(entry));
   }
   if (file.tellg() != static_cast<std::streamoff>(footerOffset) || !pauseIfNeeded(pauseCallback)) return false;
-  const auto currentSize = std::filesystem::file_size(filePath, error);
-  if (error || currentSize != fileBytes) return false;
+  if (cache_file::reusableSize(filePath, error) != fileBytes) return false;
   const auto currentModified = std::filesystem::last_write_time(filePath, error);
   return !error && currentModified == cacheModified;
 }
@@ -4940,13 +4687,13 @@ std::optional<std::string> checkedZipFilename(std::string filename, mz_uint flag
         readZipLe32(field + 5) == mz_crc32(MZ_CRC32_INIT,
             reinterpret_cast<const unsigned char *>(filename.data()), filename.size())) {
       const auto name = extra.substr(at + 9, length - 5);
-      if (!isValidUtf8(name) || (unicode && *unicode != name)) return {};
+      if (!asobmashow::text::validUtf8(name) || (unicode && *unicode != name)) return {};
       unicode = std::string(name);
     }
     at += 4 + length;
   }
   if (flags & 0x800) {
-    if (!isValidUtf8(filename) || (unicode && *unicode != filename)) return {};
+    if (!asobmashow::text::validUtf8(filename) || (unicode && *unicode != filename)) return {};
   }
   return unicode ? unicode : std::optional<std::string>(std::move(filename));
 }
@@ -4991,27 +4738,17 @@ std::optional<std::string> normalizedZipEntryName(const std::string &filename,
     *knownMismatch = false;
   }
 
-#if ASOBMSHOW_ARCHIVEFILE_HAS_LIBARCHIVE && ASOBMSHOW_ARCHIVEFILE_HAS_ICONV
-  if (!isValidUtf8(filename)) {
+#if ASOBMSHOW_ARCHIVEFILE_HAS_LIBARCHIVE
+  if (!asobmashow::text::validUtf8(filename)) {
     std::filesystem::path convertedPath;
     bool convertedAny = false;
-    for (const char *encoding : {"CP932", "SHIFT_JIS", "SHIFT-JIS", "SJIS"}) {
-      const auto converted = convertTextToUtf8(filename, encoding);
-      if (!converted.has_value()) {
-        continue;
-      }
-      convertedAny = true;
-      if (safeEntryPath(*converted, convertedPath)) {
-        return genericPathUtf8(convertedPath);
-      }
+    if (entry_name::tryLegacyNames(filename, [&](const std::string &name) {
+          convertedAny = true;
+          return safeEntryPath(name, convertedPath);
+        })) {
+      return genericPathUtf8(convertedPath);
     }
-    if (knownMismatch != nullptr) {
-      *knownMismatch = convertedAny;
-    }
-    return std::nullopt;
-  }
-#elif ASOBMSHOW_ARCHIVEFILE_HAS_LIBARCHIVE
-  if (!isValidUtf8(filename)) {
+    if (knownMismatch) *knownMismatch = convertedAny;
     return std::nullopt;
   }
 #endif
@@ -9131,9 +8868,10 @@ bool visitIndexEntries(const std::filesystem::path &archivePath,
       // Discard malformed persisted state without materializing a full index
       // during a failed measurement. A later independent request can rebuild.
       // Cancellation alone does not invalidate otherwise usable cache records.
-      if (delivered && !stopped && !archiveIndexCacheDirectory().empty()) {
+      const auto directory = archiveIndexCacheDirectory();
+      if (delivered && !stopped && !directory.empty() && cache_file::isDirectory(directory)) {
         std::error_code ignored;
-        std::filesystem::remove(archiveIndexCacheFilePath(key), ignored);
+        std::filesystem::remove(archiveIndexCacheFilePath(directory, key), ignored);
       }
       if (errorMessage && errorMessage->empty()) *errorMessage = "Archive index measurement did not complete.";
       return false;
@@ -11568,9 +11306,17 @@ materializeFileBytes(const std::filesystem::path &path,
 
 std::filesystem::path
 materializedFileCachePath(const std::filesystem::path &path) {
-  const std::string key = cacheKeyForPath(path);
-  return archiveCacheRoot() /
-         (stable_hash::hex64(stable_hash::fnv1a64(key)) + path.extension().string());
+  // Match index invalidation when a replacement preserves size and mtime.
+  std::filesystem::path archivePath, innerPath;
+  std::string key;
+  if (splitVirtualPath(path, archivePath, innerPath)) {
+    key = archive_source_identity::KeyForPath(archivePath);
+    if (!key.empty()) key += "|member:" + genericPathUtf8(innerPath);
+  }
+  if (key.empty()) key = cacheKeyForPath(path);
+  auto output = archiveCacheRoot() / stable_hash::hex64(stable_hash::fnv1a64(key));
+  output += path.extension();
+  return output;
 }
 
 bool cleanupTemporaryCache(TemporaryCacheCleanupResult &result,

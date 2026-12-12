@@ -91,8 +91,8 @@ void setCachePathNormalizer(CachePathNormalizer normalizer);
 // app restarts. If empty, disk persistence is disabled (indexes stay in
 // memory only). Must be called before any archive indexing.
 void setArchiveIndexCacheDirectory(std::filesystem::path directory);
-// Removes persisted archive index files whose archive no longer exists on
-// disk. liveArchivePaths should list the archives currently present (their
+// Removes indexes for missing archives and temporary index files older than
+// 24 hours. liveArchivePaths should list the archives currently present (their
 // keys are derived with the same path normalization used when writing).
 // Returns the number of files removed.
 std::size_t pruneArchiveIndexCache(
