@@ -2,6 +2,7 @@
 
 #include "ArchiveAssetPipeline.h"
 
+#include <exception>
 #include <unordered_set>
 
 namespace audio {
@@ -34,6 +35,9 @@ bool ConsumeArchiveAssetBatch(
     reportMemoryLimit();
     return false;
   }
+  // Some archive backends deliver entries from noexcept SDK callbacks or
+  // their own worker threads. Propagate failures on the caller after reading.
+  std::exception_ptr deliveryFailure;
   if (innerPaths.size() == 1 || workerCount <= 1 || maximumBytes == 1) {
     std::unordered_set<path_t> acceptedPaths;
     bool rejected = false;
@@ -42,14 +46,20 @@ bool ConsumeArchiveAssetBatch(
       if (!continueReading()) {
         return false;
       }
-      if (acceptedPaths.insert(fspath_to_path_t(file.path)).second &&
-          !consume(std::move(file))) {
+      try {
+        if (acceptedPaths.insert(fspath_to_path_t(file.path)).second &&
+            !consume(std::move(file))) {
+          rejected = true;
+        }
+      } catch (...) {
+        deliveryFailure = std::current_exception();
         rejected = true;
       }
       return continueReading();
     };
     const bool read = readStreaming(archivePath, innerPaths, onFile,
                                    errorMessage, continueReading);
+    if (deliveryFailure) std::rethrow_exception(deliveryFailure);
     return read && continueReading() && acceptedPaths.size() == innerPaths.size();
   }
   const std::size_t extractWorkers = workerCount >= 4 ? 2 : 0;
@@ -66,17 +76,20 @@ bool ConsumeArchiveAssetBatch(
     return checkpoint() && !rejected && pipeline.accepting();
   };
   auto onFile = [&](archive_file::FileData &&file) {
-    {
-      std::lock_guard<std::mutex> lock(acceptedMutex);
-      if (!acceptedPaths.insert(fspath_to_path_t(file.path)).second) {
-        return continueReading() && !rejected;
+    try {
+      {
+        std::lock_guard<std::mutex> lock(acceptedMutex);
+        if (!acceptedPaths.insert(fspath_to_path_t(file.path)).second) {
+          return continueReading();
+        }
       }
+      if (pipeline.push(std::move(file))) return true;
+    } catch (...) {
+      std::lock_guard lock(acceptedMutex);
+      if (!deliveryFailure) deliveryFailure = std::current_exception();
     }
-    if (!pipeline.push(std::move(file))) {
-      rejected = true;
-      return false;
-    }
-    return true;
+    rejected = true;
+    return false;
   };
   bool read = false;
   if (extractWorkers > 1) {
@@ -98,6 +111,7 @@ bool ConsumeArchiveAssetBatch(
                          errorMessage, continueReading);
   }
   const bool consumed = pipeline.finish();
+  if (deliveryFailure) std::rethrow_exception(deliveryFailure);
   if (read && consumed && !rejected && acceptedPaths.size() == innerPaths.size()) {
     if (errorMessage != nullptr) {
       errorMessage->clear();

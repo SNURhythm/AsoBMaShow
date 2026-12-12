@@ -179,7 +179,7 @@ void testStalledDnsReleasesAsyncWorkers() {
         expect(waitForHttpCleanup([&] {
           result = owner.poll(id);
           return result.status != "pending";
-        }) && result.status == "failed" && result.error.find("timed out") != std::string::npos,
+        }) && result.status == "failed" && result.error == "HTTP request timed out",
                "total deadline reports timeout during real stalled DNS");
       }
     }

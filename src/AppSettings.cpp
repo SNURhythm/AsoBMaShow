@@ -4,12 +4,12 @@
 #include "replay/ReplayOption.h"
 #include "scene/play/GameplayRuleset.h"
 #include "scene/play/PacemakerDisplayMode.h"
-#include <SDL3/SDL.h>
+#include "settings/NumericInput.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <fstream>
-#include <sstream>
+#include <type_traits>
 
 namespace {
 std::string trim(std::string value) {
@@ -24,16 +24,12 @@ std::string trim(std::string value) {
   return value;
 }
 
-bool parseBool(const std::string &value, bool &out) {
+void readBool(const std::string &value, bool &out) {
   if (value == "1" || value == "true" || value == "on" || value == "yes") {
     out = true;
-    return true;
-  }
-  if (value == "0" || value == "false" || value == "off" || value == "no") {
+  } else if (value == "0" || value == "false" || value == "off" || value == "no") {
     out = false;
-    return true;
   }
-  return false;
 }
 
 float sanitizeFloat(float value, float fallback, float minValue,
@@ -86,20 +82,6 @@ std::string normalizeUpperOptionToken(std::string value) {
   return value;
 }
 
-const char *bgaDisplayModeToString(AppSettings::BgaDisplayMode mode) {
-  switch (mode) {
-  case AppSettings::BgaDisplayMode::Fit:
-    return "fit";
-  case AppSettings::BgaDisplayMode::Fill:
-    return "fill";
-  case AppSettings::BgaDisplayMode::Stretch:
-    return "stretch";
-  case AppSettings::BgaDisplayMode::NoExpand:
-    return "no-expand";
-  }
-  return "fit";
-}
-
 AppSettings::NotePriorityMode
 parseNotePriorityMode(const std::string &value,
                       AppSettings::NotePriorityMode fallback) {
@@ -119,21 +101,6 @@ parseNotePriorityMode(const std::string &value,
   return fallback;
 }
 
-const char *
-notePriorityModeToString(AppSettings::NotePriorityMode notePriorityMode) {
-  switch (notePriorityMode) {
-  case AppSettings::NotePriorityMode::Lowest:
-    return "lowest";
-  case AppSettings::NotePriorityMode::Combo:
-    return "combo";
-  case AppSettings::NotePriorityMode::Duration:
-    return "duration";
-  case AppSettings::NotePriorityMode::Score:
-    return "score";
-  }
-  return "combo";
-}
-
 AppSettings::JudgementIndicatorRenderMode parseJudgementIndicatorRenderMode(
     const std::string &value,
     AppSettings::JudgementIndicatorRenderMode fallback) {
@@ -145,17 +112,6 @@ AppSettings::JudgementIndicatorRenderMode parseJudgementIndicatorRenderMode(
     return AppSettings::JudgementIndicatorRenderMode::Hud2D;
   }
   return fallback;
-}
-
-const char *judgementIndicatorRenderModeToString(
-    AppSettings::JudgementIndicatorRenderMode mode) {
-  switch (mode) {
-  case AppSettings::JudgementIndicatorRenderMode::World3D:
-    return "3d";
-  case AppSettings::JudgementIndicatorRenderMode::Hud2D:
-    return "hud";
-  }
-  return "3d";
 }
 
 AppSettings::JudgementCounterPosition
@@ -172,19 +128,6 @@ parseJudgementCounterPosition(const std::string &value,
     return AppSettings::JudgementCounterPosition::Right;
   }
   return fallback;
-}
-
-const char *judgementCounterPositionToString(
-    AppSettings::JudgementCounterPosition position) {
-  switch (position) {
-  case AppSettings::JudgementCounterPosition::Top:
-    return "top";
-  case AppSettings::JudgementCounterPosition::Left:
-    return "left";
-  case AppSettings::JudgementCounterPosition::Right:
-    return "right";
-  }
-  return "right";
 }
 
 AppSettings::JudgementTimingDisplayCriteria parseJudgementTimingDisplayCriteria(
@@ -215,23 +158,6 @@ AppSettings::JudgementTimingDisplayCriteria parseJudgementTimingDisplayCriteria(
   return fallback;
 }
 
-const char *judgementTimingDisplayCriteriaToString(
-    AppSettings::JudgementTimingDisplayCriteria criteria) {
-  switch (criteria) {
-  case AppSettings::JudgementTimingDisplayCriteria::GreatOrBelow:
-    return "great_or_below";
-  case AppSettings::JudgementTimingDisplayCriteria::PGreatOrBelow:
-    return "pgreat_or_below";
-  case AppSettings::JudgementTimingDisplayCriteria::GoodOrBelow:
-    return "good_or_below";
-  case AppSettings::JudgementTimingDisplayCriteria::BadOrBelow:
-    return "bad_or_below";
-  case AppSettings::JudgementTimingDisplayCriteria::Off:
-    return "off";
-  }
-  return "great_or_below";
-}
-
 AppSettings::GaugeBarPosition
 parseGaugeBarPosition(const std::string &value,
                       AppSettings::GaugeBarPosition fallback) {
@@ -247,18 +173,6 @@ parseGaugeBarPosition(const std::string &value,
     return AppSettings::GaugeBarPosition::Right;
   }
   return fallback;
-}
-
-const char *gaugeBarPositionToString(AppSettings::GaugeBarPosition position) {
-  switch (position) {
-  case AppSettings::GaugeBarPosition::World:
-    return "world";
-  case AppSettings::GaugeBarPosition::Left:
-    return "left";
-  case AppSettings::GaugeBarPosition::Right:
-    return "right";
-  }
-  return "world";
 }
 
 AppSettings::HiSpeedFixMode
@@ -296,40 +210,11 @@ AppSettings::UiThemeMode parseUiThemeMode(const std::string &value,
   return fallback;
 }
 
-const char *uiThemeModeToString(AppSettings::UiThemeMode mode) {
-  switch (mode) {
-  case AppSettings::UiThemeMode::Dark:
-    return "dark";
-  case AppSettings::UiThemeMode::Light:
-    return "light";
-  }
-  return "dark";
-}
-
 std::string parseGaugeTypeId(const std::string &value,
                              const std::string &fallback) {
-  if (value == "assisted_easy") {
-    return "assisted_easy";
-  }
-  if (value == "easy") {
-    return "easy";
-  }
-  if (value == "normal") {
-    return "normal";
-  }
-  if (value == "hard") {
-    return "hard";
-  }
-  if (value == "exhard") {
-    return "exhard";
-  }
-  if (value == "hazard") {
-    return "hazard";
-  }
-  if (value == "gas") {
-    return "gas";
-  }
-  if (value == "gas_continue" || value == "gas_survival_to_groove" ||
+  if (value == "assisted_easy" || value == "easy" || value == "normal" ||
+      value == "hard" || value == "exhard" || value == "hazard" ||
+      value == "gas" || value == "gas_continue" || value == "gas_survival_to_groove" ||
       value == "gas_best_clear" || value == "gas_select_to_under") {
     return value;
   }
@@ -799,6 +684,7 @@ bool AppSettings::loadLegacyCfg(const std::filesystem::path &path,
 
 bool AppSettings::parseLegacyCfg(std::istream &file, AppSettings &settings,
                                  std::vector<std::string> *diagnostics) {
+  auto &presentation = settings.presentation();
   std::string line;
   while (std::getline(file, line)) {
     line = trim(line);
@@ -814,227 +700,168 @@ bool AppSettings::parseLegacyCfg(std::istream &file, AppSettings &settings,
     const std::string key = trim(line.substr(0, separator));
     const std::string value = trim(line.substr(separator + 1));
 
-    try {
-      if (key == "audio_offset_ms") {
-        settings.audioOffsetMs = std::stoi(value);
-      } else if (key == "visual_offset_ms") {
-        settings.visualOffsetMs = std::stoi(value);
-      } else if (key == "visible_time_duration_milliseconds") {
-        settings.visibleTimeDurationMilliseconds = std::stoi(value);
-      } else if (key == "visible_time_green_number") {
-        settings.setVisibleTimeGreenNumber(std::stoi(value));
-      } else if (key == "gameplay_hispeed") {
-        settings.gameplayHispeed = std::stof(value);
-      } else if (key == "hispeed_margin") {
-        settings.hispeedMargin = std::stof(value);
-      } else if (key == "visible_time_use_milliseconds") {
-        bool parsed = settings.visibleTimeUseMilliseconds;
-        if (parseBool(value, parsed)) {
-          settings.visibleTimeUseMilliseconds = parsed;
-        }
-      } else if (key == "hispeed_fix_mode") {
-        settings.hispeedFixMode =
-            parseHiSpeedFixMode(value, settings.hispeedFixMode);
-      } else if (key == "input_keysound_enabled") {
-        bool parsed = settings.inputKeysoundEnabled;
-        if (parseBool(value, parsed)) {
-          settings.inputKeysoundEnabled = parsed;
-        }
-      } else if (key == "prep_metronome_enabled") {
-        bool parsed = settings.prepMetronomeEnabled;
-        if (parseBool(value, parsed)) {
-          settings.prepMetronomeEnabled = parsed;
-        }
-      } else if (key == "start_lane_indicators_enabled") {
-        bool parsed = settings.startLaneIndicatorsEnabled;
-        if (parseBool(value, parsed)) {
-          settings.startLaneIndicatorsEnabled = parsed;
-        }
-      } else if (key == "show_invisible_notes") {
-        bool parsed = settings.showInvisibleNotes;
-        if (parseBool(value, parsed)) {
-          settings.showInvisibleNotes = parsed;
-        }
-      } else if (key == "show_past_notes") {
-        bool parsed = settings.showPastNotes;
-        if (parseBool(value, parsed)) {
-          settings.showPastNotes = parsed;
-        }
-      } else if (key == "judge_timing") {
-        settings.notesDisplayTimingMilliseconds = std::stoi(value);
-      } else if (key == "mark_processed_notes") {
-        bool parsed = settings.markProcessedNotes;
-        if (parseBool(value, parsed)) {
-          settings.markProcessedNotes = parsed;
-        }
-      } else if (key == "custom_judge") {
-        bool parsed = settings.customJudge;
-        if (parseBool(value, parsed)) {
-          settings.customJudge = parsed;
-        }
-      } else if (key == "show_judge_area") {
-        bool parsed = settings.showJudgeArea;
-        if (parseBool(value, parsed)) {
-          settings.showJudgeArea = parsed;
-        }
-      } else if (key == "touch_visualization_enabled") {
-        bool parsed = settings.touchVisualizationEnabled;
-        if (parseBool(value, parsed)) {
-          settings.touchVisualizationEnabled = parsed;
-        }
-      } else if (key == "archive_chart_preview_enabled") {
-        bool parsed = settings.archiveChartPreviewEnabled;
-        if (parseBool(value, parsed)) {
-          settings.archiveChartPreviewEnabled = parsed;
-        }
-      } else if (key == "bga_enabled") {
-        bool parsed = settings.bgaEnabled;
-        if (parseBool(value, parsed)) {
-          settings.bgaEnabled = parsed;
-        }
-      } else if (key == "bga_brightness_percent") {
-        settings.bgaBrightnessPercent = std::stoi(value);
-      } else if (key == "bga_blur_strength") {
-        settings.bgaBlurStrength = std::stof(value);
-      } else if (key == "bga_display_mode") {
-        settings.bgaDisplayMode =
-            parseBgaDisplayMode(value, settings.bgaDisplayMode);
-      } else if (key == "lane_angle_degrees") {
-        settings.presentation().laneAngleDegrees = std::stof(value);
-      } else if (key == "lane_length") {
-        settings.presentation().laneLength = std::stof(value);
-      } else if (key == "lane_beam_length_percent") {
-        settings.presentation().laneBeamLengthPercent = std::stoi(value);
-      } else if (key == "note_start_position_percent") {
-        settings.presentation().noteStartPositionPercent = std::stof(value);
-      } else if (key == "lane_cover_enabled") {
-        bool parsed = settings.presentation().laneCoverEnabled;
-        if (parseBool(value, parsed)) {
-          settings.presentation().laneCoverEnabled = parsed;
-        }
-      } else if (key == "lift_enabled") {
-        bool parsed = settings.presentation().liftEnabled;
-        if (parseBool(value, parsed)) {
-          settings.presentation().liftEnabled = parsed;
-        }
-      } else if (key == "lift_ratio") {
-        settings.presentation().liftRatio = std::stof(value);
-      } else if (key == "hidden_enabled") {
-        bool parsed = settings.presentation().hiddenEnabled;
-        if (parseBool(value, parsed)) {
-          settings.presentation().hiddenEnabled = parsed;
-        }
-      } else if (key == "hidden_ratio") {
-        settings.presentation().hiddenRatio = std::stof(value);
-      } else if (key == "hispeed_auto_adjust") {
-        bool parsed = settings.hispeedAutoAdjust;
-        if (parseBool(value, parsed)) {
-          settings.hispeedAutoAdjust = parsed;
-        }
-      } else if (key == "play_area_width_4k") {
-        settings.presentation().playAreaWidth4K = std::stof(value);
-      } else if (key == "play_area_width_5k") {
-        settings.presentation().playAreaWidth5K = std::stof(value);
-      } else if (key == "play_area_width_6k") {
-        settings.presentation().playAreaWidth6K = std::stof(value);
-      } else if (key == "play_area_width_7k") {
-        settings.presentation().playAreaWidth7K = std::stof(value);
-      } else if (key == "play_area_width_8k") {
-        settings.presentation().playAreaWidth8K = std::stof(value);
-      } else if (key == "play_area_width_10k") {
-        settings.presentation().playAreaWidth10K = std::stof(value);
-      } else if (key == "play_area_width_14k") {
-        settings.presentation().playAreaWidth14K = std::stof(value);
-      } else if (key == "note_priority_mode") {
-        settings.notePriorityMode =
-            parseNotePriorityMode(value, settings.notePriorityMode);
-      } else if (key == "judgement_indicator_enabled") {
-        bool parsed = settings.presentation().judgementIndicatorEnabled;
-        if (parseBool(value, parsed)) {
-          settings.presentation().judgementIndicatorEnabled = parsed;
-        }
-      } else if (key == "judgement_indicator_y") {
-        settings.presentation().judgementIndicatorY = std::stof(value);
-      } else if (key == "judgement_indicator_width_scale") {
-        settings.presentation().judgementIndicatorWidthScale = std::stof(value);
-      } else if (key == "judgement_indicator_render_mode") {
-        settings.presentation().judgementIndicatorRenderMode =
-            parseJudgementIndicatorRenderMode(
-                value, settings.presentation().judgementIndicatorRenderMode);
-      } else if (key == "judgement_text_y") {
-        settings.presentation().judgementTextY = std::stof(value);
-      } else if (key == "judgement_counter_enabled") {
-        bool parsed = settings.presentation().judgementCounterEnabled;
-        if (parseBool(value, parsed)) {
-          settings.presentation().judgementCounterEnabled = parsed;
-        }
-      } else if (key == "judgement_counter_position") {
-        settings.presentation().judgementCounterPosition = parseJudgementCounterPosition(
-            value, settings.presentation().judgementCounterPosition);
-      } else if (key == "judgement_timing_fast_slow_criteria") {
-        settings.presentation().judgementTimingFastSlowCriteria =
-            parseJudgementTimingDisplayCriteria(
-                value, settings.presentation().judgementTimingFastSlowCriteria);
-      } else if (key == "judgement_timing_milliseconds_criteria") {
-        settings.presentation().judgementTimingMillisecondsCriteria =
-            parseJudgementTimingDisplayCriteria(
-                value, settings.presentation().judgementTimingMillisecondsCriteria);
-      } else if (key == "gauge_bar_position") {
-        settings.presentation().gaugeBarPosition =
-            parseGaugeBarPosition(value, settings.presentation().gaugeBarPosition);
-      } else if (key == "ui_theme_mode") {
-        settings.uiThemeMode = parseUiThemeMode(value, settings.uiThemeMode);
-      } else if (key == "system_playback_show_jacket") {
-        bool parsed = settings.systemPlaybackShowJacket;
-        if (parseBool(value, parsed)) {
-          settings.systemPlaybackShowJacket = parsed;
-        }
-      } else if (key == "system_playback_show_title") {
-        bool parsed = settings.systemPlaybackShowTitle;
-        if (parseBool(value, parsed)) {
-          settings.systemPlaybackShowTitle = parsed;
-        }
-      } else if (key == "system_playback_show_artist") {
-        bool parsed = settings.systemPlaybackShowArtist;
-        if (parseBool(value, parsed)) {
-          settings.systemPlaybackShowArtist = parsed;
-        }
-      } else if (key == "selected_gameplay_ruleset") {
-        settings.selectedGameplayRuleset = value;
-      } else if (key == "selected_gauge_type") {
-        settings.selectedGaugeType =
-            parseGaugeTypeId(value, settings.selectedGaugeType);
-      } else if (key == "selected_gauge_auto_shift_mode") {
-        settings.selectedGaugeAutoShiftMode = parseGaugeAutoShiftModeId(
-            value, settings.selectedGaugeAutoShiftMode);
-      } else if (key == "selected_gauge_auto_shift_lower_bound") {
-        settings.selectedGaugeAutoShiftLowerBound =
-            parseGaugeTypeId(value, settings.selectedGaugeAutoShiftLowerBound);
-      } else if (key == "selected_play_option") {
-        settings.selectedPlayOption =
-            parsePlayOptionId(value, settings.selectedPlayOption);
-      } else if (key == "selected_ln_mode") {
-        settings.selectedLnMode =
-            long_note_mode::parseId(value, settings.selectedLnMode);
-      } else if (key == "selected_assist_option") {
-        settings.selectedAssistOption =
-            parseAssistOptionId(value, settings.selectedAssistOption);
-      } else if (key == "selected_pacemaker_target") {
-        settings.selectedPacemakerTarget =
-            parsePacemakerTargetId(value, settings.selectedPacemakerTarget);
-      } else if (key == "default_difficulty_tables_seeded") {
-        bool parsed = settings.defaultDifficultyTablesSeeded;
-        if (parseBool(value, parsed)) {
-          settings.defaultDifficultyTablesSeeded = parsed;
-        }
+    const auto readNumber = [&]<typename T>(T &target) {
+      std::optional<T> parsed;
+      if constexpr (std::is_same_v<T, float>) {
+        parsed = player_settings::parseFloat(value);
+      } else {
+        parsed = player_settings::parseInteger<T>(value);
       }
-    } catch (const std::exception &e) {
-      SDL_Log("Ignoring malformed settings line '%s': %s", line.c_str(),
-              e.what());
-      if (diagnostics != nullptr) {
-        diagnostics->push_back("Ignoring malformed settings line '" + line +
-                               "': " + e.what());
+      if (parsed) {
+        target = *parsed;
+        return true;
       }
+      if (diagnostics) diagnostics->push_back("Ignoring invalid number for " + key);
+      return false;
+    };
+
+    if (key == "audio_offset_ms") {
+      readNumber(settings.audioOffsetMs);
+    } else if (key == "visual_offset_ms") {
+      readNumber(settings.visualOffsetMs);
+    } else if (key == "visible_time_duration_milliseconds") {
+      readNumber(settings.visibleTimeDurationMilliseconds);
+    } else if (key == "visible_time_green_number") {
+      int greenNumber;
+      if (readNumber(greenNumber)) settings.setVisibleTimeGreenNumber(greenNumber);
+    } else if (key == "gameplay_hispeed") {
+      readNumber(settings.gameplayHispeed);
+    } else if (key == "hispeed_margin") {
+      readNumber(settings.hispeedMargin);
+    } else if (key == "visible_time_use_milliseconds") {
+      readBool(value, settings.visibleTimeUseMilliseconds);
+    } else if (key == "hispeed_fix_mode") {
+      settings.hispeedFixMode =
+          parseHiSpeedFixMode(value, settings.hispeedFixMode);
+    } else if (key == "input_keysound_enabled") {
+      readBool(value, settings.inputKeysoundEnabled);
+    } else if (key == "prep_metronome_enabled") {
+      readBool(value, settings.prepMetronomeEnabled);
+    } else if (key == "start_lane_indicators_enabled") {
+      readBool(value, settings.startLaneIndicatorsEnabled);
+    } else if (key == "show_invisible_notes") {
+      readBool(value, settings.showInvisibleNotes);
+    } else if (key == "show_past_notes") {
+      readBool(value, settings.showPastNotes);
+    } else if (key == "judge_timing") {
+      readNumber(settings.notesDisplayTimingMilliseconds);
+    } else if (key == "mark_processed_notes") {
+      readBool(value, settings.markProcessedNotes);
+    } else if (key == "custom_judge") {
+      readBool(value, settings.customJudge);
+    } else if (key == "show_judge_area") {
+      readBool(value, settings.showJudgeArea);
+    } else if (key == "touch_visualization_enabled") {
+      readBool(value, settings.touchVisualizationEnabled);
+    } else if (key == "archive_chart_preview_enabled") {
+      readBool(value, settings.archiveChartPreviewEnabled);
+    } else if (key == "bga_enabled") {
+      readBool(value, settings.bgaEnabled);
+    } else if (key == "bga_brightness_percent") {
+      readNumber(settings.bgaBrightnessPercent);
+    } else if (key == "bga_blur_strength") {
+      readNumber(settings.bgaBlurStrength);
+    } else if (key == "bga_display_mode") {
+      settings.bgaDisplayMode =
+          parseBgaDisplayMode(value, settings.bgaDisplayMode);
+    } else if (key == "lane_angle_degrees") {
+      readNumber(presentation.laneAngleDegrees);
+    } else if (key == "lane_length") {
+      readNumber(presentation.laneLength);
+    } else if (key == "lane_beam_length_percent") {
+      readNumber(presentation.laneBeamLengthPercent);
+    } else if (key == "note_start_position_percent") {
+      readNumber(presentation.noteStartPositionPercent);
+    } else if (key == "lane_cover_enabled") {
+      readBool(value, presentation.laneCoverEnabled);
+    } else if (key == "lift_enabled") {
+      readBool(value, presentation.liftEnabled);
+    } else if (key == "lift_ratio") {
+      readNumber(presentation.liftRatio);
+    } else if (key == "hidden_enabled") {
+      readBool(value, presentation.hiddenEnabled);
+    } else if (key == "hidden_ratio") {
+      readNumber(presentation.hiddenRatio);
+    } else if (key == "hispeed_auto_adjust") {
+      readBool(value, settings.hispeedAutoAdjust);
+    } else if (key == "play_area_width_4k") {
+      readNumber(presentation.playAreaWidth4K);
+    } else if (key == "play_area_width_5k") {
+      readNumber(presentation.playAreaWidth5K);
+    } else if (key == "play_area_width_6k") {
+      readNumber(presentation.playAreaWidth6K);
+    } else if (key == "play_area_width_7k") {
+      readNumber(presentation.playAreaWidth7K);
+    } else if (key == "play_area_width_8k") {
+      readNumber(presentation.playAreaWidth8K);
+    } else if (key == "play_area_width_10k") {
+      readNumber(presentation.playAreaWidth10K);
+    } else if (key == "play_area_width_14k") {
+      readNumber(presentation.playAreaWidth14K);
+    } else if (key == "note_priority_mode") {
+      settings.notePriorityMode =
+          parseNotePriorityMode(value, settings.notePriorityMode);
+    } else if (key == "judgement_indicator_enabled") {
+      readBool(value, presentation.judgementIndicatorEnabled);
+    } else if (key == "judgement_indicator_y") {
+      readNumber(presentation.judgementIndicatorY);
+    } else if (key == "judgement_indicator_width_scale") {
+      readNumber(presentation.judgementIndicatorWidthScale);
+    } else if (key == "judgement_indicator_render_mode") {
+      presentation.judgementIndicatorRenderMode =
+          parseJudgementIndicatorRenderMode(
+              value, presentation.judgementIndicatorRenderMode);
+    } else if (key == "judgement_text_y") {
+      readNumber(presentation.judgementTextY);
+    } else if (key == "judgement_counter_enabled") {
+      readBool(value, presentation.judgementCounterEnabled);
+    } else if (key == "judgement_counter_position") {
+      presentation.judgementCounterPosition = parseJudgementCounterPosition(
+          value, presentation.judgementCounterPosition);
+    } else if (key == "judgement_timing_fast_slow_criteria") {
+      presentation.judgementTimingFastSlowCriteria =
+          parseJudgementTimingDisplayCriteria(
+              value, presentation.judgementTimingFastSlowCriteria);
+    } else if (key == "judgement_timing_milliseconds_criteria") {
+      presentation.judgementTimingMillisecondsCriteria =
+          parseJudgementTimingDisplayCriteria(
+              value, presentation.judgementTimingMillisecondsCriteria);
+    } else if (key == "gauge_bar_position") {
+      presentation.gaugeBarPosition =
+          parseGaugeBarPosition(value, presentation.gaugeBarPosition);
+    } else if (key == "ui_theme_mode") {
+      settings.uiThemeMode = parseUiThemeMode(value, settings.uiThemeMode);
+    } else if (key == "system_playback_show_jacket") {
+      readBool(value, settings.systemPlaybackShowJacket);
+    } else if (key == "system_playback_show_title") {
+      readBool(value, settings.systemPlaybackShowTitle);
+    } else if (key == "system_playback_show_artist") {
+      readBool(value, settings.systemPlaybackShowArtist);
+    } else if (key == "selected_gameplay_ruleset") {
+      settings.selectedGameplayRuleset = value;
+    } else if (key == "selected_gauge_type") {
+      settings.selectedGaugeType =
+          parseGaugeTypeId(value, settings.selectedGaugeType);
+    } else if (key == "selected_gauge_auto_shift_mode") {
+      settings.selectedGaugeAutoShiftMode = parseGaugeAutoShiftModeId(
+          value, settings.selectedGaugeAutoShiftMode);
+    } else if (key == "selected_gauge_auto_shift_lower_bound") {
+      settings.selectedGaugeAutoShiftLowerBound =
+          parseGaugeTypeId(value, settings.selectedGaugeAutoShiftLowerBound);
+    } else if (key == "selected_play_option") {
+      settings.selectedPlayOption =
+          parsePlayOptionId(value, settings.selectedPlayOption);
+    } else if (key == "selected_ln_mode") {
+      settings.selectedLnMode =
+          long_note_mode::parseId(value, settings.selectedLnMode);
+    } else if (key == "selected_assist_option") {
+      settings.selectedAssistOption =
+          parseAssistOptionId(value, settings.selectedAssistOption);
+    } else if (key == "selected_pacemaker_target") {
+      settings.selectedPacemakerTarget =
+          parsePacemakerTargetId(value, settings.selectedPacemakerTarget);
+    } else if (key == "default_difficulty_tables_seeded") {
+      readBool(value, settings.defaultDifficultyTablesSeeded);
     }
   }
 

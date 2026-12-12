@@ -1,8 +1,8 @@
 #include "TemporaryCache.h"
+#include "CacheFile.h"
 #include "../path.h"
 
 #include <algorithm>
-#include <fstream>
 #include <limits>
 #include <unordered_set>
 
@@ -23,17 +23,14 @@ void addClamped(std::uint64_t &total, std::uint64_t value) {
   total = value > maxValue - total ? maxValue : total + value;
 }
 
-bool directoryStats(const std::filesystem::path &root, std::uint64_t &bytes,
-                    std::uint64_t &entries,
+bool directoryStats(const std::filesystem::path &root,
+                    std::filesystem::file_status rootStatus,
+                    std::uint64_t &bytes, std::uint64_t &entries,
                     const std::stop_token *stopToken = nullptr) {
   bytes = 0;
   entries = 0;
   std::error_code error;
-  const bool rootIsFile = std::filesystem::is_regular_file(root, error);
-  if (error) {
-    return false;
-  }
-  if (rootIsFile) {
+  if (std::filesystem::is_regular_file(rootStatus)) {
     const std::uintmax_t size = std::filesystem::file_size(root, error);
     if (error) {
       return false;
@@ -42,8 +39,7 @@ bool directoryStats(const std::filesystem::path &root, std::uint64_t &bytes,
     entries = 1;
     return true;
   }
-  const bool rootIsDirectory = std::filesystem::is_directory(root, error);
-  if (error || !rootIsDirectory) {
+  if (!std::filesystem::is_directory(rootStatus) || !cache_file::isDirectory(root)) {
     return false;
   }
 
@@ -73,12 +69,11 @@ std::uint64_t directoryByteSize(const std::filesystem::path &root,
                                 const std::stop_token *stopToken = nullptr) {
   std::error_code error;
   // Cleanup removes the link itself, so its target contributes no bytes.
-  if (std::filesystem::is_symlink(root, error) || error) {
-    return 0;
-  }
+  const auto status = std::filesystem::symlink_status(root, error);
+  if (error) return 0;
   std::uint64_t bytes = 0;
   std::uint64_t entries = 0;
-  directoryStats(root, bytes, entries, stopToken);
+  directoryStats(root, status, bytes, entries, stopToken);
   return bytes;
 }
 
@@ -88,90 +83,46 @@ std::optional<std::filesystem::path> TemporaryCache::materialize(
     const std::filesystem::path &cacheRoot, const OutputPath &outputPath,
     const std::vector<unsigned char> &bytes, std::string *errorMessage,
     const std::atomic_bool *cancelled) {
-  if (cancelled != nullptr && cancelled->load(std::memory_order_relaxed)) {
-    if (errorMessage != nullptr) {
-      *errorMessage = "Materialize cancelled.";
-    }
+  const auto isCancelled = [&] {
+    return cancelled && cancelled->load(std::memory_order_relaxed);
+  };
+  const auto fail = [&](std::string message) {
+    if (errorMessage) *errorMessage = std::move(message);
     return std::nullopt;
-  }
+  };
+  if (isCancelled()) return fail("Materialize cancelled.");
 
   std::lock_guard<std::mutex> lock(mutationMutex_);
+  if (isCancelled()) return fail("Materialize cancelled.");
   std::error_code error;
   std::filesystem::create_directories(cacheRoot, error);
-  if (error) {
-    if (errorMessage != nullptr) {
-      *errorMessage = "Could not create archive cache: " + error.message();
-    }
-    return std::nullopt;
-  }
+  if (error) return fail("Could not create archive cache: " + error.message());
+  if (!cache_file::isDirectory(cacheRoot))
+    return fail("Could not create archive cache: invalid cache directory.");
 
-  std::filesystem::path output = outputPath();
-  bool needsWrite = true;
-  const bool outputExists = std::filesystem::exists(output, error);
-  if (error) {
-    if (errorMessage != nullptr) {
-      *errorMessage = "Could not check cached archive entry: " +
-                      error.message();
-    }
-    return std::nullopt;
-  }
-  if (outputExists) {
-    const std::uintmax_t size = std::filesystem::file_size(output, error);
-    if (error) {
-      if (errorMessage != nullptr) {
-        *errorMessage = "Could not read cached archive entry size: " +
-                        error.message();
-      }
-      return std::nullopt;
-    }
-    needsWrite = size != bytes.size();
-  }
-  if (needsWrite) {
-    if (cancelled != nullptr && cancelled->load(std::memory_order_relaxed)) {
-      if (errorMessage != nullptr) {
-        *errorMessage = "Materialize cancelled.";
-      }
-      return std::nullopt;
-    }
+  const auto output = outputPath();
+  if (isCancelled()) return fail("Materialize cancelled.");
+  if (output.parent_path() != cacheRoot || !output.has_filename())
+    return fail("Could not write cached archive entry outside cache.");
+  const auto size = cache_file::reusableSize(output, error);
+  if (error && error != std::errc::no_such_file_or_directory)
+    return fail("Could not read cached archive entry size: " + error.message());
+  if (size == bytes.size()) return output;
 
-    std::ofstream file(output, std::ios::binary | std::ios::trunc);
-    if (!file) {
-      if (errorMessage != nullptr) {
-        *errorMessage = "Could not create cached archive entry: " +
-                        fspath_to_utf8(output);
-      }
-      return std::nullopt;
+  const bool published = cache_file::publish(output, [&](std::FILE *file) {
+    constexpr std::size_t kMaterializeWriteChunkBytes = 1024 * 1024;
+    std::size_t offset = 0;
+    while (offset < bytes.size()) {
+      if (isCancelled()) return false;
+      const auto count = std::min(kMaterializeWriteChunkBytes, bytes.size() - offset);
+      if (std::fwrite(bytes.data() + offset, 1, count, file) != count) return false;
+      offset += count;
     }
-    if (!bytes.empty()) {
-      constexpr std::size_t kMaterializeWriteChunkBytes = 1024 * 1024;
-      std::size_t offset = 0;
-      while (offset < bytes.size()) {
-        if (cancelled != nullptr &&
-            cancelled->load(std::memory_order_relaxed)) {
-          if (errorMessage != nullptr) {
-            *errorMessage = "Materialize cancelled.";
-          }
-          file.close();
-          std::filesystem::remove(output, error);
-          return std::nullopt;
-        }
-        const std::size_t chunkBytes =
-            std::min(kMaterializeWriteChunkBytes, bytes.size() - offset);
-        file.write(reinterpret_cast<const char *>(bytes.data() + offset),
-                   static_cast<std::streamsize>(chunkBytes));
-        if (!file) {
-          break;
-        }
-        offset += chunkBytes;
-      }
-    }
-    if (!file) {
-      if (errorMessage != nullptr) {
-        *errorMessage = "Could not write cached archive entry: " +
-                        fspath_to_utf8(output);
-      }
-      return std::nullopt;
-    }
+    return !isCancelled();
+  });
+  if (!published) {
+    if (isCancelled()) return fail("Materialize cancelled.");
+    return fail("Could not write cached archive entry: " + fspath_to_utf8(output));
   }
   return output;
 }
@@ -197,6 +148,10 @@ bool TemporaryCache::cleanup(
   }
 
   result.cacheExisted = true;
+  if (!cache_file::isDirectory(root)) {
+    if (errorMessage) *errorMessage = "Could not read archive cache: invalid cache directory.";
+    return false;
+  }
   std::unordered_set<std::string> protectedKeys;
   protectedKeys.reserve(protectedPaths.size());
   for (const auto &protectedPath : protectedPaths) {
@@ -267,19 +222,20 @@ bool TemporaryCache::measure(
   result.path = root;
 
   std::error_code error;
-  const bool exists = std::filesystem::exists(result.path, error);
+  const auto status = std::filesystem::symlink_status(result.path, error);
+  if (error == std::errc::no_such_file_or_directory) return true;
   if (error) {
     if (errorMessage != nullptr) {
       *errorMessage = "Could not check archive cache: " + error.message();
     }
     return false;
   }
-  if (!exists) {
+  if (!std::filesystem::exists(status)) {
     return true;
   }
 
   result.cacheExisted = true;
-  if (!directoryStats(result.path, result.bytes, result.entries, stopToken)) {
+  if (!directoryStats(result.path, status, result.bytes, result.entries, stopToken)) {
     if (stopRequested(stopToken)) {
       if (errorMessage != nullptr) {
         *errorMessage = "Archive cache measurement cancelled.";

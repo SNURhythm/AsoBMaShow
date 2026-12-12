@@ -5,6 +5,7 @@
 #include "ImageView.h"
 #include "ArtworkGlowProfile.h"
 #include "../ArchiveFile.h"
+#include "../archive/CacheFile.h"
 #include "ImageFileDecoder.h"
 #include "../path.h"
 #include "../targets.h"
@@ -221,12 +222,18 @@ readCachedArchivedThumbnail(const std::filesystem::path &path) {
   const std::filesystem::path cachePath =
       archive_file::materializedFileCachePath(
           archivedThumbnailCacheKeyPath(path));
+  if (!archive_file::cache_file::isDirectory(cachePath.parent_path())) return std::nullopt;
+  std::error_code error;
+  const auto fileBytes = archive_file::cache_file::reusableSize(cachePath, error);
+  std::array<unsigned char, 16> header{};
+  constexpr auto maximumPixels = kArchivedThumbnailMaxDimension * kArchivedThumbnailMaxDimension;
+  if (!fileBytes || *fileBytes < header.size() + 4U ||
+      *fileBytes > header.size() + maximumPixels * 4U) return std::nullopt;
   std::ifstream file(cachePath, std::ios::binary);
   if (!file) {
     return std::nullopt;
   }
 
-  std::array<unsigned char, 16> header{};
   file.read(reinterpret_cast<char *>(header.data()),
             static_cast<std::streamsize>(header.size()));
   if (!file || !std::equal(kArchivedThumbnailMagic.begin(),
@@ -246,11 +253,10 @@ readCachedArchivedThumbnail(const std::filesystem::path &path) {
 
   const size_t byteCount =
       static_cast<size_t>(width) * static_cast<size_t>(height) * 4U;
+  if (*fileBytes != header.size() + byteCount) return std::nullopt;
   auto rgba = std::make_shared<std::vector<unsigned char>>(byteCount);
-  if (!rgba->empty()) {
-    file.read(reinterpret_cast<char *>(rgba->data()),
-              static_cast<std::streamsize>(rgba->size()));
-  }
+  file.read(reinterpret_cast<char *>(rgba->data()),
+            static_cast<std::streamsize>(rgba->size()));
   if (!file) {
     return std::nullopt;
   }
@@ -269,7 +275,8 @@ void writeCachedArchivedThumbnail(const std::filesystem::path &path,
   if (!thumbnail.rgba ||
       !decodedImageDimensionsAreValid(thumbnail.width, thumbnail.height) ||
       thumbnail.width > kArchivedThumbnailMaxDimension ||
-      thumbnail.height > kArchivedThumbnailMaxDimension) {
+      thumbnail.height > kArchivedThumbnailMaxDimension ||
+      thumbnail.rgba->size() != static_cast<size_t>(thumbnail.width) * thumbnail.height * 4U) {
     return;
   }
 

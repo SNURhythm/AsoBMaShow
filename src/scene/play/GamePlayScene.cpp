@@ -47,6 +47,8 @@
 #include "PlayfieldPresentationCoordinator.h"
 #include "BeatorajaHiSpeedChart.h"
 #include "GameplayNoteJudgeRole.h"
+#include "LongNoteJudgement.h"
+#include "../../ChartTiming.h"
 #include "RealtimeGameplayAuthorityPolicy.h"
 #include "RhythmLaneInputController.h"
 #include "RealtimeGameplayInputBridge.h"
@@ -756,14 +758,6 @@ bool isClassicLongNoteTail(const bms_parser::Note *note,
          effectiveLongNoteIsClassic(longNote, chart, longNoteModeOverride);
 }
 
-JudgeResult normalizeLongNoteReleaseJudge(const JudgeResult &judgeResult) {
-  if (judgeResult.judgement == None || judgeResult.judgement == Kpoor ||
-      judgeResult.judgement == Poor) {
-    return JudgeResult(Bad, judgeResult.Diff);
-  }
-  return judgeResult;
-}
-
 JudgeResult judgeClassicLongNoteRelease(
     const gameplay::CompiledGameplayJudge &judge,
     const bms_parser::ChartMeta &chartMeta, int longNoteModeOverride,
@@ -779,25 +773,23 @@ JudgeResult judgeClassicLongNoteRelease(
   const JudgeResult headJudge = judge.judgeAt(
       gameplay::judgeRoleFor(tail->Head, chartMeta, longNoteModeOverride),
       noteTiming(tail->Head), tail->Head->PlayedTime);
-  const long long tailDiff = releasedTime - noteTiming(tail);
+  const long long tailDiff = chart_timing::subtract(releasedTime, noteTiming(tail));
   if (judge.rules().ruleset == GameplayRuleset::LR2) {
-    const JudgeResult head = normalizeLongNoteReleaseJudge(headJudge);
-    if (std::llabs(tailDiff) <= 120'000) {
+    const JudgeResult head = gameplay::normalizeLongNoteReleaseJudge(headJudge);
+    if (gameplay::timingMagnitude(tailDiff) <= 120'000) {
       return head;
     }
-    return head.judgement == Bad && std::llabs(head.Diff) > std::llabs(tailDiff)
+    return head.judgement == Bad &&
+                   gameplay::timingMagnitude(head.Diff) > gameplay::timingMagnitude(tailDiff)
                ? head
                : JudgeResult(Bad, tailDiff);
   }
   const JudgeResult tailJudge = judge.judgeAt(
       gameplay::judgeRoleFor(tail, chartMeta, longNoteModeOverride),
       noteTiming(tail), releasedTime);
-  const auto absDiff = [](long long value) {
-    return value < 0 ? -value : value;
-  };
-  return normalizeLongNoteReleaseJudge(
-      absDiff(tailJudge.Diff) > absDiff(headJudge.Diff) ? tailJudge
-                                                        : headJudge);
+  return gameplay::normalizeLongNoteReleaseJudge(
+      gameplay::timingMagnitude(tailJudge.Diff) > gameplay::timingMagnitude(headJudge.Diff)
+          ? tailJudge : headJudge);
 }
 
 bool longNoteTailJudgedBeforeTiming(const bms_parser::LongNote *longNote,
@@ -8754,7 +8746,7 @@ void GamePlayScene::checkPassedTimeline(long long time) {
               }
               const auto judgeResult =
                   chargeLongNote
-                      ? normalizeLongNoteReleaseJudge(
+                      ? gameplay::normalizeLongNoteReleaseJudge(
                             rulesetPolicyBuild.policy->judge.judgeAt(
                                 gameplay::judgeRoleFor(longNote, chart->Meta,
                                     options.longNoteMode),
@@ -9706,7 +9698,7 @@ JudgeResult GamePlayScene::releaseNote(bms_parser::Note *Note,
     appliedJudge = *precomputedJudge;
   } else {
     appliedJudge = chargeLongNote
-            ? normalizeLongNoteReleaseJudge(judgeResult)
+            ? gameplay::normalizeLongNoteReleaseJudge(judgeResult)
             : judgeClassicLongNoteRelease(
                   rulesetPolicyBuild.policy->judge, chart->Meta,
                   options.longNoteMode, LongNote, ReleasedTime);

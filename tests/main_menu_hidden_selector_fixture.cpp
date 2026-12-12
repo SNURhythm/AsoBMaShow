@@ -55,6 +55,7 @@ struct MainMenuScene {
  View *chartDetailsView_=nullptr,*irTab_=nullptr,*musicTab_=nullptr,*komboTab_=nullptr,*rootLayout=nullptr;
  View *archiveUnzipModal_=nullptr,*recordsModal_=nullptr,*parseLogModalRoot=nullptr,*musicModalRoot=nullptr,*tasksModalRoot=nullptr,*rankingsModal=nullptr,*readmeModal_=nullptr;
  std::atomic_bool tasksModalOpenRequested=false;
+ bool chartSession=true;
  struct PendingFindBmsSelectionHandoff {std::filesystem::path chartPath;int targetIdentity,selectionGeneration;};
  std::optional<PendingFindBmsSelectionHandoff> pendingFindBmsSelectionHandoff;
  std::optional<std::filesystem::path> pendingSelectChartPath;
@@ -86,6 +87,11 @@ struct MainMenuScene {
 };
 SCENE_METHODS
 int main(){
+ MainMenuScene unavailable;
+ unavailable.chartSession=false;unavailable.activeTab_=MainMenuScene::Tab::Play;
+ unavailable.requestLibraryReload(true);unavailable.update(0);
+ assert(unavailable.context.chartLibraryFoldersReloadRequested &&
+        unavailable.context.chartLibraryListReloadRequested && ImageView::drops==0);
  MainMenuScene midnight;midnight.activeTab_=MainMenuScene::Tab::Play;
  ++kombo::day;midnight.update(0);
  assert(midnight.folderReloads==1&&midnight.chartReloads==1);

@@ -496,9 +496,38 @@ void testInjectedFetcherAndProgress() {
   assert(session->SelectDifficultyTables().size() == 1);
 }
 
-void testHttpsTableRejectsInsecureDataUrl() {
+void testHostOnlyTableResolvesHeaderAndDataPaths() {
+  TempDirectory temporary;
+  ChartRepository repository(temporary.path() / "chart.db");
+  assert(repository.EnsureReady());
+  auto session = repository.OpenSession();
+  assert(session);
+  const Fixture fixture;
+  const std::string page = "https://example.test?next=/old/path#more/links";
+  const std::string header = "https://example.test/list/meta/header.json?from=/other/path";
+  const std::string data = "https://example.test/list/data.json?sig=a//../b#rows/./1";
+  std::vector<std::string> requested;
+  DifficultyTableImporter importer(
+      [&](const std::string &url, std::string *) -> std::optional<std::string> {
+        requested.push_back(url);
+        if (url == page) {
+          return R"(<meta name="bmstable" content="list/meta/header.json?from=/other/path">)";
+        }
+        if (url == header) {
+          return R"({"name":"Test","symbol":"*","data_url":"../data.json?sig=a//../b#rows/./1"})";
+        }
+        if (url == data) return fixture.dataJson;
+        return std::nullopt;
+      });
+  std::string error;
+  assert(importer.ImportFromUrl(*session, page, &error));
+  assert((requested == std::vector<std::string>{page, header, data}));
+}
+
+void testTableRejectsInsecureDataUrl() {
   auto rejects = [](const std::string &sourceUrl,
-                    const std::string &insecureDataUrl) {
+                    const std::string &insecureDataUrl,
+                    std::string_view expected = "HTTPS difficulty tables cannot load data over HTTP") {
     TempDirectory temporary;
     ChartRepository repository(temporary.path() / "chart.db");
     assert(repository.EnsureReady());
@@ -524,7 +553,7 @@ void testHttpsTableRejectsInsecureDataUrl() {
     std::string error;
     assert(!importer.ImportFromUrl(*session, sourceUrl, &error));
     assert((requestedUrls == std::vector<std::string>{sourceUrl}));
-    assert(error == "HTTPS difficulty tables cannot load data over HTTP");
+    assert(error == expected);
     assert(session->SelectDifficultyTables().empty());
   };
 
@@ -534,6 +563,8 @@ void testHttpsTableRejectsInsecureDataUrl() {
           "http://example.test/table/data.json");
   rejects("https://example.test/table/header.json",
           "HtTp://example.test/table/data.json");
+  rejects("https://example.test", "file:///tmp/table.json",
+          "Difficulty table links must use HTTP or HTTPS");
 }
 
 void testCheckpointInterruptsAnUpdateBetweenDownloadStages() {
@@ -822,7 +853,8 @@ int main() {
 #endif
   testParseAndReplacementRollback();
   testInjectedFetcherAndProgress();
-  testHttpsTableRejectsInsecureDataUrl();
+  testHostOnlyTableResolvesHeaderAndDataPaths();
+  testTableRejectsInsecureDataUrl();
   testCheckpointInterruptsAnUpdateBetweenDownloadStages();
   testListImportKeepsBoundedConcurrencyAndSkipsExistingSources();
   return 0;

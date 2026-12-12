@@ -3,7 +3,6 @@
 #include "ChartRepository.h"
 #include "../archive/ArchiveSourceAccess.h"
 #include "ChartRepositoryInternal.h"
-#include "ChartSqlExpressions.h"
 #include "ChartStorageIdentity.h"
 #include "../ArchiveFile.h"
 #include "../LongNoteModeUtils.h"
@@ -31,8 +30,7 @@
 #endif
 
 namespace {
-using asobmshow::chart_sql::normalizedSqlHash;
-constexpr int kChartDatabaseSchemaVersion = 16;
+constexpr int kChartDatabaseSchemaVersion = 17;
 
 std::string columnString(sqlite3_stmt *stmt, int idx);
 
@@ -328,24 +326,6 @@ bool normalizeStoredPathColumn(sqlite3 *db, const char *table,
   return changed;
 }
 
-bool normalizeStoredHashColumnChecked(sqlite3 *db, const char *table,
-                                      const char *column, bool &changed) {
-  int changedCount = 0;
-  if (!updateSqliteColumnWithExpressionLogged(
-          db, table, column, normalizedSqlHash(column),
-          "normalizing stored chart hash column", logSqlErrorText,
-          &changedCount)) {
-    return false;
-  }
-
-  if (changedCount > 0) {
-    SDL_Log("Normalized %d stored chart hashes in %s.%s", changedCount, table,
-            column);
-    changed = true;
-  }
-  return true;
-}
-
 sqlite3_int64 clampSqlInteger(std::uint64_t value) {
   return value > static_cast<std::uint64_t>(
                      std::numeric_limits<sqlite3_int64>::max())
@@ -532,8 +512,19 @@ bool normalizeExistingChartTableHashes(sqlite3 *db, const char *table,
   if (!exists) {
     return true;
   }
-  return normalizeStoredHashColumnChecked(db, table, md5Column, changed) &&
-         normalizeStoredHashColumnChecked(db, table, sha256Column, changed);
+  // Match normalizedHash's ASCII whitespace handling. Check both hashes
+  // in one table scan and leave canonical rows untouched.
+  const auto normalize = [](const char *column) {
+    return std::string("lower(trim(") + column + ", char(9,10,11,12,13,32)))";
+  };
+  const auto md5 = normalize(md5Column);
+  const auto sha256 = normalize(sha256Column);
+  const std::string query = std::string("UPDATE ") + table + " SET " +
+      md5Column + " = " + md5 + ", " + sha256Column + " = " + sha256 +
+      " WHERE " + md5Column + " != " + md5 + " OR " + sha256Column + " != " + sha256;
+  if (!execSql(db, query.c_str(), "normalizing stored chart hashes")) return false;
+  if (sqlite3_changes(db) > 0) changed = true;
+  return true;
 }
 
 bool migrateChartDatabaseToVersion2(sqlite3 *db, bool &completed) {
@@ -565,7 +556,6 @@ bool migrateChartDatabaseToVersion2(sqlite3 *db, bool &completed) {
     return false;
   }
   if (changed) {
-    chart_repository_detail::InvalidateDifficultyLabelCache();
     chart_repository_detail::BumpLibraryRevision();
   }
   completed = true;
@@ -833,6 +823,24 @@ bool migrateChartDatabaseSchema(sqlite3 *db) {
              "ALTER TABLE chart_meta ADD COLUMN bmson_mode_hint TEXT NOT NULL DEFAULT ''",
              "adding chart layout hint");
          return completed;
+       }},
+      {17, "normalize difficulty entry hashes", [](sqlite3 *db, bool &completed) {
+         // Older table replacements could store mixed-case hashes after the
+         // version 2 migration. Indexed label lookups compare stored bytes.
+         std::string error;
+         SqliteTransactionHandle transaction(db, "BEGIN", error);
+         bool changed = false;
+         if (!transaction.active() ||
+             !normalizeExistingChartTableHashes(db, "difficulty_table_entries",
+                                                "md5", "sha256", changed) ||
+             !normalizeExistingChartTableHashes(db, "difficulty_course_entries",
+                                                "md5", "sha256", changed) ||
+             !transaction.commit(error)) {
+           return false;
+         }
+         if (changed) chart_repository_detail::BumpLibraryRevision();
+         completed = true;
+         return true;
        }},
   };
   return runChartDatabaseMigrationPasses(

@@ -75,6 +75,7 @@ struct SettingsScene {
   } context;
   VIEW_FIELDS
   TrackedInput skinSelectSoundSetInput;
+  std::vector<View *> volumeInputs;
   std::vector<View *> views;
   std::unique_ptr<Picker> soundSetFolderPicker = std::make_unique<Picker>();
   bool gameplaySkinControlsBuiltDisabled = false;
@@ -119,6 +120,10 @@ struct SettingsScene {
       skinSelectSoundSetInput = input;
       gameplaySkinUiMessageText = new View;
       views.push_back(gameplaySkinUiMessageText);
+    } else if (activeTab == 0) {
+      auto *volume = new View;
+      views.push_back(volume);
+      volumeInputs.push_back(volume);
     }
   }
   void resetViewState();
@@ -157,6 +162,13 @@ int main() {
     scene.ensureLayoutUpToDate();
     expect(scene.visibleTabRail->getScrollOffset() == 180,
            "returning from preview retains the hidden navigation list position");
+    scene.resetViewState();
+    expect(scene.views.empty() && !scene.tabRailScrollView && !scene.scrollView,
+           "teardown must remove both scroll bindings before the scene can be reused");
+    scene.ensureLayoutUpToDate();
+    expect(scene.tabRailScrollView == scene.visibleTabRail &&
+               scene.tabRailScrollView->getScrollOffset() == 180,
+           "reopening reads the retained scroll value and binds the new navigation list");
     scene.resetViewState();
   }
   {
@@ -237,6 +249,7 @@ int main() {
       expect(TrackedInput::staleAccesses == 0, "late picker must never dereference a deleted view");
       scene.resetViewState();
       expect(scene.skinSelectSoundSetInput == nullptr, "teardown must invalidate the sound-set view pointer");
+      expect(scene.volumeInputs.empty(), "teardown must discard bindings to destroyed volume inputs");
     }
   }
   return failures == 0 ? 0 : 1;

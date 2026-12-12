@@ -126,6 +126,8 @@ void testMalformedFutureAndOversizedFilesFailClosed() {
            {"wrong-shape.json",
             R"({"schemaVersion":1,"providers":{"tachi":{"apiKey":7}}})",
             ir::IrCredentialLoadStatus::Invalid},
+           {"concatenated.json", R"({"providers":{}} {"schemaVersion":2})",
+            ir::IrCredentialLoadStatus::Invalid},
        }) {
     const auto path = temp.path() / name;
     writeFile(path, contents);
@@ -134,6 +136,37 @@ void testMalformedFutureAndOversizedFilesFailClosed() {
     expect(loaded.credentials.apiKeys.empty(),
            "invalid credential file exposes no partial keys");
   }
+
+  const auto truncatedPath = temp.path() / "truncated.json";
+  writeFile(truncatedPath, R"({"providers":{"tachi":{"apiKey":"private-sentinel)");
+  const auto truncated = ir::IrCredentialStore::load(truncatedPath);
+  expect(truncated.status == ir::IrCredentialLoadStatus::Invalid &&
+             !truncated.diagnostics.empty(),
+         "truncated credential reports a parse failure");
+  for (const auto &message : truncated.diagnostics) {
+    expect(message.find("private-sentinel") == std::string::npos,
+           "parser diagnostics never include the unfinished secret");
+  }
+
+  const auto nulPath = temp.path() / "nul.json";
+  writeFile(nulPath, std::string("{}") + '\0' + "garbage");
+  expect(!ir::IrCredentialStore::replaceApiKey(nulPath, "tachi", "new-key")
+              .succeeded,
+         "an embedded NUL cannot hide trailing data during credential rotation");
+
+  const auto manyPath = temp.path() / "providers.json";
+  std::string providers = R"({"providers":{)";
+  for (int i = 0; i < 65; ++i) {
+    if (i != 0) {
+      providers += ',';
+    }
+    providers += "\"provider" + std::to_string(i) + R"(":{"apiKey":"key"})";
+  }
+  writeFile(manyPath, providers + "}}");
+  const auto many = ir::IrCredentialStore::load(manyPath);
+  expect(many.status == ir::IrCredentialLoadStatus::Invalid &&
+             many.credentials.apiKeys.empty(),
+         "read and write limits agree before migrating any provider");
 
   const auto oversizedPath = temp.path() / "oversized.json";
   writeFile(oversizedPath,
@@ -174,7 +207,7 @@ void testMissingRemovalCleansLegacyCredentialArtifacts() {
   const auto path = temp.path() / "ir-credentials.json";
   const std::string sentinel = "sentinel-secret-from-legacy-backup";
   for (const std::string_view suffix :
-       {".bak", ".bak.pending", ".bak.previous"}) {
+       {".bak", ".bak.pending", ".bak.previous", ".tmp"}) {
     writeFile(path.string() + std::string(suffix), sentinel);
   }
 
@@ -198,6 +231,7 @@ void testWhitespaceAndControlBytesAreRejectedOnSaveAndLoad() {
                 std::string("key") + static_cast<char>(0x01) + "value"},
       std::pair{std::string_view("del"),
                 std::string("key") + static_cast<char>(0x7f) + "value"},
+      std::pair{std::string_view("non-ascii"), std::string("key\xc3\xa9")},
   };
   for (const auto &[name, apiKey] : invalidKeys) {
     const auto path = temp.path() / ("save-" + std::string(name) + ".json");
@@ -219,6 +253,7 @@ void testWhitespaceAndControlBytesAreRejectedOnSaveAndLoad() {
       std::pair{std::string_view("control"), std::string("key\\u0001value")},
       std::pair{std::string_view("del"),
                 std::string("key") + static_cast<char>(0x7f) + "value"},
+      std::pair{std::string_view("non-ascii"), std::string("key\\u00e9")},
   };
   for (const auto &[name, encodedApiKey] : invalidJsonKeys) {
     const auto path = temp.path() / ("load-" + std::string(name) + ".json");
@@ -336,6 +371,18 @@ void testCredentialWritesUseOwnerOnlyPermissions() {
              tightened == (std::filesystem::perms::owner_read |
                            std::filesystem::perms::owner_write),
          "credential rotation tightens an existing loose file");
+
+  const auto alias = temp.path() / "alias.json";
+  std::filesystem::create_hard_link(path, alias);
+  expect(ir::IrCredentialStore::load(alias).status == ir::IrCredentialLoadStatus::Invalid,
+         "credential loading refuses a second link to another profile's keys");
+  expect(::chmod(alias.c_str(), 0644) == 0,
+         "linked file has distinct test permissions");
+  expect(!ir::IrCredentialStore::replaceApiKey(path, "tachi", "new-key").succeeded,
+         "credential rotation refuses a multiply linked file");
+  expect((std::filesystem::status(alias).permissions() &
+          std::filesystem::perms::others_read) != std::filesystem::perms::none,
+         "credential rotation leaves the unrelated link's permissions unchanged");
 #endif
 }
 

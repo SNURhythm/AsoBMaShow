@@ -9,6 +9,12 @@
 
 namespace gameplay {
 
+// Unsigned subtraction also represents the magnitude of INT64_MIN.
+[[nodiscard]] constexpr std::uint64_t timingMagnitude(std::int64_t diff) noexcept {
+  const auto value = static_cast<std::uint64_t>(diff);
+  return diff < 0 ? 0 - value : value;
+}
+
 // Keyboard BAD has the largest rank-scaled edge (320 ms). Empty-POOR and
 // ordinary/older snapshots remain covered by the established two-second cap.
 [[nodiscard]] inline constexpr std::int64_t maximumRecordedJudgeWindowMagnitude(

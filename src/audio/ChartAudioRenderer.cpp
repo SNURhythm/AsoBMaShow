@@ -1,4 +1,5 @@
 #include "ChartAudioRenderer.h"
+#include "ArchiveAssetBatchLoader.h"
 #include "AudioFrameTiming.h"
 #include "BmsonAudio.h"
 
@@ -111,26 +112,10 @@ resolveSoundPath(const bms_parser::Chart &chart, int wav) {
 
   const std::filesystem::path basePath =
       chart.Meta.Folder / utf8_to_path_t(wavIt->second);
-  std::vector<std::string_view> extensions(
+  static const std::vector<std::string_view> extensions(
       asobmshow::chart_assets::kAudioExtensions.begin(),
       asobmshow::chart_assets::kAudioExtensions.end());
   return archive_file::findFileWithExtensions(basePath, extensions);
-}
-
-std::optional<archive_file::EntryRange>
-entryRangeForChartArchive(const bms_parser::Chart &chart,
-                          const std::filesystem::path &archivePath) {
-  std::filesystem::path chartArchivePath;
-  std::filesystem::path chartInnerPath;
-  if (!archive_file::splitVirtualPath(chart.Meta.BmsPath, chartArchivePath,
-                                      chartInnerPath)) {
-    return std::nullopt;
-  }
-  if (fspath_to_path_t(chartArchivePath.lexically_normal()) !=
-      fspath_to_path_t(archivePath.lexically_normal())) {
-    return std::nullopt;
-  }
-  return archive_file::entryRangeForFolder(chart.Meta.Folder);
 }
 
 bool addArchiveAudioTarget(
@@ -166,67 +151,6 @@ bool addArchiveAudioTarget(
   return true;
 }
 
-bool readArchiveAudioBatch(const ArchiveAudioBatch &batch,
-                           const std::optional<archive_file::EntryRange> &range,
-                           std::vector<archive_file::FileData> &files,
-                           std::string *errorMessage,
-                           std::atomic_bool &isCancelled) {
-  files.clear();
-  const std::size_t workerCount =
-      static_cast<std::size_t>(parallel_worker_count(batch.innerPaths.size()));
-  if (workerCount > 1) {
-    std::mutex filesMutex;
-    std::vector<archive_file::FileData> concurrentFiles;
-    concurrentFiles.reserve(batch.innerPaths.size());
-    std::string concurrentError;
-    auto onFile = [&](archive_file::FileData &&file) {
-      if (isCancelled.load(std::memory_order_relaxed)) {
-        return false;
-      }
-      std::lock_guard<std::mutex> lock(filesMutex);
-      concurrentFiles.push_back(std::move(file));
-      return true;
-    };
-    const bool readOk = archive_file::readArchiveEntriesConcurrently(
-        batch.archivePath, batch.innerPaths, std::move(onFile), workerCount,
-        kArchiveAudioMaxInFlightBytes, &concurrentError, [&isCancelled]() {
-          return !isCancelled.load(std::memory_order_relaxed);
-        }, archive_file::ConcurrentReadMemoryPolicy::AllowSingleOversizedEntry);
-    if (readOk && concurrentFiles.size() == batch.innerPaths.size()) {
-      files = std::move(concurrentFiles);
-      return true;
-    }
-    if (readOk) {
-      concurrentError = "Concurrent archive audio read returned " +
-                        std::to_string(concurrentFiles.size()) + " of " +
-                        std::to_string(batch.innerPaths.size()) +
-                        " requested files.";
-    }
-    if (!concurrentError.empty() &&
-        !isCancelled.load(std::memory_order_relaxed)) {
-      archive_file::appendDebugLogLine(
-          "Falling back to serial archive audio batch read: " +
-          fspath_to_utf8(batch.archivePath) + ": " + concurrentError);
-    }
-  }
-
-  auto pauseCallback = [&isCancelled]() {
-    return !isCancelled.load(std::memory_order_relaxed);
-  };
-  if (range.has_value()) {
-    std::string rangeError;
-    if (archive_file::readArchiveEntriesInRange(batch.archivePath,
-                                                batch.innerPaths, *range, files,
-                                                &rangeError, pauseCallback) &&
-        files.size() == batch.innerPaths.size()) {
-      return true;
-    }
-    files.clear();
-  }
-  return archive_file::readArchiveEntries(batch.archivePath, batch.innerPaths,
-                                          files, errorMessage, pauseCallback);
-}
-
 bool decodedSoundIsValid(const DecodedSound &decoded) {
   return decoded.info.frames > 0 && decoded.info.channels > 0 &&
          decoded.info.samplerate > 0 &&
@@ -240,22 +164,14 @@ void preloadArchivedDecodedSounds(const bms_parser::Chart &chart,
                                   std::atomic_bool &isCancelled,
                                   const RenderOptions &options) {
   std::unordered_set<int> seenWavs;
-  std::vector<int> wavOrder;
-  wavOrder.reserve(audioEvents.size());
-  for (const auto &event : audioEvents) {
-    if (event.wav == bms_parser::Parser::NoWav) {
-      continue;
-    }
-    if (seenWavs.insert(event.wav).second) {
-      wavOrder.push_back(event.wav);
-    }
-  }
-
   std::unordered_map<path_t, ArchiveAudioBatch> archiveBatches;
   std::vector<path_t> archiveBatchOrder;
   std::size_t archivedWavCount = 0;
-  for (const int wav : wavOrder) {
-    if (isCancelled || decodedSounds.contains(wav)) {
+  for (const auto &event : audioEvents) {
+    if (isCancelled) return;
+    const int wav = event.wav;
+    if (wav == bms_parser::Parser::NoWav || !seenWavs.insert(wav).second ||
+        decodedSounds.contains(wav)) {
       continue;
     }
 
@@ -283,77 +199,48 @@ void preloadArchivedDecodedSounds(const bms_parser::Chart &chart,
     if (isCancelled) {
       break;
     }
-    const auto batchIt = archiveBatches.find(archiveKey);
-    if (batchIt == archiveBatches.end()) {
-      continue;
-    }
-
-    const ArchiveAudioBatch &batch = batchIt->second;
-    std::vector<archive_file::FileData> files;
-    std::string errorMessage;
-    const auto range = entryRangeForChartArchive(chart, batch.archivePath);
-    const auto readStart = std::chrono::steady_clock::now();
-    if (!readArchiveAudioBatch(batch, range, files, &errorMessage,
-                               isCancelled)) {
-      logMessage(options, "Chart audio archived preload failed: " +
-                              fspath_to_utf8(batch.archivePath) +
-                              ": " + errorMessage);
-      continue;
-    }
-    logMessage(options, "Chart audio archive batch read: " +
-                            fspath_to_utf8(batch.archivePath) +
-                            " files=" + std::to_string(files.size()) +
-                            " time=" + secondsString(elapsedMicros(readStart)) +
-                            "s");
-
-    const auto decodeStart = std::chrono::steady_clock::now();
+    const auto &batch = archiveBatches.at(archiveKey);
     std::mutex decodedSoundsMutex;
-    std::atomic_size_t decodedInBatch = 0;
-    std::atomic_size_t failedInBatch = 0;
-    parallel_for_each_index(files.size(), [&](std::size_t i) {
-      if (isCancelled) {
-        return;
-      }
-      const auto &file = files[i];
-      const std::filesystem::path virtualPath =
-          archive_file::makeVirtualPath(batch.archivePath, file.path);
-      const path_t soundPath = fspath_to_path_t(virtualPath);
-      const auto idsIt = batch.wavIdsByPath.find(soundPath);
-      if (idsIt == batch.wavIdsByPath.end()) {
-        return;
-      }
+    std::size_t failedInBatch = 0;
+    // Keep encoded data charged to the same extraction/decode queue used by
+    // gameplay. Only decoded PCM survives the callback, shared by WAV aliases.
+    const auto consume = [&](archive_file::FileData &&file) {
+      if (isCancelled) return false;
+      const auto soundPath = fspath_to_path_t(
+          archive_file::makeVirtualPath(batch.archivePath, file.path));
+      const auto ids = batch.wavIdsByPath.find(soundPath);
+      if (ids == batch.wavIdsByPath.end()) return true;
 
       auto decoded = std::make_shared<DecodedSound>();
       if (!decodeAudioBytesToPCM(soundPath, file.bytes, decoded->pcm,
                                  decoded->info, isCancelled) ||
           !decodedSoundIsValid(*decoded)) {
-        std::lock_guard<std::mutex> lock(decodedSoundsMutex);
-        for (const int wav : idsIt->second) {
-          decodedSounds.emplace(wav, std::shared_ptr<DecodedSound>{});
-        }
-        ++failedInBatch;
-        return;
+        decoded.reset();
       }
-
-      std::lock_guard<std::mutex> lock(decodedSoundsMutex);
-      for (const int wav : idsIt->second) {
-        if (decodedSounds.emplace(wav, decoded).second) {
-          ++decodedInBatch;
-        }
+      if (isCancelled) return false;
+      std::lock_guard lock(decodedSoundsMutex);
+      if (!decoded) ++failedInBatch;
+      for (const int wav : ids->second) {
+        if (decodedSounds.emplace(wav, decoded).second && decoded) ++decodedCount;
       }
-    });
-    decodedCount += decodedInBatch.load(std::memory_order_relaxed);
-    if (failedInBatch.load(std::memory_order_relaxed) > 0) {
+      return true;
+    };
+    std::string errorMessage;
+    if (!audio::ConsumeArchiveAssetBatch(
+            batch.archivePath, batch.innerPaths,
+            parallel_worker_count(batch.innerPaths.size()),
+            kArchiveAudioMaxInFlightBytes, consume, &errorMessage, isCancelled)) {
+      if (isCancelled) return;
+      // Keep successful deliveries. The mixing pass resolves only missing IDs.
+      logMessage(options, "Chart audio archived preload failed: " +
+                              fspath_to_utf8(batch.archivePath) +
+                              ": " + errorMessage);
+    }
+    if (failedInBatch > 0) {
       logMessage(options, "Chart audio archive decode failures: " +
                               fspath_to_utf8(batch.archivePath) +
-                              " count=" +
-                              std::to_string(failedInBatch.load(
-                                  std::memory_order_relaxed)));
+                              " count=" + std::to_string(failedInBatch));
     }
-    logMessage(options, "Chart audio archive batch decode: " +
-                            fspath_to_utf8(batch.archivePath) +
-                            " time=" +
-                            secondsString(elapsedMicros(decodeStart)) + "s");
   }
   logMessage(options, "Chart audio archived preload finished: decoded=" +
                           std::to_string(decodedCount) + " time=" +

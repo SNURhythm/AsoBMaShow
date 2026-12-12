@@ -24,6 +24,9 @@
 #include <streambuf>
 #include <string>
 #include <system_error>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace {
 int failures = 0;
@@ -304,6 +307,27 @@ void testMonoAudioRoundTrip() {
   const auto invalid = AppSettingsStore::Load(path);
   expect(!invalid.settings.audioVideo.audio.monoAudio && !invalid.diagnostics.empty(),
          "malformed mono audio is diagnosed and retains the stereo default");
+}
+
+void testLegacyInvalidNumbersPreserveLastValidSetting() {
+  std::istringstream input(
+      "audio_offset_ms = +19\naudio_offset_ms=27ms\n"
+      "visible_time_green_number=420\nvisible_time_green_number=3.5\n"
+      "gameplay_hispeed=2.5\ngameplay_hispeed=NaN\n"
+      "bga_blur_strength=3.5\nbga_blur_strength=7px\n"
+      "bga_enabled=no\nbga_enabled=maybe\nvisual_offset_ms=-13\n");
+  const auto result = AppSettingsStore::LoadLegacyCfgStreamForTesting(input);
+  const auto &settings = result.settings;
+  expect(result.status == AppSettingsLoadStatus::Loaded &&
+             settings.audioOffsetMs == 19 && settings.visualOffsetMs == -13 &&
+             settings.visibleTimeGreenNumber() == 420 &&
+             settings.gameplayHispeed == 2.5F && settings.bgaBlurStrength == 3.5F &&
+             !settings.bgaEnabled,
+         "invalid overrides preserve earlier values and later settings still load");
+  expect(hasDiagnostic(result.diagnostics, "audio_offset_ms", "") &&
+             hasDiagnostic(result.diagnostics, "gameplay_hispeed", "") &&
+             !hasDiagnostic(result.diagnostics, "27ms", ""),
+         "bad numeric settings identify the key without logging field contents");
 }
 
 void testLegacyFixtureLoadsEverySetting() {
@@ -2163,6 +2187,57 @@ void testInvalidValuesAreSanitizedWithDiagnostics() {
   expect(!result.diagnostics.empty(), "invalid values produce diagnostics");
 }
 
+void testAtomicWritesPreserveRacingStagingEntries() {
+  for (const bool withBackup : {false, true}) {
+    TempDirectory temp;
+    const auto target = temp.path() / "settings.json";
+    const auto staging = temp.path() / (withBackup ? "settings.json.bak.pending"
+                                                   : "settings.json.tmp");
+    const auto other = temp.path() / "other";
+    writeFile(target, "current");
+    writeFile(other, "unrelated");
+    auto operations = withBackup ? atomic_file::defaultOperations()
+                                 : atomic_file::privateFileOperations();
+    const auto create = operations.writeAndSync;
+    operations.writeAndSync = [&](const auto &path, auto bytes, auto &error) {
+      if (path == staging) {
+        std::filesystem::create_hard_link(other, staging);
+      }
+      return create(path, bytes, error);
+    };
+    const std::string replacement = "replacement";
+    const auto bytes = std::as_bytes(std::span(replacement));
+    std::string error;
+    const bool saved = withBackup
+                           ? atomic_file::writeWithBackup(target, bytes, error, &operations)
+                           : atomic_file::writeWithoutBackup(target, bytes, error, &operations);
+    expect(!saved && !error.empty() && readFile(target) == "current",
+           "a collision during staging fails before replacing the destination");
+    expect(readFile(other) == "unrelated" && readFile(staging) == "unrelated",
+           "failed staging neither truncates nor deletes a racing hard link");
+  }
+}
+
+void testNonRegularSettingsFiles() {
+  TempDirectory temp;
+  const auto path = temp.path() / "settings.json";
+#ifdef _WIN32
+  std::filesystem::create_directory(path);
+#else
+  if (::mkfifo(path.c_str(), 0600) != 0) {
+    expect(false, "create settings FIFO fixture");
+    return;
+  }
+#endif
+  expect(versioned_json::loadAndMigrate(path, 0, {}).status ==
+             versioned_json::LoadStatus::IoError,
+         "settings load rejects non-regular entries before opening them");
+  std::string diagnostic;
+  expect(!atomic_file::writeWithBackup(path, {}, diagnostic) &&
+             !std::filesystem::exists(temp.path() / "settings.json.tmp"),
+         "backup never opens a special file or leaves a staging file");
+}
+
 void testAtomicFailureRestoresDestinationAndExistingBackup() {
   TempDirectory temp;
   const auto target = temp.path() / "settings.json";
@@ -2259,11 +2334,13 @@ void testAtomicUnicodeBackupLifecycle() {
            "atomic Unicode replacement removes staging files");
     writeFile(pending, "pending");
     writeFile(previous, "previous");
+    writeFile(temporary, "interrupted");
     const bool cleaned = atomic_file::removeBackupArtifacts(target, error);
     expect(cleaned, "atomic Unicode backup cleanup succeeds: " + error);
     expect(!std::filesystem::exists(backup) &&
                !std::filesystem::exists(pending) &&
-               !std::filesystem::exists(previous),
+               !std::filesystem::exists(previous) &&
+               !std::filesystem::exists(temporary),
            "atomic Unicode cleanup removes every backup artifact");
     expect(readFile(target) == "third",
            "atomic Unicode backup cleanup preserves the destination");
@@ -3250,6 +3327,7 @@ int main() {
   testOrientationPresentationMigrationAndIndependentRoundTrip();
   testPresentationValidationAndRuntimeSelection();
   testLegacyFixtureLoadsEverySetting();
+  testLegacyInvalidNumbersPreserveLastValidSetting();
   testJsonRoundTripIncludesAudioAndVideo();
   testGameplaySkinPlayerConfigSelectorsRoundTrip();
   testGameplaySkinPlayerConfigSelectorsUseBeatorajaBounds();
@@ -3295,6 +3373,8 @@ int main() {
   testOversizedVersionsAndSettingsFailClosed();
   testLegacyIoFailuresAreInvalid();
   testInvalidValuesAreSanitizedWithDiagnostics();
+  testAtomicWritesPreserveRacingStagingEntries();
+  testNonRegularSettingsFiles();
   testAtomicFailureRestoresDestinationAndExistingBackup();
   testAtomicSuccessRotatesOneBackupGeneration();
   testAtomicFirstSaveCreatesNestedParents();

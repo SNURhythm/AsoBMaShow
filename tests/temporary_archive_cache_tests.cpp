@@ -1,4 +1,5 @@
 #include "archive/TemporaryCache.h"
+#include "archive/CacheFile.h"
 
 #include <atomic>
 #include <cassert>
@@ -97,6 +98,9 @@ void testCancellationAfterIdentityResolutionDoesNotWrite() {
   cancelled = false;
   assert(!cache.materialize(root, resolve, {'x'}, &error, &cancelled));
   assert(read(output) == "existing");
+  cancelled = false;
+  assert(!cache.materialize(root, resolve, std::vector<unsigned char>(8), &error, &cancelled));
+  assert(error == "Materialize cancelled." && read(output) == "existing");
 }
 
 void testFilesystemErrorsPreserveExistingEntries() {
@@ -121,6 +125,25 @@ void testFilesystemErrorsPreserveExistingEntries() {
   result = cache.materialize(root, [&] { return root / "entry"; }, {'x'}, &error);
   assert(!result && error.starts_with("Could not read cached archive entry size:"));
   assert(std::filesystem::is_directory(root / "entry"));
+}
+
+void testInterruptedCachePublicationPreservesOldFile() {
+  TempDirectory temporary;
+  const auto path = temporary.path / "media.wav";
+  write(path, "existing");
+  // Reserve the next staging name to exercise exclusive-open collision handling.
+  auto occupied = path;
+  occupied += ".tmp-" + stable_hash::hex64(archive_file::cache_file::nextStagingId() + 1);
+  write(occupied, "occupied");
+  bool invoked = false;
+  assert(!archive_file::cache_file::publish(path, [&](std::FILE *file) {
+    invoked = true;
+    assert(std::fputs("partial", file) >= 0);
+    return false;
+  }));
+  assert(invoked && read(path) == "existing" && read(occupied) == "occupied");
+  assert(std::distance(std::filesystem::directory_iterator(temporary.path),
+                       std::filesystem::directory_iterator{}) == 2);
 }
 
 void testMeasurementAndProtectedCleanupCountNestedEntries() {
@@ -162,6 +185,38 @@ void testCleanupUsesCurrentPathIdentityForProtectedEntries() {
 }
 
 #ifndef _WIN32
+void testCacheMutationsDoNotFollowLinks() {
+  TempDirectory temporary;
+  const auto root = temporary.path / "cache";
+  const auto output = root / "entry";
+  const auto external = temporary.path / "external";
+  write(external / "entry", "original");
+  std::filesystem::create_directory_symlink(external, root);
+  archive_file::TemporaryCache cache;
+  archive_file::TemporaryCacheCleanupResult cleaned;
+  const auto resolve = [&] { return output; };
+  assert(!cache.cleanup(root, cleaned, {}, pathKey));
+  assert(cleaned.removedEntries == 0 && read(external / "entry") == "original");
+  assert(!cache.materialize(root, resolve, {'x'}));
+  std::filesystem::remove(root);
+  std::filesystem::create_directory(root);
+  std::filesystem::create_symlink(external / "entry", output);
+  assert(!cache.materialize(root, resolve, std::vector<unsigned char>(8)));
+  assert(!cache.materialize(root, resolve, {'x'}));
+  std::filesystem::remove(output);
+  std::filesystem::create_symlink(external / "missing", output);
+  assert(!cache.materialize(root, resolve, {'x'}));
+  assert(!std::filesystem::exists(external / "missing"));
+  std::filesystem::remove(output);
+  std::filesystem::create_hard_link(external / "entry", output);
+  assert(cache.materialize(root, resolve, std::vector<unsigned char>(8, 'a')) == output);
+  assert(read(output) == "aaaaaaaa" && read(external / "entry") == "original");
+  std::filesystem::remove(output);
+  std::filesystem::create_hard_link(external / "entry", output);
+  assert(cache.materialize(root, resolve, {'x'}) == output);
+  assert(read(output) == "x" && read(external / "entry") == "original");
+}
+
 void testLinkedTargetsDoNotContributeToCacheBytes() {
   TempDirectory temporary;
   const auto root = temporary.path / "cache";
@@ -182,8 +237,8 @@ void testLinkedTargetsDoNotContributeToCacheBytes() {
   assert(usage.bytes == 7 && usage.entries == 8);
   const auto rootAlias = temporary.path / "cache-alias";
   std::filesystem::create_directory_symlink(root, rootAlias);
-  assert(cache.measure(rootAlias, usage));
-  assert(usage.path == rootAlias && usage.bytes == 7 && usage.entries == 8);
+  assert(!cache.measure(rootAlias, usage));
+  assert(usage.path == rootAlias && usage.cacheExisted && usage.bytes == 0 && usage.entries == 0);
   archive_file::TemporaryCacheCleanupResult cleaned;
   assert(cache.cleanup(root, cleaned, {protectedLink}, pathKey));
   assert(cleaned.removedBytes == 7 && cleaned.removedEntries == 7);
@@ -265,9 +320,11 @@ int main() {
   testCancelledMaterializationDoesNotCreateCacheOrResolveIdentity();
   testCancellationAfterIdentityResolutionDoesNotWrite();
   testFilesystemErrorsPreserveExistingEntries();
+  testInterruptedCachePublicationPreservesOldFile();
   testMeasurementAndProtectedCleanupCountNestedEntries();
   testCleanupUsesCurrentPathIdentityForProtectedEntries();
 #ifndef _WIN32
+  testCacheMutationsDoNotFollowLinks();
   testLinkedTargetsDoNotContributeToCacheBytes();
 #endif
   testMeasurementCancellationAndMissingCache();

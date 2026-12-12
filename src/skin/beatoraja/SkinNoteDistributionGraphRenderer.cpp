@@ -60,9 +60,11 @@ std::int64_t cursorPixel(std::int64_t millis, int width,
                          std::size_t seconds) noexcept {
   const long double value = static_cast<long double>(millis) * width /
                             (static_cast<long double>(seconds) * 1000.0L);
-  if (value <= std::numeric_limits<std::int64_t>::min())
+  // Both bounds are exact even where long double has 53 bits of precision.
+  constexpr long double minimum = std::numeric_limits<std::int64_t>::min();
+  if (value <= minimum)
     return std::numeric_limits<std::int64_t>::min();
-  if (value >= std::numeric_limits<std::int64_t>::max())
+  if (value >= -minimum)
     return std::numeric_limits<std::int64_t>::max();
   return static_cast<std::int64_t>(value);
 }

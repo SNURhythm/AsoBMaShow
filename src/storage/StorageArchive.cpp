@@ -1,5 +1,6 @@
 #include "StorageArchive.h"
 #include "StorageArchiveDb.h"
+#include "StorageArchivePath.h"
 #include "../text/Utf8.h"
 #include "../archive/ArchiveEntryFilter.h"
 #include "../ArchiveFile.h"
@@ -27,10 +28,6 @@ FileIdentity identityOf(const fs::path &path, const std::vector<fs::path> &roots
   std::string error; const auto identity = ReadFileIdentity(path, error, roots);
   if (!identity) throw StorageArchiveError(StorageReason::UnsafePath, error);
   return *identity;
-}
-std::string pathText(const fs::path &path) { const auto utf8 = path.generic_u8string(); return {utf8.begin(), utf8.end()}; }
-std::string lower(std::string text) {
-  for (auto &c : text) if (c >= 'A' && c <= 'Z') c += 'a' - 'A'; return text;
 }
 std::string decoded(std::string raw, bool utf8) {
   if (asobmashow::text::validUtf8(raw)) return raw;
@@ -72,7 +69,7 @@ void safeName(std::string &name, bool directory) {
       name.find(':') == std::string::npos && name.front() != '/', "Unsafe archive filename", StorageReason::UnsafePath);
   if (directory && name.back() == '/') name.pop_back();
   require(!name.empty(), "Empty archive filename", StorageReason::UnsafePath);
-  const auto path = fs::u8path(name);
+  const auto path = pathFromText(name);
   for (const auto &part : path) require(part != ".." && part != "." && !part.empty(), "Unsafe archive path", StorageReason::UnsafePath);
   require(pathText(path.lexically_normal()) == name, "Non-normalized archive path", StorageReason::UnsafePath);
 }
@@ -169,9 +166,9 @@ StorageArchive::StorageArchive(const fs::path &path, const fs::path &manifest,
   try {
     require(identity.bytes >= 4, "Archive is too short");
     const auto signature = io.Read(0, 4);
-    if (signature == "PK\003\004" || signature == "PK\005\006" || lower(path.extension().string()) == ".zip") ParseZip(check);
+    if (signature == "PK\003\004" || signature == "PK\005\006" || lower(pathText(path.extension())) == ".zip") ParseZip(check);
     else {
-      require(lower(path.extension().string()) == ".tar", "This archive format does not support bounded in-place updates");
+      require(lower(pathText(path.extension())) == ".tar", "This archive format does not support bounded in-place updates");
       format_ = StorageArchiveFormat::Tar; ParseTar(check);
     }
     std::uint64_t end = 0;
@@ -219,14 +216,14 @@ void StorageArchive::ValidateBrowsingIndex(Checkpoint check) const {
   Statement missing(db->value, "SELECT name FROM entries WHERE id NOT IN (SELECT id FROM reviewed_entries)");
   while (missing.step()) {
     active(check);
-    require(archive_file::isSystemEntry(fs::u8path(missing.bytes(0))),
+    require(archive_file::isSystemEntry(pathFromText(missing.bytes(0))),
         "Physical archive contains entries absent from the browsing index");
   }
   db->exec("COMMIT; DROP TABLE reviewed_entries;");
   io.CheckPath();
 }
 void StorageArchive::Add(const StorageArchiveEntry &entry, Statement &q) {
-  const auto path = fs::u8path(entry.name);
+  const auto path = pathFromText(entry.name);
   auto stem = path; stem.replace_extension();
   const auto kind = asobmshow::chart_assets::ClassifyMediaPath(path);
   q.reset();
@@ -435,7 +432,7 @@ std::optional<AssetCandidate> StorageArchive::Candidate(const StorageArchiveEntr
 std::optional<AssetCandidate> archive_detail::archiveCandidate(const StorageArchiveEntry &entry,
     const StoragePolicy &policy, StorageDiagnostic &reason, Statement &q) {
   reason = {}; if (entry.directory || !IsValid(policy)) return {};
-  const auto path = fs::u8path(entry.name), extension = path.extension();
+  const auto path = pathFromText(entry.name), extension = path.extension();
   if (archive_file::isSystemEntry(path)) return {};
   const auto kind = asobmshow::chart_assets::ClassifyMediaPath(path);
   const auto ext = asobmshow::chart_assets::LowerMediaExtension(path);
@@ -456,7 +453,7 @@ std::optional<AssetCandidate> archive_detail::archiveCandidate(const StorageArch
       reason = {StorageReason::Collision, "Same-stem archive media alternatives are ambiguous"}; return {};
     }
     if (!existing.empty()) {
-      const auto destination = fs::u8path(existing);
+      const auto destination = pathFromText(existing);
       auto existingStem = destination; existingStem.replace_extension();
       // Archive folders and stems are case-sensitive even though the collision
       // lookup also detects case aliases. Only the extension may differ in case.
@@ -533,7 +530,7 @@ std::string StorageArchive::Replacement(StorageArchiveEntry &entry, std::string_
   const auto dot = entry.rawName.find_last_of('.');
   require(dot != std::string::npos && entry.rawName.find('/', dot) == std::string::npos, "Missing archive media extension");
   entry.rawName.replace(dot, std::string::npos, extension);
-  auto name = fs::u8path(entry.name); name.replace_extension(extension); entry.name = pathText(name);
+  auto name = pathFromText(entry.name); name.replace_extension(extension); entry.name = pathText(name);
   entry.bytes = entry.packed = bytes; entry.crc = crc; entry.method = 0; entry.flags &= 0x800;
   if (format_ == StorageArchiveFormat::Tar) {
     require(bytes < (std::uint64_t(1) << 33), "TAR replacement exceeds octal size limit");

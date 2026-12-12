@@ -744,25 +744,13 @@ bool InsertScheduledSound(AudioCallbackState &state,
   }
 
   scheduledSound.soundData->hasBeenScheduled = true;
-  if (state.scheduledSoundCount == 0 ||
-      !scheduledSoundLess(
-          scheduledSound,
-          state.scheduledSounds[state.scheduledSoundCount - 1])) {
-    state.scheduledSounds[state.scheduledSoundCount++] = scheduledSound;
-    if (!IsSystemBus(scheduledSound.bus)) {
-      state.scheduledNonSystemSounds.fetch_add(1, std::memory_order_release);
-    }
-    return true;
-  }
-
-  size_t insertIndex = 0;
-  while (
-      insertIndex < state.scheduledSoundCount &&
-      !scheduledSoundLess(scheduledSound, state.scheduledSounds[insertIndex])) {
-    ++insertIndex;
-  }
-  for (size_t index = state.scheduledSoundCount; index > insertIndex; --index) {
-    state.scheduledSounds[index] = state.scheduledSounds[index - 1];
+  // Schedules usually arrive in order. Move only the later events, using
+  // logical indices so insertion also works across a wrapped buffer.
+  size_t insertIndex = state.scheduledSoundCount;
+  while (insertIndex > 0 &&
+         scheduledSoundLess(scheduledSound, state.scheduledSounds[insertIndex - 1])) {
+    state.scheduledSounds[insertIndex] = state.scheduledSounds[insertIndex - 1];
+    --insertIndex;
   }
   state.scheduledSounds[insertIndex] = scheduledSound;
   ++state.scheduledSoundCount;
@@ -936,54 +924,6 @@ bool CommitRealtimeCommand(
   return true;
 }
 
-void DrainRealtimeCommands(AudioCallbackState &state, bool rendering) noexcept {
-  (void)rendering;
-  std::uint32_t readCursor =
-      state.realtimeCommandReadCursor.load(std::memory_order_relaxed);
-  const std::uint32_t writeCursor =
-      state.realtimeCommandWriteCursor.load(std::memory_order_acquire);
-  while (readCursor != writeCursor) {
-    const AudioCommand &command = state.realtimeCommandQueue[
-        readCursor % kRealtimeAudioCommandQueueSize];
-    switch (command.type) {
-    case AudioCommandType::PlayNow:
-      AppendRealtimeActiveSound(state, command.soundData, command.bus,
-                                command.startFrame, command.voiceId, command.startFractionQ32);
-      break;
-    case AudioCommandType::Schedule:
-      InsertScheduledSound(state, {.soundData = command.soundData,
-                                   .bus = command.bus,
-                                   .startMicros = command.startMicros,
-                                   .sequence = command.sequence,
-                                   .startFrame = command.startFrame,
-                                   .startFractionQ32 = command.startFractionQ32,
-                                   .gain = command.gain,
-                                   .loop = command.loop,
-                                   .voiceId = command.voiceId});
-      break;
-    case AudioCommandType::SetVoiceGain:
-      SetVoiceGain(state, command.voiceId, command.gain);
-      break;
-    case AudioCommandType::StopOwner:
-      RemoveSound(state, command.soundData);
-      if (command.soundData != nullptr) {
-        command.soundData->ownerControlAcknowledgedSequence.store(
-            command.submissionSequence, std::memory_order_release);
-      }
-      if (command.acknowledgement != nullptr) {
-        command.acknowledgement->store(true, std::memory_order_release);
-      }
-      break;
-    case AudioCommandType::StopAll:
-      ClearCallbackSounds(state);
-      break;
-    }
-    ++readCursor;
-  }
-  state.realtimeCommandReadCursor.store(readCursor,
-                                        std::memory_order_release);
-}
-
 static void ApplyCommand(AudioCallbackState &state,
                          const AudioCommand &command) noexcept {
   switch (command.type) {
@@ -997,10 +937,10 @@ static void ApplyCommand(AudioCallbackState &state,
                                  .startMicros = command.startMicros,
                                  .sequence = command.sequence,
                                  .startFrame = command.startFrame,
-                                   .startFractionQ32 = command.startFractionQ32,
+                                 .startFractionQ32 = command.startFractionQ32,
                                  .gain = command.gain,
                                  .loop = command.loop,
-                                   .voiceId = command.voiceId});
+                                 .voiceId = command.voiceId});
     break;
   case AudioCommandType::SetVoiceGain:
     SetVoiceGain(state, command.voiceId, command.gain);
@@ -1019,6 +959,27 @@ static void ApplyCommand(AudioCallbackState &state,
     ClearCallbackSounds(state);
     break;
   }
+}
+
+void DrainRealtimeCommands(AudioCallbackState &state) noexcept {
+  std::uint32_t readCursor =
+      state.realtimeCommandReadCursor.load(std::memory_order_relaxed);
+  const std::uint32_t writeCursor =
+      state.realtimeCommandWriteCursor.load(std::memory_order_acquire);
+  while (readCursor != writeCursor) {
+    const AudioCommand &command = state.realtimeCommandQueue[
+        readCursor % kRealtimeAudioCommandQueueSize];
+    if (command.type == AudioCommandType::PlayNow) {
+      AppendRealtimeActiveSound(state, command.soundData, command.bus,
+                                command.startFrame, command.voiceId,
+                                command.startFractionQ32);
+    } else {
+      ApplyCommand(state, command);
+    }
+    ++readCursor;
+  }
+  state.realtimeCommandReadCursor.store(readCursor,
+                                        std::memory_order_release);
 }
 
 void DrainCommands(AudioCallbackState &state,

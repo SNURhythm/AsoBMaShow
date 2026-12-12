@@ -25,6 +25,13 @@ state through portable interfaces, and risky reconfiguration has rollback or
 recovery behavior. Memory-pressure handling may evict idle media and decoded
 artwork but preserves active playback resources according to their lifecycle.
 
+Gameplay preloads required chart audio before playback. On start and seek,
+`AudioWrapper` checks the stopped backend once per batch, validates every
+mapped sound and reserves space for the complete schedule before inserting
+events. Equal-time events keep their authored order. A missing mapped sound
+or failed allocation leaves the previous schedule intact. The audio callback
+never opens chart files to play a note.
+
 Gameplay and UI/skin sounds use independent submixes under `ApplicationAudio`.
 `Jukebox` borrows the gameplay processor; scenes obtain system playback through
 `context.systemAudio()`. Each processor owns its commands, voices, PCM and clock.
@@ -98,6 +105,10 @@ remain software-decoded. The storage codec dialog probes the same decoder
 and import path before reporting hardware playback capability.
 
 ## Archived chart asset budgets
+
+The scanner and audio loader borrow the same read-only archive directory.
+Holding the index keeps its paths valid during cache eviction. Offline WAV
+export can release each encoded asset as soon as decoding finishes.
 
 Gameplay and audio export keep a 64 MiB concurrent extraction scheduling budget.
 Gameplay splits it between extraction and the decode queue when those stages

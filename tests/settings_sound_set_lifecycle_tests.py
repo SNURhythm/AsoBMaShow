@@ -12,6 +12,10 @@ class SettingsSoundSetLifecycleTests(unittest.TestCase):
     def test_late_picker_publication_after_real_layout_reset(self):
         layout = (ROOT / "src/scene/SettingsSceneLayout.cpp").read_text()
         skins = (ROOT / "src/scene/SettingsSceneSkins.cpp").read_text()
+        scene = (ROOT / "src/scene/SettingsScene.cpp").read_text()
+        cleanup = fixture_tools.function_body(scene, "void SettingsScene::cleanupScene()")
+        self.assertIn("resetViewState();", cleanup,
+                      "registered scene cleanup must invalidate the same controls as a rebuild")
         reset = fixture_tools.function_body(layout, "void SettingsScene::resetViewState()")
         pointers = sorted(set(re.findall(r"^  (\w+) = nullptr;", reset, re.MULTILINE)) -
                           {"skinSelectSoundSetInput"})

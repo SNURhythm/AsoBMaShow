@@ -5,8 +5,6 @@
 #include "../input/InputTypes.h"
 
 #include <algorithm>
-#include <charconv>
-#include <optional>
 #include <string>
 #include <string_view>
 
@@ -167,19 +165,6 @@ inputDeviceStatusLabel(input::InputDeviceStatus status) {
     return i18n::message("settings.input.retrying.label");
   }
   return i18n::message("settings.input.disconnected.label");
-}
-
-inline std::optional<int> parseGyroscopeSettingInteger(std::string_view text) {
-  if (text.empty()) {
-    return std::nullopt;
-  }
-  int value = 0;
-  const auto [end, error] =
-      std::from_chars(text.data(), text.data() + text.size(), value);
-  if (error != std::errc{} || end != text.data() + text.size()) {
-    return std::nullopt;
-  }
-  return value;
 }
 
 } // namespace settings_scene

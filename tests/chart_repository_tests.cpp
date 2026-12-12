@@ -37,6 +37,8 @@
 
 namespace {
 
+constexpr int kExpectedChartSchemaVersion = 17;
+
 static_assert(std::is_move_constructible_v<ChartRepository::Session>);
 static_assert(std::is_move_assignable_v<ChartRepository::Session>);
 static_assert(!std::is_copy_constructible_v<ChartRepository::Session>);
@@ -135,6 +137,7 @@ int observedReadVmSteps = 0;
 int observedProbeVmSteps = 0;
 std::string deniedChartReadColumn;
 bool interruptSelectionRead = false;
+sqlite3 *labelRefreshWriter = nullptr;
 struct PhysicalDirectoryPageObservation {
   std::size_t limit = 0;
   std::size_t offset = 0;
@@ -160,8 +163,15 @@ int traceStatement(unsigned mask, void *, void *statement, void *) {
   }
   const char *sql = sqlite3_sql(static_cast<sqlite3_stmt *>(statement));
   const std::string_view sqlText = sql != nullptr ? sql : "";
+  if (labelRefreshWriter && mask == SQLITE_TRACE_ROW &&
+      sqlText.starts_with("WITH label_keys(")) {
+    assert(sqlite3_exec(labelRefreshWriter,
+                        "UPDATE difficulty_tables SET symbol='N' WHERE id=1",
+                        nullptr, nullptr, nullptr) == SQLITE_OK);
+    labelRefreshWriter = nullptr;
+  }
   if (observingScopedScan && mask == SQLITE_TRACE_PROFILE &&
-      sqlText.starts_with("SELECT path, md5, sha256 FROM chart_meta")) {
+      sqlText.find(" FROM chart_meta") != std::string_view::npos) {
     scopedScanFullSteps += sqlite3_stmt_status(static_cast<sqlite3_stmt *>(statement), SQLITE_STMTSTATUS_FULLSCAN_STEP, 1);
     scopedScanVmSteps += sqlite3_stmt_status(static_cast<sqlite3_stmt *>(statement), SQLITE_STMTSTATUS_VM_STEP, 1);
   }
@@ -653,7 +663,7 @@ void testSessionRoundTripAndReadinessCost() {
 
   Database inspection = openDatabase(path);
   assert(inspection);
-  assert(queryInt(inspection.get(), "PRAGMA user_version") == 16);
+  assert(queryInt(inspection.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
   SqliteStatementHandle journalMode;
   assert(prepareSqliteStatement(inspection.get(), "PRAGMA journal_mode",
                                 journalMode) == SQLITE_OK);
@@ -864,7 +874,7 @@ void testRejectedFamiliesRemainUnchanged() {
     assert(execute(database.get(),
                    "CREATE TABLE sentinel(value TEXT);"
                    "INSERT INTO sentinel VALUES('unchanged');"
-                   "PRAGMA user_version=17"));
+                   "PRAGMA user_version=" + std::to_string(kExpectedChartSchemaVersion + 1)));
   }
   const auto futureBefore =
       repository_test::rawDatabaseFamilySnapshot(futurePath);
@@ -1370,6 +1380,7 @@ void testCourseFallbackLookupUsesHashIndexes() {
       "(1,'2','sha-only','','Zulu',20000),"
       "(1,'3','','md5-only','Alpha',20000),"
       "(1,'4','sha-only','md5-only','Both',30000),"
+      "(1,'3','','md5-only','Repeated label',31000),"
       "(2,'9','sha-only','md5-only','Wrong table',0),"
       "(1,'8','','','Empty hashes',0);"
       "INSERT INTO difficulty_courses(id,table_id,name,course_key) VALUES(1,1,'Course','key');"
@@ -1394,6 +1405,60 @@ void testCourseFallbackLookupUsesHashIndexes() {
   assert(std::ranges::all_of(stages, [](const auto &stage) { return stage.unavailable; }));
   std::cout << "Course fallback lookup VM steps: " << observedReadVmSteps << std::endl;
   assert(observedReadVmSteps > 0 && observedReadVmSteps < 5000);
+  assert(!traced("CREATE TABLE IF NOT EXISTS difficulty_"));
+  assert(!traced("WHERE COALESCE(TRIM(dc.course_key), '') = ''"));
+
+  // A single result lookup should touch only the matching table entries.
+  // SHA-256 labels come first, in table order, then any unique MD5 labels.
+  bms_parser::ChartMeta meta;
+  meta.SHA256 = " SHA-ONLY ";
+  meta.MD5 = "md5-only";
+  cancelReadSql = "WITH label_keys(";
+  observedReadVmSteps = 0;
+  assert(session->DifficultyTableLabelsForChart(meta) == "L2 / L4 / O9 / L3");
+  assert(observedReadVmSteps > 0 && observedReadVmSteps < 1000);
+
+  // Cross a batch boundary and include one chart with neither hash.
+  assert(execute(database.get(),
+      "INSERT INTO chart_meta(path,sha256,md5,title) "
+      "SELECT printf('%04d.bms',id),sha256,md5,'Song' "
+      "FROM difficulty_table_entries WHERE id <= 257;"
+      "INSERT INTO chart_meta(path,sha256,md5,title) VALUES('unknown.bms','','','Unknown')"));
+  std::vector<ChartMetaRecord> songs(1);
+  songs.front().difficultyTableLabels = "Keep";
+  std::stop_source cancelled;
+  readCancellation = &cancelled;
+  cancelReadAfterRows = 3;
+  observedReadRows = 0;
+  bool threw = false;
+  try {
+    session->QueryChartMeta({}, songs, cancelled.get_token());
+  } catch (const std::runtime_error &) {
+    threw = true;
+  }
+  readCancellation = nullptr;
+  cancelReadSql.clear();
+  assert(threw && observedReadRows == 3 && songs.size() == 1);
+  {
+    std::lock_guard lock(traceMutex);
+    tracedStatements.clear();
+  }
+  // A writer commits after the first matching row. All pages of this
+  // result must retain the old symbol, and the next lookup must see the new one.
+  labelRefreshWriter = database.get();
+  session->QueryChartMeta({}, songs);
+  assert(labelRefreshWriter == nullptr);
+  assert(songs.size() == 259 && songs.front().difficultyTableLabels == "Keep");
+  for (const auto &song : std::span(songs).subspan(1)) {
+    assert(song.difficultyTableLabels == (song.meta.SHA256.empty() ? "" : "L1"));
+  }
+  {
+    std::lock_guard lock(traceMutex);
+    assert(std::ranges::count_if(tracedStatements, [](const auto &sql) {
+      return sql.starts_with("WITH label_keys(");
+    }) == 2);
+  }
+  assert(session->DifficultyTableLabelsForChart(meta) == "N2 / N4 / O9 / N3");
 }
 
 void testDirectoryRecordsIncludeDirectChartsAndRawDescendants() {
@@ -2208,7 +2273,7 @@ void testChartMigrationCompatibilityMatrix() {
     assert(migrated.EnsureReady());
     Database database = openDatabase(path);
     assert(database);
-    assert(queryInt(database.get(), "PRAGMA user_version") == 16);
+    assert(queryInt(database.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
     assert(queryInt(database.get(), "SELECT COUNT(*) FROM chart_meta") == 0);
     assert(queryInt(database.get(),
                     "SELECT COUNT(*) FROM chart_favorites") == 1);
@@ -2377,7 +2442,7 @@ void testJudgeRankMigrationPreservesAddedDatesAcrossResumedScan() {
     assert(queryInt(database.get(),
                     "SELECT add_date FROM chart_meta WHERE title='New'") > 345678);
     assert(queryInt(database.get(), "SELECT adddate FROM folder") == 345678);
-    assert(queryInt(database.get(), "PRAGMA user_version") == 16);
+    assert(queryInt(database.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
   }
 }
 
@@ -2403,7 +2468,7 @@ void testBmsonMigrationPreservesLibrary() {
   ChartRepository repository(path);
   assert(repository.EnsureReady());
   auto db = openDatabase(path);
-  assert(queryInt(db.get(), "PRAGMA user_version") == 16);
+  assert(queryInt(db.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
   assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_meta") == 1);
   assert(queryInt(db.get(), "SELECT total_is_relative FROM chart_meta") == 0);
   assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_scan_cache") == 1);
@@ -2423,6 +2488,41 @@ void testBmsonMigrationPreservesLibrary() {
   assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_scan_cache") == 1);
   assert(queryInt(db.get(), "SELECT add_date FROM chart_meta") == 123456);
   assert(queryInt(db.get(), "SELECT length(bmson_mode_hint) FROM chart_meta") == 0);
+}
+
+void testDifficultyHashMigrationPreservesLibrary() {
+  TempDirectory temporary;
+  const auto path = temporary.path() / "difficulty-migration.db";
+  auto meta = chartMeta(temporary.path());
+  meta.MD5 = std::string(32, 'b');
+  {
+    ChartRepository repository(path);
+    auto session = repository.OpenSession();
+    assert(session && session->InsertChartMeta(meta));
+    auto db = openDatabase(path);
+    assert(db && execute(db.get(),
+        "INSERT INTO difficulty_tables(id,name,symbol) VALUES(1,'Legacy','L');"
+        "INSERT INTO difficulty_table_entries(table_id,level,sha256,md5) "
+        "SELECT 1,'1',' A' || substr(sha256,2) || ' ','' FROM chart_meta "
+        "UNION ALL SELECT 1,'2','',char(9) || 'B' || substr(md5,2) || char(13) FROM chart_meta;"
+        "INSERT INTO difficulty_courses(id,table_id,name,course_key) "
+        "VALUES(1,1,'Course','existing-key');"
+        "INSERT INTO difficulty_course_entries(course_id,sha256,md5) "
+        "SELECT 1,max(sha256),max(md5) FROM difficulty_table_entries;"
+        "INSERT INTO archive_scan_cache(path,solid,chart_count) VALUES('keep.zip',0,1);"
+        "PRAGMA user_version=16"));
+  }
+
+  ChartRepository reopened(path);
+  auto session = reopened.OpenSession();
+  assert(session && session->DifficultyTableLabelsForChart(meta) == "L1 / L2");
+  auto db = openDatabase(path);
+  assert(db && queryInt(db.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
+  assert(queryString(db.get(), "SELECT sha256 FROM difficulty_course_entries") == meta.SHA256);
+  assert(queryString(db.get(), "SELECT md5 FROM difficulty_course_entries") == meta.MD5);
+  assert(queryString(db.get(), "SELECT course_key FROM difficulty_courses") == "existing-key");
+  assert(queryString(db.get(), "SELECT title FROM chart_meta") == meta.Title);
+  assert(queryInt(db.get(), "SELECT chart_count FROM archive_scan_cache") == 1);
 }
 
 void testParserSemanticsMigrationIsResumable() {
@@ -2651,7 +2751,7 @@ void testChartMigrationReleaseFailureDoesNotReportSuccess() {
   {
     Database database = openDatabase(path);
     assert(database);
-    assert(queryInt(database.get(), "PRAGMA user_version") == 16);
+    assert(queryInt(database.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
     assert(queryInt(database.get(), "SELECT COUNT(*) FROM chart_meta") == 0);
     assert(queryInt(database.get(),
                     "SELECT required FROM chart_meta_rebuild_state "
@@ -4425,23 +4525,36 @@ void testScopedScanReadsOnlyRequestedPaths() {
   auto database = openDatabase(repository.DatabasePath());
   const auto scope = root / "small_%";
   const auto key = scope.generic_string();
-  assert(execute(database.get(), "UPDATE chart_meta SET path='" + key + "/a.bms' WHERE rowid=1;"
-      "UPDATE chart_meta SET path='" + key + "/nested/b.bms' WHERE rowid=2;"
-      "UPDATE chart_meta SET path='" + key + "neighbor/c.bms' WHERE rowid=3;"
+  assert(execute(database.get(),
+      "UPDATE chart_meta SET path='" + key + "/a.bms', source_priority=0, source_archive_size=0 WHERE rowid=1;"
+      "UPDATE chart_meta SET path='" + key + "/nested/b.bms', has_document=0, source_archive_size=0 WHERE rowid=2;"
+      "UPDATE chart_meta SET path='" + key + "neighbor/c.bms', source_priority=0 WHERE rowid=3;"
+      "UPDATE chart_meta SET source_priority=1, source_archive_size=0 WHERE rowid=4;"
+      "UPDATE chart_meta SET source_priority=0, source_archive_size=4294967296 WHERE rowid=5;"
       "INSERT INTO solid_archives(path) VALUES('" + key + "/nested/pack.zip'),('" + key + "neighbor/pack.zip')"));
   auto session = repository.OpenSession();
   const std::vector<std::filesystem::path> roots{scope, scope / "nested", scope};
   scopedScanFullSteps = scopedScanVmSteps = 0; observingScopedScan = true;
   const auto rows = session->LoadScanReconcileIdentities(roots);
   observingScopedScan = false;
-  assert(scopedScanFullSteps == 0 && scopedScanVmSteps < 200);
+  assert(scopedScanFullSteps == 0 && scopedScanVmSteps > 0 && scopedScanVmSteps < 200);
   assert(rows.size() == 2 && rows[0].path != rows[1].path);
+  for (const auto &row : rows) {
+    assert(row.hasDocument == (row.path == scope / "a.bms"));
+    assert(row.needsSourcePreferenceRefresh == (row.path == scope / "nested/b.bms"));
+  }
   const auto snapshot = session->LoadScanSnapshot(ChartScanSnapshotLoad::Reconcile, roots);
   assert(snapshot.charts.empty() && snapshot.solidArchives.size() == 1);
   const auto exact = session->LoadScanReconcileIdentities({scope / "a.bms"});
   assert(exact.size() == 1 && exact.front().path == scope / "a.bms");
   assert(session->LoadScanReconcileIdentities({root / "missing"}).empty());
-  assert(session->LoadScanReconcileIdentities().size() == 3000);
+  const auto allRows = session->LoadScanReconcileIdentities();
+  assert(allRows.size() == 3000);
+  // Only a.bms has both ordinary-source values set to zero. NULLs and
+  // nonzero values in either column require refresh, including 64-bit sizes.
+  for (const auto &row : allRows) {
+    assert(row.needsSourcePreferenceRefresh == (row.path != scope / "a.bms"));
+  }
   const auto sibling = std::filesystem::path(key + "-extra");
   assert(execute(database.get(), "UPDATE chart_meta SET path='" + sibling.generic_string() + "/c.bms' WHERE rowid=4;"
       "INSERT INTO solid_archives(path) VALUES('" + sibling.generic_string() + "/pack.zip');"
@@ -4573,7 +4686,7 @@ void testScratchlessMembershipWhileAnotherConnectionWrites() {
   table.symbol = "C";
   table.sourceUrl = "https://example.test/table.json";
   const std::string md5(32, 'e');
-  table.charts = {{.md5 = md5}};
+  table.charts = {{.level = "2", .md5 = std::string(32, 'E')}};
   table.courses = {{.name = "Grade", .charts = {{.md5 = md5}}}};
   assert(session->ReplaceDifficultyTable(table));
   auto writer = openDatabase(path);
@@ -4585,7 +4698,26 @@ void testScratchlessMembershipWhileAnotherConnectionWrites() {
   meta.MD5 = md5;
   assert(session->DifficultyTableSourcesForChart(meta) ==
          std::vector<std::string>{table.sourceUrl});
+  assert(session->DifficultyTableLabelsForChart(meta) == "C2");
+  const auto tables = session->SelectDifficultyTables();
+  assert(tables.size() == 1);
+  const ChartMetaQuery query{.tableId = tables.front().id};
+  assert(session->CountChartMeta(query) == 1);
+  std::vector<ChartMetaRecord> entries;
+  session->QueryChartMeta(query, entries);
+  assert(entries.size() == 1 && entries.front().difficultyTableLabels == "C2");
   assert(execute(writer.get(), "ROLLBACK"));
+
+  // The same chart may have different labels in another library. Switching
+  // between open sessions must also reflect a committed table update.
+  ChartRepository other(temp.path() / "other.db");
+  auto second = other.OpenSession();
+  table.symbol = "S";
+  assert(second && second->ReplaceDifficultyTable(table));
+  assert(second->DifficultyTableLabelsForChart(meta) == "S2");
+  assert(session->DifficultyTableLabelsForChart(meta) == "C2");
+  assert(execute(writer.get(), "UPDATE difficulty_table_entries SET level = '3'"));
+  assert(session->DifficultyTableLabelsForChart(meta) == "C3");
 }
 
 void testAssignmentCandidateQueries() {
@@ -4785,6 +4917,7 @@ int main(int argc, char **argv) {
   testSolidArchiveClassificationMigration();
   testParserSemanticsMigrationIsResumable();
   testBmsonMigrationPreservesLibrary();
+  testDifficultyHashMigrationPreservesLibrary();
   testSolidArchiveDirectoryLoadsOnlyArchiveRecords();
   testUnicodeSolidArchiveNameSurvivesScanAndBrowsing();
   testChartMigrationReleaseFailureDoesNotReportSuccess();

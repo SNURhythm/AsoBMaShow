@@ -29,6 +29,10 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -1053,26 +1057,86 @@ void testRecoveryRejectsOverlappingBootstrapOwnership() {
 }
 
 void testMalformedAndOversizedCatalogFailBootstrap() {
-  for (const bool oversized : {false, true}) {
-    TempDirectory temp;
-    const SkinStorageRoots roots = rootsBelow(temp.root());
-    writeText(roots.privateCatalog / "catalog.json",
-              oversized ? std::string(33 * 1024 * 1024, 'x') : "{");
-    writeText(roots.privateCatalog / "catalog.json.bak",
-              emptyCatalogDocument());
+  TempDirectory temp;
+  const SkinStorageRoots roots = rootsBelow(temp.root());
+  const fs::path path = roots.privateCatalog / "catalog.json";
+  writeText(roots.privateCatalog / "catalog.json.bak", emptyCatalogDocument());
+  const auto expectRejected = [&](std::string_view message) {
     SkinPackageCatalog catalog(roots.privateCatalog);
     FakeProfileSnapshots profiles;
     NoAliases aliases;
     SkinPackageStore store(roots, catalog, aliases, profiles);
     const auto recovered = store.recoverBeforeServiceStart();
-    expect(recovered.disposition == SkinRecoveryDisposition::Failed,
-           oversized ? "oversized catalog fails closed during bootstrap"
-                     : "malformed catalog fails closed during bootstrap");
+    expect(recovered.disposition == SkinRecoveryDisposition::Failed, message);
     expect(catalog.snapshot()->catalogGeneration == 0 &&
                catalog.snapshot()->packages.empty(),
            "failed catalog bootstrap never exposes backup/default as durable "
            "metadata");
+  };
+  writeText(path, "{");
+  expectRejected("malformed catalog fails closed during bootstrap");
+  fs::resize_file(path, 32ULL * 1024 * 1024 + 1);
+  expectRejected("oversized catalog fails closed during bootstrap");
+  writeText(path, emptyCatalogDocument() + '\0' + "{}");
+  expectRejected("a NUL cannot hide trailing catalog bytes");
+  std::string future = emptyCatalogDocument();
+  future.replace(future.find(":1,"), 3, ":4294967297,");
+  writeText(path, future);
+  expectRejected("future catalog schema must not truncate to version one");
+
+  std::string valid = catalogDocument(7, kOldTreeDigest);
+  valid.insert(valid.find("\"validatedConfigurationDigests\""), R"(
+    "metadata":{"displayName":"Play","author":"Tests","skinType":-1,
+      "authoredWidth":640,"authoredHeight":480,"categories":[],"files":[],
+      "options":[{"category":"Play","name":"Mode","defaultLabel":"A",
+        "choices":[{"label":"A","value":-2147483648}]}],
+      "offsets":[{"category":"Play","name":"Lane","id":2147483647,
+        "permissions":0}]},
+  )");
+  const fs::path revision = roots.privateRevisions / std::string(kOldTreeDigest);
+  writeOldTree(revision);
+  freezeRevisionTree(revision);
+  for (const std::string key :
+       {"skinType", "authoredWidth", "authoredHeight", "value", "id"}) {
+    std::string invalid = valid;
+    const std::string field = "\"" + key + "\":";
+    const auto start = invalid.find(field) + field.size();
+    invalid.replace(start, invalid.find_first_of(",}", start) - start,
+                    key == "value" ? "-2147483649" : "18446744073709551615");
+    writeText(path, invalid);
+    expectRejected("catalog metadata must not truncate " + key);
   }
+  {
+    writeText(path, valid);
+    SkinPackageCatalog catalog(roots.privateCatalog);
+    FakeProfileSnapshots profiles;
+    NoAliases aliases;
+    SkinPackageStore store(roots, catalog, aliases, profiles);
+    expect(store.recoverBeforeServiceStart().disposition ==
+                   SkinRecoveryDisposition::Recovered &&
+               catalog.snapshot()->entries.size() == 1 &&
+               catalog.snapshot()->entries.front().metadata.has_value(),
+           "legacy catalogs retain signed metadata at both int boundaries");
+  }
+#if !defined(_WIN32)
+  fs::remove(path);
+  if (::mkfifo(path.c_str(), 0600) != 0) {
+    expect(false, "catalog FIFO fixture created");
+    return;
+  }
+  auto recovery = std::async(std::launch::async, [&] {
+    expectRejected("a FIFO is not catalog metadata");
+  });
+  const bool finished = recovery.wait_for(std::chrono::seconds(2)) ==
+                        std::future_status::ready;
+  // Unblock a regressed blocking open so the test can report the failure.
+  const int writer = finished ? -1 : ::open(path.c_str(), O_RDWR | O_NONBLOCK);
+  recovery.get();
+  if (writer >= 0) {
+    ::close(writer);
+  }
+  expect(finished, "a catalog FIFO without a writer cannot stall recovery");
+#endif
 }
 
 void testRemovalJournalRecoversOldAndNewGenerations() {
@@ -1231,19 +1295,48 @@ void testIntentOnlyRecoveryNeedsNoUnjournaledCatalogArtifacts() {
     writeOldTree(stableOld);
     freezeRevisionTree(stableOld);
     writeText(roots.privateCatalog / "catalog.json", oldCatalog);
-    if (removal) {
-      const std::string newCatalog = emptyCatalogDocument(8);
-      writeText(roots.privateCatalog / "removal-journal.json",
-                removalJournalDocument(file_checksum::sha256(oldCatalog),
-                                       file_checksum::sha256(newCatalog)));
-    } else {
-      writeText(roots.privateCatalog / "publication-journal.json",
-                journalDocument("intent-written"));
-    }
-
-    SkinPackageCatalog catalog(roots.privateCatalog);
+    const fs::path journal = roots.privateCatalog /
+                             (removal ? "removal-journal.json"
+                                      : "publication-journal.json");
+    const std::string intent =
+        removal ? removalJournalDocument(
+                      file_checksum::sha256(oldCatalog),
+                      file_checksum::sha256(emptyCatalogDocument(8)))
+                : journalDocument("intent-written");
     FakeProfileSnapshots profiles;
     NoAliases aliases;
+    const auto expectRejected = [&](std::string_view message) {
+      SkinPackageCatalog catalog(roots.privateCatalog);
+      SkinPackageStore store(roots, catalog, aliases, profiles);
+      expect(store.recoverBeforeServiceStart().disposition ==
+                     SkinRecoveryDisposition::Failed &&
+                 fs::exists(fs::symlink_status(journal)) &&
+                 catalog.snapshot()->catalogGeneration == 0 &&
+                 treeIsOld(roots.visiblePackages / "FixtureSkin"),
+             message);
+    };
+    std::string invalidToken = intent;
+    invalidToken.insert(invalidToken.find("new.json"), R"(\u0000)");
+    writeText(journal, invalidToken);
+    expectRejected("journal staging tokens cannot contain an escaped NUL");
+    std::string future = intent;
+    future.replace(future.find(":1,"), 3, ":4294967297,");
+    writeText(journal, future);
+    expectRejected("journal version checks reject overflowing integers");
+#if !defined(_WIN32)
+    fs::remove(journal);
+    const fs::path outside = temp.root() / "outside.json";
+    fs::create_symlink(outside, journal);
+    expectRejected("a dangling journal link is not absent intent");
+    writeText(outside, intent);
+    expectRejected("recovery never follows a journal link to a valid intent");
+    fs::remove(journal);
+    fs::create_hard_link(outside, journal);
+    expectRejected("recovery rejects multiply linked journal files");
+    fs::remove(journal);
+#endif
+    writeText(journal, intent);
+    SkinPackageCatalog catalog(roots.privateCatalog);
     SkinPackageStore store(roots, catalog, aliases, profiles);
     expect(store.recoverBeforeServiceStart().disposition ==
                    SkinRecoveryDisposition::Recovered &&

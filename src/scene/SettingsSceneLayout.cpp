@@ -1,6 +1,7 @@
 #include "../view/KeybombPreviewView.h"
 #include "../GameplayKeyMode.h"
 #include "SettingsSceneShared.h"
+#include "../settings/NumericInput.h"
 #include "../i18n/Localization.h"
 #include "../i18n/PlatformLocale.h"
 #include "../BmsSearchService.h"
@@ -20,7 +21,6 @@
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
 #include "GameplaySkinSettingsPresentation.h"
 #endif
-#include <charconv>
 #if TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR
 #include "../iOSNatives.hpp"
 #endif
@@ -147,7 +147,6 @@ void SettingsScene::resetViewState() {
   judgementCounterPositionButton = nullptr;
   gaugeBarPositionButton = nullptr;
   bgaModeButton = nullptr;
-  bgaDisplayModeButton = nullptr;
   uiThemeModeButton = nullptr;
   archiveCacheCleanupButton = nullptr;
   profileTabButton = nullptr;
@@ -204,11 +203,7 @@ void SettingsScene::resetViewState() {
   displayVsyncDropdown = nullptr;
   displayFrameCapDropdown = nullptr;
   displayAntiAliasingDropdown = nullptr;
-  masterVolumeInput = nullptr;
-  bgmVolumeInput = nullptr;
-  keysoundVolumeInput = nullptr;
-  menuSfxVolumeInput = nullptr;
-  gameplaySfxVolumeInput = nullptr;
+  volumeInputs.clear();
   audioEffectiveText = nullptr;
   audioStatusText = nullptr;
   displayStatusText = nullptr;
@@ -2653,12 +2648,7 @@ View *makeGameplaySkinChoiceRow(
 }
 
 int sanitizeOffsetComponent(std::string_view text, int fallback) {
-  int value = 0;
-  const auto result =
-      std::from_chars(text.data(), text.data() + text.size(), value);
-  return result.ec == std::errc{} && result.ptr == text.data() + text.size()
-             ? value
-             : fallback;
+  return player_settings::parseInteger(text).value_or(fallback);
 }
 
 } // namespace settings_scene

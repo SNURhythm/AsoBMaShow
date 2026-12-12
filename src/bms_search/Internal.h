@@ -1,7 +1,10 @@
 #pragma once
 
+#include "../BmsMetadataText.h"
 #include "../BmsSearchService.h"
+#include "../RelativeUrl.h"
 #include "../Utils.h"
+#include "../archive/ArchiveExtensions.h"
 #include "../bms_parser.hpp"
 #include "../path.h"
 #include "../targets.h"
@@ -42,13 +45,6 @@
 #define ASOBMSHOW_HAS_LIBARCHIVE 1
 #else
 #define ASOBMSHOW_HAS_LIBARCHIVE 0
-#endif
-
-#if !TARGET_OS_ANDROID && __has_include(<iconv.h>)
-#include <iconv.h>
-#define ASOBMSHOW_HAS_ICONV 1
-#else
-#define ASOBMSHOW_HAS_ICONV 0
 #endif
 
 #if !ASOBMSHOW_HAS_LIBARCHIVE
@@ -93,18 +89,30 @@ struct PackageSourceLookupResult {
   std::string errorMessage;
 };
 
-std::string trimCopy(const std::string &value);
-std::string lowerCopy(std::string value);
-std::string normalizedHash(const std::string &value);
+using archive_file::archiveExtensionFromName;
+using archive_file::isRecognizedArchiveExtension;
+using bms_metadata::cleanupDecoratedQueryText;
+using bms_metadata::collapseWhitespaceCopy;
+using bms_metadata::isLooseQuerySeparator;
+using bms_metadata::looksLikeArtistDecoration;
+using bms_metadata::looksLikeTitleDecoration;
+using bms_metadata::lowerCopy;
+using bms_metadata::normalizedHash;
+using bms_metadata::normalizedSearchText;
+using bms_metadata::splitSearchTokens;
+using bms_metadata::stripArtistDecorations;
+using bms_metadata::stripBracketedDecorations;
+using bms_metadata::stripTitleDecorations;
+using bms_metadata::stripTrailingSquareBracketDecorations;
+using bms_metadata::trimCopy;
+using url::resolveUrl;
+
 bool hostMatches(const std::string &host, std::string_view domain);
 std::string replaceAll(std::string value, std::string_view needle,
                        std::string_view replacement);
 std::string htmlDecode(std::string value);
 std::string normalizeEmbeddedUrl(std::string value);
 std::optional<ParsedUrl> parseUrl(const std::string &url);
-bool hasUrlScheme(const std::string &value);
-std::string trimUrlForBase(std::string url);
-std::string resolveUrl(const std::string &baseUrl, const std::string &link);
 std::string queryParam(const ParsedUrl &url, const std::string &name);
 std::string urlDecode(const std::string &value, bool plusAsSpace = false);
 std::string setQueryParameter(std::string url, const std::string &name,
@@ -115,7 +123,6 @@ std::string jsonStringAt(const json &object, const char *key,
 std::string urlEncode(const std::string &value);
 std::string fileNameFromUrl(const std::string &url);
 std::string displayFileNameFromUrl(const std::string &url);
-std::string archiveExtensionFromName(std::string name);
 std::string stripArchiveExtension(std::string name);
 std::string safeStorageKey(const std::string &value, std::size_t maximumBytes = 128);
 std::string archiveNameFromUrl(const std::string &url);
@@ -129,11 +136,8 @@ std::string collapseWhitespace(const std::string &value);
 std::string plainTextFromHtmlFragment(const std::string &html);
 std::string archiveNameFromText(const std::string &text);
 std::string archiveExtensionFromUrl(const std::string &url);
-bool isRecognizedArchiveExtension(const std::string &extension);
 bool isSupportedArchiveExtension(const std::string &extension);
 bool isArchiveContentType(std::string contentType);
-std::string normalizedSearchText(const std::string &value);
-std::vector<std::string> splitSearchTokens(const std::string &value);
 bool containsNonAscii(const std::string &value);
 bool isMeaningfulSearchToken(const std::string &token);
 bool requiresExactTitleTokenMatch(const std::string &normalizedTitle);
@@ -142,17 +146,6 @@ bool normalizedHaystackHasExactToken(const std::string &haystack,
 bool normalizedHaystackMatchesTitle(const std::string &haystack,
                                     const std::string &title);
 bool allowsRawSubstringTitleMatch(const std::string &normalizedTitle);
-bool isLooseQuerySeparator(char c);
-std::string collapseWhitespaceCopy(const std::string &value);
-std::string cleanupDecoratedQueryText(std::string value);
-bool looksLikeTitleDecoration(const std::string &value);
-bool looksLikeArtistDecoration(const std::string &value);
-std::string stripBracketedDecorations(
-    std::string value, char open, char close,
-    const std::function<bool(const std::string &)> &isDecoration);
-std::string stripTrailingSquareBracketDecorations(std::string value);
-std::string stripTitleDecorations(const std::string &title);
-std::string stripArtistDecorations(const std::string &artist);
 std::string stripArtistAfterSlash(const std::string &artist);
 bool titleNeedsExactCandidateMatch(const std::string &title);
 void appendUniqueQuery(std::vector<std::string> &queries,

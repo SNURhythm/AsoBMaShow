@@ -19,6 +19,8 @@
 #include "scene/play/GameplaySkinPracticeSongInformation.h"
 #include "scene/play/CompletionCelebrationSound.h"
 #include "scene/play/GameplayNoteJudgeRole.h"
+#include "scene/play/LongNoteJudgement.h"
+#include "ChartTiming.h"
 #include "scene/play/QuickRetry.h"
 #include "scene/play/RhythmLaneInputController.h"
 #include "scene/play/StartSelectControl.h"

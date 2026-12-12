@@ -99,7 +99,6 @@ def main():
         "void markLongNoteMissed(",
         "bool shouldRecordInputTiming(",
         "bool isClassicLongNoteTail(",
-        "JudgeResult normalizeLongNoteReleaseJudge(",
         "JudgeResult judgeClassicLongNoteRelease(",
         "ReplayEventAction\nreplayActionFromRealtime(",
         "std::vector<bms_parser::Note *>\nbuildRealtimeGameplayNoteLookup(",

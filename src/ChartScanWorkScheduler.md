@@ -2,7 +2,8 @@
 
 This is the live design reference for the chart-scanning scheduler implemented
 by [ChartScanWorkScheduler.h](./ChartScanWorkScheduler.h),
-[ChartScanWorkScheduler.cpp](./ChartScanWorkScheduler.cpp), and the pipeline in
+[ChartScanWorkScheduler.cpp](./ChartScanWorkScheduler.cpp),
+[ChartScanDirectory.h](./ChartScanDirectory.h), and the pipeline in
 [ChartLibraryScanner.cpp](./ChartLibraryScanner.cpp). Update this document when
 the worker budget, queue admission, pipeline bounds, or result-reporting method
 changes.
@@ -13,7 +14,7 @@ active, and expands archive concurrency when no CPU work is waiting.
 
 ## Resource model
 
-For a normal scan:
+The scanner derives its worker and admission limits from the hardware thread count.
 
 ```text
 H = std::thread::hardware_concurrency(), or 4 when it reports 0
@@ -29,11 +30,11 @@ A = CPU queue empty ? L : 1
 - Ordinary and heavy readers share one reader counter.
 - The pool itself always bounds total active work to `W`.
 
-The scheduler has four FIFO queues:
+The scheduler has four FIFO queues.
 
 | Queue | `WorkClass` | Typical work |
 | --- | --- | --- |
-| CPU | `Cpu` | Ordinary chart parsing and archive-entry parsing |
+| CPU | `Cpu` | Single-directory listings, ordinary chart parsing and archive-entry parsing |
 | Archive index | `ArchiveIndex` | Open, list, classify, and cache archive metadata |
 | Ordinary archive read | `ArchiveRead` | Streams an archive with fewer than 16 chart entries |
 | Heavy archive read | `ArchiveReadHeavy` | Streams an archive with at least 16 chart entries |
@@ -42,51 +43,57 @@ The scheduler has four FIFO queues:
 
 ```mermaid
 flowchart TD
-    ENUM["Folder enumeration<br/>reserve discovery-order slot"]
-    TYPE{"Entity type"}
+    ROOTS["Configured roots"] --> WALK["Scanner thread<br/>check recovery markers and choose children"]
+    ROOTS --> SAF["Android SAF visitor"]
 
     subgraph SCHED["One shared WorkScheduler"]
+        CQ["CPU FIFO"]
         IQ["Archive-index FIFO"]
         RQ["Ordinary-read FIFO"]
         HQ["Heavy-read FIFO"]
-        CQ["CPU FIFO"]
-        PICK["Dynamic dispatcher<br/>CPU pending: index ≤ 1, readers ≤ 1<br/>CPU empty: index ≤ L, readers ≤ L"]
+        PICK["Dispatch new work<br/>CPU pending → one per archive lane<br/>CPU empty → up to L per lane"]
         POOL["W worker threads"]
 
+        CQ --> PICK
         IQ --> PICK
         RQ --> PICK
         HQ --> PICK
-        CQ --> PICK
         PICK --> POOL
     end
 
-    ENUM --> TYPE
-    TYPE -->|ordinary chart| CQ
-    TYPE -->|archive| IQ
+    WALK -->|up to 2W listings| CQ
+    POOL -->|directory future| WALK
+    WALK -->|ordinary charts| CQ
+    SAF -->|ordinary charts| CQ
+    POOL -->|up to 512 ordinary chart futures| STAGE["Scanner thread<br/>stage ordinary changes in SQLite"]
+    WALK -->|flags and confirmed deletions| STAGE
 
+    WALK -->|archive needs indexing| IQ
     POOL --> INDEX["Index and classify archive"]
-    INDEX --> PREP["Prepared entity slot<br/>discovery order preserved"]
-    INDEX -->|non-solid archive| SIZE{"Chart entries ≥ 16?"}
-    SIZE -->|no| RQ
-    SIZE -->|yes, multiple large archives| HQ
-    SIZE -->|yes, only remaining large archive| DIRECT["Direct concurrent reader<br/>up to W workers"]
-
-    POOL --> READ["Stream selected entries"]
-    READ -->|one chart| RESULTS["Ordered archive result slots"]
-    READ -->|two or more charts| CQ
-    POOL --> PARSE["Parse chart bytes"]
-    PARSE --> RESULTS
+    INDEX -->|index future| PLAN["Scanner thread<br/>sort archive batches by stored path"]
+    WALK -->|valid cache| PLAN
+    INDEX -->|eligible prefetch| READ["Select archive reader"]
+    PLAN -->|remaining entries after resume checks| READ
+    READ -->|fewer than 16| RQ
+    READ -->|16 or more| HQ
+    READ -->|one large batch and pool idle| DIRECT["Direct concurrent reader<br/>up to W workers"]
+    POOL -->|stream entries for CPU parsing| CQ
+    POOL -->|parsed entries| RESULTS["Archive results in entry order"]
     DIRECT --> RESULTS
 
-    RESULTS --> CHUNKS["Contiguous chunks<br/>up to 12 results"]
-    PREP --> WRITER["Scanner thread<br/>discovery-ordered apply"]
-    CHUNKS --> WRITER
-    WRITER --> DB["SQLite, archive cache,<br/>progress, checkpoint"]
+    STAGE --> READY{"Traversal and indexes healthy?"}
+    PLAN --> READY
+    READY -->|no| ABORT["Roll back staged changes"]
+    READY -->|yes| DRAIN["Scanner thread<br/>finish staging ordinary charts"]
+    DRAIN -->|archives pending| WRITE["Scanner thread<br/>apply archive results in sorted batch order"]
+    RESULTS --> WRITE
+    DRAIN -->|no archives or pending flush on resume| DB["SQLite commits<br/>archive checkpoints, pending flush or final commit"]
+    WRITE --> DB
 ```
 
-The diagram shows logical roles. `INDEX`, `READ`, and `PARSE` all execute on the
-same `W` threads except for the isolated single-large-archive fast path, which
-runs only when the shared scheduler has no queued or active work.
+All scanner boxes represent the same thread. Workers list directories, index
+archives, read entries and parse charts. The direct reader can use a separate
+pool only when the shared scheduler has no queued or active work.
 
 ## Dispatch policy
 
@@ -99,8 +106,8 @@ When the CPU queue is empty, archive work is work-conserving. Indexes expand up
 to `L`, followed by ordinary reads and then heavy reads. Ordinary reads are
 selected before queued heavy reads even when the heavy read was queued first.
 
-The admission change is not preemption. Archive work that was already active
-continues when CPU work appears; only later admissions use the contracted limit.
+Archive work already in progress continues when CPU work appears. The lower
+limit applies to later admissions.
 
 Within each queue, enqueue order is preserved. Archive indexes and readers use
 independent counters, so a long reader does not consume the short-index lane.
@@ -109,7 +116,7 @@ configured ceiling is `A`.
 
 ### Ten-thread example
 
-The representative device reports ten hardware threads:
+The representative device reports ten hardware threads.
 
 ```text
 H = 10
@@ -121,25 +128,77 @@ L = W - 1 = 9
 - With only reader work waiting, up to nine readers may be active.
 - With only index work waiting, up to nine indexes may be active.
 - Mixed index and reader work can occupy all ten workers because their counters
-  are independent; total activity still cannot exceed the pool size.
+  are independent. Total activity still cannot exceed the pool size.
+
+## Directory discovery and ordinary charts
+
+The scanner thread owns traversal decisions, recovery-marker checks and all
+scan database access. It keeps up to `2W` directory listings in flight. A worker
+lists one directory and returns its immediate subdirectories, charts and archives
+through a future. The scanner consumes these futures in submission order and
+checks each child before scheduling descent. A wide directory can still produce
+many children waiting for a check.
+
+The same listing records whether an immediate non-directory child has a
+`.txt` extension and finds the first regular `preview*` audio file. The scanner
+uses this fallback only for charts without a preview. For a direct chart root,
+it collects the parent metadata before scheduling that file, even if a later
+root also covers the parent. Normalized path keys deduplicate overlapping roots.
+
+On Android, the Storage Access Framework (SAF) visitor feeds ordinary chart
+paths and document flags to the scanner as the provider enumerates the tree.
+Parsing can start before the visit finishes. The visitor skips archives.
+
+The scanner reconciles each listing against the stored identities grouped by
+folder. A listed chart needs no second existence check. For an existing ordinary
+chart, the scanner updates the document flag only if it changed and resets
+source preferences only if missing or inconsistent. Scoped refreshes reparse
+existing charts. For unseen paths, the scanner confirms absence before staging
+deletion, since another root or a skipped folder can still contain the file.
+An error checking existence leaves the row intact. A complete SAF tree visit
+establishes absence for paths in that tree without another provider lookup.
+
+At most 512 ordinary parse futures are pending. The scanner drains ready results
+from the front while discovering folders and waiting for archive indexes. At
+capacity it waits for the oldest result before admitting another chart. This
+also applies when resuming an archive checkpoint. The stored snapshot identifies
+ordinary rows already committed in an earlier run.
+
+The first write during discovery opens a transaction. Other sessions see the
+previous library throughout discovery. An interruption, failed traversal or
+unreadable index during discovery rolls back staged changes and leaves pending
+flush requests unacknowledged. After successful traversal and indexing, the
+scanner drains the remaining ordinary results. If workers cancel during that
+drain before any chart change is applied, the scanner rolls back the folder
+updates too. An archive checkpoint or final
+commit makes those changes durable. On resume, a pending flush can also commit
+ordinary changes without moving the archive cursor. Ordinary chart count alone
+never triggers a checkpoint.
+
+Extracted folders require every source to pass a readability check. The
+scanner reserves the last ordinary result for the indexing stage after those
+checks. Cancellation during indexing can commit the applied prefix. The unzip
+recovery journal remains pending until a later pass finishes the folder.
 
 ## Archive pipeline
 
-Directory enumeration only discovers entities and reserves their ordered result
-slots. It does not wait for an archive to finish before discovering later files.
-
-1. An ordinary chart enters the CPU queue.
-2. An uncached archive enters the archive-index queue. A valid persisted cache
-   can publish preparation metadata without reopening the archive.
-3. Index work lists and classifies entries. Solid archives stop here because
+1. An uncached archive enters the archive-index queue. A valid persisted cache
+   can supply preparation metadata without reopening the archive.
+2. Index work lists and classifies entries. Solid archives stop here because
    their charts cannot be streamed independently.
-4. A non-solid one-chart archive is read and parsed inline by its reader task.
-5. A non-solid multi-chart reader streams bytes and submits each chart parse to
-   the CPU queue. Per-archive backpressure bounds buffered work.
-6. Parsed results occupy fixed entry-order slots. Only contiguous results are
-   published, in chunks of 12 or a smaller terminal chunk.
-7. The scanner thread consumes archives in discovery order and remains the sole
-   owner of SQLite, progress, cache, and checkpoint mutation.
+3. Without a checkpoint, eligible non-solid archives can begin prefetching
+   immediately after indexing. On resume, the scanner first validates archive
+   identities and the last committed entry before scheduling remaining work.
+4. Readers parse a single chart inline. With only one worker, readers also
+   parse multi-chart batches inline. Otherwise a multi-chart reader streams
+   bytes and submits each chart parse to the CPU queue. Per-archive backpressure
+   bounds buffered work.
+5. Parsed results occupy fixed entry-order slots. The shared multi-worker
+   pipeline publishes the entire contiguous run once at least 12 results are
+   ready and sends any remainder at completion.
+6. Once the index futures resolve, the scanner sorts archive batches by the
+   normalized path stored in SQLite. It applies results in that order, preserving
+   the entry listing order within each archive across scans.
 
 The first archive with at least 16 charts is temporarily held as a possible
 single-large-archive candidate. A second large archive releases both into the
@@ -150,8 +209,9 @@ archives are still active, the large archive stays on the shared pipeline.
 
 ## Ordering and lifecycle invariants
 
-- Discovery order determines entity slots and database application order.
-- Workers never mutate the scan database directly.
+- Ordinary results follow submission order. Archive batches follow stored path
+  order, independent of directory enumeration and worker completion order.
+- Only the scanner thread mutates SQLite, reports progress and saves checkpoints.
 - A reader may enqueue CPU work after `finish()` is requested. Workers exit only
   when finishing was requested, every queue is empty, and no task is active.
 - `cancel()` closes the scheduler, invokes cleanup callbacks for queued work,
@@ -167,18 +227,20 @@ archives are still active, the large archive stays on the shared pipeline.
 
 | Value | Current setting | Effect |
 | --- | ---: | --- |
-| Scanner work-item/batch ceiling | 512 | Caps `W` and the fallback ordinary parse batch |
+| Worker ceiling | 512 | Caps `W` |
+| Pending directory listings | `2W` | Bounds directory futures waiting for the scanner |
+| Pending ordinary charts | 512 | Bounds ordinary parse futures waiting for the scanner |
+| Deletion batch | 512 paths | Bounds the number of paths passed to each `DeleteCharts` call |
 | Unknown-hardware fallback | 4 workers | Used only when `hardware_concurrency()` returns zero |
 | Idle archive-lane ceiling | `W - 1`, minimum 1 | Applies independently to indexes and readers |
 | CPU-backlog archive admission | 1 per archive lane | Protects CPU work without preempting active archive work |
 | Ordinary/heavy boundary | 16 chart entries | Chooses `ArchiveRead` below 16 and `ArchiveReadHeavy` at or above 16 |
 | In-flight files | 12 per multi-chart archive | Bounds queued or running entry buffers |
-| In-flight bytes | 16 MiB per multi-chart archive | Bounds normal buffered entry data; one oversized entry may enter an empty pipeline |
-| Result chunk | 12 charts | Publishes contiguous results incrementally |
-| Backpressure/result polling | 20 ms | Rechecks stop state while waiting on condition variables |
+| In-flight bytes | 16 MiB per multi-chart archive | An empty pipeline can admit one oversized entry |
+| Result publication threshold | 12 charts | Sends contiguous results incrementally |
+| Backpressure/result polling | 20 ms | Rechecks stop state while waiting on futures or condition variables |
 | Archive classification pause check | Every 256 entries | Keeps pause and cancellation responsive during indexing |
 | Archive checkpoint interval | Every 100 parsed entries | Limits resume replay within an archive |
-| Ordinary checkpoint interval | Every 1,000 charts | Limits resume replay for ordinary files |
 | Retained parsing-log lines | 1,000 | Bounds the exported diagnostic log |
 | Retained idle 7-Zip objects | 4 | An object-cache size, not a worker or active-reader limit |
 
@@ -334,6 +396,7 @@ including:
 - exception containment; and
 - cancellation and joining.
 
-`chart_library_scanner_tests` covers mixed ordinary/archive scans, concurrent
-archive inspection, streaming overlap, ordered application, cache behavior,
-checkpoint resume, stop, and pause behavior.
+`chart_library_scanner_tests` covers ordinary writes during traversal, visibility
+across database sessions, rollback when discovery fails, overlapping roots,
+mixed ordinary/archive scans, concurrent archive inspection, streaming overlap,
+ordered application, cache behavior, checkpoint resume, stop and pause behavior.

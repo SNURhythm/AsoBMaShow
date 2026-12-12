@@ -1,5 +1,7 @@
 #include "ReplayFileAssociationCoordinator.h"
 
+#include "ReplayPersistenceSupport.h"
+
 #include <utility>
 
 namespace replay {
@@ -7,18 +9,7 @@ namespace {
 
 constexpr std::size_t kMaximumOccupiedSlotRetries = 64;
 
-void appendDiagnostic(std::string &destination, std::string_view phase,
-                      std::string_view diagnostic) {
-  if (diagnostic.empty()) {
-    return;
-  }
-  if (!destination.empty()) {
-    destination.push_back('\n');
-  }
-  destination.append(phase);
-  destination.append(": ");
-  destination.append(diagnostic);
-}
+using persistence_detail::appendDiagnostic;
 
 bool releaseReservation(
     const ReplayFileAssociationCoordinatorDependencies &dependencies,

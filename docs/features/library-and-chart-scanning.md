@@ -4,9 +4,9 @@
 
 The library turns chart folders, archives, difficulty tables, and imported
 paths into a searchable local catalogue. Users choose library folders in the
-main menu, browse/filter/sort discovered charts, and can request a rescan. A
-scan must remain responsive: discovery and parsing run in workers while the
-application thread owns visible progress and database updates.
+main menu, browse/filter/sort discovered charts, and can request a rescan.
+Workers list directories and parse charts in parallel. The scanner applies
+ready changes through a single database writer while the UI displays progress.
 
 ## Built-in selector navigation
 
@@ -25,6 +25,18 @@ Viewer/Reveal actions remain in the title overflow. Long level/key labels grow
 left while staying right-aligned. Portrait hides the wordmark in both layout
 and rendering. The play-options dock includes assist options without duplicate
 favorite or records controls in the details overflow.
+
+## Difficulty labels and recent improvements
+
+Chart schema 17 normalizes the MD5 and SHA-256 fields in legacy difficulty
+entries and courses. The upgrade preserves chart metadata and archive indexes.
+Table imports normalize the same fields before saving them.
+
+The selector looks up labels for up to 256 songs at a time using the active
+library's hash indexes. All pages of a label lookup share one SQLite snapshot.
+SHA-256 labels come first, followed by any additional MD5 labels. Recent lamp
+and score folders fetch chart records directly by hash. Each installed path
+counts once, including charts inside archives and Android document trees.
 
 ## Artist notes (Readme)
 

@@ -33,14 +33,25 @@ bool realWriteAndSyncWithMode(const std::filesystem::path &path,
                               std::span<const std::byte> contents,
                               std::string &errorMessage,
                               bool ownerOnly) {
+  struct PartialWrite {
+    const std::filesystem::path &path;
+    bool created = false;
+    ~PartialWrite() {
+      if (created) {
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+      }
+    }
+  } partial{path};
 #ifdef _WIN32
   (void)ownerOnly;
   HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
     errorMessage = "CreateFile failed: " + std::to_string(GetLastError());
     return false;
   }
+  partial.created = true;
   std::size_t offset = 0;
   while (offset < contents.size()) {
     const DWORD chunk = static_cast<DWORD>(
@@ -65,7 +76,7 @@ bool realWriteAndSyncWithMode(const std::filesystem::path &path,
     return false;
   }
 #else
-  int flags = O_WRONLY | O_CREAT | O_TRUNC;
+  int flags = O_WRONLY | O_CREAT | O_EXCL;
 #ifdef O_CLOEXEC
   flags |= O_CLOEXEC;
 #endif
@@ -79,6 +90,7 @@ bool realWriteAndSyncWithMode(const std::filesystem::path &path,
     errorMessage = "open failed: " + std::string(std::strerror(errno));
     return false;
   }
+  partial.created = true;
   if (ownerOnly && ::fchmod(descriptor, 0600) != 0) {
     errorMessage = "fchmod failed: " + std::string(std::strerror(errno));
     ::close(descriptor);
@@ -113,6 +125,7 @@ bool realWriteAndSyncWithMode(const std::filesystem::path &path,
     return false;
   }
 #endif
+  partial.created = false;
   return true;
 }
 
@@ -372,7 +385,7 @@ bool restrictToOwnerOnly(const std::filesystem::path &path,
   (void)path;
   return true;
 #else
-  int flags = O_RDONLY;
+  int flags = O_RDONLY | O_NONBLOCK;
 #ifdef O_CLOEXEC
   flags |= O_CLOEXEC;
 #endif
@@ -389,8 +402,9 @@ bool restrictToOwnerOnly(const std::filesystem::path &path,
     return false;
   }
   struct stat status {};
-  if (::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode)) {
-    errorMessage = "private credential path is not a regular file";
+  if (::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode) ||
+      status.st_nlink != 1) {
+    errorMessage = "private credential path is not a singly linked regular file";
     ::close(descriptor);
     return false;
   }
@@ -423,7 +437,7 @@ bool removeBackupArtifacts(const std::filesystem::path &path,
   bool succeeded = true;
   bool removedAny = false;
   for (const std::string_view suffix :
-       {".bak", ".bak.pending", ".bak.previous"}) {
+       {".bak", ".bak.pending", ".bak.previous", ".tmp"}) {
     bool removed = false;
     std::string removalError;
     if (!removeAndVerify(withAsciiSuffix(path, suffix), ops, removed,
@@ -495,7 +509,6 @@ bool writeWithBackup(const std::filesystem::path &path,
   ops.remove(backupCandidate);
   ops.remove(savedBackup);
   if (!ops.writeAndSync(temporary, contents, errorMessage)) {
-    ops.remove(temporary);
     return false;
   }
 
@@ -506,9 +519,11 @@ bool writeWithBackup(const std::filesystem::path &path,
     return false;
   }
   ec.clear();
-  const bool hadDestination = std::filesystem::exists(path, ec);
-  if (ec) {
-    errorMessage = "destination existence check failed: " + ec.message();
+  const auto destination = std::filesystem::symlink_status(path, ec);
+  const bool hadDestination = destination.type() != std::filesystem::file_type::not_found;
+  if (hadDestination && !std::filesystem::is_regular_file(destination)) {
+    errorMessage = ec ? "destination check failed: " + ec.message()
+                      : "backup source must be a regular file";
     ops.remove(temporary);
     return false;
   }
@@ -539,7 +554,6 @@ bool writeWithBackup(const std::filesystem::path &path,
     if (!readExistingFile(path, priorContents, errorMessage) ||
         !ops.writeAndSync(backupCandidate, priorContents, errorMessage)) {
       ops.remove(temporary);
-      ops.remove(backupCandidate);
       return false;
     }
 
@@ -580,7 +594,6 @@ bool writeWithBackup(const std::filesystem::path &path,
       restoreBackupState();
     }
     ops.remove(temporary);
-    ops.remove(backupCandidate);
     return false;
   }
 
@@ -654,18 +667,11 @@ bool writeWithoutBackup(const std::filesystem::path &path,
   if (!removeBackupArtifacts(path, errorMessage, &ops)) {
     return false;
   }
-  bool removed = false;
-  if (!removeAndVerify(temporary, ops, removed, errorMessage)) {
-    return false;
-  }
   if (!ops.writeAndSync(temporary, contents, errorMessage)) {
-    std::string cleanupError;
-    if (!removeAndVerify(temporary, ops, removed, cleanupError)) {
-      appendError(errorMessage, "temporary cleanup failed: ", cleanupError);
-    }
     return false;
   }
   if (!ops.replace(temporary, path, errorMessage)) {
+    bool removed = false;
     std::string cleanupError;
     if (!removeAndVerify(temporary, ops, removed, cleanupError)) {
       appendError(errorMessage, "temporary cleanup failed: ", cleanupError);

@@ -3362,6 +3362,8 @@ void testArchiveIndexRejectsPreservedMetadataReplacement(bool coldCache,
   assert(std::filesystem::file_size(replacementPath) == size);
   const auto modified = std::filesystem::last_write_time(archivePath);
   const auto oldKey = archive_file::cacheKeyForPath(archivePath);
+  const auto thumbnail = archive_file::makeVirtualPath(archivePath, "cover.rgba");
+  const auto oldThumbnail = archive_file::materializedFileCachePath(thumbnail);
   archive_file::setArchiveIndexCacheDirectory(cacheDir);
   std::vector<archive_file::Entry> entries;
   std::string error;
@@ -3375,6 +3377,7 @@ void testArchiveIndexRejectsPreservedMetadataReplacement(bool coldCache,
   }
   std::filesystem::last_write_time(archivePath, modified);
   assert(archive_file::cacheKeyForPath(archivePath) == oldKey);
+  assert(archive_file::materializedFileCachePath(thumbnail) != oldThumbnail);
   if (coldCache) {
     archive_file::clearArchiveIndexCacheForTesting();
     archive_file::setArchiveIndexCacheDirectory(cacheDir);
@@ -3442,12 +3445,24 @@ void testIndexVisitorStreamsAndReleasesStorageOnlyIndexes() {
   assert(entries == 1000 && readTestFile(cacheFile) == validCache);
   assert(archive_file::residentArchiveIndexCountForTesting() == 0);
 
-  std::vector<archive_file::Entry> resident;
-  assert(archive_file::listEntries(archive, resident, &error));
+  // Scanning borrows the resident records in archive order. A later lookup
+  // must reuse the same directory without copying its paths.
+  const auto resident = archive_file::indexedEntries(archive, &error);
+  assert(resident && resident->size() == paths.size());
   assert(archive_file::residentArchiveIndexCountForTesting() == 1);
-  assert(archive_file::visitIndexEntries(archive, [](const auto &) { return true; }, &error));
+  entries = 0;
+  assert(archive_file::visitIndexEntries(archive, [&](const auto &entry) {
+    assert(&entry == &resident->at(entries));
+    assert(entry.path == paths[entries]);
+    ++entries;
+    return true;
+  }, &error));
+  assert(entries == paths.size());
+  assert(archive_file::indexedEntries(archive, &error) == resident);
   assert(archive_file::residentArchiveIndexCountForTesting() == 1);
   archive_file::clearArchiveIndexCacheForTesting();
+  // A scanner can finish classifying even after the cache evicts its index.
+  assert(resident->front().path == paths.front() && resident->back().path == paths.back());
   entries = 0;
   assert(!archive_file::visitIndexEntries(archive, [&](const auto &) { ++entries; return false; }, &error));
   assert(entries == 1 && archive_file::residentArchiveIndexCountForTesting() == 0);
@@ -3568,71 +3583,59 @@ void testArchiveIndexPrunesOrphanedTmpCacheFiles() {
   assert(archive_file::listEntries(keepArchive, entries, &error));
   assert(archive_file::listEntries(removedArchive, entries, &error));
 
-  // Simulate the orphans a crash between the temporary write and the rename in
-  // the index writer leaves behind: a .idx.tmp sibling for every persisted
-  // index, plus one whose hash no live archive produces.
-  std::size_t idxFiles = 0;
+  std::vector<std::filesystem::path> indexes;
   for (const auto &entry : std::filesystem::directory_iterator(cacheDir)) {
-    std::error_code typeError;
-    if (entry.is_regular_file(typeError) && !typeError &&
-        entry.path().extension() == ".idx") {
-      ++idxFiles;
-      std::error_code copyError;
-      std::filesystem::copy_file(entry.path(),
-                                 entry.path().string() + ".tmp", copyError);
-      assert(!copyError);
-    }
+    if (entry.path().extension() == ".idx") indexes.push_back(entry.path());
   }
-  assert(idxFiles == 2);
-  std::ofstream(cacheDir / "archive-index-0000000000000000.idx.tmp",
-                std::ios::binary)
-      << "stale";
+  assert(indexes.size() == 2);
+  // Simulate interrupted legacy and exclusive writes, including a crash
+  // before the first successful publication for a third archive.
+  indexes.push_back(cacheDir / "archive-index-0000000000000000.idx");
+  const auto stale = std::filesystem::file_time_type::clock::now() - 48h;
+  for (const auto &index : indexes) {
+    for (const auto suffix : {".tmp", ".tmp-0123456789abcdef"}) {
+      const auto abandoned = index.string() + suffix;
+      std::ofstream(abandoned) << "interrupted";
+      std::filesystem::last_write_time(abandoned, stale);
+    }
+    std::ofstream(index.string() + ".tmp-0000000000000001") << "in-flight";
+  }
 
-  // Prune with only the still-present archive listed: the removed archive's
-  // .idx and both of its .idx.tmp orphans are dropped. The live archive's .idx
-  // is retained and its .idx.tmp sibling is left alone (the real .idx is
-  // authoritative).
+  // Discard the removed index and all six stale siblings. Fresh writes
+  // survive even when their archive is missing from this scan.
   const std::size_t pruned =
       archive_file::pruneArchiveIndexCache({keepArchive});
-  assert(pruned == 3);
-  assert(std::filesystem::exists(
-      cacheDir / "archive-index-0000000000000000.idx.tmp") == false);
-
-  std::size_t remaining = 0;
-  for (const auto &entry : std::filesystem::directory_iterator(cacheDir)) {
-    if (entry.is_regular_file()) {
-      ++remaining;
-    }
+  assert(pruned == 7);
+  for (const auto &index : indexes) {
+    assert(!std::filesystem::exists(index.string() + ".tmp"));
+    assert(!std::filesystem::exists(index.string() + ".tmp-0123456789abcdef"));
+    assert(readTestFile(index.string() + ".tmp-0000000000000001") == "in-flight");
   }
-  assert(remaining == 2);
 
   archive_file::setArchiveIndexCacheDirectory({});
   archive_file::clearArchiveIndexCacheForTesting();
 }
 
-void testArchiveIndexPruningPreservesShortUnrelatedFiles() {
-  bool threw = false;
-  for (const std::string fileName : {"short", "sixsix", "seven77"}) {
-    TempDirectory temporary;
-    const auto cacheDir = temporary.path() / "idx";
-    std::filesystem::create_directories(cacheDir);
-    archive_file::setArchiveIndexCacheDirectory(cacheDir);
-    std::ofstream(cacheDir / fileName) << "unrelated";
-    try {
-      assert(archive_file::pruneArchiveIndexCache({}) == 0);
-    } catch (const std::out_of_range &error) {
-      std::cerr << "FAIL: pruning unrelated filename of length "
-                << fileName.size() << " threw: " << error.what() << '\n';
-      threw = true;
-    }
-    std::ifstream preserved(cacheDir / fileName);
-    std::string content;
-    preserved >> content;
-    assert(content == "unrelated");
-    archive_file::setArchiveIndexCacheDirectory({});
-    archive_file::clearArchiveIndexCacheForTesting();
-  }
-  assert(!threw);
+void testArchiveIndexPruningPreservesUnrelatedFiles() {
+  TempDirectory temporary;
+  const auto cacheDir = temporary.path() / "idx";
+  std::filesystem::create_directories(cacheDir);
+  archive_file::setArchiveIndexCacheDirectory(cacheDir);
+  const char *names[] = {"short", "sixsix", "seven77", "user.idx", "user.idx.tmp",
+                         "archive-index-123.idx", "archive-index-000000000000000z.idx.tmp"};
+  for (const auto *name : names) std::ofstream(cacheDir / name) << "unrelated";
+  assert(archive_file::pruneArchiveIndexCache({}) == 0);
+  for (const auto *name : names) assert(readTestFile(cacheDir / name) == "unrelated");
+#ifndef _WIN32
+  const auto linkedRoot = temporary.path() / "linked-index";
+  std::filesystem::create_directory_symlink(cacheDir, linkedRoot);
+  const auto target = cacheDir / "archive-index-0000000000000000.idx";
+  std::ofstream(target) << "outside";
+  archive_file::setArchiveIndexCacheDirectory(linkedRoot);
+  assert(archive_file::pruneArchiveIndexCache({}) == 0);
+  assert(readTestFile(target) == "outside");
+#endif
+  archive_file::clearArchiveIndexCacheForTesting();
 }
 
 void testCorruptIndexPathIsRebuilt(const std::string &kind) {
@@ -4529,14 +4532,14 @@ void testMetadataVisitorsDoNotBuildFilenameTables() {
   std::size_t visits = 0;
   assert(archive_file::visitIndexEntries(path, [&](const auto &) { ++visits; return true; }));
   assert(visits == 1);
-  std::vector<archive_file::Entry> entries;
-  assert(archive_file::listEntries(path, entries));
-  assert(entries.size() == 1);
+  const auto entries = archive_file::indexedEntries(path);
+  assert(entries && entries->size() == 1);
   assert(archive_file::indexLookupBuildCountForTesting() == builds &&
          "storage visits and browsing lists must not allocate filename lookup tables");
   std::vector<unsigned char> bytes;
   assert(archive_file::readFile(archive_file::makeVirtualPath(path, "sound.wav"), bytes));
   assert(archive_file::indexLookupBuildCountForTesting() == builds + 1);
+  assert(archive_file::indexedEntries(path) == entries);
   assert(archive_file::readFile(archive_file::makeVirtualPath(path, "SOUND.WAV"), bytes));
   assert(archive_file::indexLookupBuildCountForTesting() == builds + 1);
 }
@@ -4921,7 +4924,7 @@ int main(int argc, char **argv) {
   }
   testArchiveIndexPrunesOrphanedCacheFiles();
   testArchiveIndexPrunesOrphanedTmpCacheFiles();
-  testArchiveIndexPruningPreservesShortUnrelatedFiles();
+  testArchiveIndexPruningPreservesUnrelatedFiles();
   for (const auto *kind : {"root", "traversal", "dot", "normalized-traversal", "separators", "backslash", "nul"}) {
     testCorruptIndexPathIsRebuilt(kind);
   }

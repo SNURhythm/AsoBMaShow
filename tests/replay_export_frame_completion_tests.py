@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise both production export readback gates without a GPU or encoder."""
+"""Exercise the shared export readback queue without a GPU or encoder."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,87 +8,116 @@ from support.fixture_compiler import FixtureCompiler
 root = Path(__file__).resolve().parents[1]
 source = (root / 'src/ReplayVideoExporter.cpp').read_text()
 fixture = r'''
-#include <chrono>
-#include <cstdint>
-#include <deque>
-#include <functional>
+#include "replay/ReplayFrameQueue.h"
+
 #include <iostream>
 #include <stdexcept>
-#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
-int readbacks = 0, blits = 0, acquired = 0, released = 0, begun = 0, advances = 0;
+
 bool drawsAccepted = true, uiComplete = true, allocationFailure = false;
-namespace rendering {
-constexpr int readback_view = 7;
+namespace rendering::detail {
+extern "C" bool asobmashow_bgfx_frame_draws_accepted() { return drawsAccepted; }
 }
-namespace bgfx {
-void blit(int, int, int, int, int) { ++blits; }
-uint32_t frame() { return ++advances; }
-uint32_t readTexture(int, uint8_t *) { ++readbacks; return advances + 1; }
+void require(bool value, const char *message) {
+  if (!value) throw std::runtime_error(message);
 }
-bool waitForReplayExportForeground(std::stop_token) { return true; }
-long long elapsedMicros(std::chrono::steady_clock::time_point) { return 0; }
+struct Target {
+  uint32_t frame = 0;
+  std::stop_source *cancelOnAdvance = nullptr;
+  int blits = 0, begun = 0;
+  std::vector<size_t> reads;
+  size_t textureCount() const { return 2; }
+  bool waitForForeground(std::stop_token stop) { return !stop.stop_requested(); }
+  void beginFrame() { ++begun; }
+  bool frameComplete() const { return uiComplete; }
+  uint32_t advance() {
+    if (cancelOnAdvance) cancelOnAdvance->request_stop();
+    return ++frame;
+  }
+  void blit(size_t) { ++blits; }
+  uint32_t read(size_t texture, uint8_t *) {
+    reads.push_back(texture);
+    return frame + 3;
+  }
+};
 struct Encoder {
-  int acquireFrameBuffer(std::string &) { ++acquired; return 0; }
+  int acquired = 0, released = 0;
+  bool reject = false;
+  std::vector<size_t> submitted;
+  int acquireFrameBuffer(std::string &) { return acquired++; }
   void releaseFrameBuffer(size_t) { ++released; }
   uint8_t *frameData(size_t) { return nullptr; }
+  bool submitFrame(size_t buffer, size_t index, long long time, std::string &) {
+    require(buffer == index && time == 10 * index, "frame identity changed");
+    if (reject) return false;
+    submitted.push_back(index);
+    return true;
+  }
 };
-struct UiBatch { void beginFrame() { ++begun; } bool frameComplete() { return uiComplete; } };
-struct Context { UiBatch uiBatchRenderer; };
-void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-'''
-fixture += (root / 'src/rendering/FrameSubmission.h').read_text().replace('#pragma once', '')
-fixture += '\nnamespace rendering::detail { extern "C" bool asobmashow_bgfx_frame_draws_accepted() { return drawsAccepted; } }\n'
-start = 0
-for path in range(2):
-    start = source.index('  auto renderAndQueueFrame =', start)
-    end = source.index('\n  };', start) + len('\n  };')
-    fixture += f'\nvoid testPath{path}(bool complete) {{\n'
-    fixture += r'''
-  readbacks = blits = acquired = released = begun = advances = 0;
-  struct { std::stop_token stop; } options;
+void testFrame(bool complete) {
+  Target target;
   Encoder encoder;
-  Context context;
-  std::string errorMessage;
-  std::deque<size_t> freeReadbackTextures{0};
-  struct PendingReadback {
-    size_t frameIndex, frameBufferIndex, readbackTextureIndex;
-    long long songTimeMicros;
-    uint32_t expectedFrame;
-  };
-  std::deque<PendingReadback> pendingReadbacks;
-  auto drainReadyReadbacks = [] { return true; };
-  auto drainOldestReadback = [] { return true; };
-  auto maybeReportFrameProgress = [](size_t, bool) {};
-  long long bufferWaitMicros = 0, drawMicros = 0, frameAdvanceMicros = 0;
-  long long readbackRequestMicros = 0, renderSubmitMicros = 0;
-  std::vector<int> readbackTextures{1};
-  int outputTexture = 2;
-  size_t frameCount = 1, totalFrameCount = 1;
-  uint32_t currentFrame = 0;
-'''
-    fixture += source[start:end]
-    fixture += r'''
-  const bool accepted = renderAndQueueFrame(0, 0, [&] {
+  std::string error;
+  replay_video_export::ReplayFrameQueue queue(target, encoder, {});
+  const bool accepted = queue.render(0, 0, [&] {
     if (allocationFailure) rendering::rejectFrameSubmission();
     return complete;
-  });
+  }, error);
+  require(target.begun == 1 && encoder.acquired == 1, "frame did not start");
   if (complete && drawsAccepted && uiComplete && !allocationFailure) {
-    require(accepted && blits == 1 && readbacks == 1 && pendingReadbacks.size() == 1,
+    require(accepted && target.blits == 1 && target.reads.size() == 1,
             "complete frame was not queued exactly once");
-    require(released == 0 && freeReadbackTextures.empty(), "queued readback storage recycled early");
+    require(encoder.released == 0 && encoder.submitted.empty(),
+            "queued readback storage recycled early");
+    require(queue.drain(error) && encoder.submitted.size() == 1 && target.frame == 5,
+            "frame must reach its fence before submission");
   } else {
-    require(!accepted && blits == 0 && readbacks == 0 && pendingReadbacks.empty(),
+    require(!accepted && target.blits == 0 && target.reads.empty(),
             "failed render was accepted for readback/encoding");
-    require(acquired == released && freeReadbackTextures.size() == 1,
-            "rejected frame retained encoder/readback reservation");
+    require(encoder.released == 1, "rejected frame retained its encoder buffer");
   }
 }
-'''
-    start = end
-fixture += r'''
+
+void testReadbackLifetime() {
+  for (int scenario = 0; scenario < 4; ++scenario) {
+    Target target;
+    target.frame = UINT32_MAX - 3;
+    Encoder encoder;
+    std::stop_source stop;
+    std::string error;
+    {
+      replay_video_export::ReplayFrameQueue queue(target, encoder, stop.get_token());
+      const auto draw = [] { return true; };
+      require(queue.render(0, 0, draw, error) && queue.render(1, 10, draw, error),
+              "two readbacks should fit");
+      require(encoder.submitted.empty(), "wrapped completion frame appeared ready early");
+      if (scenario == 0) {
+        require(queue.render(2, 20, draw, error), "full queue failed to recycle");
+        require(target.reads == std::vector<size_t>{0, 1, 0}, "wrong texture reused");
+        require(queue.drain(error) && encoder.submitted == std::vector<size_t>{0, 1, 2},
+                "readbacks must submit in order");
+      } else if (scenario == 1) {
+        stop.request_stop();
+        require(!queue.render(2, 20, draw, error) && encoder.acquired == 2,
+                "cancellation acquired another buffer");
+      } else if (scenario == 2) {
+        encoder.reject = true;
+        require(!queue.drain(error), "encoder failure was ignored");
+      } else {
+        target.cancelOnAdvance = &stop;
+        require(!queue.drain(error) && error == "Replay export cancelled",
+                "cancellation during a fence wait must prevent submission");
+      }
+    }
+    if (scenario != 0) {
+      require(encoder.submitted.empty() && target.frame == 2,
+              "teardown must retire all borrowed buffers without further submissions");
+    }
+  }
+}
+
 struct PreparedGameplayBgaFrame {};
 int failureStage = 0, stage = 0, liveLeases = 0;
 bool videoPending = false, invalidFrame = false;
@@ -191,17 +220,18 @@ int main() {
   testFullscreenInitialVideoFrame();
   testFullscreenVideoWaitFailures();
   testFullscreenFailureStages();
-  testPath0(false); testPath1(false);
+  testFrame(false);
   drawsAccepted = false;
-  testPath0(true); testPath1(true);
+  testFrame(true);
   drawsAccepted = true;
   uiComplete = false;
-  testPath0(true); testPath1(true);
+  testFrame(true);
   uiComplete = true;
   allocationFailure = true;
-  testPath0(true); testPath1(true);
+  testFrame(true);
   allocationFailure = false;
-  testPath0(true); testPath1(true);
+  testFrame(true);
+  testReadbackLifetime();
 }
 '''
 compiler = FixtureCompiler.from_environment()
@@ -210,7 +240,7 @@ with tempfile.TemporaryDirectory(prefix='replay-export-completion-') as director
     binary = Path(directory) / ('completion' + compiler.executable_suffix)
     cpp.write_text(fixture)
     try:
-        compiler.build([cpp], binary, directory)
+        compiler.build([cpp], binary, directory, includes=[root / 'src'])
     except subprocess.CalledProcessError as error:
         print(error.stderr)
         raise

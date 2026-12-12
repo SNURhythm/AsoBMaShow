@@ -251,8 +251,9 @@ void testGoalBubbleStaysOnScreen() {
   expect(!struck("HARD") && !struck("AAA"),"reused labels clear previous completion decoration");
   for (const auto [x, y] : {std::pair{0, 0}, std::pair{250, 0},
                             std::pair{0, 290}, std::pair{250, 290}}) {
-    toolbar->applyState({.mode=MusicSelectToolbarMode::Expanded,
-                         .hasPosition=true, .x=static_cast<float>(x), .y=static_cast<float>(y)});
+    toolbar->applyState({.mode = MusicSelectToolbarMode::Expanded,
+                         .x = static_cast<float>(x), .y = static_cast<float>(y),
+                         .hasPosition = true});
     toolbar->applyYogaLayout();
     auto *bubble = toolbar->findViewByName("chartGoalBubble");
     expect(bubble && bubble->getVisible(), "unfinished goal displays a bubble");

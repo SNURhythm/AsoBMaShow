@@ -1,6 +1,7 @@
 #include "StorageArchiveTransaction.h"
 #include "StorageReportDetail.h"
 #include "StorageArchiveDb.h"
+#include "StorageArchivePath.h"
 #include "StoragePathIndex.h"
 #include "StorageWorkScheduler.h"
 #include "../AtomicFile.h"
@@ -37,7 +38,6 @@ public:
     elapsed = nullptr;
   }
 };
-std::string pathText(const fs::path &path) { const auto text = path.generic_u8string(); return {text.begin(), text.end()}; }
 void syncDirectory(const fs::path &path) {
   std::string error; if (!atomic_file::syncDirectory(path, error)) throw StorageArchiveError(StorageReason::IoError, error);
 }
@@ -422,7 +422,7 @@ public:
     }
   }
   void RecordSkip(const StorageArchiveEntry &entry, FileOutcome outcome, StorageDiagnostic reason) {
-    append(report, {.source = archive.io.path / fs::u8path(entry.name), .outcome = outcome, .reason = std::move(reason), .bytesBefore = entry.bytes});
+    append(report, {.source = archive.io.path / pathFromText(entry.name), .outcome = outcome, .reason = std::move(reason), .bytesBefore = entry.bytes});
   }
   void Prepare(StorageArchiveEntry &, const AssetCandidate &, const StoragePolicy &, Checkpoint, ProgressCallback);
   bool FillEncodings(const StoragePolicy &, Checkpoint);
@@ -630,7 +630,7 @@ public:
       const bool cancelled = check && !check(); report.cancelled |= cancelled;
       if (cancelled && !started) return;
       bool deleted = false;
-      if (summary && !report.cancelled && !action && !selected.Ancestors(fs::u8path(entry->name)).empty()) {
+      if (summary && !report.cancelled && !action && !selected.Ancestors(pathFromText(entry->name)).empty()) {
         StorageDiagnostic reason; const auto candidate = archiveCandidate(*entry, policy, reason, collisions);
         if (candidate) {
           if (candidate->operation == AssetOperation::Delete) {
@@ -660,7 +660,7 @@ public:
           ++progress.filesDone;
         }
       }
-      progress.currentPath = archive.io.path / fs::u8path(entry->name);
+      progress.currentPath = archive.io.path / pathFromText(entry->name);
       progress.phase = StoragePhase::Commit; if (notify) notify(progress);
       if (action == 3) AppendReplacement(*entry);
       CopyRecord(*entry, action, state[1], deleted);
@@ -740,7 +740,7 @@ public:
     Statement q(db.value, "SELECT original_name,name,original_bytes,bytes,action FROM entries WHERE action!=0 ORDER BY offset");
     while (q.step()) {
       const bool deleted = q.integer(4) == 2; if (deleted) ++report.deleted; else ++report.converted;
-      const auto source = archive.io.path / fs::u8path(q.bytes(0));
+      const auto source = archive.io.path / pathFromText(q.bytes(0));
       const auto before = q.integer(2), after = deleted ? 0 : q.integer(3);
       const auto kind = asobmshow::chart_assets::ClassifyMediaPath(source);
       // This existing committed-entry traversal also updates cached totals;
@@ -753,9 +753,13 @@ public:
         if (kind == MediaKind::Video) { delta.videoBefore = plus(delta.videoBefore, before); delta.videoAfter = plus(delta.videoAfter, after); }
         if (kind == MediaKind::Image) { delta.imageBefore = plus(delta.imageBefore, before); delta.imageAfter = plus(delta.imageAfter, after); }
       }
-      if (report.files.size() < 100) RetainStorageReportDetail(report, {.source = archive.io.path / fs::u8path(q.bytes(0)),
-          .destination = deleted ? fs::path{} : archive.io.path / fs::u8path(q.bytes(1)), .outcome = deleted ? FileOutcome::Deleted : FileOutcome::Converted,
-          .bytesBefore = q.integer(2), .bytesAfter = deleted ? 0 : q.integer(3)});
+      if (report.files.size() < 100) {
+        RetainStorageReportDetail(report, {
+            .source = source,
+            .destination = deleted ? fs::path{} : archive.io.path / pathFromText(q.bytes(1)),
+            .outcome = deleted ? FileOutcome::Deleted : FileOutcome::Converted,
+            .bytesBefore = before, .bytesAfter = after});
+      }
     }
     const auto before = Value("original_size"), after = Value("final_size");
     report.reclaimedBytes = before > after ? before - after : 0;
@@ -877,7 +881,7 @@ bool Update::FillEncodings(const StoragePolicy &policy, Checkpoint check) {
     const auto entry = nextArchiveEntry(next, encodingCursor);
     if (!entry) { encodingExhausted = true; return false; }
     StorageDiagnostic reason;
-    const auto candidate = encodingSelection->Ancestors(fs::u8path(entry->name)).empty() ? std::optional<AssetCandidate>{} :
+    const auto candidate = encodingSelection->Ancestors(pathFromText(entry->name)).empty() ? std::optional<AssetCandidate>{} :
         archiveCandidate(*entry, policy, reason, collisions);
     if (!candidate || candidate->operation == AssetOperation::Delete) { encodingCursor = entry->offset; continue; }
     // Reuse validation owns its staging synchronously. Do not reserve later
@@ -1123,7 +1127,10 @@ StorageReport RecoverStorageArchives(const StoragePlatformPaths &paths, Checkpoi
         require(ReadFileIdentity(journal / "manifest.sqlite", pathError, paths.pathAccessRoots).has_value(), "Unsafe archive manifest", StorageReason::RecoveryRequired); bool ready = false;
         {
           Database db(journal / "manifest.sqlite", false); Statement q(db.value, "SELECT version,path,ready,started FROM control WHERE id=1");
-          require(q.step() && (q.integer(0) >= 1 && q.integer(0) <= 3), "Unknown archive recovery version"); source = fs::u8path(q.bytes(1)); ready = q.integer(2); started = q.integer(3);
+          require(q.step() && q.integer(0) >= 1 && q.integer(0) <= 3, "Unknown archive recovery version");
+          source = pathFromText(q.bytes(1));
+          ready = q.integer(2);
+          started = q.integer(3);
         }
         if (ready && started) {
           require(source.is_absolute() && source == source.lexically_normal(), "Invalid archive journal path");

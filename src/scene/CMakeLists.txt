@@ -2,67 +2,80 @@ target_sources(main PRIVATE
     ArchiveUnzipModal.cpp
     ArchiveUnzipOperation.cpp
     ChartFilterSortPanelView.cpp
-    ChartPreloadWorker.cpp
     ChartGoalsScene.cpp
-    PlayRecapScene.cpp
-    FolderGoalsScene.cpp
+    ChartPreloadWorker.cpp
+    ChartReadmeModal.cpp
+    ChartRecordActions.cpp
     ChartRecordsScene.cpp
     ChartViewerScene.cpp
     CourseGameplaySessionBuilder.cpp
+    CourseRecordActions.cpp
     DecideLoadingOverlay.cpp
     FindBmsDialogPolicy.cpp
     FindBmsModal.cpp
     FindBmsProgressPresentation.cpp
     FindBmsTask.cpp
-    IrUploadsController.cpp
-    IrUploadPreparationTask.cpp
-    IrCandidateLoadTask.cpp
-    IrUploadsScene.cpp
+    FolderGoalsScene.cpp
     IntroScene.cpp
+    IrCandidateLoadTask.cpp
+    IrUploadPreparationTask.cpp
+    IrUploadsController.cpp
+    IrUploadsScene.cpp
+    KomboScene.cpp
     LibraryTasksScene.cpp
-    PracticePanelView.cpp
     MainMenuLibrary.cpp
     MainMenuPlayOptionsModal.cpp
     MainMenuPreviewController.cpp
     MainMenuScene.cpp
     MainMenuTutorial.cpp
-    NewcomerTutorialView.cpp
     MusicPlayerScene.cpp
     MusicSelectScene.cpp
-    MusicSelectToolbarView.cpp
+    MusicSelectSceneRecords.cpp
     MusicSelectSkinErrorScene.cpp
+    MusicSelectToolbarView.cpp
+    NewcomerTutorialView.cpp
+    PlayRecapScene.cpp
     PracticeAnalyticsPresentation.cpp
     PracticeAnalyticsView.cpp
-    ProfileSettingsController.cpp
+    PracticePanelView.cpp
     ProfileArchiveWorker.cpp
-    ProfileSettingsControllerContext.cpp
     ProfileRuntimeReapply.cpp
+    ProfileSettingsController.cpp
+    ProfileSettingsControllerContext.cpp
+    RecordFileActions.cpp
+    RecordsIrActions.cpp
     RemoteResultRecallController.cpp
     ReplayRecordsModal.cpp
+    ReplayRecordTask.cpp
+    ResultGaugeHistory.cpp
     ResultPresentationModel.cpp
+    ResultRecordsLoader.cpp
+    ResultScene.cpp
     SceneManager.cpp
     SceneReturnTarget.cpp
-    ResultGaugeHistory.cpp
-    ResultScene.cpp
-    SettingsScene.cpp
     SettingsAudioVideoModel.cpp
     SettingsCacheMaintenance.cpp
     SettingsLibraryTask.cpp
     SettingsPreviewChart.cpp
+    SettingsScene.cpp
     SettingsSceneAudioVideo.cpp
+    SettingsSceneCalibration.cpp
     SettingsSceneControls.cpp
-    SettingsSceneSkins.cpp
-    SettingsSceneSkinsUnavailable.cpp
     SettingsSceneInput.cpp
-    VirtualControllerEditorView.cpp
     SettingsSceneIr.cpp
     SettingsSceneLayout.cpp
     SettingsSceneOrganization.cpp
     SettingsScenePreview.cpp
     SettingsSceneProfiles.cpp
+    SettingsSceneSkins.cpp
+    SettingsSceneSkinsUnavailable.cpp
+    SettingsSceneStorage.cpp
     SettingsSceneTables.cpp
+    StorageManagementScene.cpp
     TasksModal.cpp
+    VirtualControllerEditorView.cpp
 )
+
 if(ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS)
   target_sources(main PRIVATE
       GameplaySkinSettingsController.cpp
@@ -70,11 +83,3 @@ if(ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS)
   )
 endif()
 add_subdirectory(play)
-
-target_sources(main PRIVATE StorageManagementScene.cpp SettingsSceneStorage.cpp)
-
-target_sources(main PRIVATE SettingsSceneCalibration.cpp)
-
-target_sources(main PRIVATE ChartReadmeModal.cpp)
-
-target_sources(main PRIVATE KomboScene.cpp)

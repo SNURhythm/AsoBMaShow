@@ -55,6 +55,9 @@ bool initializeCurl() noexcept {
 
 std::string curlFailure(
     CURLcode code, const std::array<char, CURL_ERROR_SIZE> &error) {
+  // DNS, connection and transfer timeouts have different libcurl messages.
+  // Report the same outcome whether libcurl or the owner's timer fires first.
+  if (code == CURLE_OPERATION_TIMEDOUT) return "HTTP request timed out";
   if (error.front() != '\0') {
     return error.data();
   }
@@ -211,7 +214,7 @@ private:
       return false;
     }
     error_.fill('\0');
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
         limits_.deadline - std::chrono::steady_clock::now()).count();
     const long timeout = static_cast<long>(std::max<std::int64_t>(1,
         std::min<std::int64_t>(timeoutMilliseconds_, remaining)));
@@ -328,6 +331,7 @@ private:
       }
       if (transferCompleted_) {
         if (transferResult_ != CURLE_OK && !intentionalStop_) {
+          if (auto failure = stopped()) return failure;
           return curlFailure(transferResult_, error_);
         }
         return std::nullopt;
@@ -371,11 +375,10 @@ private:
       readFailure_ = "HTTP response allocation failed";
     } else if (tooLarge_) {
       readFailure_ = "response is too large";
-    } else if (limits_.requestStop.stop_requested() || stop_.stop_requested() ||
-               transferResult_ == CURLE_ABORTED_BY_CALLBACK) {
+    } else if (auto failure = stopped()) {
+      readFailure_ = std::move(failure);
+    } else if (transferResult_ == CURLE_ABORTED_BY_CALLBACK) {
       readFailure_ = "HTTP request was cancelled";
-    } else if (std::chrono::steady_clock::now() >= limits_.deadline) {
-      readFailure_ = "HTTP request timed out";
     } else if (transferCompleted_ && transferResult_ != CURLE_OK &&
                !intentionalStop_) {
       readFailure_ = curlFailure(transferResult_, error_);

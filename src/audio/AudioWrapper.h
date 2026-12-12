@@ -21,8 +21,11 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <unordered_map>
+
+struct ScheduledAudioEvent;
 
 // Simple Biquad Filter
 struct Biquad {
@@ -240,6 +243,10 @@ public:
   bool stageScheduledSound(const path_t &path, audio::Bus bus,
                            long long startMicros, std::uint64_t voiceId = 0,
                            bool setVoiceGain = false, float gain = 1.0F);
+  // Stopped backend only. Skip unmapped WAVs, but every mapped sound must
+  // already have a playback owner before any part of the schedule is staged.
+  bool stageScheduledSounds(std::span<const ScheduledAudioEvent> events,
+                            const std::unordered_map<int, path_t> &paths);
   [[nodiscard]] std::optional<audio::RealtimeSoundHandle>
   resolveRealtimeSound(const path_t &path) const;
   [[nodiscard]] std::optional<RealtimeAudioCommandReservation>
@@ -308,6 +315,9 @@ private:
   void openRealtimeSoundGate() noexcept;
   void closeRealtimeSoundGateAndWait() noexcept;
   void releaseRealtimeSoundReservation() const noexcept;
+  template <typename FindPath>
+  bool stageScheduledSoundsImpl(std::span<const ScheduledAudioEvent> events,
+                                FindPath findPath);
 
   std::unique_ptr<audio::IBackendFactory> backendFactory;
   std::unique_ptr<audio::playback::IBackendLifecycle> backend;

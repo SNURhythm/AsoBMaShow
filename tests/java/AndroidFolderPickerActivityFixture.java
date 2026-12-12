@@ -8,7 +8,14 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.lang.reflect.Method;
 import java.io.File;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
 
 public final class AndroidFolderPickerActivityFixture {
     public static void main(String[] arguments) throws Exception {
@@ -45,6 +52,98 @@ public final class AndroidFolderPickerActivityFixture {
                 if ((Boolean) predicate.invoke(activity, name)) {
                     throw new AssertionError("Non-chart discovered: " + name);
                 }
+            }
+            return;
+        }
+        if (scenario.equals("chart-names")) {
+            activity.resolver.rows = new String[][] {
+                {"bad", "extra\nsong.bms", "file"}, {"bad", "NUL\0.bms", "file"},
+                {"bad", "a/b.bms", "file"}, {"bad", "a\\b.bms", "file"},
+                {"bad", ".", Document.MIME_TYPE_DIR}, {"bad", "..", Document.MIME_TYPE_DIR},
+                {"bad", "folder\nextra", Document.MIME_TYPE_DIR}, {"bad", "bad\nfile.txt", "file"},
+                {"good", "曲\t1.PMS", "file"}
+            };
+            ArrayList<String> listed = new ArrayList<>();
+            String result = activity.visitChartTree("content://tree",
+                    (path, hasDocument) -> !hasDocument && listed.add(path), () -> false);
+            if (!PickerActivity.SUCCESS_RESULT.equals(result) ||
+                    !listed.equals(java.util.List.of("曲\t1.PMS")) ||
+                    !Map.of("曲\t1.PMS", "good").equals(activity.chartIdsByTree.get("content://tree"))) {
+                throw new AssertionError("Chart listing or cached names were corrupted: " + listed);
+            }
+            return;
+        }
+        if (scenario.equals("chart-stream")) {
+            Dummy provider = activity.resolver;
+            provider.rows = new String[][] {
+                {"child", "nested", Document.MIME_TYPE_DIR},
+                {"fresh", "first.bms", "file"}, {"text", "README.TXT", "file"}
+            };
+            provider.childRows = new String[][] {{"second", "song.bmson", "file"}};
+            activity.transientDocumentIdCache.put("content://tree\nfirst.bms", "stale");
+            activity.chartIdsByTree.put("content://tree", Map.of("removed.bms", "old"));
+            activity.chartIdsByTree.put("content://other", Map.of("other.bms", "keep"));
+            ArrayList<String> seen = new ArrayList<>();
+            String result = activity.visitChartTree("content://tree", (path, hasDocument) -> {
+                if (provider.openCursors != 0 || Thread.holdsLock(activity.resourceDirectoryCache)
+                        || provider.queries != seen.size() + 1) {
+                    throw new AssertionError("Expected a callback between closed directory queries");
+                }
+                String id = activity.cachedDocumentId(path);
+                return seen.add(path + ":" + id + ":" + hasDocument);
+            }, () -> false);
+            if (!PickerActivity.SUCCESS_RESULT.equals(result)
+                    || activity.chartIdsByTree.get("content://tree").containsKey("removed.bms")
+                    || !activity.chartIdsByTree.get("content://other").containsKey("other.bms")
+                    || !seen.equals(java.util.List.of("first.bms:fresh:true", "nested/song.bmson:second:false"))) {
+                throw new AssertionError("Unexpected streamed chart metadata: " + result + " " + seen);
+            }
+            return;
+        }
+        if (scenario.equals("chart-partial")) {
+            Dummy provider = activity.resolver;
+            provider.rows = new String[][] {{"new", "song.bms", "file"}};
+            Map<String, String> original = Map.of("song.bms", "old");
+            activity.chartIdsByTree.put("content://tree", original);
+            for (String issue : new String[]{DocumentsContract.EXTRA_LOADING, DocumentsContract.EXTRA_ERROR}) {
+                provider.issue = issue;
+                String result = activity.visitChartTree("content://tree", (path, document) -> {
+                    throw new AssertionError("Incomplete chart directory reached the visitor");
+                }, () -> false);
+                if (!result.startsWith(PickerActivity.ERROR_PREFIX) || provider.openCursors != 0
+                        || !original.equals(activity.chartIdsByTree.get("content://tree"))) {
+                    throw new AssertionError("Incomplete listing must preserve the previous cache: " + issue);
+                }
+            }
+            return;
+        }
+        if (scenario.equals("chart-stop")) {
+            Dummy provider = activity.resolver;
+            provider.rows = new String[][] {
+                {"child", "nested", Document.MIME_TYPE_DIR},
+                {"first", "first.bms", "file"}, {"second", "second.bms", "file"}
+            };
+            for (boolean fail : new boolean[]{false, true}) {
+                provider.queries = 0;
+                AtomicInteger visits = new AtomicInteger();
+                String result = activity.visitChartTree("content://tree", (path, hasDocument) -> {
+                    visits.incrementAndGet();
+                    if (fail) throw new IllegalStateException("visit failed");
+                    return false;
+                }, () -> false);
+                if (!result.startsWith(PickerActivity.ERROR_PREFIX) || visits.get() != 1
+                        || provider.queries != 1 || provider.openCursors != 0) {
+                    throw new AssertionError("Visitor failure continued the scan: " + result);
+                }
+            }
+            provider.rows = new String[256][];
+            java.util.Arrays.fill(provider.rows, new String[]{"audio", "sample.wav", "file"});
+            provider.rowsRead = 0;
+            String result = activity.visitChartTree("content://tree", (path, document) -> true,
+                    () -> provider.rowsRead > 1);
+            if (!result.startsWith(PickerActivity.ERROR_PREFIX)
+                    || provider.rowsRead >= provider.rows.length || provider.openCursors != 0) {
+                throw new AssertionError("Cancellation must interrupt non-chart rows and close the cursor");
             }
             return;
         }
@@ -144,6 +243,9 @@ public final class AndroidFolderPickerActivityFixture {
 
     private static void testStorageAccess(PickerActivity activity, String scenario)
             throws Exception {
+        boolean multiline = scenario.contains("multiline");
+        String directory = multiline ? "Charts\nMix" : "Charts";
+        DocumentsContract.treeId = "primary:" + directory;
         Build.VERSION.SDK_INT = scenario.equals("storage-28") ? 28
                 : scenario.equals("storage-29") ? 29 : 30;
         BuildConfig.ASOBMSHOW_MANAGE_EXTERNAL_STORAGE = !scenario.equals("storage-restricted-file-access");
@@ -151,7 +253,7 @@ public final class AndroidFolderPickerActivityFixture {
         Method direct = PickerActivity.class.getDeclaredMethod("directPathForTree", Uri.class);
         direct.setAccessible(true);
         String path = (String) direct.invoke(activity, Uri.parse("content://tree"));
-        String expected = scenario.endsWith("granted") ? "/storage/emulated/0/Charts" : "";
+        String expected = scenario.endsWith("granted") ? "/storage/emulated/0/" + directory : "";
         if (!expected.equals(path)) {
             throw new AssertionError("SAF must not be replaced by an unauthorized direct path: " + path);
         }
@@ -174,7 +276,8 @@ public final class AndroidFolderPickerActivityFixture {
                     | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             activity.onActivityResult(activity.lastCode, Activity.RESULT_OK, returned);
             worker.join(2000);
-            if (worker.isAlive() || !("content://tree\nfolder\n" + expected).equals(result.get())) {
+            String displayName = multiline ? "Charts_Mix" : "Charts";
+            if (worker.isAlive() || !("content://tree\n" + displayName + "\n" + expected).equals(result.get())) {
                 throw new AssertionError("Folder handoff lost SAF grant or returned wrong raw path");
             }
             if (!activity.resolver.persisted
@@ -219,6 +322,7 @@ class PickerActivity extends FakeSdlActivity {
     int launches;
     int lastCode;
     static final String ERROR_PREFIX = "__ERROR__:", CANCELLED_RESULT = "__CANCELLED__";
+    static final String SUCCESS_RESULT = "__OK__";
     static final int REQUEST_OPEN_TREE = 1, REQUEST_MANAGE_EXTERNAL_STORAGE = 2;
     final Object pickerLock = new Object(), manageStorageLock = new Object();
     CountDownLatch pickerLatch, manageStorageLatch;
@@ -248,7 +352,13 @@ class PickerActivity extends FakeSdlActivity {
     void completeDocumentSelectionLocked(DocumentHandoffOperation operation, Uri uri, String result) {}
     final Dummy resolver = new Dummy();
     Dummy getContentResolver() { return resolver; }
-    String displayNameForTree(Uri uri) { return "folder"; }
+    final Map<String, Map<String, String>> chartIdsByTree = new HashMap<>();
+    final Map<String, String> transientDocumentIdCache = new HashMap<>();
+    final Map<String, String> resourceDirectoryCache = new HashMap<>();
+    String cachedDocumentId(String path) { return resolveDocumentId(Uri.parse("content://tree"), path); }
+    String findChildDocumentId(Uri tree, String parent, String name) {
+        throw new AssertionError("Missing cached ID for " + name);
+    }
     String normalizeRelativePath(String path) { return path; }
     String displayNameForUri(Uri uri) { return "archive"; }
     boolean isSupportedArchiveUri(Uri uri, String name) { return true; }
@@ -270,6 +380,18 @@ class PickerActivity extends FakeSdlActivity {
 class Dummy {
     boolean persisted;
     int persistedFlags;
+    String[][] rows, childRows;
+    String issue;
+    int openCursors, queries, rowsRead;
+    Cursor query(Uri uri, String[] columns, String selection, String[] args, String order) {
+        if (openCursors != 0) throw new AssertionError("Parent cursor still open");
+        String[][] children = uri.toString().equals(DocumentsContract.treeId) ? rows
+                : uri.toString().equals("child") ? childRows : null;
+        if (children == null) throw new AssertionError("Unexpected directory query");
+        queries++;
+        openCursors++;
+        return new Cursor(this, children, columns);
+    }
     void setActivityResumed(boolean resumed) {}
     void takePersistableUriPermission(Uri uri, int flags) { persisted = true; persistedFlags = flags; }
     void destroy() {}
@@ -280,8 +402,45 @@ class DocumentHandoffOperation { Object operationToken; int requestCode; }
 class ActivityInfo { static final int SCREEN_ORIENTATION_LANDSCAPE = 0; }
 class Activity { static final int RESULT_OK = -1; }
 class DocumentsContract {
+    static final String EXTRA_LOADING = "loading", EXTRA_ERROR = "error";
+    static String treeId = "primary:Charts";
     static boolean isTreeUri(Uri uri) { return uri.toString().equals("content://tree"); }
-    static String getTreeDocumentId(Uri uri) { return "primary:Charts"; }
+    static String getTreeDocumentId(Uri uri) { return treeId; }
+    static Uri buildChildDocumentsUriUsingTree(Uri tree, String id) { return Uri.parse(id); }
+}
+class Bundle {
+    final String key;
+    Bundle(String key) { this.key = key; }
+    boolean containsKey(String name) { return name.equals(key); }
+    boolean getBoolean(String name, boolean fallback) { return containsKey(name) || fallback; }
+}
+class Document {
+    static final String COLUMN_DOCUMENT_ID = "id", COLUMN_DISPLAY_NAME = "name",
+            COLUMN_MIME_TYPE = "type", MIME_TYPE_DIR = "directory";
+}
+class Cursor implements AutoCloseable {
+    private final Dummy provider;
+    private final String[][] rows;
+    private final String[] columns;
+    private int index = -1;
+    Cursor(Dummy provider, String[][] rows, String[] columns) {
+        this.provider = provider;
+        this.rows = rows;
+        this.columns = columns;
+    }
+    int getColumnIndexOrThrow(String name) { return java.util.Arrays.asList(columns).indexOf(name); }
+    Bundle getExtras() {
+        // A provider may first report an error after cursor iteration finishes.
+        return DocumentsContract.EXTRA_LOADING.equals(provider.issue) || index >= rows.length
+                ? new Bundle(provider.issue) : null;
+    }
+    boolean moveToNext() {
+        if (++index >= rows.length) return false;
+        provider.rowsRead++;
+        return true;
+    }
+    String getString(int column) { return rows[index][column]; }
+    public void close() { provider.openCursors--; }
 }
 class BuildConfig { static boolean ASOBMSHOW_MANAGE_EXTERNAL_STORAGE = true; }
 class Build {

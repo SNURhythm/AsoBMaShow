@@ -230,6 +230,26 @@ void testPackageCandidateRespectsBuildArchiveSupport() {
   assert(supported.archiveName == "package.zip");
 }
 
+void testPackageUrlResolution() {
+  using namespace asobmshow::bms_search;
+  assert(resolveUrl("https://example.test", "package.zip") ==
+         "https://example.test/package.zip");
+  const std::string base = "https://example.test:8443?next=/other/path#link/1";
+  assert(resolveUrl(base, "/package.zip") == "https://example.test:8443/package.zip");
+  assert(resolveUrl(base, "//files.test/a.zip") == "https://files.test/a.zip");
+  assert(resolveUrl(base, "#new") == "https://example.test:8443?next=/other/path#new");
+  assert(resolveUrl("https://example.test/dir/file?old", "?next=/a/../b") ==
+         "https://example.test/dir/file?next=/a/../b");
+  assert(resolveUrl("https://example.test/a/b/", "../../.././files/a.zip?sig=//x#y/../z") ==
+         "https://example.test/files/a.zip?sig=//x#y/../z");
+  for (const std::string link : {"file:///tmp/a.zip", "http://example.test/a.zip"}) {
+    const auto resolved = resolveUrl(base, link);
+    assert(resolved == link);
+    assert(!configurePackageDownloadCandidate({}, resolved, "a.zip", "abc123",
+                                              acceptPackageArchiveExtension).supported);
+  }
+}
+
 void testPixelDrainPackageUsesDownloadApi() {
   using namespace asobmshow::bms_search;
   struct Link {
@@ -1714,6 +1734,7 @@ int main(int argc, char **argv) {
   testStorageNamesDistinguishSameNamedPackages();
   testStorageNamesPreserveLongAndCompoundExtensions();
   testPackageCandidateRespectsBuildArchiveSupport();
+  testPackageUrlResolution();
   testPixelDrainPackageUsesDownloadApi();
   testPixelDrainPackageLeavesOtherUrlsUnchanged();
   testExtractedCommitMergesTransactionally();

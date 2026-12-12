@@ -8,6 +8,8 @@
 
 namespace atomic_file {
 struct Operations {
+  // Create a fresh staging file exclusively. On failure the writer cleans up
+  // any partial file it created and leaves conflicting entries alone.
   std::function<bool(const std::filesystem::path &, std::span<const std::byte>,
                      std::string &)>
       writeAndSync;
@@ -23,7 +25,7 @@ Operations defaultOperations();
 // the platform's inherited per-user ACL behavior.
 Operations privateFileOperations();
 
-// Tightens an existing regular file to owner read/write on POSIX. Missing
+// Tightens a singly linked regular file to owner read/write on POSIX. Missing
 // files are accepted so callers can use this before first creation.
 bool restrictToOwnerOnly(const std::filesystem::path &path,
                          std::string &errorMessage);
@@ -49,6 +51,8 @@ bool writeWithBackup(const std::filesystem::path &path,
                      std::string &errorMessage,
                      const Operations *operations = nullptr);
 
+// Removes stale backup generations and the temporary file left by a crash.
+// As with writes, callers must serialize access to the same destination.
 bool removeBackupArtifacts(const std::filesystem::path &path,
                            std::string &errorMessage,
                            const Operations *operations = nullptr);

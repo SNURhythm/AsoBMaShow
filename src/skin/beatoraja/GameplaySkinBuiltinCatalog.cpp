@@ -1,6 +1,7 @@
 #include "GameplaySkinBuiltinCatalog.h"
 
 #include "BeatorajaBooleanPropertyNames.h"
+#include "BeatorajaFloatPropertyNames.h"
 #include "BeatorajaIntegerPropertyNames.h"
 #include "BeatorajaStringPropertyNames.h"
 
@@ -211,76 +212,25 @@ std::vector<SkinBuiltinBindingCatalogEntry> makeCatalog() {
     add(entries, imageIndex, "cleartype_ranking" + std::to_string(index));
   }
 
-  constexpr auto rateSelectors = std::to_array(
-      {1,  4,  5,  6,  7,  8,  17, 18, 19, 20, 101, 102, 103,
-       105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-       140, 141, 142, 143, 144, 145, 147});
-  constexpr auto rateNames = std::to_array({
-      "musicselect_position", "lanecover", "lanecover2", "music_progress",
-      "skinselect_position", "ranking_position", "mastervolume", "keyvolume",
-      "bgmvolume", "practice_position", "music_progress_bar", "load_progress",
-      "level", "level_beginner", "level_normal", "level_hyper",
-      "level_another", "level_insane", "scorerate", "scorerate_final",
-      "bestscorerate_now", "bestscorerate", "targetscorerate_now",
-      "targetscorerate", "rate_pgreat", "rate_great", "rate_good",
-      "rate_bad", "rate_poor", "rate_maxcombo", "rate_exscore",
-  });
   const SkinBindingType rate{.kind = SkinBindingKind::FloatProperty,
                              .floatDomain = SkinFloatPropertyDomain::Rate};
-  for (const int selector : rateSelectors) {
-    add(entries, rate, selector);
-  }
-  for (const char *selector : rateNames) {
-    add(entries, rate, selector);
-  }
-
-  // These are exactly the RateType entries constructed with a FloatWriter.
-  // Lane-cover mutation remains unavailable because its RateType has no
-  // writer in the pinned source.
-  const SkinBindingType floatWriter{.kind = SkinBindingKind::FloatWriter};
-  for (const int selector : {1, 7, 8, 17, 18, 19, 20}) {
-    add(entries, floatWriter, selector);
-  }
-  for (const char *selector : {
-           "musicselect_position", "skinselect_position", "ranking_position",
-           "mastervolume", "keyvolume", "bgmvolume", "practice_position"}) {
-    add(entries, floatWriter, selector);
-  }
-
-  // getFloatProperty is FloatType + its pattern table + RateType fallback.
   const SkinBindingType floatValue{
       .kind = SkinBindingKind::FloatProperty,
       .floatDomain = SkinFloatPropertyDomain::FloatValue};
-  for (const int selector : rateSelectors) {
-    add(entries, floatValue, selector);
+  const SkinBindingType floatWriter{.kind = SkinBindingKind::FloatWriter};
+  const auto addFloat = [&](SkinBindingType type, std::string_view name, int id) {
+    add(entries, type, id);
+    add(entries, type, std::string(name));
+  };
+  // getFloatProperty admits RateType as a fallback. Only the RateType
+  // entries with an upstream FloatWriter permit writes.
+  for (const auto &[name, id, writable] : kBeatorajaRateProperties) {
+    addFloat(rate, name, id);
+    addFloat(floatValue, name, id);
+    if (writable) addFloat(floatWriter, name, id);
   }
-  for (const char *selector : rateNames) {
-    add(entries, floatValue, selector);
-  }
-  for (const int selector : {85,  86,  87,  88,  89,  122, 135, 155,
-                             157, 165, 183, 203, 205, 207, 209, 211,
-                             213, 215, 217, 219, 223, 225, 227, 229,
-                             285, 286, 287, 288, 289, 310, 360, 362,
-                             367, 368, 372, 374, 376, 1102, 1107, 1115}) {
-    add(entries, floatValue, selector);
-  }
-  for (const char *selector : {
-           "score_rate", "total_rate", "score_rate2", "duration_average",
-           "timing_average", "timign_stddev", "perfect_rate", "great_rate",
-           "good_rate", "bad_rate", "poor_rate", "rival_perfect_rate",
-           "rival_great_rate", "rival_good_rate", "rival_bad_rate",
-           "rival_poor_rate", "best_rate", "rival_rate", "target_rate",
-           "target_rate2", "hispeed", "groovegauge_1p",
-           "chart_averagedensity", "chart_enddensity", "chart_peakdensity",
-           "chart_totalgauge", "loading_progress", "ir_totalclearrate",
-           "ir_totalfullcomborate", "ir_player_noplay_rate",
-           "ir_player_failed_rate", "ir_player_assist_rate",
-           "ir_player_lightassist_rate", "ir_player_easy_rate",
-           "ir_player_normal_rate", "ir_player_hard_rate",
-           "ir_player_exhard_rate", "ir_player_fullcombo_rate",
-           "ir_player_perfect_rate", "ir_player_max_rate",
-       }) {
-    add(entries, floatValue, selector);
+  for (const auto &[name, id] : kBeatorajaFloatValueProperties) {
+    addFloat(floatValue, name, id);
   }
 
   const SkinBindingType string{.kind = SkinBindingKind::StringProperty};
