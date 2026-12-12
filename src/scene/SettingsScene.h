@@ -251,7 +251,6 @@ private:
   Button *judgementCounterPositionButton = nullptr;
   Button *gaugeBarPositionButton = nullptr;
   Button *bgaModeButton = nullptr;
-  Button *bgaDisplayModeButton = nullptr;
   Button *uiThemeModeButton = nullptr;
   Button *archiveCacheCleanupButton = nullptr;
   Button *profileTabButton = nullptr;

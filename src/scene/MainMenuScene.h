@@ -186,7 +186,6 @@ private:
   using LibraryTaskProgressSnapshot = chart_library_tasks::ProgressSnapshot;
   std::uint64_t displayedLibraryTasksRevision = 0;
   std::uint64_t displayedLibraryProgressRevision = 0;
-  std::string displayedLibraryTasksButtonText;
   struct SelectedChartRandomInfo {
     std::optional<unsigned int> seed;
     std::optional<std::string> prng;
@@ -374,8 +373,6 @@ private:
   TextView *readyAssistOptionText = nullptr;
   TextView *readyPacemakerText = nullptr;
   Button *readyPlayOptionsButton = nullptr;
-  Button *playOptionsCloseButton = nullptr;
-  TextView *playOptionsCloseButtonText = nullptr;
   replay::ReplayExportJob replayExportJob_;
   std::optional<std::filesystem::path> pendingSelectChartPath;
   struct PendingFindBmsSelectionHandoff {
@@ -454,6 +451,8 @@ private:
   ui_theme::ThemeMode appliedUiThemeMode = ui_theme::ThemeMode::Dark;
   i18n::Text musicStatusMessage;
 
+  void resetViewBindings();
+  void resetSelectionState();
   void initView(ApplicationContext &context);
   void updatePanelLayout();
   void updatePhonePanelLayout();

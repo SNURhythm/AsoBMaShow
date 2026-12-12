@@ -147,7 +147,6 @@ void SettingsScene::resetViewState() {
   judgementCounterPositionButton = nullptr;
   gaugeBarPositionButton = nullptr;
   bgaModeButton = nullptr;
-  bgaDisplayModeButton = nullptr;
   uiThemeModeButton = nullptr;
   archiveCacheCleanupButton = nullptr;
   profileTabButton = nullptr;

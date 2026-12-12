@@ -158,6 +158,13 @@ int main() {
     expect(scene.visibleTabRail->getScrollOffset() == 180,
            "returning from preview retains the hidden navigation list position");
     scene.resetViewState();
+    expect(scene.views.empty() && !scene.tabRailScrollView && !scene.scrollView,
+           "teardown must remove both scroll bindings before the scene can be reused");
+    scene.ensureLayoutUpToDate();
+    expect(scene.tabRailScrollView == scene.visibleTabRail &&
+               scene.tabRailScrollView->getScrollOffset() == 180,
+           "reopening reads the retained scroll value and binds the new navigation list");
+    scene.resetViewState();
   }
   {
     SettingsScene scene;

@@ -789,7 +789,7 @@ bool MainMenuScene::renderViewBeforeScene(const View *) const {
 }
 
 void MainMenuScene::selectTab(Tab tab) {
-  if (tab == activeTab_ || willStart.load() || pendingTab_) return;
+  if (!rootLayout || tab == activeTab_ || willStart.load() || pendingTab_) return;
   if (selectorTabActive()) {
     // Joining a preview and closing its audio device can take hundreds of
     // milliseconds. Keep every selector-tab transition asynchronous, including
@@ -1018,9 +1018,12 @@ void MainMenuScene::stopReplayAndPreviewWork() {
 }
 
 void MainMenuScene::init() {
-  // Initialize the scene
   chartSession =
       context.chartRepository.OpenSession(&context.scoreRepository);
+  if (!chartSession.has_value()) {
+    SDL_Log("Chart repository session is unavailable");
+    return;
+  }
   auto profileOperationBlocker = [this]() -> std::optional<std::string> {
     if (pendingTab_) return i18n::tr("menu.loading.progress");
     if (irTab_) {
@@ -1335,7 +1338,7 @@ void MainMenuScene::refreshTasksButton() {
   icon_button::setBadgeCount(tasksCountBadge, tasksDialog_ ? tasksDialog_->notificationCount() : libraryCount);
 }
 
-void MainMenuScene::initView(ApplicationContext &context) {
+void MainMenuScene::resetViewBindings() {
   tutorial_ = nullptr;
   addFolderButton_ = nullptr;
   tutorialRightScroll_ = nullptr;
@@ -1343,26 +1346,16 @@ void MainMenuScene::initView(ApplicationContext &context) {
   detailsControlsContent_ = nullptr;
   detailsControlsScroll_ = nullptr;
   findBmsAvailableWithoutTutorial_ = false;
-  archiveUnzipModal_.reset();
-  readmeModal_.reset();
-  tasksDialog_.reset();
-  findBmsModal_.reset();
-  // Initialize the view
-  addBmsContextMenu_.reset();
-  revealContextMenu.reset();
   recyclerView = nullptr;
   folderRecyclerView = nullptr;
   rootLayout = nullptr;
   overlayPortal = nullptr;
   revealButton = nullptr;
-  temporaryChartFolder.reset();
-  temporaryChartFolderRecursive_ = false;
   jacketView = nullptr;
   chartDetailsView_ = nullptr;
   searchBox = nullptr;
   chartFilterPanel = nullptr;
   chartSortPanel = nullptr;
-  selectedChartRecord.reset();
   chartFilterButton = nullptr;
   chartFilterButtonText = nullptr;
   chartSortButton = nullptr;
@@ -1370,6 +1363,8 @@ void MainMenuScene::initView(ApplicationContext &context) {
   startButton = nullptr;
   primaryActionSlot_ = nullptr;
   unzipButtonAvailable_ = false;
+  rankingsButton = nullptr;
+  rankingsButtonText = nullptr;
   chartActionsRow = nullptr;
   replayButtonSlot = nullptr;
   replayButton = nullptr;
@@ -1383,11 +1378,9 @@ void MainMenuScene::initView(ApplicationContext &context) {
   tasksButton = nullptr;
   tasksCountBadge = nullptr;
   replayButtonText = nullptr;
-  recordsModal_.reset();
   startButtonText = nullptr;
   playOptionsModalRoot = nullptr;
   playOptionsPanel = nullptr;
-  playOptionsModal.reset();
   musicModalRoot = nullptr;
   parseLogModalRoot = nullptr;
   tasksModalRoot = nullptr;
@@ -1440,8 +1433,13 @@ void MainMenuScene::initView(ApplicationContext &context) {
   readyAssistOptionText = nullptr;
   readyPacemakerText = nullptr;
   readyPlayOptionsButton = nullptr;
-  playOptionsCloseButton = nullptr;
-  playOptionsCloseButtonText = nullptr;
+}
+
+void MainMenuScene::resetSelectionState() {
+  temporaryChartFolder.reset();
+  temporaryChartFolderRecursive_ = false;
+  selectedChartRecord.reset();
+  willStart.store(false);
   replayExportJob_.reset();
   pendingSelectChartPath.reset();
   {
@@ -1454,6 +1452,20 @@ void MainMenuScene::initView(ApplicationContext &context) {
   replayResultRecallInProgress = false;
   replayIrUploadInProgress = false;
   replayIrObservedRevisions.clear();
+  publishedResultRecordDiagnostic.clear();
+}
+
+void MainMenuScene::initView(ApplicationContext &context) {
+  archiveUnzipModal_.reset();
+  readmeModal_.reset();
+  tasksDialog_.reset();
+  findBmsModal_.reset();
+  addBmsContextMenu_.reset();
+  revealContextMenu.reset();
+  recordsModal_.reset();
+  playOptionsModal.reset();
+  resetViewBindings();
+  resetSelectionState();
   tasksModalOpenRequested = false;
   musicStatusMessage = {};
   chartRecordFilters = {};
@@ -1466,7 +1478,6 @@ void MainMenuScene::initView(ApplicationContext &context) {
   chartScoreRankDropdownOpen = false;
   chartDifficultyMinDropdownOpen = false;
   chartDifficultyMaxDropdownOpen = false;
-  publishedResultRecordDiagnostic.clear();
 
   appliedUiThemeMode = app_theme::activeMode();
 
@@ -1490,10 +1501,6 @@ void MainMenuScene::initView(ApplicationContext &context) {
       [](const LibraryFolderItem &a, const LibraryFolderItem &b) {
         return a.key == b.key;
       });
-  if (!chartSession.has_value()) {
-    SDL_Log("Chart repository session is unavailable");
-    return;
-  }
   chartSession->EnsureSchema();
   chart_library_platform::refreshFolderAccess(
       chartSession->SelectEffectiveEntries());
@@ -8850,6 +8857,7 @@ bool MainMenuScene::needsContinuousPresentation() const {
 }
 
 void MainMenuScene::update(float dt) {
+  if (!chartSession) return;
 #if TARGET_OS_IPHONE || TARGET_OS_ANDROID
   if (downloads::takeDownloadsPresentation()) showTasksModal(true);
 #endif
@@ -9056,13 +9064,6 @@ void MainMenuScene::cleanupScene() {
   komboTab_.reset();
   activeTab_ = selectorTab_ = Tab::Play;
   selectorStates_ = {};
-  tutorial_ = nullptr;
-  addFolderButton_ = nullptr;
-  tutorialRightScroll_ = nullptr;
-  detailsContent_ = nullptr;
-  detailsControlsContent_ = nullptr;
-  detailsControlsScroll_ = nullptr;
-  // Cleanup resources when exiting the scene
   addBmsContextMenu_.reset();
   revealContextMenu.reset();
   rankingsModal.reset();
@@ -9073,23 +9074,13 @@ void MainMenuScene::cleanupScene() {
   context.profileSwitchBlockers.scene = nullptr;
   context.profileSwitchBlockers.background = nullptr;
   context.refreshProfileCaches = nullptr;
-  if (replayExportJob_.hasWorker()) {
-    SDL_Log("Joining replayExportThread");
-    replayExportJob_.cancelAndWait();
-  }
   readmeModal_.reset();
   tasksDialog_.reset();
   findBmsModal_.reset();
   archiveUnzipModal_.reset();
   stopAndClearSelectedChart();
-  selectedChartRecord.reset();
   chartListCache.clear();
   chartSession.reset();
-  recyclerView = nullptr;
-  folderRecyclerView = nullptr;
-  temporaryChartFolder.reset();
-  temporaryChartFolderRecursive_ = false;
-  rootLayout = nullptr;
   if (tabLoadingOverlay_ != nullptr) {
     overlayPortal->dismiss(tabLoadingOverlay_);
     delete tabLoadingOverlay_;
@@ -9101,105 +9092,11 @@ void MainMenuScene::cleanupScene() {
     decideOverlay_ = nullptr;
   }
   previewWorker_.reset();
-  overlayPortal = nullptr;
-  jacketView = nullptr;
-  chartDetailsView_ = nullptr;
-  searchBox = nullptr;
-  startButton = nullptr;
-  primaryActionSlot_ = nullptr;
-  unzipButtonAvailable_ = false;
-  rankingsButton = nullptr;
-  rankingsButtonText = nullptr;
-  chartActionsRow = nullptr;
-  revealButton = nullptr;
-  replayButtonSlot = nullptr;
-  replayButton = nullptr;
-  findBmsButtonSlot = nullptr;
-  findBmsButton = nullptr;
-  findBmsButtonText = nullptr;
-  unzipButtonSlot = nullptr;
-  unzipButton = nullptr;
-  unzipButtonText = nullptr;
-  parseLogButton = nullptr;
-  tasksButton = nullptr;
-  tasksCountBadge = nullptr;
-  replayButtonText = nullptr;
   recordsModal_.reset();
-  startButtonText = nullptr;
-  playOptionsModalRoot = nullptr;
-  musicModalRoot = nullptr;
-  parseLogModalRoot = nullptr;
-  tasksModalRoot = nullptr;
-#if TARGET_OS_ANDROID
-  fileActionsModalRoot_ = nullptr;
-  fileActionsPanel_ = nullptr;
-  folderImportPanel_ = nullptr;
-  computerImportPanel_ = nullptr;
-#endif
-  parseLogRecyclerView = nullptr;
-  parseLogExportStatusText = nullptr;
-  parseLogExportButton = nullptr;
-  parseLogExportButtonText = nullptr;
-  parseLogCloseButton = nullptr;
-  parseLogCloseButtonText = nullptr;
-  musicTrackText = nullptr;
-  musicStatusText = nullptr;
-  musicPlaylistText = nullptr;
-  musicSelectedButton = nullptr;
-  musicAddSelectedButton = nullptr;
-  musicRemoveSelectedButton = nullptr;
-  musicPlaylistButton = nullptr;
-  musicClearPlaylistButton = nullptr;
-  musicRandomButton = nullptr;
-  musicPreviousButton = nullptr;
-  musicSeekBackwardButton = nullptr;
-  musicPlayPauseButton = nullptr;
-  musicSeekForwardButton = nullptr;
-  musicNextButton = nullptr;
-  musicStopButton = nullptr;
-  musicCloseButton = nullptr;
-  musicSelectedButtonText = nullptr;
-  musicAddSelectedButtonText = nullptr;
-  musicRemoveSelectedButtonText = nullptr;
-  musicPlaylistButtonText = nullptr;
-  musicClearPlaylistButtonText = nullptr;
-  musicRandomButtonText = nullptr;
-  musicPreviousButtonText = nullptr;
-  musicSeekBackwardButtonText = nullptr;
-  musicPlayPauseButtonText = nullptr;
-  musicSeekForwardButtonText = nullptr;
-  musicNextButtonText = nullptr;
-  musicStopButtonText = nullptr;
-  musicCloseButtonText = nullptr;
-  tasksScrollView = nullptr;
-  tasksText = nullptr;
-  readyGaugeText = nullptr;
-  readySpeedText = nullptr;
-  readyPlayOptionText = nullptr;
-  readyAssistOptionText = nullptr;
-  readyPacemakerText = nullptr;
-  readyPlayOptionsButton = nullptr;
-  playOptionsCloseButton = nullptr;
-  playOptionsCloseButtonText = nullptr;
-  replayExportJob_.reset();
-  pendingSelectChartPath.reset();
-  {
-    std::lock_guard<std::mutex> lock(findBmsSelectionHandoffMutex);
-    pendingFindBmsSelectionHandoff.reset();
-  }
-  suppressPreviewForChartPath.reset();
-  chartSelectionGeneration = 0;
-  findBmsSelectionGenerationAtDownloadStart = 0;
-  replayResultRecallInProgress = false;
-  replayIrUploadInProgress = false;
-  replayIrObservedRevisions.clear();
+  resetViewBindings();
+  resetSelectionState();
   displayedLibraryTasksRevision = 0;
   displayedLibraryProgressRevision = 0;
-  displayedLibraryTasksButtonText.clear();
-  selectedChartMediaReady.store(false);
-  selectedChartReusableForStart.store(false);
-  publishedResultRecordDiagnostic.clear();
-  playOptionsPanel = nullptr;
   lastLayoutWidth = -1;
   lastLayoutHeight = -1;
   lastSafeTop = -1;

@@ -531,6 +531,11 @@ int main(int argc,char **argv) {
       assert(!scene.musicPlaying);
     }
   } else if(scenario=="shell-shortcuts") {
+    MainMenuScene unavailable;
+    unavailable.rootLayout=nullptr;
+    SDL_Event shortcut{.type=SDL_EVENT_KEY_DOWN,.key={.mod=SDL_KMOD_GUI,.key=SDLK_5}};
+    unavailable.handleEvents(shortcut);
+    assert(!unavailable.pendingTab_ && !unavailable.tabPreviewStop_.valid());
     for (int key=SDLK_1;key<=SDLK_5;++key) {
       scene.switchTabAndWait(Tab::Music);
       const int before=scene.musicTab_->digitEvents;
