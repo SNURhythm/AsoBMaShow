@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GameplayJudgeRules.h"
+#include "LongNoteJudgement.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -12,10 +12,7 @@ struct Projection {
   std::array<int, JudgementCount> pendingClassicJudgements{};
 
   void acceptClassicHead(Judgement judgement) {
-    // Classic tails normalize POOR/empty judgements to BAD.
-    if (judgement == None || judgement == Kpoor || judgement == Poor)
-      judgement = Bad;
-    ++pendingClassicJudgements[judgement];
+    ++pendingClassicJudgements[gameplay::normalizeLongNoteJudgement(judgement)];
   }
 };
 
@@ -28,10 +25,9 @@ public:
   bool enabled() const noexcept { return !entries_.empty(); }
   void setClassic(std::size_t id, Judgement judgement) {
     if (id >= entries_.size()) return;
-    if (judgement == None || judgement == Kpoor || judgement == Poor) judgement = Bad;
     resolveClassic(id);
-    entries_[id].classic = judgement;
-    ++projection_.pendingClassicJudgements[judgement];
+    entries_[id].classic = gameplay::normalizeLongNoteJudgement(judgement);
+    ++projection_.pendingClassicJudgements[entries_[id].classic];
   }
   void resolveClassic(std::size_t id) {
     if (id >= entries_.size() || entries_[id].classic == None) return;

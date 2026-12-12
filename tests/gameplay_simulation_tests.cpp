@@ -2864,6 +2864,35 @@ void testLr2CandidateFilterGoldenClusters() {
   require(resolution.selectedSourceIndex == 31 &&
               resolution.multiBadCount == 0,
           "leading LR2 long-note heads are removed from multi-BAD");
+
+  const std::array unsorted{
+      JudgeCandidateDescriptor{.sourceIndex = 75, .timingMicros = 1000,
+                               .judge = JudgeResult(Bad, 150)},
+      JudgeCandidateDescriptor{.sourceIndex = 81, .timingMicros = 1300,
+                               .judge = JudgeResult(Bad, -150)},
+      JudgeCandidateDescriptor{.sourceIndex = 24, .timingMicros = 950,
+                               .judge = JudgeResult(Bad, 200)},
+      JudgeCandidateDescriptor{.sourceIndex = 9, .timingMicros = 1300,
+                               .judge = JudgeResult(Bad, -150)},
+  };
+  resolution = gameplay::resolveLr2Candidates(
+      unsorted, multiBad, windows, gameplay::CandidateSelectionMode::Lowest);
+  require(resolution.selectedSourceIndex == 75 && resolution.multiBadCount == 3 &&
+              multiBad[0] == 24 && multiBad[1] == 9 && multiBad[2] == 81,
+          "multi-BAD orders sparse source IDs by timing, then ID on ties");
+  resolution = gameplay::resolveLr2Candidates(
+      unsorted, std::span(multiBad).first(2), windows, gameplay::CandidateSelectionMode::Lowest);
+  require(resolution.multiBadCount == 2 && multiBad[0] == 24 && multiBad[1] == 81,
+          "bounded scratch admits candidates in scan order before sorting");
+
+  const std::array extremeDiffs{
+      JudgeCandidateDescriptor{.sourceIndex = 5, .judge = JudgeResult(Bad, INT64_MIN)},
+      JudgeCandidateDescriptor{.sourceIndex = 6, .judge = JudgeResult(Bad, INT64_MAX)},
+  };
+  resolution = gameplay::resolveLr2Candidates(
+      extremeDiffs, multiBad, windows, gameplay::CandidateSelectionMode::Duration);
+  require(resolution.selectedSourceIndex == 6,
+          "duration priority compares INT64_MIN without overflowing its magnitude");
 }
 
 void testLr2RepeatedKpoorAndStrictAutomaticPoor() {
