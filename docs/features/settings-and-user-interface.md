@@ -8,6 +8,13 @@ for input, audio/video, Internet Ranking, gameplay options, tables, and skins.
 Views are reusable layout/rendering components, not owners of application
 transactions.
 
+When All Songs is empty, **Browse difficulty tables** lists tables with charts
+and shows each chart count. If only one table has charts, it opens directly.
+Choosing a table expands its levels and loads its charts in the song list.
+For eligible missing charts, **Download** replaces **PLAY**. The newcomer tour
+previews that button without starting a [GingerRush download](find-bms-and-downloads.md).
+Local import stays available and becomes the primary action when no table has charts.
+
 The built-in PLAY selector lists Random Select, No Play Random Select, and
 Failed Random Select above the songs whenever each choice is available.
 Choose a row and press Play to start a matching chart. The row stays selected

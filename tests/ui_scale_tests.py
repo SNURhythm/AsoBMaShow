@@ -281,6 +281,13 @@ SafeAreaInsets getSafeAreaInsetsUi() { return {}; }
 constexpr int kRootPadding=0,kLibraryPanelWidth=350,kDetailsPanelWidth=540,kDetailsContentWidth=472;
 constexpr int kMenuHeaderHeight=80,kPlayDockHeight=120;
 constexpr int kPortraitMenuActionHeight=64,kMenuActionHeight=56;
+enum class NewcomerTutorialStep { Download, PlayOptions };
+struct Tutorial {
+  bool visible=true;
+  NewcomerTutorialStep current=NewcomerTutorialStep::Download;
+  bool getVisible() const { return visible; }
+  NewcomerTutorialStep step() const { return current; }
+};
 struct MainMenuScene {
   View* rootLayout;
   View *detailsContent_, *detailsControlsContent_;
@@ -295,6 +302,8 @@ struct MainMenuScene {
   float portraitDetailsHeight(float) const;
   View *primaryActionSlot_=nullptr;
   bool unzipButtonAvailable_=false;
+  bool findBmsButtonAvailable_=false;
+  Tutorial *tutorial_=nullptr;
   bool libraryDrawerOpen_=false,moreActionsOpen_=false,searchFocused_=false;
   bool searchPointerDown_=false,chartFilterPanelVisible=false,chartSortPanelVisible=false;
   double searchScrollBeforeFocus_=0,searchScrollAfterFocus_=0;
@@ -406,6 +415,20 @@ int main() {
     assert(findSlot.visible && !unzipSlot.visible && !start.visible);
     scene.setFindBmsButtonVisible(false);
     assert(unzipSlot.visible && !start.visible);
+    Tutorial tour;
+    scene.tutorial_=&tour;
+    scene.refreshPrimaryActionVisibility();
+    assert(findSlot.visible && !start.visible && !unzipSlot.visible);
+    tour.current=NewcomerTutorialStep::PlayOptions;
+    scene.refreshPrimaryActionVisibility();
+    assert(!findSlot.visible && unzipSlot.visible);
+    tour.current=NewcomerTutorialStep::Download;
+    scene.setUnzipButtonVisible(false);
+    assert(findSlot.visible && !start.visible);
+    tour.visible=false;
+    scene.refreshPrimaryActionVisibility();
+    assert(start.visible && !findSlot.visible);
+    scene.tutorial_=nullptr;
     scene.setUnzipButtonVisible(false);
     assert(YGNodeLayoutGetLeft(reveal.node)==YGNodeLayoutGetLeft(ranking.node));
     assert(YGNodeLayoutGetWidth(viewer.node)==YGNodeLayoutGetWidth(replaySlot.node));

@@ -53,6 +53,7 @@ void MainMenuScene::buildTutorial() {
         switch (step) {
         case NewcomerTutorialStep::Tables: return folderRecyclerView;
         case NewcomerTutorialStep::Folder: return addFolderButton_;
+        case NewcomerTutorialStep::Download: return findBmsButton;
         case NewcomerTutorialStep::Language: return nullptr;
         case NewcomerTutorialStep::PlayOptions: break;
         }
@@ -75,6 +76,7 @@ void MainMenuScene::buildTutorial() {
       .stepChanged = [this, originalScroll](NewcomerTutorialStep step) {
         const bool active = tutorial_ && tutorial_->getVisible();
         setLibraryDrawerOpen(active && step == NewcomerTutorialStep::Tables);
+        refreshPrimaryActionVisibility();
         if (!active) {
           tutorialRightScroll_->setScrollOffset(originalScroll);
         }

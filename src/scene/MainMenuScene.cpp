@@ -1378,6 +1378,7 @@ void MainMenuScene::resetViewBindings() {
   startButton = nullptr;
   primaryActionSlot_ = nullptr;
   unzipButtonAvailable_ = false;
+  findBmsButtonAvailable_ = false;
   rankingsButton = nullptr;
   rankingsButtonText = nullptr;
   chartActionsRow = nullptr;
@@ -2704,7 +2705,7 @@ void MainMenuScene::buildEmptyLibraryView(View *parent) {
   empty->setFlex(1)->setMinHeight(0);
   empty->clearBackgroundColor();
   auto *content = new View();
-  content->setGap(12)->setPadding(Edge::Top, 12)->setPadding(Edge::Bottom, 8);
+  content->setGap(8)->setPadding(Edge::Top, 8)->setPadding(Edge::Bottom, 8);
   auto *title = new TextView(main_menu_theme::font, 28, TextView::FontWeight::Bold);
   title->setName("emptyTitle");
   title->setHeight(42)->setAutoFitText(true);
@@ -2712,6 +2713,30 @@ void MainMenuScene::buildEmptyLibraryView(View *parent) {
   title->setVAlign(TextView::MIDDLE);
   title->setThemedColor(main_menu_theme::ink);
   content->addView(title);
+  auto *downloadHint = new TextView(main_menu_theme::font, 20);
+  downloadHint->setName("emptyDownloadHint");
+  downloadHint->setLocalizedText(i18n::message("menu.empty.download_hint",
+      {{"download", i18n::message("menu.find_bms.label")}}));
+  downloadHint->setThemedColor(main_menu_theme::secondary);
+  downloadHint->setAlign(TextView::CENTER);
+  downloadHint->setVAlign(TextView::MIDDLE);
+  downloadHint->setWrap(true);
+  downloadHint->setMinHeight(48);
+  content->addView(downloadHint);
+
+  TextView *tablesLabel = nullptr;
+  auto *tables = makeSelectorButton(i18n::message("menu.empty.browse_tables"), 22,
+                                    &tablesLabel, ui_icons::kArrowRight, true);
+  tables->setName("emptyTables");
+  auto *tableRow = new View();
+  tableRow->setFlexDirection(FlexDirection::Row)->setJustifyContent(YGJustifyCenter);
+  tableRow->setName("emptyTableRow");
+  tables->setFlexShrink(1)->setWidth(310)->setMinWidth(0)->setHeight(rendering::compactTouchTarget);
+  styleMenuButton(tables, tablesLabel, true);
+  tables->setOnClickListener([this, tables] { browseDifficultyTables(tables); });
+  tableRow->addView(tables);
+  content->addView(tableRow);
+
   auto *hint = new TextView(main_menu_theme::font, 20);
   hint->setName("emptyHint");
 #if TARGET_OS_ANDROID
@@ -2723,8 +2748,7 @@ void MainMenuScene::buildEmptyLibraryView(View *parent) {
   hint->setAlign(TextView::CENTER);
   hint->setVAlign(TextView::MIDDLE);
   hint->setWrap(true);
-  hint->setHeight(54)->setAutoFitText(true);
-  content->addView(hint);
+  hint->setMinHeight(54);
   auto *actions = new View();
   actions->setFlexDirection(FlexDirection::Row)->setJustifyContent(YGJustifyCenter)->setGap(12);
   actions->setHeight(rendering::compactTouchTarget);
@@ -2765,18 +2789,7 @@ void MainMenuScene::buildEmptyLibraryView(View *parent) {
         setChartFilterPanelVisible(false);
         reloadChartList();
       });
-  auto *tables = add(content, "emptyTables", "menu.selector.difficulty_tables.label", 0, false);
-  tables->setAlignSelf(YGAlignCenter);
-  tables->setStyledBorderWidth(0);
-  tables->setOnClickListener([this] {
-    setLibraryDrawerOpen(true);
-    for (int i = 0; i < folderRecyclerView->size(); ++i) {
-      if (!folderRecyclerView->get(i).sectionHeader) continue;
-      folderRecyclerView->scrollOffset = i * folderRecyclerView->itemHeight;
-      folderRecyclerView->rebindVisibleItems();
-      break;
-    }
-  });
+  content->addView(hint);
   empty->setContentView(content);
   parent->addView(empty);
 }
@@ -2798,11 +2811,19 @@ void MainMenuScene::refreshChartListActions(int count) {
   static_cast<TextView *>(content->findViewByName("emptyTitle"))->setLocalizedText(
       i18n::message(firstSong ? "menu.empty.first_song" : "menu.empty.no_matches"));
   setLayoutVisible(content->findViewByName("emptyHint"), firstSong);
-  setLayoutVisible(content->findViewByName("emptyImport"), firstSong);
+  const bool canBrowse = firstSong && std::ranges::any_of(folderMetadataCache.tables,
+      [](const DifficultyTableInfo &table) { return table.chartCount > 0; });
+  setLayoutVisible(content->findViewByName("emptyTableRow"), canBrowse);
+  setLayoutVisible(content->findViewByName("emptyDownloadHint"), canBrowse);
+  auto *importButton = static_cast<Button *>(content->findViewByName("emptyImport"));
+  setLayoutVisible(importButton, firstSong);
+  if (firstSong) {
+    auto *label = static_cast<TextView *>(importButton->getContentView()->findViewByName("selectorButtonLabel"));
+    styleMenuButton(importButton, label, !canBrowse);
+  }
 #if TARGET_OS_ANDROID
   setLayoutVisible(content->findViewByName("emptyArchive"), firstSong);
 #endif
-  setLayoutVisible(content->findViewByName("emptyTables"), firstSong && !folderMetadataCache.tables.empty());
   setLayoutVisible(content->findViewByName("emptyClear"), !searchText.empty());
   setLayoutVisible(content->findViewByName("emptyReset"), filtered);
   empty->refreshContentLayout();
@@ -5940,7 +5961,6 @@ void MainMenuScene::openChartViewerDirect(const ChartMetaRecord &record) {
 }
 
 void MainMenuScene::toggleAddBmsMenu() {
-  if (willStart.load() || replayExportJob_.inProgress() || context.storageMaintenanceActive) return;
   std::vector<ContextMenuView::Action> actions;
 #if TARGET_OS_ANDROID
   if (AndroidBuildHasManageExternalStorage())
@@ -5950,11 +5970,49 @@ void MainMenuScene::toggleAddBmsMenu() {
 #if TARGET_OS_ANDROID
   actions.push_back({.id = "manage-files", .label = i18n::message("menu.manage_files.label")});
 #endif
+  showSelectorMenu(addFolderButton_, std::move(actions), 320);
+}
+
+void MainMenuScene::browseDifficultyTables(Button *anchor) {
+  std::vector<ContextMenuView::Action> actions;
+  for (const auto &table : folderMetadataCache.tables) {
+    if (table.chartCount <= 0) continue;
+    actions.push_back({.id = folderKeyForTable(table.id),
+                       .label = table.name + "  ·  " + i18n::plural("kombo.ui.chart_count", table.chartCount).resolve()});
+  }
+  showSelectorMenu(anchor, std::move(actions), 440);
+}
+
+void MainMenuScene::openDifficultyTable(const std::string &key) {
+  // Resolve the live folder by key. The library may have changed while the
+  // chooser was open, and reloading the sidebar invalidates its row references.
+  if (!folderRecyclerView || selectorTab_ != Tab::Play || temporaryChartFolder ||
+      activeFolder.type != LibraryFolderItem::Type::AllSongs ||
+      !searchText.empty() || hasChartFilters()) return;
+  for (int i = 0; i < folderRecyclerView->size(); ++i) {
+    const auto &folder = folderRecyclerView->get(i);
+    if (folder.type != LibraryFolderItem::Type::DifficultyTable ||
+        folder.key != key || folder.count <= 0) continue;
+    activeFolder = folder;
+    expandedLibraryFolders.insert(key);
+    setLibraryDrawerOpen(true);
+    reloadFolderItems(true);
+    reloadChartListForFolderSelection();
+    const int rowHeight = folderRecyclerView->itemHeight;
+    const int maxOffset = std::max(0, folderRecyclerView->size() * rowHeight - folderRecyclerView->getHeight());
+    folderRecyclerView->scrollOffset = std::clamp(folderRecyclerView->selectedIndex * rowHeight, 0, maxOffset);
+    folderRecyclerView->rebindVisibleItems();
+    return;
+  }
+}
+
+void MainMenuScene::showSelectorMenu(View *anchor, std::vector<ContextMenuView::Action> actions, int width) {
+  if (actions.empty() || willStart.load() || replayExportJob_.inProgress() || context.storageMaintenanceActive) return;
   if (actions.size() == 1) {
     if (actions.front().enabled) handleSelectorAction(actions.front().id);
     return;
   }
-  if (!overlayPortal || !addFolderButton_) return;
+  if (!overlayPortal || !anchor) return;
   if (!selectorContextMenu_) {
     selectorContextMenu_ = std::make_unique<ContextMenuView>(overlayPortal, ContextMenuView::Callbacks{
         .onActionSelected = [this](const std::string &id) {
@@ -5965,8 +6023,8 @@ void MainMenuScene::toggleAddBmsMenu() {
   }
   if (selectorContextMenu_->isOpen()) { selectorContextMenu_->dismiss(); return; }
   selectorContextMenu_->setViewportSize(rendering::window_width, rendering::window_height);
-  selectorContextMenu_->show({.x = addFolderButton_->getX(), .y = addFolderButton_->getY(),
-      .width = addFolderButton_->getWidth(), .height = addFolderButton_->getHeight()}, std::move(actions), 320);
+  selectorContextMenu_->show({.x = anchor->getX(), .y = anchor->getY(),
+      .width = anchor->getWidth(), .height = anchor->getHeight()}, std::move(actions), width);
 }
 
 void MainMenuScene::handleSelectorAction(const std::string &action) {
@@ -5989,6 +6047,7 @@ void MainMenuScene::handleSelectorAction(const std::string &action) {
     return;
   }
 #endif
+  openDifficultyTable(action);
 }
 
 void MainMenuScene::toggleRevealContextMenu(View *anchor) {
@@ -6231,7 +6290,9 @@ void MainMenuScene::setUnzipButtonVisible(bool visible) {
 
 void MainMenuScene::refreshPrimaryActionVisibility() {
   if (!startButton || !findBmsButtonSlot || !unzipButtonSlot) return;
-  const bool download = findBmsButtonSlot->getVisible();
+  // The tour blocks input. Preview Download without changing chart eligibility.
+  const bool download = findBmsButtonAvailable_ ||
+      (tutorial_ && tutorial_->getVisible() && tutorial_->step() == NewcomerTutorialStep::Download);
   const bool unzip = unzipButtonAvailable_ && !download;
   const bool portrait = rendering::window_height > rendering::window_width;
   const int height = rendering::compactMenuCanvasActive
@@ -6240,6 +6301,7 @@ void MainMenuScene::refreshPrimaryActionVisibility() {
   unzipButtonSlot->setVisible(unzip);
   unzipButtonSlot->setDisplay(unzip ? YGDisplayFlex : YGDisplayNone);
   unzipButtonSlot->setHeight(unzip ? height : 0);
+  setLayoutVisible(findBmsButtonSlot, download);
   findBmsButtonSlot->setHeight(download ? height : 0);
   startButton->setVisible(!download && !unzip);
   startButton->setDisplay(download || unzip ? YGDisplayNone : YGDisplayFlex);
@@ -6337,12 +6399,7 @@ void MainMenuScene::startLibraryRebuild() {
 }
 
 void MainMenuScene::setFindBmsButtonVisible(bool visible) {
-  if (findBmsButtonSlot == nullptr) {
-    return;
-  }
-
-  findBmsButtonSlot->setVisible(visible);
-  findBmsButtonSlot->setDisplay(visible ? YGDisplayFlex : YGDisplayNone);
+  findBmsButtonAvailable_ = visible;
   refreshPrimaryActionVisibility();
 }
 

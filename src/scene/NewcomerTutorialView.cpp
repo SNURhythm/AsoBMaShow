@@ -62,6 +62,7 @@ NewcomerTutorialView::NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
   View::LayoutBatchScope batch;
   // Keep tip numbers stable if the library changes during the tour.
   if (options.showTables) steps_.push_back(NewcomerTutorialStep::Tables);
+  steps_.push_back(NewcomerTutorialStep::Download);
   steps_.push_back(NewcomerTutorialStep::PlayOptions);
   language_ = i18n::language() == i18n::Language::Korean ? "ko"
               : i18n::language() == i18n::Language::Japanese ? "ja"
@@ -239,6 +240,12 @@ void NewcomerTutorialView::refresh() {
     title_->setLocalizedText(i18n::message("tutorial.tables.title"));
     body_->setLocalizedText(i18n::message("tutorial.tables.body"));
     break;
+  case NewcomerTutorialStep::Download:
+    title_->setLocalizedText(i18n::message("tutorial.download.title"));
+    body_->setLocalizedText(i18n::message("tutorial.download.body", {
+        {"download", i18n::message("menu.find_bms.label")},
+        {"play", i18n::message("menu.selector.play.label")}}));
+    break;
   case NewcomerTutorialStep::PlayOptions:
     title_->setLocalizedText(i18n::message("tutorial.options.title"));
     body_->setLocalizedText(i18n::message("tutorial.options.body"));
@@ -265,6 +272,10 @@ void NewcomerTutorialView::refresh() {
   view_visibility::setLayoutVisible(status_, saveFailed_);
   status_->setLocalizedText(i18n::message("tutorial.save.error"));
   propagateLanguageChange();
+  // Tips can switch sides and change width. Measure the new copy at the
+  // new width even when it matched the previous tip's bounds at the old one.
+  YGNodeMarkDirty(title_->getNode());
+  YGNodeMarkDirty(body_->getNode());
   updateLayout(rendering::window_width, rendering::window_height);
 }
 

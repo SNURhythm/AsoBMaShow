@@ -10,7 +10,7 @@
 class Button;
 class TextView;
 
-enum class NewcomerTutorialStep { Language, Folder, Tables, PlayOptions };
+enum class NewcomerTutorialStep { Language, Folder, Tables, Download, PlayOptions };
 
 struct NewcomerTutorialOptions {
   bool importChoices = false;

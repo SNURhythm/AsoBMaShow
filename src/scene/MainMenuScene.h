@@ -304,6 +304,7 @@ private:
   Button *startButton = nullptr;
   View *primaryActionSlot_ = nullptr;
   bool unzipButtonAvailable_ = false;
+  bool findBmsButtonAvailable_ = false;
   Button *rankingsButton = nullptr;
   TextView *rankingsButtonText = nullptr;
   std::unique_ptr<ir::IrRankingModal> rankingsModal;
@@ -644,6 +645,9 @@ private:
   void resizeTasksModal();
   void resizeParseLogModal();
   void toggleAddBmsMenu();
+  void browseDifficultyTables(Button *anchor);
+  void openDifficultyTable(const std::string &key);
+  void showSelectorMenu(View *anchor, std::vector<ContextMenuView::Action> actions, int width);
   void handleSelectorAction(const std::string &action);
   void buildTasksModal();
   void showTasksModal(bool downloads = false);

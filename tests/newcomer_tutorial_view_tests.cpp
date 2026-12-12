@@ -87,6 +87,14 @@ void testLanguagePrecedesTourAndCompletionRequiresSave() {
           "Back revisits the same tip and progress");
   tour.advance();
   tour.advance();
+  require(tour.step() == NewcomerTutorialStep::Download, "the download tip follows difficulty tables");
+  const auto downloadProgress = caption(tour, "tutorialProgress");
+  tour.back();
+  tour.advance();
+  require(tour.step() == NewcomerTutorialStep::Download &&
+              caption(tour, "tutorialProgress") == downloadProgress,
+          "the download step keeps its number after going back");
+  tour.advance();
   require(tour.step() == NewcomerTutorialStep::PlayOptions, "explain play options last");
   savesSucceed = false;
   tour.advance();
@@ -152,16 +160,18 @@ void testTranslatedTipsFitAndLeaveTargetsVisible() {
       rendering::compactMenuCanvasActive = phone;
       View target(20, 100, 200, 580);
       View dock(0, height - 96, width - 280, 96);
+      View download(width - 280, height - 96, 280, 96);
       const bool tables = width != 1280;
       NewcomerTutorialView tour({
           .saveLanguage = [](const std::string &) { return true; },
           .complete = [] { return true; },
           .target = [&](NewcomerTutorialStep tip) {
+            if (tip == NewcomerTutorialStep::Download) return &download;
             return phone && tip == NewcomerTutorialStep::PlayOptions ? &dock : &target;
           }},
           {.importChoices = phone, .showTables = tables});
       // Portrait coverage exercises the language chooser without a spotlight.
-      const int total = tables ? 3 : 2;
+      const int total = tables ? 4 : 3;
       for (int step = 0; step <= (width == 390 ? 0 : total); ++step) {
         tour.updateLayout(width, height);
         if (step > 0) {
@@ -185,7 +195,16 @@ void testTranslatedTipsFitAndLeaveTargetsVisible() {
                     panel->getX() + panel->getWidth() <= width &&
                     panel->getY() + panel->getHeight() <= height,
                 "tutorial card must remain inside the viewport");
-        if (phone && step == total) {
+        if (step == total - 1) {
+          const auto &body = caption(tour, "tutorialBody");
+          require(tour.step() == NewcomerTutorialStep::Download &&
+                      body.contains(i18n::tr("menu.find_bms.label")) &&
+                      body.contains(i18n::tr("menu.selector.play.label")) && body.contains("GingerRush"),
+                  "download tip names the localized action and its source even without cached tables");
+          require(panel->getX() + panel->getWidth() <= download.getX() ||
+                      panel->getY() + panel->getHeight() <= download.getY(),
+                  "the download button remains visible beside the tip");
+        } else if (phone && step == total) {
           require(panel->getY() + panel->getHeight() <= dock.getY(),
                   "the final tip must fit above the phone's play options dock");
         } else {
