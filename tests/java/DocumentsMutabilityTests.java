@@ -329,6 +329,20 @@ public final class DocumentsMutabilityTests {
                 denied(() -> provider.createDocument(ROOT, Document.MIME_TYPE_DIR, "db"));
                 check(!Files.exists(documents.resolve("db (1)")), "Reserved name was silently collision-suffixed");
             } else if (scenario.equals("ordinary")) {
+                // A user file can occupy the optional Skins directory's name.
+                Files.delete(documents.resolve("Skins"));
+                seed(documents, "Skins");
+                seed(documents, "notes.txt");
+                check((flags(provider, "notes.txt") & Document.FLAG_SUPPORTS_RENAME) != 0,
+                        "A file named Skins must not block unrelated queries");
+                provider.deleteDocument(provider.renameDocument(ROOT + "notes.txt", "renamed.txt"));
+                AsoBMaShowDocumentsProvider.initializeDocuments(context);
+                provider.renameDocument(ROOT + "Skins", "saved.bin");
+                check(Arrays.equals(Files.readAllBytes(documents.resolve("saved.bin")), SENTINEL),
+                        "Initializing Documents must preserve a file named Skins");
+                provider.deleteDocument(ROOT + "saved.bin");
+                check(!Files.exists(documents.resolve("Skins")), "Provider operations recreated Skins");
+                AsoBMaShowDocumentsProvider.initializeDocuments(context);
                 for (String folder : new String[]{"BMS", "Skins", "exports", "db-backup", "profiles-backup"}) {
                     String parent = folder.equals("Skins") ? ROOT + folder
                             : provider.createDocument(ROOT, Document.MIME_TYPE_DIR, folder);
