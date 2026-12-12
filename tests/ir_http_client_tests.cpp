@@ -167,7 +167,7 @@ void testCancellationMapsWithoutLeakingIntoTransportErrors() {
   assert(calls == 1);
 }
 
-void testAuthenticatedRedirectsAreRejectedWithoutSecretDiagnostics() {
+void testAuthenticatedRequestsRequireHttpsAndForbidRedirects() {
   constexpr std::string_view secret = "never-echo-this-key";
   auto redirected = request();
   redirected.followRedirects = true;
@@ -183,6 +183,18 @@ void testAuthenticatedRedirectsAreRejectedWithoutSecretDiagnostics() {
   assert(calls == 0);
   assert(result.diagnostic.find(secret) == std::string::npos);
   assert(result.body.find(secret) == std::string::npos);
+
+  redirected.followRedirects = false;
+  redirected.url = "http://example.invalid/api/import";
+  redirected.headers.back().first = "aUtHoRiZaTiOn";
+  const auto insecure = PerformWithTransport(redirected, {}, transport);
+  assert(insecure.transportError == IrTransportError::Other);
+  assert(insecure.diagnostic.find(secret) == std::string::npos);
+  assert(calls == 0);
+
+  redirected.headers.pop_back();
+  const auto anonymous = PerformWithTransport(redirected, {}, transport);
+  assert(anonymous.statusCode == 200 && calls == 1);
 }
 
 void testHttpErrorsRemainHttpResponses() {
@@ -205,7 +217,7 @@ int main() {
   testResponseBodyCapIsEnforcedAcrossChunks();
   testFullUserScoreResponseLimitReachesTransport();
   testCancellationMapsWithoutLeakingIntoTransportErrors();
-  testAuthenticatedRedirectsAreRejectedWithoutSecretDiagnostics();
+  testAuthenticatedRequestsRequireHttpsAndForbidRedirects();
   testHttpErrorsRemainHttpResponses();
   std::cout << "IR HTTP client tests passed\n";
   return 0;

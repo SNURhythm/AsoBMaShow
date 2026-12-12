@@ -76,7 +76,8 @@ struct Recycler {
   void setItemProvider(int size, decltype(provider) value) {
     count=size; provider=std::move(value); selectedIndex=-1; scrollOffset=0;
   }
-  void rebindVisibleItems() {}
+  int boundSelection = -1;
+  void rebindVisibleItems() { boundSelection=selectedIndex; }
 };
 namespace long_note_mode { int valueFromId(int mode) { return mode; } }
 std::string formatGaugeTotal(const auto &, int) { return ""; }
@@ -164,6 +165,7 @@ struct MainMenuScene {
   void refreshLongNoteModeButtons() {}
   void refreshAssistOptionButtons() {}
   void refreshSelectedChartActionState() {}
+  void refreshChartListActions(int) {}
   void reloadFolderItems(bool) { assignmentAllowlistReady=false; }
   void refreshLongNoteModeClearRankViews();
   void prepareAssignmentChartQuery() { assignmentAllowlistReady=true; }
@@ -244,6 +246,8 @@ int main() {
     scene.clickPlayButton();
     assert(scene.playedPath=="updated.bms" && scene.previewPath.empty());
     assert(scene.list.selectedIndex==1 && scene.selectedChartRecord->randomSelect==1);
+    scene.reloadChartList();
+    assert(scene.list.boundSelection==1 && scene.list.get(1).randomSelect==1);
     scene.chartListCache.releasePages();
     scene.reloadChartList(true);
     assert(scene.list.selectedIndex==1 && scene.selectedChartRecord->randomSelect==1);

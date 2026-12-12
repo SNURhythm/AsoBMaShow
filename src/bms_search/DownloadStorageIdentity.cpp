@@ -1,6 +1,6 @@
 #include "DownloadStorageIdentity.h"
 
-#include "../ArchiveFile.h"
+#include "../archive/ArchiveExtensions.h"
 #include "../bms_parser.hpp"
 
 #include <algorithm>

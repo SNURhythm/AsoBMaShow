@@ -818,7 +818,9 @@ void testGaugeSummaryRecoversWithScoreAndDeletesTemporaryEvidence() {
   ReplayRepository recovered(replayPath);
   ScoreRepository scores(scorePath);
   ChartReplayPersistence persistence(scores, recovered);
-  persistence.recoverAll();
+  const auto recovery = persistence.recoverAll();
+  expect(recovery.saved == 1 && !recovery.pending && !recovery.conflicts,
+         "one staged score recovers with its gauge evidence");
   expect(recovered.LoadPendingModernChartScore(completed.attemptId).status == result_persistence::PendingReadStatus::NotFound,
          "recovery acknowledges the score and gauge bests together");
   sqlite3 *raw = nullptr;

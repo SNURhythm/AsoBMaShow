@@ -772,6 +772,18 @@ int main() {
   }
   {
     ChartDetailsView details(new ImageView(0, 0, 0, 0));
+    ChartMetaRecord record;
+    record.meta.Title = "Selected chart";
+    record.meta.Artist = "Artist";
+    record.meta.Genre = "Genre";
+    record.meta.BmsPath = "/charts/song.bms";
+    record.meta.KeyMode = 7;
+    record.meta.PlayLevel = 11;
+    record.difficultyTableLabels = "★11";
+    ScoreBestSnapshot best;
+    best.score = 2451;
+    best.maxScore = 2700;
+    details.setChart(&record, best, kClearTypeHardClearRank, "320");
     for (const bool compactSpace : {true, false, true}) {
       rendering::compactMenuCanvasActive = compactSpace;
       details.setWidth(compactSpace ? 260 : 472);
@@ -783,6 +795,25 @@ int main() {
               "secondary summary follows available space without adding navigation");
       require(details.findViewByName("chartDetailsFacts")->getVisible(),
               "chart facts remain available in the compact details panel");
+      auto *badge = details.findViewByName("chartDetailsDifficulty");
+      auto *level = details.findViewByName("chartDetailsChartLevel");
+      auto *genre = details.findViewByName("chartDetailsGenre");
+      auto *score = details.findViewByName("chartDetailsPersonalBest");
+      require(badge->getWidth() > 0 && badge->getY() >= genre->getY() + genre->getHeight() &&
+                  badge->getX() + badge->getWidth() <= level->getX() && level->getWidth() >= 96 &&
+                  level->getX() + level->getWidth() <= details.getX() + details.getWidth() &&
+                  text(details, "chartDetailsDifficulty") == "★11" &&
+                  text(details, "chartDetailsChartLevel") == "7K1S · Lv. 11",
+              "the level and key mode remain visible below the identity across landscape sizes");
+      if (compactSpace) {
+        require(badge->getY() + badge->getHeight() <= score->getY() &&
+                    score->getY() + score->getHeight() <= details.getY() + 260 &&
+                    text(details, "chartDetailsScore") == "2451 / 2700",
+                "the level row and best score fit together in the short landscape viewport");
+      } else {
+        require(details.findViewByName("chartDetailsTempo")->getY() >= badge->getY() + badge->getHeight(),
+                "widening restores the original summary order");
+      }
     }
     rendering::compactMenuCanvasActive = false;
   }

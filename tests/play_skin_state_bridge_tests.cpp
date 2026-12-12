@@ -1611,8 +1611,8 @@ void testRemainingDirectGameplayStatePropertyWiring() {
   PlayfieldChartVisualModel chart;
   chart.chartMd5 = "captured-md5";
   chart.chartSha256 = "captured-sha256";
-  chart.staticMetadata = {.totalNotes = 100,
-                          .playLevel = 12,
+  chart.staticMetadata = {.playLevel = 12,
+                          .totalNotes = 100,
                           .hasRandomSequence = true,
                           .hasBpmStop = true};
 

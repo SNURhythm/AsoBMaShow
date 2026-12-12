@@ -37,6 +37,9 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
                       "public String ensureManageExternalStorageAccess(",
                       "private boolean hasManageExternalStorageAccess()",
                       "private String directPathForTree(", "private String storagePathForTree(",
+                      "private String displayNameForTree(", "private static final class ChartTreeEntry",
+                      "String visitChartTree(", "static void requireChartFilesCursor(",
+                      "private String cacheKey(", "private String resolveDocumentId(",
                       "private boolean isChartFile("]
         for optional in ["private void finishPicker()",
                          "private void finishManageStorageRequest()"]:
@@ -102,9 +105,22 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
     def test_chart_discovery_accepts_pms_and_existing_formats(self):
         self.run_scenario("chart-formats")
 
+    def test_chart_discovery_keeps_provider_names_in_one_component(self):
+        self.run_scenario("chart-names")
+
+    def test_chart_discovery_releases_cursors_and_publishes_ids_before_visits(self):
+        self.run_scenario("chart-stream")
+
+    def test_chart_discovery_stops_on_cancellation_or_visitor_failure(self):
+        self.run_scenario("chart-stop")
+
+    def test_chart_discovery_rejects_loading_and_failed_provider_results(self):
+        self.run_scenario("chart-partial")
+
     def test_storage_tree_access_matches_actual_permission(self):
         for scenario in ("storage-28", "storage-29", "storage-30-denied",
-                         "storage-30-granted", "storage-restricted-file-access"):
+                         "storage-30-granted", "storage-restricted-file-access",
+                         "storage-multiline-denied", "storage-multiline-granted"):
             self.run_scenario(scenario)
 
 

@@ -23,6 +23,19 @@ ReplayFileActionState actionState(ReplayFileState state) noexcept {
   return ReplayFileActionState::IoFailure;
 }
 
+std::optional<ReplayFileActionOutcome>
+unavailableReference(const ModernReplayFileReference &reference) {
+  if (reference.userDeleted) {
+    return ReplayFileActionOutcome{.state = ReplayFileActionState::UserDeleted};
+  }
+  if (reference.metadata.codecVersion != BeatorajaReplayCodec::kCodecVersion) {
+    return ReplayFileActionOutcome{
+        .state = ReplayFileActionState::UnsupportedCodecVersion,
+        .diagnostic = "The replay uses an unsupported codec version."};
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 ReplayState replayStateForFileAction(ReplayFileActionState state) noexcept {
@@ -127,24 +140,16 @@ ReplayFileActionService::resolve(const ReplayFileActionRequest &request,
 ReplayFileActionOutcome ReplayFileActionService::inspectResolved(
     const ResolvedReference &resolved,
     std::optional<ReplayFileMetadata> *observedMetadata) const {
-  if (observedMetadata != nullptr) {
-    observedMetadata->reset();
-  }
-  if (resolved.reference.userDeleted) {
+  if (const auto unavailable = unavailableReference(resolved.reference)) {
     if (observedMetadata != nullptr) {
-      *observedMetadata = resolved.reference.metadata;
+      if (resolved.reference.userDeleted) {
+        *observedMetadata = resolved.reference.metadata;
+      } else {
+        *observedMetadata =
+            store_.inspect(resolved.reference.metadata).observedMetadata;
+      }
     }
-    return {.state = ReplayFileActionState::UserDeleted};
-  }
-  if (resolved.reference.metadata.codecVersion !=
-      BeatorajaReplayCodec::kCodecVersion) {
-    if (observedMetadata != nullptr) {
-      *observedMetadata =
-          store_.inspect(resolved.reference.metadata).observedMetadata;
-    }
-    return {.state = ReplayFileActionState::UnsupportedCodecVersion,
-            .diagnostic =
-                "The replay uses an unsupported codec version."};
+    return *unavailable;
   }
   const auto inspected = store_.inspect(resolved.reference.metadata);
   if (observedMetadata != nullptr) {
@@ -167,14 +172,8 @@ ReplayFileActionOutcome ReplayFileActionService::probe(
     return {.state = ReplayFileActionState::Missing,
             .diagnostic = "The result has no replay file reference."};
   }
-  if (reference->userDeleted) {
-    return {.state = ReplayFileActionState::UserDeleted};
-  }
-  if (reference->metadata.codecVersion !=
-      BeatorajaReplayCodec::kCodecVersion) {
-    return {.state = ReplayFileActionState::UnsupportedCodecVersion,
-            .diagnostic =
-                "The replay uses an unsupported codec version."};
+  if (const auto unavailable = unavailableReference(*reference)) {
+    return *unavailable;
   }
   const auto probed = store_.probe(reference->metadata);
   return {.state = actionState(probed.state),
@@ -188,10 +187,10 @@ ReplayFileActionOutcome ReplayFileActionService::prepareShare(
   if (!resolved) {
     return outcome;
   }
-  outcome = inspectResolved(*resolved);
-  if (outcome.state != ReplayFileActionState::Verified) {
-    return outcome;
+  if (const auto unavailable = unavailableReference(resolved->reference)) {
+    return *unavailable;
   }
+  // Snapshot staging verifies the source bytes before sharing them.
   auto snapshot = store_.stageVerifiedSnapshot(resolved->reference.metadata);
   outcome.state = actionState(snapshot.state);
   outcome.diagnostic = snapshot.diagnostic;

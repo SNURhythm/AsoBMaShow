@@ -46,25 +46,8 @@ sf_count_t memoryFileSeek(sf_count_t offset, int whence, void *userData) {
     return -1;
   }
 
-  sf_count_t target = 0;
-  switch (whence) {
-  case SEEK_SET:
-    target = offset;
-    break;
-  case SEEK_CUR:
-    target = file->offset + offset;
-    break;
-  case SEEK_END:
-    target = file->size + offset;
-    break;
-  default:
-    return -1;
-  }
-  if (target < 0 || target > file->size) {
-    return -1;
-  }
-  file->offset = target;
-  return file->offset;
+  return asobmashow::audio::seekVirtualSoundFile(file->offset, file->size,
+                                                 offset, whence);
 }
 
 sf_count_t memoryFileRead(void *ptr, sf_count_t count, void *userData) {

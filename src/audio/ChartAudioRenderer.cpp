@@ -1,4 +1,5 @@
 #include "ChartAudioRenderer.h"
+#include "ArchiveAssetBatchLoader.h"
 #include "AudioFrameTiming.h"
 #include "BmsonAudio.h"
 
@@ -15,6 +16,7 @@
 #include "PrepMetronomeSound.h"
 #include "PcmResampler.h"
 #include "SoundFileIO.h"
+#include "TimeStretch.h"
 #include "decoder.h"
 
 #include <SDL3/SDL.h>
@@ -111,26 +113,10 @@ resolveSoundPath(const bms_parser::Chart &chart, int wav) {
 
   const std::filesystem::path basePath =
       chart.Meta.Folder / utf8_to_path_t(wavIt->second);
-  std::vector<std::string_view> extensions(
+  static const std::vector<std::string_view> extensions(
       asobmshow::chart_assets::kAudioExtensions.begin(),
       asobmshow::chart_assets::kAudioExtensions.end());
   return archive_file::findFileWithExtensions(basePath, extensions);
-}
-
-std::optional<archive_file::EntryRange>
-entryRangeForChartArchive(const bms_parser::Chart &chart,
-                          const std::filesystem::path &archivePath) {
-  std::filesystem::path chartArchivePath;
-  std::filesystem::path chartInnerPath;
-  if (!archive_file::splitVirtualPath(chart.Meta.BmsPath, chartArchivePath,
-                                      chartInnerPath)) {
-    return std::nullopt;
-  }
-  if (fspath_to_path_t(chartArchivePath.lexically_normal()) !=
-      fspath_to_path_t(archivePath.lexically_normal())) {
-    return std::nullopt;
-  }
-  return archive_file::entryRangeForFolder(chart.Meta.Folder);
 }
 
 bool addArchiveAudioTarget(
@@ -166,67 +152,6 @@ bool addArchiveAudioTarget(
   return true;
 }
 
-bool readArchiveAudioBatch(const ArchiveAudioBatch &batch,
-                           const std::optional<archive_file::EntryRange> &range,
-                           std::vector<archive_file::FileData> &files,
-                           std::string *errorMessage,
-                           std::atomic_bool &isCancelled) {
-  files.clear();
-  const std::size_t workerCount =
-      static_cast<std::size_t>(parallel_worker_count(batch.innerPaths.size()));
-  if (workerCount > 1) {
-    std::mutex filesMutex;
-    std::vector<archive_file::FileData> concurrentFiles;
-    concurrentFiles.reserve(batch.innerPaths.size());
-    std::string concurrentError;
-    auto onFile = [&](archive_file::FileData &&file) {
-      if (isCancelled.load(std::memory_order_relaxed)) {
-        return false;
-      }
-      std::lock_guard<std::mutex> lock(filesMutex);
-      concurrentFiles.push_back(std::move(file));
-      return true;
-    };
-    const bool readOk = archive_file::readArchiveEntriesConcurrently(
-        batch.archivePath, batch.innerPaths, std::move(onFile), workerCount,
-        kArchiveAudioMaxInFlightBytes, &concurrentError, [&isCancelled]() {
-          return !isCancelled.load(std::memory_order_relaxed);
-        }, archive_file::ConcurrentReadMemoryPolicy::AllowSingleOversizedEntry);
-    if (readOk && concurrentFiles.size() == batch.innerPaths.size()) {
-      files = std::move(concurrentFiles);
-      return true;
-    }
-    if (readOk) {
-      concurrentError = "Concurrent archive audio read returned " +
-                        std::to_string(concurrentFiles.size()) + " of " +
-                        std::to_string(batch.innerPaths.size()) +
-                        " requested files.";
-    }
-    if (!concurrentError.empty() &&
-        !isCancelled.load(std::memory_order_relaxed)) {
-      archive_file::appendDebugLogLine(
-          "Falling back to serial archive audio batch read: " +
-          fspath_to_utf8(batch.archivePath) + ": " + concurrentError);
-    }
-  }
-
-  auto pauseCallback = [&isCancelled]() {
-    return !isCancelled.load(std::memory_order_relaxed);
-  };
-  if (range.has_value()) {
-    std::string rangeError;
-    if (archive_file::readArchiveEntriesInRange(batch.archivePath,
-                                                batch.innerPaths, *range, files,
-                                                &rangeError, pauseCallback) &&
-        files.size() == batch.innerPaths.size()) {
-      return true;
-    }
-    files.clear();
-  }
-  return archive_file::readArchiveEntries(batch.archivePath, batch.innerPaths,
-                                          files, errorMessage, pauseCallback);
-}
-
 bool decodedSoundIsValid(const DecodedSound &decoded) {
   return decoded.info.frames > 0 && decoded.info.channels > 0 &&
          decoded.info.samplerate > 0 &&
@@ -240,22 +165,14 @@ void preloadArchivedDecodedSounds(const bms_parser::Chart &chart,
                                   std::atomic_bool &isCancelled,
                                   const RenderOptions &options) {
   std::unordered_set<int> seenWavs;
-  std::vector<int> wavOrder;
-  wavOrder.reserve(audioEvents.size());
-  for (const auto &event : audioEvents) {
-    if (event.wav == bms_parser::Parser::NoWav) {
-      continue;
-    }
-    if (seenWavs.insert(event.wav).second) {
-      wavOrder.push_back(event.wav);
-    }
-  }
-
   std::unordered_map<path_t, ArchiveAudioBatch> archiveBatches;
   std::vector<path_t> archiveBatchOrder;
   std::size_t archivedWavCount = 0;
-  for (const int wav : wavOrder) {
-    if (isCancelled || decodedSounds.contains(wav)) {
+  for (const auto &event : audioEvents) {
+    if (isCancelled) return;
+    const int wav = event.wav;
+    if (wav == bms_parser::Parser::NoWav || !seenWavs.insert(wav).second ||
+        decodedSounds.contains(wav)) {
       continue;
     }
 
@@ -283,77 +200,48 @@ void preloadArchivedDecodedSounds(const bms_parser::Chart &chart,
     if (isCancelled) {
       break;
     }
-    const auto batchIt = archiveBatches.find(archiveKey);
-    if (batchIt == archiveBatches.end()) {
-      continue;
-    }
-
-    const ArchiveAudioBatch &batch = batchIt->second;
-    std::vector<archive_file::FileData> files;
-    std::string errorMessage;
-    const auto range = entryRangeForChartArchive(chart, batch.archivePath);
-    const auto readStart = std::chrono::steady_clock::now();
-    if (!readArchiveAudioBatch(batch, range, files, &errorMessage,
-                               isCancelled)) {
-      logMessage(options, "Chart audio archived preload failed: " +
-                              fspath_to_utf8(batch.archivePath) +
-                              ": " + errorMessage);
-      continue;
-    }
-    logMessage(options, "Chart audio archive batch read: " +
-                            fspath_to_utf8(batch.archivePath) +
-                            " files=" + std::to_string(files.size()) +
-                            " time=" + secondsString(elapsedMicros(readStart)) +
-                            "s");
-
-    const auto decodeStart = std::chrono::steady_clock::now();
+    const auto &batch = archiveBatches.at(archiveKey);
     std::mutex decodedSoundsMutex;
-    std::atomic_size_t decodedInBatch = 0;
-    std::atomic_size_t failedInBatch = 0;
-    parallel_for_each_index(files.size(), [&](std::size_t i) {
-      if (isCancelled) {
-        return;
-      }
-      const auto &file = files[i];
-      const std::filesystem::path virtualPath =
-          archive_file::makeVirtualPath(batch.archivePath, file.path);
-      const path_t soundPath = fspath_to_path_t(virtualPath);
-      const auto idsIt = batch.wavIdsByPath.find(soundPath);
-      if (idsIt == batch.wavIdsByPath.end()) {
-        return;
-      }
+    std::size_t failedInBatch = 0;
+    // Keep encoded data charged to the same extraction/decode queue used by
+    // gameplay. Only decoded PCM survives the callback, shared by WAV aliases.
+    const auto consume = [&](archive_file::FileData &&file) {
+      if (isCancelled) return false;
+      const auto soundPath = fspath_to_path_t(
+          archive_file::makeVirtualPath(batch.archivePath, file.path));
+      const auto ids = batch.wavIdsByPath.find(soundPath);
+      if (ids == batch.wavIdsByPath.end()) return true;
 
       auto decoded = std::make_shared<DecodedSound>();
       if (!decodeAudioBytesToPCM(soundPath, file.bytes, decoded->pcm,
                                  decoded->info, isCancelled) ||
           !decodedSoundIsValid(*decoded)) {
-        std::lock_guard<std::mutex> lock(decodedSoundsMutex);
-        for (const int wav : idsIt->second) {
-          decodedSounds.emplace(wav, std::shared_ptr<DecodedSound>{});
-        }
-        ++failedInBatch;
-        return;
+        decoded.reset();
       }
-
-      std::lock_guard<std::mutex> lock(decodedSoundsMutex);
-      for (const int wav : idsIt->second) {
-        if (decodedSounds.emplace(wav, decoded).second) {
-          ++decodedInBatch;
-        }
+      if (isCancelled) return false;
+      std::lock_guard lock(decodedSoundsMutex);
+      if (!decoded) ++failedInBatch;
+      for (const int wav : ids->second) {
+        if (decodedSounds.emplace(wav, decoded).second && decoded) ++decodedCount;
       }
-    });
-    decodedCount += decodedInBatch.load(std::memory_order_relaxed);
-    if (failedInBatch.load(std::memory_order_relaxed) > 0) {
+      return true;
+    };
+    std::string errorMessage;
+    if (!audio::ConsumeArchiveAssetBatch(
+            batch.archivePath, batch.innerPaths,
+            parallel_worker_count(batch.innerPaths.size()),
+            kArchiveAudioMaxInFlightBytes, consume, &errorMessage, isCancelled)) {
+      if (isCancelled) return;
+      // Keep successful deliveries. The mixing pass resolves only missing IDs.
+      logMessage(options, "Chart audio archived preload failed: " +
+                              fspath_to_utf8(batch.archivePath) +
+                              ": " + errorMessage);
+    }
+    if (failedInBatch > 0) {
       logMessage(options, "Chart audio archive decode failures: " +
                               fspath_to_utf8(batch.archivePath) +
-                              " count=" +
-                              std::to_string(failedInBatch.load(
-                                  std::memory_order_relaxed)));
+                              " count=" + std::to_string(failedInBatch));
     }
-    logMessage(options, "Chart audio archive batch decode: " +
-                            fspath_to_utf8(batch.archivePath) +
-                            " time=" +
-                            secondsString(elapsedMicros(decodeStart)) + "s");
   }
   logMessage(options, "Chart audio archived preload finished: decoded=" +
                           std::to_string(decodedCount) + " time=" +
@@ -411,6 +299,12 @@ struct RenderBudget {
       return false;
     }
     return true;
+  }
+
+  void reportMixProgress(std::size_t frames) {
+    if (frames < 4096 || reportedMixProgress) return;
+    reportedMixProgress = true;
+    logMessage(options, "Chart audio mix started: 4096 frames");
   }
 
   bool admitFrames(long double frames) {
@@ -488,6 +382,56 @@ bool mixSoundAt(std::vector<float> &mix, const DecodedSound &sound,
   budget.remainingMixedFrames -= targetFrames;
   if (!ensureMixFrames(mix, startFrame + targetFrames + 1, budget)) return false;
   const auto channels = static_cast<std::size_t>(sound.info.channels);
+  if (playback.mode == audio::PlaybackMode::TimeStretch && !playback.neutral()) {
+    // One alignment per voice, shared by every output channel. Normalize only
+    // the frames requested by the splice search and its two read heads. A
+    // clipped start or gain change therefore needs no copy of the PCM prefix.
+    audio::pcm_resampling::Cursor native(normalization, sourceFrames);
+    const auto samplesAt = [&](std::size_t frame) {
+      if (!normalization.direct()) native.seek(frame);
+      const auto *left = sound.pcm.data() +
+          (range.start + (normalization.direct() ? frame : native.left())) * channels;
+      const auto *right = normalization.direct() ? left :
+          sound.pcm.data() + (range.start + native.right()) * channels;
+      return [left, right, phase = native](std::size_t channel) {
+        return left == right ? left[channel] : phase.interpolate(left[channel], right[channel]);
+      };
+    };
+    const auto analysis = [&](std::size_t frame) {
+      if (normalization.direct()) {
+        return audio::time_stretch::analysisSample(
+            sound.pcm.data() + (range.start + frame) * channels, sound.info.channels);
+      }
+      const auto samples = samplesAt(frame);
+      short strongest = samples(0);
+      for (std::size_t channel = 1; channel < channels; ++channel)
+        strongest = audio::time_stretch::analysisSample(strongest, samples(channel));
+      return strongest;
+    };
+    audio::time_stretch::Cursor cursor;
+    auto position = audio::frame_timing::positionAfter(skippedFrames, playback.percent);
+    const auto increment = audio::frame_timing::increment(playback.percent);
+    for (std::size_t begin = 0; begin < targetFrames; begin += 4096) {
+      if (!budget.checkpoint()) return false;
+      const auto end = std::min(begin + 4096, targetFrames);
+      for (auto frame = begin; frame < end; ++frame) {
+        const auto blend = cursor.at(position, increment, *preparedFrames, kOutputSampleRate, analysis);
+        const auto first = samplesAt(blend.first);
+        const auto second = blend.second == blend.first ? first : samplesAt(blend.second);
+        const auto output = (startFrame + frame) * kOutputChannels;
+        for (std::size_t channel = 0; channel < channels; ++channel) {
+          const float a = first(channel);
+          const float value = blend.second == blend.first ? a : a + (second(channel) - a) * blend.weight;
+          const float sample = value * (gain / 32768.0f);
+          mix[output + channel % kOutputChannels] += sample;
+          if (channels == 1) mix[output + 1] += sample;
+        }
+        position += increment;
+      }
+      budget.reportMixProgress(end);
+    }
+    return budget.checkpoint();
+  }
   // Fold channel pairs only after both resampling stages, matching the live
   // mixer's channel % 2 accumulation without clipping a summed int16 frame.
   // Reuse four stereo frames of scratch regardless of source length/channels.
@@ -543,10 +487,7 @@ bool mixSoundAt(std::vector<float> &mix, const DecodedSound &sound,
           position += increment;
         }
       }
-      if (end >= 4096 && !budget.reportedMixProgress) {
-        budget.reportedMixProgress = true;
-        logMessage(budget.options, "Chart audio mix started: 4096 frames");
-      }
+      budget.reportMixProgress(end);
     }
   }
   return budget.checkpoint();
@@ -800,12 +741,10 @@ CollectReplayTimedAudioEvents(const bms_parser::Chart &chart,
 RenderResult RenderChartAudioToWav(const bms_parser::Chart &chart,
                                    const std::filesystem::path &path,
                                    const RenderOptions &options) try {
-  if (!options.playback.valid() ||
-      options.playback.mode != audio::PlaybackMode::PitchShift) {
+  if (!options.playback.valid()) {
     return {.success = false,
             .outputPath = path,
-            .message = "Chart audio export requires a supported PitchShift "
-                       "playback rate"};
+            .message = "Chart audio export requires a valid playback rate and mode"};
   }
   if (options.keySoundMode == KeySoundMode::ReplayTiming &&
       options.replay == nullptr) {

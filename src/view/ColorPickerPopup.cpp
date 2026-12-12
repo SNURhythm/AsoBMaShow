@@ -81,8 +81,24 @@ ColorPickerPopup::ColorPickerPopup(color_picker::Hsv initial, std::vector<Sample
     frame->addView(note);
     sampleViews.push_back(note);
   }
-  hex = text(i18n::Text(""), 22);
-  panel->addView(hex);
+  const auto saved = color_picker::toRgb(initial);
+  savedSwatch = new View();
+  savedSwatch->setBackgroundColor(Color(0xFF000000U | saved));
+  draftSwatch = new View();
+  for (auto *swatch : {savedSwatch, draftSwatch}) {
+    swatch->setThemedBorderColor(app_theme::hairlineStrong);
+    swatch->setBorderWidth(1);
+    panel->addView(swatch);
+  }
+  savedHex = text(i18n::message("settings.color_picker.saved",
+      {{"hex", "#" + built_in_notes::colorHex(saved)}}), 20);
+  savedHex->setName("savedColorHex");
+  draftHex = text(i18n::Text(""), 20);
+  draftHex->setName("draftColorHex");
+  for (auto *label : {savedHex, draftHex}) {
+    label->setAlign(TextView::LEFT);
+    panel->addView(label);
+  }
   picker = new ColorPickerView(draft, [this](color_picker::Hsv color, bool) {
     draft = color;
     refreshDraft();
@@ -105,7 +121,9 @@ ColorPickerPopup::ColorPickerPopup(color_picker::Hsv initial, std::vector<Sample
 
 void ColorPickerPopup::refreshDraft() {
   const auto rgb = color_picker::toRgb(draft);
-  hex->setText("#" + built_in_notes::colorHex(rgb));
+  draftSwatch->setBackgroundColor(Color(0xFF000000U | rgb));
+  draftHex->setLocalizedText(i18n::message("settings.color_picker.draft",
+      {{"hex", "#" + built_in_notes::colorHex(rgb)}}));
   for (auto *sample : sampleViews) sample->setColor(rgb);
 }
 
@@ -155,7 +173,15 @@ void ColorPickerPopup::fitToViewport(int width, int height, int left, int top, i
           labelHeight + (cellHeight - labelHeight - sh) / 2, sw, sh);
   }
   y += previewHeight + gap;
-  place(hex, padding, y, inner, hexHeight);
+  const int valueWidth = std::min(196, (inner - gap) / 2);
+  const int swatchSize = std::min({26, hexHeight, valueWidth / 5});
+  const int firstX = (w - valueWidth * 2 - gap) / 2;
+  const auto placeValue = [&](int x, View *swatch, TextView *label) {
+    place(swatch, x, y + (hexHeight - swatchSize) / 2, swatchSize, swatchSize);
+    place(label, x + swatchSize + 8, y, valueWidth - swatchSize - 8, hexHeight);
+  };
+  placeValue(firstX, savedSwatch, savedHex);
+  placeValue(firstX + valueWidth + gap, draftSwatch, draftHex);
   y += hexHeight + gap;
   const int buttonsY = h - padding - buttonHeight;
   place(picker, padding, y, inner, buttonsY - gap - y);

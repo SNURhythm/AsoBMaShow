@@ -1,18 +1,10 @@
 #include "GameplayCandidateRules.h"
 
 #include <algorithm>
-#include <cstdlib>
+#include <utility>
 
 namespace gameplay {
 namespace {
-
-const JudgeCandidateDescriptor *findCandidate(
-    std::span<const JudgeCandidateDescriptor> candidates,
-    std::size_t sourceIndex) noexcept {
-  const auto found = std::ranges::find(
-      candidates, sourceIndex, &JudgeCandidateDescriptor::sourceIndex);
-  return found == candidates.end() ? nullptr : &*found;
-}
 
 bool prefersCandidate(const JudgeCandidateDescriptor &current,
                       const JudgeCandidateDescriptor &next,
@@ -23,7 +15,7 @@ bool prefersCandidate(const JudgeCandidateDescriptor &current,
   }
   switch (selection) {
   case CandidateSelectionMode::Duration:
-    return std::llabs(current.judge.Diff) > std::llabs(next.judge.Diff);
+    return timingMagnitude(current.judge.Diff) > timingMagnitude(next.judge.Diff);
   case CandidateSelectionMode::LR2:
   case CandidateSelectionMode::Combo:
     return current.judge.Diff > windows.windows[2].lateMicros &&
@@ -57,7 +49,7 @@ Lr2CandidateResolution resolveLr2Candidates(
       continue;
     }
     if (candidate.judge.judgement != Kpoor || selected == nullptr ||
-        std::llabs(selected->judge.Diff) > std::llabs(candidate.judge.Diff)) {
+        timingMagnitude(selected->judge.Diff) > timingMagnitude(candidate.judge.Diff)) {
       selected = &candidate;
     }
   }
@@ -66,68 +58,34 @@ Lr2CandidateResolution resolveLr2Candidates(
   }
   result.selectedSourceIndex = selected->sourceIndex;
 
+  // Sort positions in the caller's scratch space so comparison and filtering
+  // never need to search the candidate list for a sparse source ID.
   std::size_t count = 0;
-  for (const auto &candidate : candidates) {
-    if (count >= multiBadSourceIndices.size() ||
-        candidate.sourceIndex == selected->sourceIndex || candidate.played ||
-        candidate.judge.judgement != Bad) {
-      continue;
+  for (std::size_t index = 0; index < candidates.size() &&
+                              count < multiBadSourceIndices.size(); ++index) {
+    const auto &candidate = candidates[index];
+    if (candidate.sourceIndex != selected->sourceIndex && !candidate.played &&
+        candidate.judge.judgement == Bad) {
+      multiBadSourceIndices[count++] = index;
     }
-    multiBadSourceIndices[count++] = candidate.sourceIndex;
+  }
+  const auto positions = multiBadSourceIndices.first(count);
+  const auto order = [&](std::size_t index) {
+    const auto &candidate = candidates[index];
+    return std::pair{candidate.timingMicros, candidate.sourceIndex};
+  };
+  if (!std::ranges::is_sorted(positions, {}, order)) {
+    std::ranges::sort(positions, {}, order);
   }
 
-  for (std::size_t index = 1; index < count; ++index) {
-    std::size_t cursor = index;
-    while (cursor > 0) {
-      const auto *left =
-          findCandidate(candidates, multiBadSourceIndices[cursor - 1]);
-      const auto *right =
-          findCandidate(candidates, multiBadSourceIndices[cursor]);
-      if (left == nullptr || right == nullptr ||
-          std::pair{left->timingMicros, left->sourceIndex} <=
-              std::pair{right->timingMicros, right->sourceIndex}) {
-        break;
-      }
-      std::swap(multiBadSourceIndices[cursor - 1],
-                multiBadSourceIndices[cursor]);
-      --cursor;
-    }
+  const bool precedingOnly = selected->longNoteHead || selected->judge.judgement != Bad;
+  for (const auto index : positions) {
+    const auto &candidate = candidates[index];
+    const bool preceding = candidate.timingMicros < selected->timingMicros;
+    if (precedingOnly && !preceding) break;
+    if (!result.multiBadCount && preceding && candidate.longNoteHead) continue;
+    multiBadSourceIndices[result.multiBadCount++] = candidate.sourceIndex;
   }
-
-  if (selected->longNoteHead || selected->judge.judgement != Bad) {
-    std::size_t kept = 0;
-    for (std::size_t index = 0; index < count; ++index) {
-      const auto *candidate =
-          findCandidate(candidates, multiBadSourceIndices[index]);
-      if (candidate != nullptr &&
-          candidate->timingMicros < selected->timingMicros) {
-        multiBadSourceIndices[kept++] = candidate->sourceIndex;
-      }
-    }
-    count = kept;
-  }
-
-  std::size_t first = count;
-  for (std::size_t index = 0; index < count; ++index) {
-    const auto *candidate =
-        findCandidate(candidates, multiBadSourceIndices[index]);
-    if (candidate != nullptr &&
-        (candidate->timingMicros >= selected->timingMicros ||
-         !candidate->longNoteHead)) {
-      first = index;
-      break;
-    }
-  }
-  if (first == count) {
-    count = 0;
-  } else if (first != 0) {
-    for (std::size_t index = first; index < count; ++index) {
-      multiBadSourceIndices[index - first] = multiBadSourceIndices[index];
-    }
-    count -= first;
-  }
-
-  result.multiBadCount = count;
   return result;
 }
 

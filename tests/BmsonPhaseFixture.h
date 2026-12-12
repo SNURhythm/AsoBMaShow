@@ -111,7 +111,8 @@ struct BmsonPhaseFixture {
                                              (1'000'000 * speed) + 0.5L));
   }
 
-  std::vector<float> continuous(int speed, std::size_t frames, unsigned chunk = 257) {
+  std::vector<float> continuous(int speed, std::size_t frames, unsigned chunk = 257,
+                                audio::PlaybackMode mode = audio::PlaybackMode::PitchShift) {
     AudioCallbackState state;
     std::uint64_t sequence = 0;
     for (const auto &event : schedule) {
@@ -125,7 +126,7 @@ struct BmsonPhaseFixture {
       const auto count = static_cast<unsigned>(std::min<std::size_t>(chunk, frames - offset));
       audio::playback::ActivateScheduledSounds(state, 0, 44100, count, speed, offset);
       audio::playback::MixActiveSounds(state, std::span(result).subspan(offset, count),
-                                       count, 1, 1, 1, speed);
+                                       count, 1, 1, 1, {.percent = speed, .mode = mode}, 44100);
     }
     return result;
   }

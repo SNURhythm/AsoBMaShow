@@ -2,6 +2,7 @@
 #include "PracticePanelView.h"
 
 #include "../view/Button.h"
+#include "../view/ChoiceControlView.h"
 #include "../view/DropdownView.h"
 #include "../view/OverlayPortal.h"
 #include "../view/ScrollView.h"
@@ -258,10 +259,18 @@ void PracticePanelView::build(OverlayPortal *portal) {
     publishConfiguration();
     refreshControls();
   });
+  rateSlider->setName("practice-rate-slider");
   content->addView(makeSliderRow(i18n::tr("practice.controls.rate.label"), rateSlider, &rateValueText));
 
-  content->addView(
-      makeRow(i18n::tr("practice.controls.mode.label"), dropdowns[static_cast<size_t>(DropDownIndex::Mode)]));
+  playbackModeChoice = new ChoiceControlView([this](const std::string &id) {
+    currentConfiguration.playback.mode = id == "stretch"
+        ? audio::PlaybackMode::TimeStretch : audio::PlaybackMode::PitchShift;
+    publishConfiguration();
+    refreshControls();
+    return true;
+  }, portal, 16);
+  playbackModeChoice->setName("practice-playback-mode-choice");
+  content->addView(makeRow(i18n::tr("practice.controls.mode.label"), playbackModeChoice));
 
   presetNameInput = new TextInputBox(kFont, 17);
   presetNameInput->setColor(app_theme::sdl(app_theme::textPrimary()));
@@ -455,12 +464,6 @@ void PracticePanelView::selectDropdownOption(DropDownIndex index,
       publishConfiguration();
     }
     break;
-  case DropDownIndex::Mode:
-    if (id == "pitch") {
-      currentConfiguration.playback.mode = audio::PlaybackMode::PitchShift;
-      publishConfiguration();
-    }
-    break;
   case DropDownIndex::Count:
     break;
   }
@@ -546,15 +549,11 @@ void PracticePanelView::refreshControls() {
     gaugeLowerBoundRow->setDisplay(visible ? YGDisplayFlex : YGDisplayNone);
     gaugeLowerBoundRow->setVisible(visible);
   }
-  const std::string modeId =
-      currentConfiguration.playback.mode == audio::PlaybackMode::TimeStretch
-          ? "stretch"
-          : "pitch";
-  refresh(DropDownIndex::Mode, i18n::tr("practice.controls.mode.label"), modeId,
-          {{.id = "pitch", .label = i18n::tr("practice.controls.pitch_shift.label")},
-           {.id = "stretch",
-            .label = i18n::tr("practice.controls.time_stretch_unavailable.label"),
-            .available = false}});
+  playbackModeChoice->refresh({
+      .selectedId = currentConfiguration.playback.mode == audio::PlaybackMode::TimeStretch
+          ? "stretch" : "pitch",
+      .options = {{.id = "pitch", .label = i18n::message("practice.controls.pitch_shift.label")},
+                  {.id = "stretch", .label = i18n::message("practice.controls.time_stretch.label")}}});
 
   if (loopButton != nullptr && loopButtonText != nullptr) {
     loopButtonText->setText(currentConfiguration.loop ? i18n::tr("practice.controls.on.label") : i18n::tr("practice.controls.off.label"));

@@ -1,5 +1,6 @@
 #include "../src/repositories/ChartRepository.h"
 #include "../src/repositories/SqliteRAII.h"
+#include "../src/music_select/MusicSelectRepositoryProjection.h"
 #include "../src/music_select/MusicSelectSongIndex.h"
 #include "RepositorySqliteTestSupport.h"
 
@@ -938,6 +939,54 @@ void keywordQueriesAndRawExistence() {
   compareWithIndex(fixture, {.keyword = "%"});
 }
 
+void recentScoreCommandsBatchHashLookups() {
+  Fixture fixture;
+  fixture.seed(4); // Two installations each of hashes 0 and 1.
+  fixture.execute("INSERT INTO chart_meta(path,md5,sha256,title) VALUES "
+                  "('@androidtree@/tree/Charts/song.bms','',printf('%064x',10),'Z'),"
+                  "('@androidarchive@/id/songs.zip/song.bms','',printf('%064x',10),'A'),"
+                  "('','',printf('%064x',10),'No path'),"
+                  "('invalid.bms','','invalid','Invalid hash')");
+  RecentScoreImprovements improvements;
+  auto &hashes = improvements.score[2];
+  for (int i = 0; i < 256; ++i) {
+    const auto digits = std::to_string(i);
+    hashes.insert(std::string(64 - digits.size(), '0') + digits);
+  }
+  hashes.insert(" " + std::string(63, '0') + "A ");
+  hashes.insert("invalid");
+  const auto load = [&](std::stop_token stop = {}) {
+    return MusicSelectRepositoryProjection::loadDirectoryRecords(
+        *fixture.session, {.id = {"command:score-update:2"},
+                           .kind = skin::MusicSelectBarKind::Command},
+        1, &improvements, stop);
+  };
+
+  std::stop_source cancellation;
+  QueryTrace interrupted{.cancel = &cancellation};
+  fixture.trace(&interrupted);
+  expectFailure([&] { (void)load(cancellation.get_token()); });
+  QueryTrace trace;
+  fixture.trace(&trace);
+  const auto records = load();
+  fixture.trace(nullptr);
+  assert(trace.statements.size() == 2 && trace.richRows <= 7);
+  assert(records.size() == 6);
+  const auto path = [](const auto &record) { return record.meta.BmsPath; };
+  assert(std::ranges::is_sorted(records, {}, path));
+  for (const auto &expected : {"@androidtree@/tree/Charts/song.bms",
+                               "@androidarchive@/id/songs.zip/song.bms"}) {
+    assert(std::ranges::count(records, std::filesystem::path(expected), path) == 1);
+  }
+
+  // All 257 inputs refer to the same song, regardless of iteration order.
+  hashes.clear();
+  for (int i = 0; i <= 256; ++i) {
+    hashes.insert(std::string(i, ' ') + std::string(63, '0') + "a");
+  }
+  assert(load().size() == 2);
+}
+
 void keywordSnapshotCancellationAndChangedRestriction() {
   Fixture fixture;
   fixture.seed(1000);
@@ -993,6 +1042,7 @@ int main(int argc, char **argv) {
   nullableMetadataAndPathIdentity();
   boundedPagesAndQueryLifetime();
   keywordQueriesAndRawExistence();
+  recentScoreCommandsBatchHashLookups();
   keywordSnapshotCancellationAndChangedRestriction();
   if (argc > 1) benchmark();
   std::cout << "chart_selector_query_tests passed\n";

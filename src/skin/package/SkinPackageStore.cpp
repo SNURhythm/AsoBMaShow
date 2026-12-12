@@ -4,10 +4,10 @@
 
 #include "../../AtomicFile.h"
 #include "../../FileChecksum.h"
-#include "../../VersionedJson.h"
 #include "../../targets.h"
 #include "../GameplaySkinTraits.h"
 #include "../beatoraja/GameplaySkinSourceFormat.h"
+#include "SkinPackageMetadata.h"
 #include "SkinPathPolicy.h"
 
 #include <algorithm>
@@ -52,6 +52,7 @@ namespace {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
 using OrderedJson = nlohmann::ordered_json;
+constexpr int kJournalSchemaVersion = 1;
 
 // SkinConfiguration walks the authored tree and loads its headers without a
 // package-size, file-count, or Lua/resource preflight policy.  Discovery and
@@ -120,7 +121,14 @@ bool getString(const Json &object, std::string_view name, std::string &value) {
 }
 
 bool safeToken(std::string_view token) {
+#if defined(_WIN32)
+  if (token.find(':') != std::string_view::npos || token.ends_with('.') ||
+      token.ends_with(' ')) {
+    return false;
+  }
+#endif
   return !token.empty() && token != "." && token != ".." &&
+         token.find('\0') == std::string_view::npos &&
          token.find('/') == std::string_view::npos &&
          token.find('\\') == std::string_view::npos &&
          token.size() <= SkinPackagePolicy::maxPathBytes;
@@ -196,19 +204,27 @@ selectedGameplayEntriesInPackage(const SkinProfileSettings &settings,
   return result;
 }
 
+Json readJournalDocument(const fs::path &path) {
+  const auto bytes = package_metadata::readFile(path);
+  if (!bytes) {
+    return nullptr;
+  }
+  Json document = Json::parse(*bytes, nullptr, false);
+  if (!package_metadata::hasSchemaVersion(document, kJournalSchemaVersion)) {
+    return nullptr;
+  }
+  return document;
+}
+
 std::optional<PublicationJournal>
 loadJournal(const fs::path &path, std::vector<SkinDiagnostic> &diagnostics) {
-  const auto loaded = versioned_json::loadAndMigrate(path, 1, {});
-  if (loaded.status == versioned_json::LoadStatus::Missing) {
-    return std::nullopt;
-  }
-  if (loaded.status != versioned_json::LoadStatus::Loaded) {
+  const Json root = readJournalDocument(path);
+  if (!root.is_object()) {
     diagnostics.push_back(
         storeDiagnostic("skin_package_journal_invalid",
                         "skin package publication journal is malformed"));
     return std::nullopt;
   }
-  const Json &root = loaded.document;
   const auto package = root.find("package");
   const auto visible = root.find("visible");
   const auto revision = root.find("revision");
@@ -335,19 +351,14 @@ loadJournal(const fs::path &path, std::vector<SkinDiagnostic> &diagnostics) {
 std::optional<RemovalJournal>
 loadRemovalJournal(const fs::path &path,
                    std::vector<SkinDiagnostic> &diagnostics) {
-  const auto loaded = versioned_json::loadAndMigrate(path, 1, {});
-  if (loaded.status == versioned_json::LoadStatus::Missing) {
-    return std::nullopt;
-  }
-  if (loaded.status != versioned_json::LoadStatus::Loaded ||
-      !loaded.document.is_object()) {
+  const Json root = readJournalDocument(path);
+  if (!root.is_object()) {
     diagnostics.push_back(
         storeDiagnostic("skin_package_removal_journal_invalid",
                         "skin package removal journal is malformed"));
     return std::nullopt;
   }
   try {
-    const Json &root = loaded.document;
     const auto package = root.find("package");
     const auto catalog = root.find("catalog");
     std::string operation;
@@ -1988,7 +1999,7 @@ void cleanupAbandonedOwnedDirectories(
 bool writeJournal(const fs::path &path, const PublicationJournal &journal,
                   std::vector<SkinDiagnostic> &diagnostics) {
   OrderedJson root = OrderedJson::object();
-  root["schemaVersion"] = 1;
+  root["schemaVersion"] = kJournalSchemaVersion;
   root["operation"] = "replace-package";
   root["operationId"] = journal.operationId;
   root["phase"] = journal.phase;
@@ -2038,7 +2049,7 @@ bool writeJournal(const fs::path &path, const PublicationJournal &journal,
 bool writeRemovalJournal(const fs::path &path, const RemovalJournal &journal,
                          std::vector<SkinDiagnostic> &diagnostics) {
   OrderedJson root = OrderedJson::object();
-  root["schemaVersion"] = 1;
+  root["schemaVersion"] = kJournalSchemaVersion;
   root["operation"] = "remove-package";
   root["operationId"] = journal.operationId;
   root["package"] =
@@ -2078,77 +2089,12 @@ struct VerifiedCatalogBytes {
 
 std::optional<VerifiedCatalogBytes>
 readCatalogCapability(const fs::path &path) {
-  constexpr std::uint64_t maximumBytes = 32ULL * 1024 * 1024;
-#if defined(_WIN32)
-  HANDLE handle = CreateFileW(
-      path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (handle == INVALID_HANDLE_VALUE) {
+  auto bytes = package_metadata::readFile(path);
+  if (!bytes) {
     return std::nullopt;
   }
-  FILE_ATTRIBUTE_TAG_INFO tags{};
-  LARGE_INTEGER size{};
-  if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tags,
-                                    sizeof(tags)) ||
-      (tags.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-      (tags.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
-      GetFileType(handle) != FILE_TYPE_DISK || !GetFileSizeEx(handle, &size) ||
-      size.QuadPart < 0 ||
-      static_cast<std::uint64_t>(size.QuadPart) > maximumBytes) {
-    CloseHandle(handle);
-    return std::nullopt;
-  }
-  std::string bytes(static_cast<std::size_t>(size.QuadPart), '\0');
-  std::size_t offset = 0;
-  while (offset < bytes.size()) {
-    DWORD amount = 0;
-    if (!ReadFile(handle, bytes.data() + offset,
-                  static_cast<DWORD>(
-                      std::min<std::size_t>(bytes.size() - offset, MAXDWORD)),
-                  &amount, nullptr) ||
-        amount == 0) {
-      CloseHandle(handle);
-      return std::nullopt;
-    }
-    offset += amount;
-  }
-  CloseHandle(handle);
-#else
-  const int descriptor =
-      ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (descriptor < 0) {
-    return std::nullopt;
-  }
-  struct stat status{};
-  if (::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode) ||
-      status.st_nlink != 1 || status.st_size < 0 ||
-      static_cast<std::uint64_t>(status.st_size) > maximumBytes) {
-    ::close(descriptor);
-    return std::nullopt;
-  }
-  std::string bytes(static_cast<std::size_t>(status.st_size), '\0');
-  std::size_t offset = 0;
-  while (offset < bytes.size()) {
-    const ssize_t amount =
-        ::read(descriptor, bytes.data() + offset, bytes.size() - offset);
-    if (amount < 0 && errno == EINTR) {
-      continue;
-    }
-    if (amount <= 0) {
-      ::close(descriptor);
-      return std::nullopt;
-    }
-    offset += static_cast<std::size_t>(amount);
-  }
-  char extra = 0;
-  const ssize_t extraAmount = ::read(descriptor, &extra, 1);
-  ::close(descriptor);
-  if (extraAmount != 0) {
-    return std::nullopt;
-  }
-#endif
-  const std::string digest = file_checksum::sha256(bytes);
-  return VerifiedCatalogBytes{.bytes = std::move(bytes), .digest = digest};
+  const auto digest = file_checksum::sha256(*bytes);
+  return VerifiedCatalogBytes{.bytes = std::move(*bytes), .digest = digest};
 }
 
 bool installCatalogBytes(std::string_view bytes, const fs::path &destination,
@@ -2390,22 +2336,73 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
         roots_.privateCatalog / "publication-journal.json";
     const fs::path removalJournalPath =
         roots_.privateCatalog / "removal-journal.json";
-    std::error_code existenceError;
-    const bool journalExists = fs::exists(journalPath, existenceError);
-    if (existenceError) {
+    // A dangling journal symlink is invalid intent, never an absent journal.
+    const auto journalType = [](const fs::path &path) {
+      std::error_code error;
+      return fs::symlink_status(path, error).type();
+    };
+    const auto publicationType = journalType(journalPath);
+    const auto removalType = journalType(removalJournalPath);
+    const bool journalExists = publicationType != fs::file_type::not_found;
+    const bool removalJournalExists = removalType != fs::file_type::not_found;
+    if ((journalExists && publicationType != fs::file_type::regular) ||
+        (removalJournalExists && removalType != fs::file_type::regular)) {
       result.diagnostics.push_back(storeDiagnostic(
           "skin_package_recovery_journal_unavailable",
-          "skin package publication journal cannot be inspected"));
+          "skin package transaction journal cannot be inspected"));
       return result;
     }
-    const bool removalJournalExists =
-        fs::exists(removalJournalPath, existenceError);
-    if (existenceError || (journalExists && removalJournalExists)) {
+    if (journalExists && removalJournalExists) {
       result.diagnostics.push_back(storeDiagnostic(
           "skin_package_recovery_journal_conflict",
           "skin package transaction journals are inconsistent"));
       return result;
     }
+
+    struct RecoveryCatalog {
+      SkinPackageCatalogSnapshot snapshot;
+      std::optional<std::string> replacement;
+    };
+    const auto verifyCatalogGeneration =
+        [&](const std::optional<VerifiedCatalogBytes> &installed,
+            const fs::path &fallback, std::string_view expectedDigest,
+            std::uint64_t expectedCatalogGeneration,
+            std::uint64_t expectedSourceGeneration,
+            std::string_view pinnedRevision = {})
+        -> std::optional<RecoveryCatalog> {
+      RecoveryCatalog candidate;
+      std::string_view bytes;
+      if (installed && installed->digest == expectedDigest) {
+        bytes = installed->bytes;
+      } else {
+        candidate.replacement = package_metadata::readFile(fallback);
+        if (!candidate.replacement ||
+            file_checksum::sha256(*candidate.replacement) != expectedDigest) {
+          return std::nullopt;
+        }
+        bytes = *candidate.replacement;
+      }
+      auto &decoded = candidate.snapshot;
+      if (!catalog_.decodeSnapshotBytes(bytes, decoded) ||
+          decoded.catalogGeneration != expectedCatalogGeneration ||
+          decoded.sourceGeneration != expectedSourceGeneration) {
+        return std::nullopt;
+      }
+      std::set<std::string, std::less<>> verified;
+      for (const SkinCatalogEntrySnapshot &entry : decoded.entries) {
+        const auto key = revisionKey(entry.entry.package, entry.revisionDigest);
+        const auto pin = entry.revisionDigest == pinnedRevision
+                             ? SkinSnapshotSourceRootPin::RetainedByCaller
+                             : SkinSnapshotSourceRootPin::None;
+        if (verified.insert(key).second &&
+            !treeDigestMatches(roots_.privateRevisions / entry.revisionDigest,
+                               entry.entry.package, entry.revisionDigest,
+                               roots_, aliases_, pin)) {
+          return std::nullopt;
+        }
+      }
+      return candidate;
+    };
     if (removalJournalExists) {
       auto journal = loadRemovalJournal(removalJournalPath, result.diagnostics);
       if (!journal) {
@@ -2459,57 +2456,16 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
           visibleStatus.type() == fs::file_type::not_found ||
           visibleError == std::errc::no_such_file_or_directory;
       const auto finalCatalog = readCatalogCapability(catalogFile);
-      const auto stagedCatalog = readCatalogCapability(catalogStaging);
-      const auto backupCatalog = readCatalogCapability(catalogBackup);
-      const VerifiedCatalogBytes *newCatalog =
-          finalCatalog && finalCatalog->digest == journal->newCatalogDigest
-              ? &*finalCatalog
-          : stagedCatalog && stagedCatalog->digest == journal->newCatalogDigest
-              ? &*stagedCatalog
-              : nullptr;
-      const VerifiedCatalogBytes *oldCatalog =
-          finalCatalog && finalCatalog->digest == journal->oldCatalogDigest
-              ? &*finalCatalog
-          : backupCatalog && backupCatalog->digest == journal->oldCatalogDigest
-              ? &*backupCatalog
-              : nullptr;
-      const auto validateCatalogGeneration =
-          [&](const VerifiedCatalogBytes *candidate,
-              std::uint64_t expectedCatalogGeneration,
-              std::uint64_t expectedSourceGeneration)
-          -> std::optional<SkinPackageCatalogSnapshot> {
-        if (!candidate) {
-          return std::nullopt;
-        }
-        SkinPackageCatalogSnapshot decoded;
-        if (!catalog_.decodeSnapshotBytes(candidate->bytes, decoded) ||
-            decoded.catalogGeneration != expectedCatalogGeneration ||
-            decoded.sourceGeneration != expectedSourceGeneration) {
-          return std::nullopt;
-        }
-        std::set<std::string, std::less<>> verified;
-        for (const SkinCatalogEntrySnapshot &entry : decoded.entries) {
-          const std::string key =
-              revisionKey(entry.entry.package, entry.revisionDigest);
-          if (verified.insert(key).second &&
-              !treeDigestMatches(roots_.privateRevisions / entry.revisionDigest,
-                                 entry.entry.package, entry.revisionDigest,
-                                 roots_, aliases_)) {
-            return std::nullopt;
-          }
-        }
-        return decoded;
-      };
-      const auto decodedOldCatalog =
-          validateCatalogGeneration(oldCatalog, journal->oldCatalogGeneration,
-                                    journal->oldSourceGeneration);
-      const auto decodedNewCatalog =
-          validateCatalogGeneration(newCatalog, journal->newCatalogGeneration,
-                                    journal->newSourceGeneration);
+      const auto oldCatalog = verifyCatalogGeneration(
+          finalCatalog, catalogBackup, journal->oldCatalogDigest,
+          journal->oldCatalogGeneration, journal->oldSourceGeneration);
+      const auto newCatalog = verifyCatalogGeneration(
+          finalCatalog, catalogStaging, journal->newCatalogDigest,
+          journal->newCatalogGeneration, journal->newSourceGeneration);
       const bool oldComplete =
           (visibleOld || retainedOld || oldRevisionValid) &&
-          decodedOldCatalog.has_value();
-      const bool newComplete = visibleMissing && decodedNewCatalog.has_value();
+          oldCatalog.has_value();
+      const bool newComplete = visibleMissing && newCatalog.has_value();
       if (!oldComplete && !newComplete) {
         result.diagnostics.push_back(storeDiagnostic(
             "skin_package_removal_recovery_incomplete",
@@ -2517,9 +2473,7 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
         return result;
       }
       const bool selectNew =
-          newComplete && ((finalCatalog &&
-                           finalCatalog->digest == journal->newCatalogDigest) ||
-                          !oldComplete);
+          newComplete && (!newCatalog->replacement || !oldComplete);
       if (!selectNew && !visibleOld) {
         const bool visibleCleared =
             !visibleCapability->existed() ||
@@ -2541,14 +2495,14 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
           return result;
         }
       }
-      const VerifiedCatalogBytes &selected =
-          selectNew ? *newCatalog : *oldCatalog;
-      if ((!finalCatalog || finalCatalog->digest != selected.digest) &&
-          !installCatalogBytes(selected.bytes, catalogFile,
+      const auto &selected = selectNew ? *newCatalog : *oldCatalog;
+      if (selected.replacement &&
+          !installCatalogBytes(*selected.replacement, catalogFile,
                                result.diagnostics)) {
         return result;
       }
-      if (!catalog_.recover()) {
+      if (!catalog_.recover(selectNew ? journal->newCatalogDigest
+                                      : journal->oldCatalogDigest)) {
         result.diagnostics.push_back(storeDiagnostic(
             "skin_package_removal_recovery_catalog_failed",
             "restored removal catalog cannot be decoded safely"));
@@ -2559,10 +2513,8 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
           recovered->packages, [&](const SkinPackageId &package) {
             return package == journal->package;
           });
-      const SkinPackageCatalogSnapshot &selectedDecoded =
-          selectNew ? *decodedNewCatalog : *decodedOldCatalog;
       const bool selectedPackagePresent = std::ranges::any_of(
-          selectedDecoded.packages, [&](const SkinPackageId &package) {
+          selected.snapshot.packages, [&](const SkinPackageId &package) {
             return package == journal->package;
           });
       const std::uint64_t generation = selectNew
@@ -2639,8 +2591,8 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
           const fs::path legacyCatalog = roots_.visiblePackages.parent_path() /
                                          "_runtime" / "catalog" /
                                          "catalog.json";
-          if (const auto legacy = readCatalogCapability(legacyCatalog);
-              legacy && !installCatalogBytes(legacy->bytes, catalogFile,
+          if (const auto legacy = package_metadata::readFile(legacyCatalog);
+              legacy && !installCatalogBytes(*legacy, catalogFile,
                                              result.diagnostics)) {
             return result;
           }
@@ -2762,64 +2714,21 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
         visibleStatusError == std::errc::no_such_file_or_directory;
 
     const auto finalCatalog = readCatalogCapability(catalogFile);
-    const auto stagedCatalog = readCatalogCapability(catalogStaging);
-    const auto backupCatalog = readCatalogCapability(catalogBackup);
-    const VerifiedCatalogBytes *newCatalog =
-        finalCatalog && finalCatalog->digest == journal->newCatalogDigest
-            ? &*finalCatalog
-        : stagedCatalog && stagedCatalog->digest == journal->newCatalogDigest
-            ? &*stagedCatalog
-            : nullptr;
-    const VerifiedCatalogBytes *oldCatalog =
-        finalCatalog && finalCatalog->digest == journal->oldCatalogDigest
-            ? &*finalCatalog
-        : backupCatalog && backupCatalog->digest == journal->oldCatalogDigest
-            ? &*backupCatalog
-            : nullptr;
-    const auto validateCatalogGeneration =
-        [&](const VerifiedCatalogBytes *candidate,
-            std::uint64_t expectedCatalogGeneration,
-            std::uint64_t expectedSourceGeneration)
-        -> std::optional<SkinPackageCatalogSnapshot> {
-      if (!candidate) {
-        return std::nullopt;
-      }
-      SkinPackageCatalogSnapshot decoded;
-      if (!catalog_.decodeSnapshotBytes(candidate->bytes, decoded) ||
-          decoded.catalogGeneration != expectedCatalogGeneration ||
-          decoded.sourceGeneration != expectedSourceGeneration) {
-        return std::nullopt;
-      }
-      std::set<std::string, std::less<>> verified;
-      for (const SkinCatalogEntrySnapshot &entry : decoded.entries) {
-        const std::string key =
-            revisionKey(entry.entry.package, entry.revisionDigest);
-        if (verified.insert(key).second &&
-            !treeDigestMatches(roots_.privateRevisions / entry.revisionDigest,
-                               entry.entry.package, entry.revisionDigest,
-                               roots_, aliases_,
-                               entry.revisionDigest ==
-                                       journal->newRevisionDigest
-                                   ? SkinSnapshotSourceRootPin::RetainedByCaller
-                                   : SkinSnapshotSourceRootPin::None)) {
-          return std::nullopt;
-        }
-      }
-      return decoded;
-    };
-    const auto decodedOldCatalog =
-        validateCatalogGeneration(oldCatalog, journal->oldCatalogGeneration,
-                                  journal->oldSourceGeneration);
-    const auto decodedNewCatalog =
-        validateCatalogGeneration(newCatalog, journal->newCatalogGeneration,
-                                  journal->newSourceGeneration);
+    const auto oldCatalog = verifyCatalogGeneration(
+        finalCatalog, catalogBackup, journal->oldCatalogDigest,
+        journal->oldCatalogGeneration, journal->oldSourceGeneration,
+        journal->newRevisionDigest);
+    const auto newCatalog = verifyCatalogGeneration(
+        finalCatalog, catalogStaging, journal->newCatalogDigest,
+        journal->newCatalogGeneration, journal->newSourceGeneration,
+        journal->newRevisionDigest);
     const bool oldVisibleComplete =
         journal->oldPresent
             ? (oldVisibleIsOld || backupIsOld || oldRevisionValid)
             : (visibleMissing || visibleIsNew);
-    const bool oldComplete = oldVisibleComplete && decodedOldCatalog;
+    const bool oldComplete = oldVisibleComplete && oldCatalog;
     const bool newComplete =
-        (visibleIsNew || stagingIsNew) && newRevisionValid && decodedNewCatalog;
+        (visibleIsNew || stagingIsNew) && newRevisionValid && newCatalog;
     if (!oldComplete && !newComplete) {
       result.diagnostics.push_back(storeDiagnostic(
           "skin_package_recovery_incomplete",
@@ -2920,29 +2829,17 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
       return result;
     }
 
-    const VerifiedCatalogBytes &selectedCatalog =
-        selectNew ? *newCatalog : *oldCatalog;
-    const bool finalCatalogSelected =
-        finalCatalog && finalCatalog->digest == selectedCatalog.digest;
-    if (!finalCatalogSelected &&
-        !installCatalogBytes(selectedCatalog.bytes, catalogFile,
+    const auto &selectedCatalog = selectNew ? *newCatalog : *oldCatalog;
+    if (selectedCatalog.replacement &&
+        !installCatalogBytes(*selectedCatalog.replacement, catalogFile,
                              result.diagnostics)) {
       result.diagnostics.push_back(storeDiagnostic(
           "skin_package_recovery_catalog_incomplete",
           "skin package publication has no digest-matched catalog generation"));
       return result;
     }
-    const std::string &selectedCatalogDigest =
-        selectNew ? journal->newCatalogDigest : journal->oldCatalogDigest;
-    const auto installedCatalog = readCatalogCapability(catalogFile);
-    if (!installedCatalog ||
-        installedCatalog->digest != selectedCatalogDigest) {
-      result.diagnostics.push_back(storeDiagnostic(
-          "skin_package_recovery_catalog_incomplete",
-          "restored skin catalog bytes do not match the journal identity"));
-      return result;
-    }
-    if (!catalog_.recover()) {
+    if (!catalog_.recover(selectNew ? journal->newCatalogDigest
+                                    : journal->oldCatalogDigest)) {
       result.diagnostics.push_back(
           storeDiagnostic("skin_package_recovery_catalog_failed",
                           "restored skin catalog cannot be decoded safely"));
@@ -2959,8 +2856,8 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
           return package == journal->package;
         });
     const bool oldPackagePresent =
-        decodedOldCatalog &&
-        std::ranges::any_of(decodedOldCatalog->packages,
+        oldCatalog &&
+        std::ranges::any_of(oldCatalog->snapshot.packages,
                             [&](const SkinPackageId &package) {
                               return package == journal->package;
                             });

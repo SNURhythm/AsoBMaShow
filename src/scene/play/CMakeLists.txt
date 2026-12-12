@@ -22,6 +22,7 @@ target_sources(main PRIVATE GamePlayScene.cpp BMSRenderer.cpp
                             RealtimeTouchInputRouter.cpp
                             VirtualControllerLayout.cpp
                             ReplayKeysoundSchedule.cpp
+                            ReplayVideoGameplayPreflight.cpp
                             PlayfieldPresentationCoordinator.cpp
                             ReplayPlayfieldPresentation.cpp)
 if(ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS)

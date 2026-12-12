@@ -42,8 +42,7 @@ makeResultSkinConfiguration(const AppSettings &settings) {
           settings.visibleTimeDurationMilliseconds,
       .hispeedFixMode = static_cast<int>(settings.hispeedFixMode),
       .bgaEnabled = settings.bgaEnabled,
-      .bpmGuideEnabled =
-          settings.selectedAssistOption == assist_options::kBpmGuide,
+      .bpmGuideEnabled = assist_options::isBpmGuide(settings.selectedAssistOption),
       .customJudge = settings.customJudge,
       .showJudgeArea = settings.showJudgeArea,
       .markProcessedNotes = settings.markProcessedNotes,

@@ -30,6 +30,14 @@ local compile check. TestFlight uses a separate serialized lane. The Android
 and iOS build scripts select the required toolchain/runtime configuration;
 avoid bypassing them with direct distribution lanes.
 
+The iOS Firebase job accepts pull requests from branches in this repository
+targeting `develop`. Keep self-hosted runner access restricted to trusted code.
+The job condition alone cannot isolate a runner from a modified workflow.
+See GitHub's [self-hosted runner guidance](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners).
+The combined Android build receives both signing keys. Only the upload key
+is passed to the Play verification step. Lint, tests and the Firebase upload
+receive neither key from the workflow.
+
 ## Verification
 
 - Desktop: `cmake --build cmake-build-debug --target main -j 6`.

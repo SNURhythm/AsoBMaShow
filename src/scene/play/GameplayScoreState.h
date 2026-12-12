@@ -509,10 +509,8 @@ inline float gaugeDeltaForJudgement(GaugeType gaugeType, Judgement judgement,
   if (delta < 0.0f && gaugeType == GaugeType::Grade &&
       profile != GaugeProfile::Standard5Keys &&
       profile != GaugeProfile::StandardLr2) {
-    delta = applyCourseGaugeGuts(
-        profile == GaugeProfile::StandardLr2 ? GaugeProfile::CourseLR2
-                                              : GaugeProfile::Course7Keys,
-        GaugeType::Normal, currentGauge, delta);
+    delta = applyCourseGaugeGuts(GaugeProfile::Course7Keys,
+                                 GaugeType::Normal, currentGauge, delta);
   }
   if (delta < 0.0f && profile == GaugeProfile::StandardLr2 &&
       (gaugeType == GaugeType::Hard || gaugeType == GaugeType::Grade ||
@@ -523,35 +521,21 @@ inline float gaugeDeltaForJudgement(GaugeType gaugeType, Judgement judgement,
   return delta;
 }
 
+inline ClearType clearTypeForGaugeBorder(GaugeType type, float value,
+                                         bool survivalFailed, GaugeProfile profile,
+                                         float clearBorder) noexcept {
+  if (survivalFailed || value <= 0.0F || value < clearBorder) {
+    return ClearType::Failed;
+  }
+  return gaugeTypeToClearType(gaugeClearTypeForProfile(type, profile));
+}
+
 inline ClearType clearTypeForGauge(GaugeType gaugeType, float gaugeValue,
                                    bool survivalFailed,
                                    GaugeProfile profile =
                                        GaugeProfile::Standard) {
-  if (survivalFailed || gaugeValue <= 0.0f ||
-      gaugeValue < gaugeBorderValue(gaugeType, profile)) {
-    return ClearType::Failed;
-  }
-  switch (gaugeClearTypeForProfile(gaugeType, profile)) {
-  case GaugeType::AssistedEasy:
-    return ClearType::AssistedEasyClear;
-  case GaugeType::Easy:
-    return ClearType::EasyClear;
-  case GaugeType::Hard:
-    return ClearType::HardClear;
-  case GaugeType::ExHard:
-    return ClearType::ExHardClear;
-  case GaugeType::Hazard:
-    return ClearType::FullCombo;
-  case GaugeType::Grade:
-    return ClearType::NormalClear;
-  case GaugeType::ExGrade:
-    return ClearType::HardClear;
-  case GaugeType::ExHardGrade:
-    return ClearType::ExHardClear;
-  case GaugeType::Normal:
-  default:
-    return ClearType::NormalClear;
-  }
+  return clearTypeForGaugeBorder(gaugeType, gaugeValue, survivalFailed,
+                                 profile, gaugeBorderValue(gaugeType, profile));
 }
 
 struct GaugeStateSnapshot {
@@ -989,32 +973,8 @@ private:
 
   [[nodiscard]] ClearType clearTypeForCompiledGauge(
       GaugeType type, float value, bool survivalFailed) const noexcept {
-    const auto &definition = gaugeDefinition(type);
-    if (survivalFailed || value <= 0.0F ||
-        value < definition.clearBorder) {
-      return ClearType::Failed;
-    }
-    switch (gaugeClearTypeForProfile(type, gaugeProfile)) {
-    case GaugeType::AssistedEasy:
-      return ClearType::AssistedEasyClear;
-    case GaugeType::Easy:
-      return ClearType::EasyClear;
-    case GaugeType::Hard:
-      return ClearType::HardClear;
-    case GaugeType::ExHard:
-      return ClearType::ExHardClear;
-    case GaugeType::Hazard:
-      return ClearType::FullCombo;
-    case GaugeType::Grade:
-      return ClearType::NormalClear;
-    case GaugeType::ExGrade:
-      return ClearType::HardClear;
-    case GaugeType::ExHardGrade:
-      return ClearType::ExHardClear;
-    case GaugeType::Normal:
-    default:
-      return ClearType::NormalClear;
-    }
+    return clearTypeForGaugeBorder(type, value, survivalFailed, gaugeProfile,
+                                   gaugeDefinition(type).clearBorder);
   }
 
   void recordGaugeHistory(float value) {

@@ -5,6 +5,7 @@
 #include "../rendering/SimpleBatchRenderer.h"
 #include "../rendering/common.h"
 #include "../view/Button.h"
+#include "../view/TabButtonStyle.h"
 #include "../view/TextView.h"
 #include "../view/AppTheme.h"
 
@@ -38,7 +39,7 @@ Button *makeButton(std::string label, int width = 120) {
                               app_theme::controlPressed());
   button->setBorderColors(app_theme::hairline(), app_theme::cyan(),
                           app_theme::cyan());
-  auto *text = makeText(std::move(label), 15, app_theme::textPrimary());
+  auto *text = makeText(std::move(label), 18, app_theme::textPrimary());
   text->setAlign(TextView::CENTER);
   button->setContentView(text);
   return button;
@@ -423,7 +424,8 @@ void PracticeAnalyticsView::build() {
         std::pair{i18n::tr("practice.analytics.sections.label"), PracticeAnalyticsMode::Sections}}) {
     auto *button = makeButton(label, 112);
     button->setOnClickListener([this, value]() { setMode(value); });
-    modeButtons.push_back(button);
+    tab_button::style(button, mode == value);
+    modeButtons.emplace_back(value, button);
     modeControlsRow->addView(button);
   }
   auto *spacer = new View();
@@ -476,7 +478,8 @@ void PracticeAnalyticsView::build() {
   chartView->setBorderWidth(0);
   addView(chartView);
 
-  detailText = makeText("", 13, app_theme::textSecondary());
+  detailText = makeText("", 18, app_theme::textSecondary());
+  detailText->setMinimumFontSize(13);
   detailText->setHeight(24);
   detailText->setAlign(TextView::LEFT);
   addView(detailText);
@@ -514,7 +517,19 @@ void PracticeAnalyticsView::setAggregateSelection(std::size_t groupIndex) {
 }
 
 void PracticeAnalyticsView::setMode(PracticeAnalyticsMode value) {
+  if (mode == value) return;
+  if (!showingSections()) previousMode = mode;
   mode = value;
+  for (auto [tab, button] : modeButtons) {
+    tab_button::style(button, tab == mode);
+  }
+  // Give the measure strip the timing summary's space. A single attempt
+  // doesn't need a switch between the attempt and its identical aggregate.
+  summaryText->setDisplay(showingSections() ? YGDisplayNone : YGDisplayFlex);
+  summaryText->setVisible(!showingSections());
+  const bool showChoices = !showingSections() || model.completedAttempts() > 1;
+  choiceRow->setDisplay(showChoices ? YGDisplayFlex : YGDisplayNone);
+  choiceRow->setVisible(showChoices);
   if (auto *chart = dynamic_cast<AnalyticsChartView *>(chartView)) {
     chart->setMode(value);
   }
@@ -523,10 +538,6 @@ void PracticeAnalyticsView::setMode(PracticeAnalyticsMode value) {
 
 void PracticeAnalyticsView::setPhotoExportPresentation(
     bool showSharedInformation) {
-  for (auto *button : modeButtons) {
-    button->setDisplay(YGDisplayNone);
-    button->setVisible(false);
-  }
   if (previousChoiceButton != nullptr) {
     previousChoiceButton->setDisplay(YGDisplayNone);
     previousChoiceButton->setVisible(false);
@@ -551,9 +562,16 @@ void PracticeAnalyticsView::setPhotoExportPresentation(
   }
 }
 
-void PracticeAnalyticsView::setSectionSelectionListener(
-    std::function<void(long long, long long)> listener) {
+void PracticeAnalyticsView::setSectionSelectionListener(std::function<void()> listener) {
   sectionSelectionListener = std::move(listener);
+}
+
+bool PracticeAnalyticsView::hasSections() const {
+  return !model.displayedAnalysis().sections.empty();
+}
+
+void PracticeAnalyticsView::toggleSectionPicker() {
+  setMode(showingSections() ? previousMode : PracticeAnalyticsMode::Sections);
 }
 
 std::optional<practice::RangeSelection>
@@ -627,27 +645,24 @@ void PracticeAnalyticsView::refreshText() {
     }
   } else if (const auto selected = model.selectedRange();
              selected.has_value()) {
-    detail << "Selected " << std::fixed << std::setprecision(3)
-           << static_cast<double>(selected->startMicros) / 1'000'000.0 << "–"
-           << static_cast<double>(selected->endMicros) / 1'000'000.0
-           << " s";
+    detail << practice_analytics_presentation::formatSectionRange(
+        selected->startMicros, selected->endMicros);
   } else {
-    detail << i18n::tr("practice.analytics.tap_drag_select_measures.label");
+    detail << (hasSections() ? i18n::tr("practice.analytics.tap_drag_select_measures.label")
+                             : i18n::tr("result.practice.no_sections"));
   }
   if (model.displayedContainsAuto() && !model.displayedIsAuto()) {
     detail << " · aggregate includes Auto";
   }
   detailText->setText(modeName(mode) + " · " + detail.str());
+  if (sectionSelectionListener) sectionSelectionListener();
 }
 
 void PracticeAnalyticsView::selectSections(std::size_t firstSection,
                                            std::size_t lastSection) {
   const auto previous = model.selectedRange();
   model.selectSection(firstSection, lastSection);
-  if (previous != model.selectedRange()) ui::invalidate();
+  if (previous == model.selectedRange()) return;
+  ui::invalidate();
   refreshText();
-  if (const auto selected = model.selectedRange();
-      selected.has_value() && sectionSelectionListener) {
-    sectionSelectionListener(selected->startMicros, selected->endMicros);
-  }
 }

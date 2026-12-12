@@ -148,10 +148,10 @@ dependencies(ChartRepository &repository, const std::filesystem::path &root,
       .onlineDifficultyTablesRevision = [] { return 2; },
       .setOnlineDifficultyTablesRevision = [](int) {},
       .saveSettings = [] { return true; },
-      .pauseRequested = std::move(pauseProbe),
       .requestReload = [&](bool includeFolders) {
         reloadRequested = includeFolders;
       },
+      .pauseRequested = std::move(pauseProbe),
   };
 }
 

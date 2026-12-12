@@ -2,11 +2,10 @@
 
 #include "../IrOutboxModels.h"
 
-#include "nlohmann/json.hpp"
+#include "TachiFields.h"
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <string>
 
 namespace ir::tachi {
@@ -86,18 +85,7 @@ DeliveryOutcome parseImportDocument(const Json &document) {
   std::optional<std::int64_t> parsedUserId;
   const auto userId = document.find("userID");
   if (userId != document.end()) {
-    if (userId->is_number_unsigned()) {
-      const auto value = userId->get<std::uint64_t>();
-      if (value > 0 && value <= static_cast<std::uint64_t>(
-                                    std::numeric_limits<std::int64_t>::max())) {
-        parsedUserId = static_cast<std::int64_t>(value);
-      }
-    } else if (userId->is_number_integer()) {
-      const auto value = userId->get<std::int64_t>();
-      if (value > 0) {
-        parsedUserId = value;
-      }
-    }
+    parsedUserId = fields::positiveInteger(*userId);
   }
   std::vector<std::string> parsedScoreIds;
   parsedScoreIds.reserve(scoreIds->size());

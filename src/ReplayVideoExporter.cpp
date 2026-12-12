@@ -8,6 +8,8 @@
 #include "replay/CourseReplayConsumer.h"
 #include "replay/ReplayOption.h"
 #include "replay/ReplayPixelConverter.h"
+#include "replay/ReplayFrameQueue.h"
+#include "rendering/BgfxRAII.h"
 
 #include "BeatorajaScoreMetrics.h"
 #include "ChartPlaybackDuration.h"
@@ -978,7 +980,7 @@ public:
     released = true;
   }
 
-  void allowUiFrame(const std::function<void()> &restoreExportViews) {
+  void allowUiFrame() {
 #if TARGET_OS_IPHONE
     // UIKit displays export progress while this sole bgfx owner is occupied.
     // Never reenter scene events here: they can destroy the exporting scene.
@@ -997,7 +999,6 @@ public:
       context.sceneManager->render();
       bgfx::frame();
     }
-    restoreExportViews();
 #endif
   }
 
@@ -2699,123 +2700,6 @@ private:
   bool audioFinished = false;
 };
 
-#if TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR
-// Disabled as the default export path: the native AVAssetWriter run stalled at
-// 1080p60 while status remained writing, and showed no measurable speedup at
-// the 1080-frame checkpoint versus the FFmpeg/VideoToolbox path.
-class ReplayIOSMp4StreamWriter {
-public:
-  ~ReplayIOSMp4StreamWriter() { cleanup(); }
-
-  bool open(const std::filesystem::path &wavPath,
-            const std::filesystem::path &outputPath, int width, int height,
-            int fps, ReplayVideoExportLog *log, std::string &errorMessage) {
-    this->outputPath = outputPath;
-    this->log = log;
-    const int64_t bitRate = replayVideoBitRate(width, height, fps);
-    replayExportLog(log,
-                    "Replay video native writer setup started: %dx%d @ "
-                    "%dfps, bitrate %lld",
-                    width, height, fps, static_cast<long long>(bitRate));
-    std::string nativeErrorMessage;
-    writer = CreateIOSReplayVideoWriter(
-        fspath_to_utf8(wavPath), fspath_to_utf8(outputPath), width, height, fps,
-        bitRate, nativeErrorMessage);
-    if (writer != nullptr) {
-      replayExportLog(log,
-                      "Replay video export encoder: avassetwriter_hevc, pixel "
-                      "format: bgra, time base: 1/%d, frame duration: 1, HEVC "
-                      "profile: auto, bitrate: %lld",
-                      fps, static_cast<long long>(bitRate));
-      replayExportLog(log,
-                      "Replay video export native writer: BGRA pixel buffers, "
-                      "no CPU pixel conversion");
-      replayExportLog(log,
-                      "Replay video export native writer: audio interleaved "
-                      "during video append");
-      return true;
-    }
-
-    errorMessage = nativeErrorMessage;
-    replayExportLog(log, "Replay video native writer setup failed: %s",
-                    errorMessage.c_str());
-    return false;
-  }
-
-  bool encodeVideoFrame(const uint8_t *bgraFrame, size_t frameIndex,
-                        long long /*videoTimeMicros*/,
-                        std::string &errorMessage) {
-    const bool success =
-        AppendIOSReplayVideoFrame(writer, bgraFrame, frameIndex, errorMessage);
-    if (!success) {
-      replayExportLog(log, "Replay video native writer append failed: %s",
-                      errorMessage.c_str());
-    }
-    return success;
-  }
-
-  ReplayVideoExportResult finish() {
-    std::string errorMessage;
-    IOSReplayVideoWriterProfile profile{};
-    if (!FinishIOSReplayVideoWriter(writer, profile, errorMessage)) {
-      writer = nullptr;
-      replayExportLog(log, "Replay video native writer finish failed: %s",
-                      errorMessage.c_str());
-      return {
-          .success = false, .outputPath = outputPath, .message = errorMessage};
-    }
-    writer = nullptr;
-    audioEncodeMicrosTotal = profile.audioAppendMicros;
-    framePrepareMicrosTotal = profile.videoPixelBufferCopyMicros;
-    videoEncodeMicrosTotal = profile.videoAppendMicros + profile.finishMicros;
-    replayExportLog(log,
-                    "Replay video native writer profile: %.2fs BGRA copy, "
-                    "%.2fs video append, %.2fs audio append, %.2fs finish",
-                    static_cast<double>(profile.videoPixelBufferCopyMicros) /
-                        1000000.0,
-                    static_cast<double>(profile.videoAppendMicros) / 1000000.0,
-                    static_cast<double>(profile.audioAppendMicros) / 1000000.0,
-                    static_cast<double>(profile.finishMicros) / 1000000.0);
-    return {
-        .success = true, .outputPath = outputPath, .message = "MP4 exported"};
-  }
-
-  long long audioEncodeMicros() const { return audioEncodeMicrosTotal; }
-  long long framePrepareMicros() const { return framePrepareMicrosTotal; }
-  long long pixelConvertMicros() const { return 0; }
-  long long videoEncodeMicros() const { return videoEncodeMicrosTotal; }
-  long long videoSendMicros() const { return 0; }
-  long long videoReceiveMicros() const { return 0; }
-  long long videoWriteMicros() const { return videoEncodeMicrosTotal; }
-  long long videoStallMicros() const { return 0; }
-  long long videoFlushMicros() const { return 0; }
-  long long videoPackets() const { return 0; }
-  int videoStalls() const { return 0; }
-  int videoThreadCount() const { return 0; }
-  int maxVideoFrameRefCount() const { return 0; }
-  long long videoFrameCowCopies() const { return 0; }
-
-private:
-  void cleanup() {
-    if (writer != nullptr) {
-      CancelIOSReplayVideoWriter(writer);
-      writer = nullptr;
-    }
-  }
-
-  std::filesystem::path outputPath;
-  ReplayVideoExportLog *log = nullptr;
-  void *writer = nullptr;
-  long long audioEncodeMicrosTotal = 0;
-  long long framePrepareMicrosTotal = 0;
-  long long videoEncodeMicrosTotal = 0;
-};
-
-using ReplayPlatformMp4StreamWriter = ReplayMp4StreamWriter;
-#else
-using ReplayPlatformMp4StreamWriter = ReplayMp4StreamWriter;
-#endif
-
 class ReplayAsyncFrameEncoder {
 public:
   ~ReplayAsyncFrameEncoder() { cancel(); }
@@ -2837,7 +2721,8 @@ public:
       return false;
     }
 
-    frameBuffers.assign(bufferCount, std::vector<uint8_t>(frameBytes));
+    frameBuffers.resize(bufferCount);
+    for (auto &buffer : frameBuffers) buffer.resize(frameBytes);
     {
       std::lock_guard<std::mutex> lock(mutex);
       acceptingFrames = true;
@@ -3041,7 +2926,7 @@ private:
     }
   }
 
-  ReplayPlatformMp4StreamWriter writer;
+  ReplayMp4StreamWriter writer;
   std::vector<std::vector<uint8_t>> frameBuffers;
   std::deque<size_t> freeBuffers;
   std::deque<PendingFrame> pendingFrames;
@@ -3057,6 +2942,224 @@ private:
   std::string failureMessage;
   std::stop_source encoderStop;
   std::optional<std::stop_callback<std::function<void()>>> lifecycleStop;
+};
+
+// The export owner may yield to the progress UI between frames. Keep the
+// offscreen view configuration and all GPU handles under the same lifetime.
+class ReplayRenderTarget {
+public:
+  ReplayRenderTarget(ApplicationContext &context, int width, int height,
+                     const AppSettings &settings)
+      : context_(context), width_(static_cast<uint16_t>(width)),
+        height_(static_cast<uint16_t>(height)), settings_(settings),
+        access_(context), geometry_(width, height),
+        textures_(replayVideoFrameBufferCount(width, height)) {}
+
+  bool supported() const {
+    constexpr auto required = BGFX_CAPS_TEXTURE_BLIT | BGFX_CAPS_TEXTURE_READ_BACK;
+    return (bgfx::getCaps()->supported & required) == required;
+  }
+
+  bool initialize(std::string &error) {
+    output_.reset(bgfx::createTexture2D(width_, height_, false, 1,
+                                         bgfx::TextureFormat::BGRA8, BGFX_TEXTURE_RT));
+    const auto output = output_.get();
+    if (!bgfx::isValid(output)) {
+      error = "Failed to create replay export render target";
+      return false;
+    }
+    framebuffer_.reset(bgfx::createFrameBuffer(1, &output, false));
+    if (!bgfx::isValid(framebuffer_.get())) {
+      error = "Failed to create replay export framebuffer";
+      return false;
+    }
+    for (auto &texture : textures_) {
+      texture.reset(bgfx::createTexture2D(
+          width_, height_, false, 1, bgfx::TextureFormat::BGRA8,
+          BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK));
+      if (!bgfx::isValid(texture.get())) {
+        error = "Failed to create replay export readback texture";
+        return false;
+      }
+    }
+    blur_.emplace(2, 0.6f);
+    blur_->init(width_, height_);
+    blur_->setCompositeEnabled(false);
+    blur_->setBlurStrength(settings_.bgaBlurStrength);
+    configureViews();
+    return true;
+  }
+
+  // Release renderer ownership before waiting for the encoder to finish.
+  void close() {
+    context_.jukebox.stop();
+    context_.jukebox.unloadVisuals();
+    geometry_.restorePrimaryAndFinish();
+    restorePrimaryRenderViews(&context_);
+    blur_.reset();
+    textures_.clear();
+    framebuffer_.reset();
+    output_.reset();
+    access_.release();
+  }
+
+  void allowUiFrame() {
+    geometry_.restorePrimary();
+    access_.allowUiFrame();
+    configureViews();
+  }
+
+  rendering::BlurPass &blur() { return *blur_; }
+  size_t textureCount() const { return textures_.size(); }
+  size_t frameBytes() const { return replayVideoFrameBytes(width_, height_); }
+
+  void logWorkload(ReplayVideoExportLog *log, const char *kind, size_t frames,
+                   long long durationMicros, int encoderThreads) const {
+    constexpr double mib = 1024.0 * 1024.0;
+    const double slotBytes = replayVideoFrameBufferSlotBytes(width_, height_);
+    replayExportLog(log,
+                    "%s video export workload: %zu frames, %.2fs, %.2f GiB "
+                    "BGRA readback",
+                    kind, frames, durationMicros / 1000000.0,
+                    static_cast<double>(frameBytes()) * frames / (1024.0 * mib));
+    replayExportLog(log,
+                    "Replay video export frame buffers/readbacks: %zu, encoder "
+                    "threads: %d, queued memory: %.1f MiB / %.1f MiB budget",
+                    textureCount(), encoderThreads, slotBytes * textureCount() / mib,
+                    replayVideoFrameBufferMemoryBudgetBytes() / mib);
+  }
+
+  bool waitForForeground(std::stop_token stop) {
+    return waitForReplayExportForeground(stop);
+  }
+  void beginFrame() { context_.uiBatchRenderer.beginFrame(); }
+  bool frameComplete() const { return context_.uiBatchRenderer.frameComplete(); }
+  uint32_t advance() { return bgfx::frame(); }
+  void blit(size_t slot) {
+    bgfx::blit(rendering::readback_view, textures_[slot].get(), 0, 0, output_.get());
+  }
+  uint32_t read(size_t slot, uint8_t *data) {
+    return bgfx::readTexture(textures_[slot].get(), data);
+  }
+
+private:
+  void configureViews() {
+    geometry_.applyExport();
+    configureReplayExportRenderViews(width_, height_, framebuffer_.get(),
+                                     *blur_, settings_);
+  }
+
+  ApplicationContext &context_;
+  const uint16_t width_, height_;
+  const AppSettings &settings_;
+  ScopedReplayVideoBgfxAccess access_;
+  ScopedReplayVideoRenderGeometry geometry_;
+  rendering::BgfxHandleGuard<bgfx::TextureHandle> output_;
+  rendering::BgfxHandleGuard<bgfx::FrameBufferHandle> framebuffer_;
+  std::vector<rendering::BgfxHandleGuard<bgfx::TextureHandle>> textures_;
+  std::optional<rendering::BlurPass> blur_;
+};
+
+class ReplayFramePipeline {
+public:
+  ReplayFramePipeline(ReplayRenderTarget &target, ReplayAsyncFrameEncoder &encoder,
+                      const ReplayVideoExportOptions &options, size_t frameCount,
+                      std::string &error)
+      : target(target), encoder(encoder), options(options), frameCount(frameCount),
+        error(error), queue(target, encoder, options.stop) {
+    report(0, 0, "Rendering / encoding video");
+  }
+
+  bool render(size_t index, long long timeMicros, auto &&draw) {
+    if (!queue.render(index, timeMicros, draw, error)) return false;
+    const auto now = Clock::now();
+    if (index + 1 == frameCount || now - lastProgress >= std::chrono::milliseconds(250)) {
+      lastProgress = now;
+      report(index + 1, encoder.encodedFrames(), "Rendering / encoding video");
+      target.allowUiFrame();
+    }
+    return true;
+  }
+
+  ReplayVideoExportResult finish(auto &cleanup, const std::filesystem::path &outputPath,
+                                 ReplayVideoExportLog *log, const char *kind) {
+    if (!queue.drain(error)) {
+      return {.success = false, .outputPath = outputPath, .message = error};
+    }
+    cleanup.runNow();
+    auto result = encoder.finish([&](size_t encodedFrames) {
+      report(frameCount, encodedFrames, "Encoding video");
+    });
+    if (result.success) {
+      reportReplayExportProgress(options, 0.97, "Finalizing video", frameCount,
+                                 frameCount);
+    }
+    if (!result.success && result.outputPath.empty()) {
+      result.outputPath = outputPath;
+    }
+    replayExportLog(log,
+                    "%s video export profile: %.2fs total, %.2fs render "
+                    "submit, %.2fs readback wait, %.2fs encode worker, %.2fs "
+                    "waiting for frame buffers", kind,
+                    seconds(elapsedMicros(exportStart)),
+                    seconds(queue.renderSubmitMicros),
+                    seconds(queue.readbackWaitMicros),
+                    seconds(encoder.encodedMicros()),
+                    seconds(queue.bufferWaitMicros));
+    replayExportLog(log,
+                    "Replay video render detail: %.2fs draw preparation, %.2fs "
+                    "frame advance, %.2fs readback request",
+                    seconds(queue.drawMicros),
+                    seconds(queue.frameAdvanceMicros),
+                    seconds(queue.readbackRequestMicros));
+    replayExportLog(log,
+                    "Replay video encoder profile: %.2fs audio, %.2fs frame "
+                    "prepare, %.2fs pixel convert, %.2fs video encode/write",
+                    seconds(encoder.audioEncodeMicros()),
+                    seconds(encoder.framePrepareMicros()),
+                    seconds(encoder.pixelConvertMicros()),
+                    seconds(encoder.videoEncodeMicros()));
+    replayExportLog(log,
+                    "Replay video encoder detail: %.2fs send, %.2fs receive, "
+                    "%.2fs mux write, %.2fs stalls, %.2fs flush, packets=%lld, "
+                    "stall retries=%d",
+                    seconds(encoder.videoSendMicros()),
+                    seconds(encoder.videoReceiveMicros()),
+                    seconds(encoder.videoWriteMicros()),
+                    seconds(encoder.videoStallMicros()),
+                    seconds(encoder.videoFlushMicros()),
+                    encoder.videoPackets(), encoder.videoStalls());
+    replayExportLog(log,
+                    "Replay video frame buffer detail: max refcount=%d, COW "
+                    "copies=%lld",
+                    encoder.maxVideoFrameRefCount(),
+                    encoder.videoFrameCowCopies());
+    return result;
+  }
+
+private:
+  using Clock = std::chrono::steady_clock;
+  static double seconds(long long micros) {
+    return static_cast<double>(micros) / 1000000.0;
+  }
+
+  void report(size_t rendered, size_t encoded, const char *message) const {
+    rendered = std::min(rendered, frameCount);
+    encoded = std::min(encoded, frameCount);
+    const double progress = frameCount == 0 ? 1.0 :
+        (static_cast<double>(rendered) + encoded) / (2.0 * frameCount);
+    reportReplayExportProgress(options, 0.05 + 0.90 * progress, message,
+                               rendered, frameCount);
+  }
+
+  ReplayRenderTarget &target;
+  ReplayAsyncFrameEncoder &encoder;
+  const ReplayVideoExportOptions &options;
+  const size_t frameCount;
+  std::string &error;
+  replay_video_export::ReplayFrameQueue<ReplayRenderTarget, ReplayAsyncFrameEncoder> queue;
+  const Clock::time_point exportStart = Clock::now();
+  Clock::time_point lastProgress = exportStart - std::chrono::milliseconds(500);
 };
 
 ReplayVideoExportResult
@@ -3090,11 +3193,8 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
             .message = "Replay export size is too large"};
   }
 
-  ScopedReplayVideoBgfxAccess bgfxAccess(context);
-  ScopedReplayVideoRenderGeometry exportGeometry(width, height);
-  const uint64_t requiredCaps =
-      BGFX_CAPS_TEXTURE_BLIT | BGFX_CAPS_TEXTURE_READ_BACK;
-  if ((bgfx::getCaps()->supported & requiredCaps) != requiredCaps) {
+  ReplayRenderTarget target(context, width, height, settings);
+  if (!target.supported()) {
     return {.success = false,
             .outputPath = outputPath,
             .message = "Renderer does not support texture readback"};
@@ -3115,23 +3215,6 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
             .message = "Replay export visual loading was cancelled"};
   }
 
-  const auto outputTexture = bgfx::createTexture2D(
-      static_cast<uint16_t>(width), static_cast<uint16_t>(height), false, 1,
-      bgfx::TextureFormat::BGRA8, BGFX_TEXTURE_RT);
-  if (!bgfx::isValid(outputTexture)) {
-    context.jukebox.stop();
-    context.jukebox.unloadVisuals();
-    return {.success = false,
-            .outputPath = outputPath,
-            .message = "Failed to create replay export render target"};
-  }
-
-  bgfx::FrameBufferHandle outputFrameBuffer = BGFX_INVALID_HANDLE;
-  const size_t frameBytes = replayVideoFrameBytes(width, height);
-  const size_t frameBufferCount = replayVideoFrameBufferCount(width, height);
-  std::vector<bgfx::TextureHandle> readbackTextures(frameBufferCount,
-                                                    BGFX_INVALID_HANDLE);
-  std::unique_ptr<rendering::BlurPass> bgaBlurPass;
   PreparedReplayResultPresentation resultPresentation;
   std::string errorMessage;
   std::unique_ptr<View> resultRoot;
@@ -3139,86 +3222,17 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
   PracticeAnalyticsView *resultAnalytics = nullptr;
   PracticeAnalyticsMode resultAnalyticsMode =
       PracticeAnalyticsMode::Histogram;
-  std::function<void()> finishPendingReadbacks;
-  auto cleanupBgfx = [&]() {
-    if (finishPendingReadbacks) finishPendingReadbacks();
+  ReplayAsyncFrameEncoder encoder;
+  auto bgfxCleanup = makeScopeExit([&]() {
     resultGraphPlaceholder = nullptr;
     resultAnalytics = nullptr;
     resultPresentation.reset();
     resultRoot.reset();
-    context.jukebox.stop();
-    context.jukebox.unloadVisuals();
-    exportGeometry.restorePrimaryAndFinish();
-    restorePrimaryRenderViews(&context);
-    if (bgaBlurPass != nullptr) {
-      bgaBlurPass->shutdown();
-      bgaBlurPass.reset();
-    }
-    for (auto &readbackTexture : readbackTextures) {
-      if (bgfx::isValid(readbackTexture)) {
-        bgfx::destroy(readbackTexture);
-        readbackTexture = BGFX_INVALID_HANDLE;
-      }
-    }
-    if (bgfx::isValid(outputFrameBuffer)) {
-      bgfx::destroy(outputFrameBuffer);
-      outputFrameBuffer = BGFX_INVALID_HANDLE;
-    }
-    if (bgfx::isValid(outputTexture)) {
-      bgfx::destroy(outputTexture);
-    }
-  };
-  auto bgfxCleanup = makeScopeExit(cleanupBgfx);
-
-  outputFrameBuffer = bgfx::createFrameBuffer(1, &outputTexture, false);
-  if (!bgfx::isValid(outputFrameBuffer)) {
-    bgfxCleanup.runNow();
-    return {.success = false,
-            .outputPath = outputPath,
-            .message = "Failed to create replay export framebuffer"};
+    target.close();
+  });
+  if (!target.initialize(errorMessage)) {
+    return {.success = false, .outputPath = outputPath, .message = errorMessage};
   }
-
-  for (auto &readbackTexture : readbackTextures) {
-    readbackTexture = bgfx::createTexture2D(
-        static_cast<uint16_t>(width), static_cast<uint16_t>(height), false, 1,
-        bgfx::TextureFormat::BGRA8,
-        BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
-    if (!bgfx::isValid(readbackTexture)) {
-      bgfxCleanup.runNow();
-      return {.success = false,
-              .outputPath = outputPath,
-              .message = "Failed to create replay export readback texture"};
-    }
-  }
-
-  bgaBlurPass = std::make_unique<rendering::BlurPass>(2, 0.6f);
-  bgaBlurPass->init(static_cast<uint16_t>(width),
-                    static_cast<uint16_t>(height));
-  bgaBlurPass->setInputViews(
-      std::vector<bgfx::ViewId>(rendering::kGameplayBgaInputViews.begin(),
-                                rendering::kGameplayBgaInputViews.end()));
-  bgaBlurPass->setCompositeEnabled(false);
-  bgaBlurPass->setBlurStrength(settings.bgaBlurStrength);
-
-  exportGeometry.applyExport();
-  configureReplayExportRenderViews(width, height, outputFrameBuffer,
-                                   *bgaBlurPass, settings);
-  auto restoreExportRenderViews = [&]() {
-    exportGeometry.applyExport();
-    configureReplayExportRenderViews(width, height, outputFrameBuffer,
-                                     *bgaBlurPass, settings);
-  };
-  auto allowUiFrame = [&]() {
-    exportGeometry.restorePrimary();
-    bool exportViewsRestored = false;
-    bgfxAccess.allowUiFrame([&]() {
-      restoreExportRenderViews();
-      exportViewsRestored = true;
-    });
-    if (!exportViewsRestored) {
-      restoreExportRenderViews();
-    }
-  };
 
   if (preparedGameplay.presentation == nullptr) {
     return {.success = false,
@@ -3338,7 +3352,6 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
     populateReplayResultSkinData(resultSkinData, context, resultReplay, &chart);
     if (!resultPresentation.prepare(
             context, resultSkinData, 7, resolvedOptions.stop, errorMessage, log)) {
-      bgfxCleanup.runNow();
       return {.success = false, .outputPath = outputPath, .message = errorMessage};
     }
     if (!resultPresentation.active()) {
@@ -3351,7 +3364,6 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
       resultRoot->applyYogaLayout();
     }
   }
-  ReplayAsyncFrameEncoder encoder;
   std::filesystem::path videoAudioPath = wavPath;
   std::filesystem::path alignedAudioPath;
   if (totalDurationMicros > 0) {
@@ -3362,34 +3374,19 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
                                         totalDurationMicros,
                                         requestedAudioDurationMicros,
                                         errorMessage, resolvedOptions.stop)) {
-      bgfxCleanup.runNow();
       return {
           .success = false, .outputPath = outputPath, .message = errorMessage};
     }
     videoAudioPath = alignedAudioPath;
   }
-  if (!encoder.start(videoAudioPath, outputPath, width, height, fps, frameBytes,
-                      frameBufferCount, log, errorMessage, options.stop)) {
-    bgfxCleanup.runNow();
+  if (!encoder.start(videoAudioPath, outputPath, width, height, fps,
+                     target.frameBytes(), target.textureCount(), log,
+                     errorMessage, options.stop)) {
     return {
         .success = false, .outputPath = outputPath, .message = errorMessage};
   }
-  const double durationSeconds =
-      static_cast<double>(totalDurationMicros) / 1000000.0;
-  const double rawFrameGiB =
-      (static_cast<double>(frameBytes) * static_cast<double>(frameCount)) /
-      static_cast<double>(1024ULL * 1024ULL * 1024ULL);
-  const double frameBufferMemoryMiB =
-      (static_cast<double>(replayVideoFrameBufferSlotBytes(width, height)) *
-       static_cast<double>(frameBufferCount)) /
-      static_cast<double>(1024ULL * 1024ULL);
-  const double frameBufferBudgetMiB =
-      static_cast<double>(replayVideoFrameBufferMemoryBudgetBytes()) /
-      static_cast<double>(1024ULL * 1024ULL);
-  replayExportLog(log,
-                  "Replay video export workload: %zu frames, %.2fs, %.2f GiB "
-                  "BGRA readback",
-                  frameCount, durationSeconds, rawFrameGiB);
+  target.logWorkload(log, "Replay", frameCount, totalDurationMicros,
+                     encoder.videoThreadCount());
   replayExportLog(log,
                   "Replay video export timing: gameplay %.2fs, result %.2fs, "
                   "audio %.2fs",
@@ -3397,190 +3394,16 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
                   static_cast<double>(resultTailMicros) / 1000000.0,
                   static_cast<double>(requestedAudioDurationMicros) /
                       1000000.0);
-  replayExportLog(log,
-                  "Replay video export frame buffers/readbacks: %zu, encoder "
-                  "threads: %d, queued memory: %.1f MiB / %.1f MiB budget",
-                  frameBufferCount, encoder.videoThreadCount(),
-                  frameBufferMemoryMiB, frameBufferBudgetMiB);
   RenderContext renderContext(context.uiBatchRenderer);
   size_t replayCursor = 0;
   GameplayBgaMissStateTracker bgaMissTracker;
   std::uint64_t presentationSerial = 1;
   replay_video_export::ReplayJudgementAuthorityPlayback replayJudgementAuthority;
   if (!waitForReplayExportForeground(options.stop)) {
-    bgfxCleanup.runNow();
     return {.success = false, .outputPath = outputPath,
             .message = "Replay export cancelled"};
   }
-  uint32_t currentFrame = bgfx::frame();
-  const auto exportStart = std::chrono::steady_clock::now();
-  auto lastUiProgress =
-      std::chrono::steady_clock::now() - std::chrono::milliseconds(500);
-  long long bufferWaitMicros = 0;
-  long long renderSubmitMicros = 0;
-  long long drawMicros = 0;
-  long long frameAdvanceMicros = 0;
-  long long readbackRequestMicros = 0;
-  long long readbackWaitMicros = 0;
-
-  struct PendingReadback {
-    size_t frameIndex = 0;
-    size_t frameBufferIndex = 0;
-    size_t readbackTextureIndex = 0;
-    long long songTimeMicros = 0;
-    uint32_t expectedFrame = 0;
-  };
-  std::deque<size_t> freeReadbackTextures;
-  for (size_t i = 0; i < readbackTextures.size(); ++i) {
-    freeReadbackTextures.push_back(i);
-  }
-  std::deque<PendingReadback> pendingReadbacks;
-  finishPendingReadbacks = [&]() {
-    if (pendingReadbacks.empty()) return;
-    // readTexture borrows encoder buffers until its completion frame. Finish
-    // offscreen work before freeing either textures or those buffers, including
-    // cancellation during an encoder buffer wait or a failed packet write.
-    while (currentFrame < pendingReadbacks.back().expectedFrame) {
-      currentFrame = bgfx::frame();
-    }
-    pendingReadbacks.clear();
-  };
-  auto readbackCleanup = makeScopeExit([&]() {
-    finishPendingReadbacks();
-    finishPendingReadbacks = {};
-  });
-
-  auto drainOldestReadback = [&]() -> bool {
-    if (pendingReadbacks.empty()) {
-      return true;
-    }
-
-    PendingReadback pending = pendingReadbacks.front();
-    pendingReadbacks.pop_front();
-
-    const auto readbackWaitStart = std::chrono::steady_clock::now();
-    while (currentFrame < pending.expectedFrame) {
-      currentFrame = bgfx::frame();
-    }
-    readbackWaitMicros += elapsedMicros(readbackWaitStart);
-
-    if (!options.stop.stop_requested() &&
-        !encoder.submitFrame(pending.frameBufferIndex, pending.frameIndex,
-                             pending.songTimeMicros, errorMessage)) {
-      return false;
-    }
-    freeReadbackTextures.push_back(pending.readbackTextureIndex);
-    return true;
-  };
-
-  auto drainReadyReadbacks = [&]() -> bool {
-    while (!pendingReadbacks.empty() &&
-           currentFrame >= pendingReadbacks.front().expectedFrame) {
-      if (!drainOldestReadback()) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  auto videoPipelineProgress = [&](size_t renderedFrames,
-                                   size_t encodedFrames) {
-    if (frameCount == 0) {
-      return 1.0;
-    }
-    const double completedUnits =
-        static_cast<double>(std::min(renderedFrames, frameCount)) +
-        static_cast<double>(std::min(encodedFrames, frameCount));
-    return completedUnits / (static_cast<double>(frameCount) * 2.0);
-  };
-
-  auto reportVideoPipelineProgress = [&](size_t renderedFrames,
-                                         size_t encodedFrames,
-                                         const std::string &message) {
-    const double progress =
-        videoPipelineProgress(renderedFrames, encodedFrames);
-    reportReplayExportProgress(options, 0.05 + 0.90 * progress, message,
-                               std::min(renderedFrames, frameCount),
-                               frameCount);
-  };
-
-  reportVideoPipelineProgress(0, 0, "Rendering / encoding video");
-
-  auto maybeReportFrameProgress = [&](size_t renderedFrames, bool force) {
-    const auto now = std::chrono::steady_clock::now();
-    if (!force && now - lastUiProgress < std::chrono::milliseconds(250)) {
-      return;
-    }
-
-    lastUiProgress = now;
-    reportVideoPipelineProgress(renderedFrames, encoder.encodedFrames(),
-                                "Rendering / encoding video");
-    allowUiFrame();
-  };
-
-  auto renderAndQueueFrame = [&](size_t frameIndex, long long videoTimeMicros,
-                                 auto &&renderFrame) -> bool {
-    if (!waitForReplayExportForeground(options.stop)) {
-      // Drain already submitted readbacks before freeing the encoder buffers.
-      // These are offscreen views and do not acquire a window drawable.
-      while (!pendingReadbacks.empty()) {
-        if (!drainOldestReadback()) return false;
-      }
-      errorMessage = "Replay export cancelled";
-      return false;
-    }
-    if (!drainReadyReadbacks()) {
-      return false;
-    }
-    while (freeReadbackTextures.empty()) {
-      if (!drainOldestReadback()) {
-        return false;
-      }
-    }
-
-    const auto bufferWaitStart = std::chrono::steady_clock::now();
-    const int frameBufferIndex = encoder.acquireFrameBuffer(errorMessage);
-    bufferWaitMicros += elapsedMicros(bufferWaitStart);
-    if (frameBufferIndex < 0) {
-      return false;
-    }
-    const size_t readbackTextureIndex = freeReadbackTextures.front();
-    freeReadbackTextures.pop_front();
-
-    const auto renderStart = std::chrono::steady_clock::now();
-    const rendering::FrameSubmission frameSubmission;
-    context.uiBatchRenderer.beginFrame();
-    const bool rendered = renderFrame();
-    if (!rendered || !context.uiBatchRenderer.frameComplete() ||
-        !frameSubmission.accepted()) {
-      if (rendered) errorMessage = "Replay frame submission was incomplete";
-      // Retire partial offscreen commands, but never copy or encode this frame.
-      currentFrame = bgfx::frame();
-      encoder.releaseFrameBuffer(static_cast<size_t>(frameBufferIndex));
-      freeReadbackTextures.push_back(readbackTextureIndex);
-      return false;
-    }
-    bgfx::blit(rendering::readback_view, readbackTextures[readbackTextureIndex],
-               0, 0, outputTexture);
-    drawMicros += elapsedMicros(renderStart);
-    const auto frameAdvanceStart = std::chrono::steady_clock::now();
-    currentFrame = bgfx::frame();
-    frameAdvanceMicros += elapsedMicros(frameAdvanceStart);
-    const auto readbackRequestStart = std::chrono::steady_clock::now();
-    const uint32_t expectedFrame = bgfx::readTexture(
-        readbackTextures[readbackTextureIndex],
-        encoder.frameData(static_cast<size_t>(frameBufferIndex)));
-    readbackRequestMicros += elapsedMicros(readbackRequestStart);
-    renderSubmitMicros += elapsedMicros(renderStart);
-    pendingReadbacks.push_back(
-        {.frameIndex = frameIndex,
-         .frameBufferIndex = static_cast<size_t>(frameBufferIndex),
-         .readbackTextureIndex = readbackTextureIndex,
-         .songTimeMicros = videoTimeMicros,
-         .expectedFrame = expectedFrame});
-    maybeReportFrameProgress(frameIndex + 1, frameIndex + 1 == frameCount);
-    return true;
-  };
+  ReplayFramePipeline pipeline(target, encoder, options, frameCount, errorMessage);
 
   for (size_t frameIndex = 0; frameIndex < gameplayFrameCount; ++frameIndex) {
     const long long videoTimeMicros = static_cast<long long>(
@@ -3706,7 +3529,7 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
         frameAuthority, fps, exportStartUptimeMillis, videoTimeMicros);
     preparedGameplay.presentation->applyAuthorityUpdate(frameAuthority);
 
-    if (!renderAndQueueFrame(frameIndex, videoTimeMicros, [&]() {
+    if (!pipeline.render(frameIndex, videoTimeMicros, [&]() {
           RenderContext::UiBatchScope uiBatchScope(renderContext);
           bgfx::touch(rendering::clear_view);
           bgfx::touch(rendering::bga_view);
@@ -3735,13 +3558,12 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
                   GameplayBgaCompositeMode::FullscreenBuiltIn &&
               presentationFrame.preparedBga) {
             if (!submitReplayFullscreenBga(
-                    context.jukebox, *bgaBlurPass, *presentationFrame.preparedBga,
+                    context.jukebox, target.blur(), *presentationFrame.preparedBga,
                     static_cast<float>(settings.bgaBrightnessPercent) / 100.0f,
                     options.stop, errorMessage)) return false;
           }
           return true;
         })) {
-      bgfxCleanup.runNow();
       return {
           .success = false, .outputPath = outputPath, .message = errorMessage};
     }
@@ -3774,14 +3596,14 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
       resultAnalyticsMode = analyticsMode;
     }
     bool resultRendered = true;
-    if (!renderAndQueueFrame(frameIndex, videoTimeMicros, [&]() {
+    if (!pipeline.render(frameIndex, videoTimeMicros, [&]() {
           bgfx::touch(rendering::clear_view);
           bgfx::touch(rendering::bga_view);
           bgfx::touch(rendering::bga_layer_view);
           const auto bgaFrame = context.jukebox.prepareVisualFrameAt(
               ++presentationSerial, bgaTimeMicros, bgaMissTracker.snapshot());
           if (!submitReplayFullscreenBga(
-                  context.jukebox, *bgaBlurPass, bgaFrame,
+                  context.jukebox, target.blur(), bgaFrame,
                   static_cast<float>(settings.bgaBrightnessPercent) / 100.0f,
                   options.stop, errorMessage)) return false;
           bgfx::touch(rendering::ui_view);
@@ -3799,7 +3621,6 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
           }
           return resultRendered;
         })) {
-      bgfxCleanup.runNow();
       return {
           .success = false, .outputPath = outputPath, .message = errorMessage};
     }
@@ -3811,65 +3632,7 @@ renderReplayVideoToMp4(ApplicationContext &context, bms_parser::Chart &chart,
     }
   }
 
-  while (!pendingReadbacks.empty()) {
-    if (!drainOldestReadback()) {
-      bgfxCleanup.runNow();
-      return {
-          .success = false, .outputPath = outputPath, .message = errorMessage};
-    }
-  }
-
-  bgfxCleanup.runNow();
-  bgfxAccess.release();
-  auto result = encoder.finish([&](size_t encodedFrames) {
-    reportVideoPipelineProgress(frameCount, encodedFrames, "Encoding video");
-  });
-  if (result.success) {
-    reportReplayExportProgress(options, 0.97, "Finalizing video", frameCount,
-                               frameCount);
-  }
-  if (!result.success && result.outputPath.empty()) {
-    result.outputPath = outputPath;
-  }
-  replayExportLog(log,
-                  "Replay video export profile: %.2fs total, %.2fs render "
-                  "submit, %.2fs readback wait, %.2fs encode worker, %.2fs "
-                  "waiting for frame buffers",
-                  static_cast<double>(elapsedMicros(exportStart)) / 1000000.0,
-                  static_cast<double>(renderSubmitMicros) / 1000000.0,
-                  static_cast<double>(readbackWaitMicros) / 1000000.0,
-                  static_cast<double>(encoder.encodedMicros()) / 1000000.0,
-                  static_cast<double>(bufferWaitMicros) / 1000000.0);
-  replayExportLog(log,
-                  "Replay video render detail: %.2fs draw preparation, %.2fs "
-                  "frame advance, %.2fs readback request",
-                  static_cast<double>(drawMicros) / 1000000.0,
-                  static_cast<double>(frameAdvanceMicros) / 1000000.0,
-                  static_cast<double>(readbackRequestMicros) / 1000000.0);
-  replayExportLog(log,
-                  "Replay video encoder profile: %.2fs audio, %.2fs frame "
-                  "prepare, %.2fs pixel convert, %.2fs video encode/write",
-                  static_cast<double>(encoder.audioEncodeMicros()) / 1000000.0,
-                  static_cast<double>(encoder.framePrepareMicros()) / 1000000.0,
-                  static_cast<double>(encoder.pixelConvertMicros()) / 1000000.0,
-                  static_cast<double>(encoder.videoEncodeMicros()) / 1000000.0);
-  replayExportLog(log,
-                  "Replay video encoder detail: %.2fs send, %.2fs receive, "
-                  "%.2fs mux write, %.2fs stalls, %.2fs flush, packets=%lld, "
-                  "stall retries=%d",
-                  static_cast<double>(encoder.videoSendMicros()) / 1000000.0,
-                  static_cast<double>(encoder.videoReceiveMicros()) /
-                      1000000.0,
-                  static_cast<double>(encoder.videoWriteMicros()) / 1000000.0,
-                  static_cast<double>(encoder.videoStallMicros()) / 1000000.0,
-                  static_cast<double>(encoder.videoFlushMicros()) / 1000000.0,
-                  encoder.videoPackets(), encoder.videoStalls());
-  replayExportLog(log,
-                  "Replay video frame buffer detail: max refcount=%d, COW "
-                  "copies=%lld",
-                  encoder.maxVideoFrameRefCount(),
-                  encoder.videoFrameCowCopies());
-  return result;
+  return pipeline.finish(bgfxCleanup, outputPath, log, "Replay");
 }
 
 ReplayVideoExportResult renderCourseReplayVideoToMp4(
@@ -3927,31 +3690,13 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
   frameCount += courseResultFrameCount;
   totalDurationMicros += courseResultDurationMicros;
 
-  ScopedReplayVideoBgfxAccess bgfxAccess(context);
-  ScopedReplayVideoRenderGeometry exportGeometry(width, height);
-  const uint64_t requiredCaps =
-      BGFX_CAPS_TEXTURE_BLIT | BGFX_CAPS_TEXTURE_READ_BACK;
-  if ((bgfx::getCaps()->supported & requiredCaps) != requiredCaps) {
+  ReplayRenderTarget target(context, width, height, settings);
+  if (!target.supported()) {
     return {.success = false,
             .outputPath = outputPath,
             .message = "Renderer does not support texture readback"};
   }
 
-  const auto outputTexture = bgfx::createTexture2D(
-      static_cast<uint16_t>(width), static_cast<uint16_t>(height), false, 1,
-      bgfx::TextureFormat::BGRA8, BGFX_TEXTURE_RT);
-  if (!bgfx::isValid(outputTexture)) {
-    return {.success = false,
-            .outputPath = outputPath,
-            .message = "Failed to create replay export render target"};
-  }
-
-  bgfx::FrameBufferHandle outputFrameBuffer = BGFX_INVALID_HANDLE;
-  const size_t frameBytes = replayVideoFrameBytes(width, height);
-  const size_t frameBufferCount = replayVideoFrameBufferCount(width, height);
-  std::vector<bgfx::TextureHandle> readbackTextures(frameBufferCount,
-                                                    BGFX_INVALID_HANDLE);
-  std::unique_ptr<rendering::BlurPass> bgaBlurPass;
   PreparedReplayResultPresentation stageResultPresentation;
   PreparedReplayResultPresentation courseResultPresentation;
   std::string errorMessage;
@@ -3963,9 +3708,8 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
   std::unique_ptr<View> courseResultRoot;
   View *courseResultGraphPlaceholder = nullptr;
 
-  std::function<void()> finishPendingReadbacks;
-  auto cleanupBgfx = [&]() {
-    if (finishPendingReadbacks) finishPendingReadbacks();
+  ReplayAsyncFrameEncoder encoder;
+  auto bgfxCleanup = makeScopeExit([&]() {
     stageResultGraphPlaceholder = nullptr;
     stageResultAnalytics = nullptr;
     courseResultGraphPlaceholder = nullptr;
@@ -3973,79 +3717,11 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
     stageResultRoot.reset();
     courseResultPresentation.reset();
     courseResultRoot.reset();
-    context.jukebox.stop();
-    context.jukebox.unloadVisuals();
-    exportGeometry.restorePrimaryAndFinish();
-    restorePrimaryRenderViews(&context);
-    if (bgaBlurPass != nullptr) {
-      bgaBlurPass->shutdown();
-      bgaBlurPass.reset();
-    }
-    for (auto &readbackTexture : readbackTextures) {
-      if (bgfx::isValid(readbackTexture)) {
-        bgfx::destroy(readbackTexture);
-        readbackTexture = BGFX_INVALID_HANDLE;
-      }
-    }
-    if (bgfx::isValid(outputFrameBuffer)) {
-      bgfx::destroy(outputFrameBuffer);
-      outputFrameBuffer = BGFX_INVALID_HANDLE;
-    }
-    if (bgfx::isValid(outputTexture)) {
-      bgfx::destroy(outputTexture);
-    }
-  };
-  auto bgfxCleanup = makeScopeExit(cleanupBgfx);
-
-  outputFrameBuffer = bgfx::createFrameBuffer(1, &outputTexture, false);
-  if (!bgfx::isValid(outputFrameBuffer)) {
-    bgfxCleanup.runNow();
-    return {.success = false,
-            .outputPath = outputPath,
-            .message = "Failed to create replay export framebuffer"};
+    target.close();
+  });
+  if (!target.initialize(errorMessage)) {
+    return {.success = false, .outputPath = outputPath, .message = errorMessage};
   }
-
-  for (auto &readbackTexture : readbackTextures) {
-    readbackTexture = bgfx::createTexture2D(
-        static_cast<uint16_t>(width), static_cast<uint16_t>(height), false, 1,
-        bgfx::TextureFormat::BGRA8,
-        BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
-    if (!bgfx::isValid(readbackTexture)) {
-      bgfxCleanup.runNow();
-      return {.success = false,
-              .outputPath = outputPath,
-              .message = "Failed to create replay export readback texture"};
-    }
-  }
-
-  bgaBlurPass = std::make_unique<rendering::BlurPass>(2, 0.6f);
-  bgaBlurPass->init(static_cast<uint16_t>(width),
-                    static_cast<uint16_t>(height));
-  bgaBlurPass->setInputViews(
-      std::vector<bgfx::ViewId>(rendering::kGameplayBgaInputViews.begin(),
-                                rendering::kGameplayBgaInputViews.end()));
-  bgaBlurPass->setCompositeEnabled(false);
-  bgaBlurPass->setBlurStrength(settings.bgaBlurStrength);
-
-  exportGeometry.applyExport();
-  configureReplayExportRenderViews(width, height, outputFrameBuffer,
-                                   *bgaBlurPass, settings);
-  auto restoreExportRenderViews = [&]() {
-    exportGeometry.applyExport();
-    configureReplayExportRenderViews(width, height, outputFrameBuffer,
-                                     *bgaBlurPass, settings);
-  };
-  auto allowUiFrame = [&]() {
-    exportGeometry.restorePrimary();
-    bool exportViewsRestored = false;
-    bgfxAccess.allowUiFrame([&]() {
-      restoreExportRenderViews();
-      exportViewsRestored = true;
-    });
-    if (!exportViewsRestored) {
-      restoreExportRenderViews();
-    }
-  };
 
   bms_parser::ChartMeta courseMeta =
       courseResultMetaForReplayVideo(replay, stages);
@@ -4094,7 +3770,6 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
     populateReplayResultSkinData(data, context, stages.back().replay, nullptr);
     if (!courseResultPresentation.prepare(
             context, data, 15, resolvedOptions.stop, errorMessage, log)) {
-      bgfxCleanup.runNow();
       return {.success = false, .outputPath = outputPath, .message = errorMessage};
     }
     if (!courseResultPresentation.active()) {
@@ -4110,209 +3785,21 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
     }
   }
 
-  ReplayAsyncFrameEncoder encoder;
-  if (!encoder.start(wavPath, outputPath, width, height, fps, frameBytes,
-                      frameBufferCount, log, errorMessage, options.stop)) {
-    bgfxCleanup.runNow();
+  if (!encoder.start(wavPath, outputPath, width, height, fps,
+                     target.frameBytes(), target.textureCount(), log,
+                     errorMessage, options.stop)) {
     return {
         .success = false, .outputPath = outputPath, .message = errorMessage};
   }
 
-  const double durationSeconds =
-      static_cast<double>(totalDurationMicros) / 1000000.0;
-  const double rawFrameGiB =
-      (static_cast<double>(frameBytes) * static_cast<double>(frameCount)) /
-      static_cast<double>(1024ULL * 1024ULL * 1024ULL);
-  const double frameBufferMemoryMiB =
-      (static_cast<double>(replayVideoFrameBufferSlotBytes(width, height)) *
-       static_cast<double>(frameBufferCount)) /
-      static_cast<double>(1024ULL * 1024ULL);
-  const double frameBufferBudgetMiB =
-      static_cast<double>(replayVideoFrameBufferMemoryBudgetBytes()) /
-      static_cast<double>(1024ULL * 1024ULL);
-  replayExportLog(log,
-                  "Course replay video export workload: %zu frames, %.2fs, "
-                  "%.2f GiB BGRA readback",
-                  frameCount, durationSeconds, rawFrameGiB);
-  replayExportLog(log,
-                  "Replay video export frame buffers/readbacks: %zu, encoder "
-                  "threads: %d, queued memory: %.1f MiB / %.1f MiB budget",
-                  frameBufferCount, encoder.videoThreadCount(),
-                  frameBufferMemoryMiB, frameBufferBudgetMiB);
-
+  target.logWorkload(log, "Course replay", frameCount, totalDurationMicros,
+                     encoder.videoThreadCount());
   RenderContext renderContext(context.uiBatchRenderer);
   if (!waitForReplayExportForeground(options.stop)) {
-    bgfxCleanup.runNow();
     return {.success = false, .outputPath = outputPath,
             .message = "Replay export cancelled"};
   }
-  uint32_t currentFrame = bgfx::frame();
-  const auto exportStart = std::chrono::steady_clock::now();
-  auto lastUiProgress =
-      std::chrono::steady_clock::now() - std::chrono::milliseconds(500);
-  long long bufferWaitMicros = 0;
-  long long renderSubmitMicros = 0;
-  long long drawMicros = 0;
-  long long frameAdvanceMicros = 0;
-  long long readbackRequestMicros = 0;
-  long long readbackWaitMicros = 0;
-
-  struct PendingReadback {
-    size_t frameIndex = 0;
-    size_t frameBufferIndex = 0;
-    size_t readbackTextureIndex = 0;
-    long long songTimeMicros = 0;
-    uint32_t expectedFrame = 0;
-  };
-  std::deque<size_t> freeReadbackTextures;
-  for (size_t i = 0; i < readbackTextures.size(); ++i) {
-    freeReadbackTextures.push_back(i);
-  }
-  std::deque<PendingReadback> pendingReadbacks;
-  finishPendingReadbacks = [&]() {
-    if (pendingReadbacks.empty()) return;
-    // readTexture borrows encoder buffers until its completion frame. Finish
-    // offscreen work before freeing either textures or those buffers, including
-    // cancellation during an encoder buffer wait or a failed packet write.
-    while (currentFrame < pendingReadbacks.back().expectedFrame) {
-      currentFrame = bgfx::frame();
-    }
-    pendingReadbacks.clear();
-  };
-  auto readbackCleanup = makeScopeExit([&]() {
-    finishPendingReadbacks();
-    finishPendingReadbacks = {};
-  });
-
-  auto drainOldestReadback = [&]() -> bool {
-    if (pendingReadbacks.empty()) {
-      return true;
-    }
-
-    PendingReadback pending = pendingReadbacks.front();
-    pendingReadbacks.pop_front();
-    const auto readbackWaitStart = std::chrono::steady_clock::now();
-    while (currentFrame < pending.expectedFrame) {
-      currentFrame = bgfx::frame();
-    }
-    readbackWaitMicros += elapsedMicros(readbackWaitStart);
-
-    if (!options.stop.stop_requested() &&
-        !encoder.submitFrame(pending.frameBufferIndex, pending.frameIndex,
-                             pending.songTimeMicros, errorMessage)) {
-      return false;
-    }
-    freeReadbackTextures.push_back(pending.readbackTextureIndex);
-    return true;
-  };
-
-  auto drainReadyReadbacks = [&]() -> bool {
-    while (!pendingReadbacks.empty() &&
-           currentFrame >= pendingReadbacks.front().expectedFrame) {
-      if (!drainOldestReadback()) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  auto videoPipelineProgress = [&](size_t renderedFrames,
-                                   size_t encodedFrames) {
-    if (frameCount == 0) {
-      return 1.0;
-    }
-    const double completedUnits =
-        static_cast<double>(std::min(renderedFrames, frameCount)) +
-        static_cast<double>(std::min(encodedFrames, frameCount));
-    return completedUnits / (static_cast<double>(frameCount) * 2.0);
-  };
-
-  auto reportVideoPipelineProgress = [&](size_t renderedFrames,
-                                         size_t encodedFrames,
-                                         const std::string &message) {
-    const double progress =
-        videoPipelineProgress(renderedFrames, encodedFrames);
-    reportReplayExportProgress(options, 0.05 + 0.90 * progress, message,
-                               std::min(renderedFrames, frameCount),
-                               frameCount);
-  };
-
-  reportVideoPipelineProgress(0, 0, "Rendering / encoding video");
-  auto maybeReportFrameProgress = [&](size_t renderedFrames, bool force) {
-    const auto now = std::chrono::steady_clock::now();
-    if (!force && now - lastUiProgress < std::chrono::milliseconds(250)) {
-      return;
-    }
-
-    lastUiProgress = now;
-    reportVideoPipelineProgress(renderedFrames, encoder.encodedFrames(),
-                                "Rendering / encoding video");
-    allowUiFrame();
-  };
-
-  auto renderAndQueueFrame = [&](size_t frameIndex, long long videoTimeMicros,
-                                 auto &&renderFrame) -> bool {
-    if (!waitForReplayExportForeground(options.stop)) {
-      // Drain already submitted readbacks before freeing the encoder buffers.
-      // These are offscreen views and do not acquire a window drawable.
-      while (!pendingReadbacks.empty()) {
-        if (!drainOldestReadback()) return false;
-      }
-      errorMessage = "Replay export cancelled";
-      return false;
-    }
-    if (!drainReadyReadbacks()) {
-      return false;
-    }
-    while (freeReadbackTextures.empty()) {
-      if (!drainOldestReadback()) {
-        return false;
-      }
-    }
-
-    const auto bufferWaitStart = std::chrono::steady_clock::now();
-    const int frameBufferIndex = encoder.acquireFrameBuffer(errorMessage);
-    bufferWaitMicros += elapsedMicros(bufferWaitStart);
-    if (frameBufferIndex < 0) {
-      return false;
-    }
-    const size_t readbackTextureIndex = freeReadbackTextures.front();
-    freeReadbackTextures.pop_front();
-
-    const auto renderStart = std::chrono::steady_clock::now();
-    const rendering::FrameSubmission frameSubmission;
-    context.uiBatchRenderer.beginFrame();
-    const bool rendered = renderFrame();
-    if (!rendered || !context.uiBatchRenderer.frameComplete() ||
-        !frameSubmission.accepted()) {
-      if (rendered) errorMessage = "Replay frame submission was incomplete";
-      // Retire partial offscreen commands, but never copy or encode this frame.
-      currentFrame = bgfx::frame();
-      encoder.releaseFrameBuffer(static_cast<size_t>(frameBufferIndex));
-      freeReadbackTextures.push_back(readbackTextureIndex);
-      return false;
-    }
-    bgfx::blit(rendering::readback_view, readbackTextures[readbackTextureIndex],
-               0, 0, outputTexture);
-    drawMicros += elapsedMicros(renderStart);
-    const auto frameAdvanceStart = std::chrono::steady_clock::now();
-    currentFrame = bgfx::frame();
-    frameAdvanceMicros += elapsedMicros(frameAdvanceStart);
-    const auto readbackRequestStart = std::chrono::steady_clock::now();
-    const uint32_t expectedFrame = bgfx::readTexture(
-        readbackTextures[readbackTextureIndex],
-        encoder.frameData(static_cast<size_t>(frameBufferIndex)));
-    readbackRequestMicros += elapsedMicros(readbackRequestStart);
-    renderSubmitMicros += elapsedMicros(renderStart);
-    pendingReadbacks.push_back(
-        {.frameIndex = frameIndex,
-         .frameBufferIndex = static_cast<size_t>(frameBufferIndex),
-         .readbackTextureIndex = readbackTextureIndex,
-         .songTimeMicros = videoTimeMicros,
-         .expectedFrame = expectedFrame});
-    maybeReportFrameProgress(frameIndex + 1, frameIndex + 1 == frameCount);
-    return true;
-  };
+  ReplayFramePipeline pipeline(target, encoder, options, frameCount, errorMessage);
 
   size_t globalFrameIndex = 0;
   long long globalVideoTimeMicros = 0;
@@ -4368,7 +3855,6 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
                                        : nullptr,
             stage.constraints, &initialAuthority, true,
             &chartMetadataAuthority, stop)) {
-      bgfxCleanup.runNow();
       return *failure;
     }
     ReplayPlayfieldPresentation &presentation =
@@ -4382,7 +3868,6 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
     std::stop_callback cancelVisuals(options.stop, [&] { visualLoadCancelled = true; });
     context.jukebox.loadVisuals(chart, visualLoadCancelled);
     if (visualLoadCancelled) {
-      bgfxCleanup.runNow();
       return {.success = false,
               .outputPath = outputPath,
               .message = "Replay export visual loading was cancelled"};
@@ -4476,7 +3961,6 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
       populateReplayResultSkinData(data, context, stageReplay, &chart);
       if (!stageResultPresentation.prepare(
               context, data, 7, resolvedOptions.stop, errorMessage, log)) {
-        bgfxCleanup.runNow();
         return {.success = false, .outputPath = outputPath, .message = errorMessage};
       }
       if (!stageResultPresentation.active()) {
@@ -4623,7 +4107,7 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
           globalVideoTimeMicros);
       presentation.applyAuthorityUpdate(frameAuthority);
 
-      if (!renderAndQueueFrame(globalFrameIndex, globalVideoTimeMicros,
+      if (!pipeline.render(globalFrameIndex, globalVideoTimeMicros,
                                [&]() {
                                  RenderContext::UiBatchScope uiBatchScope(
                                      renderContext);
@@ -4659,7 +4143,7 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
                                          GameplayBgaCompositeMode::FullscreenBuiltIn &&
                                      presentationFrame.preparedBga) {
                                    if (!submitReplayFullscreenBga(
-                                           context.jukebox, *bgaBlurPass,
+                                           context.jukebox, target.blur(),
                                            *presentationFrame.preparedBga,
                                            static_cast<float>(
                                                settings.bgaBrightnessPercent) / 100.0f,
@@ -4667,7 +4151,6 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
                                  }
                                  return true;
                                })) {
-        bgfxCleanup.runNow();
         return {.success = false,
                 .outputPath = outputPath,
                 .message = errorMessage};
@@ -4696,7 +4179,7 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
         stageResultAnalyticsMode = analyticsMode;
       }
       bool resultRendered = true;
-      if (!renderAndQueueFrame(globalFrameIndex, globalVideoTimeMicros,
+      if (!pipeline.render(globalFrameIndex, globalVideoTimeMicros,
                                [&]() {
                                  bgfx::touch(rendering::clear_view);
                                  bgfx::touch(rendering::bga_view);
@@ -4706,7 +4189,7 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
                                          bgaFrameSerial++, stageBgaTimeMicros,
                                          bgaMissTracker.snapshot());
                                  if (!submitReplayFullscreenBga(
-                                         context.jukebox, *bgaBlurPass, bgaFrame,
+                                         context.jukebox, target.blur(), bgaFrame,
                                          static_cast<float>(
                                              settings.bgaBrightnessPercent) / 100.0f,
                                          options.stop, errorMessage)) return false;
@@ -4728,7 +4211,6 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
                                  }
                                  return resultRendered;
                                })) {
-        bgfxCleanup.runNow();
         return {.success = false,
                 .outputPath = outputPath,
                 .message = errorMessage};
@@ -4764,7 +4246,7 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
         gameplay_timing::gameplayTimeFromRawSongTime(
             stageChartTimeMicros, audioOffsetMicros);
     bool resultRendered = true;
-    if (!renderAndQueueFrame(globalFrameIndex, globalVideoTimeMicros,
+    if (!pipeline.render(globalFrameIndex, globalVideoTimeMicros,
                              [&]() {
                                bgfx::touch(rendering::clear_view);
                                bgfx::touch(rendering::bga_view);
@@ -4774,7 +4256,7 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
                                        bgaFrameSerial++, stageBgaTimeMicros,
                                        bgaMissTracker.snapshot());
                                if (!submitReplayFullscreenBga(
-                                       context.jukebox, *bgaBlurPass, bgaFrame,
+                                       context.jukebox, target.blur(), bgaFrame,
                                        static_cast<float>(
                                            settings.bgaBrightnessPercent) / 100.0f,
                                        options.stop, errorMessage)) return false;
@@ -4795,7 +4277,6 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
                                }
                                return resultRendered;
                              })) {
-      bgfxCleanup.runNow();
       return {.success = false,
               .outputPath = outputPath,
               .message = errorMessage};
@@ -4805,66 +4286,7 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
         (static_cast<long double>(globalFrameIndex) * 1000000.0L) / fps);
   }
 
-  while (!pendingReadbacks.empty()) {
-    if (!drainOldestReadback()) {
-      bgfxCleanup.runNow();
-      return {.success = false,
-              .outputPath = outputPath,
-              .message = errorMessage};
-    }
-  }
-
-  bgfxCleanup.runNow();
-  bgfxAccess.release();
-  auto result = encoder.finish([&](size_t encodedFrames) {
-    reportVideoPipelineProgress(frameCount, encodedFrames, "Encoding video");
-  });
-  if (result.success) {
-    reportReplayExportProgress(options, 0.97, "Finalizing video", frameCount,
-                               frameCount);
-  }
-  if (!result.success && result.outputPath.empty()) {
-    result.outputPath = outputPath;
-  }
-  replayExportLog(log,
-                  "Course replay video export profile: %.2fs total, %.2fs "
-                  "render submit, %.2fs readback wait, %.2fs encode worker, "
-                  "%.2fs waiting for frame buffers",
-                  static_cast<double>(elapsedMicros(exportStart)) / 1000000.0,
-                  static_cast<double>(renderSubmitMicros) / 1000000.0,
-                  static_cast<double>(readbackWaitMicros) / 1000000.0,
-                  static_cast<double>(encoder.encodedMicros()) / 1000000.0,
-                  static_cast<double>(bufferWaitMicros) / 1000000.0);
-  replayExportLog(log,
-                  "Replay video render detail: %.2fs draw preparation, %.2fs "
-                  "frame advance, %.2fs readback request",
-                  static_cast<double>(drawMicros) / 1000000.0,
-                  static_cast<double>(frameAdvanceMicros) / 1000000.0,
-                  static_cast<double>(readbackRequestMicros) / 1000000.0);
-  replayExportLog(log,
-                  "Replay video encoder profile: %.2fs audio, %.2fs frame "
-                  "prepare, %.2fs pixel convert, %.2fs video encode/write",
-                  static_cast<double>(encoder.audioEncodeMicros()) / 1000000.0,
-                  static_cast<double>(encoder.framePrepareMicros()) / 1000000.0,
-                  static_cast<double>(encoder.pixelConvertMicros()) / 1000000.0,
-                  static_cast<double>(encoder.videoEncodeMicros()) / 1000000.0);
-  replayExportLog(log,
-                  "Replay video encoder detail: %.2fs send, %.2fs receive, "
-                  "%.2fs mux write, %.2fs stalls, %.2fs flush, packets=%lld, "
-                  "stall retries=%d",
-                  static_cast<double>(encoder.videoSendMicros()) / 1000000.0,
-                  static_cast<double>(encoder.videoReceiveMicros()) /
-                      1000000.0,
-                  static_cast<double>(encoder.videoWriteMicros()) / 1000000.0,
-                  static_cast<double>(encoder.videoStallMicros()) / 1000000.0,
-                  static_cast<double>(encoder.videoFlushMicros()) / 1000000.0,
-                  encoder.videoPackets(), encoder.videoStalls());
-  replayExportLog(log,
-                  "Replay video frame buffer detail: max refcount=%d, COW "
-                  "copies=%lld",
-                  encoder.maxVideoFrameRefCount(),
-                  encoder.videoFrameCowCopies());
-  return result;
+  return pipeline.finish(bgfxCleanup, outputPath, log, "Course replay");
 }
 
 ReplayVideoExportResult

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <utility>
 #include <vector>
 
 class TextView;
@@ -20,8 +21,10 @@ public:
   void setAggregateSelection(std::size_t groupIndex);
   void setMode(PracticeAnalyticsMode mode);
   void setPhotoExportPresentation(bool showSharedInformation);
-  void setSectionSelectionListener(
-      std::function<void(long long, long long)> listener);
+  void setSectionSelectionListener(std::function<void()> listener);
+  [[nodiscard]] bool hasSections() const;
+  [[nodiscard]] bool showingSections() const { return mode == PracticeAnalyticsMode::Sections; }
+  void toggleSectionPicker();
   [[nodiscard]] std::optional<practice::RangeSelection> selectedSection() const;
 
 private:
@@ -32,9 +35,10 @@ private:
 
   practice::ResultModel model;
   PracticeAnalyticsMode mode = PracticeAnalyticsMode::Histogram;
+  PracticeAnalyticsMode previousMode = PracticeAnalyticsMode::Histogram;
   std::vector<SelectionChoice> choices;
   std::size_t choiceIndex = 0;
-  std::function<void(long long, long long)> sectionSelectionListener;
+  std::function<void()> sectionSelectionListener;
   TextView *selectionText = nullptr;
   TextView *summaryText = nullptr;
   TextView *detailText = nullptr;
@@ -43,7 +47,7 @@ private:
   Button *previousChoiceButton = nullptr;
   Button *nextChoiceButton = nullptr;
   View *chartView = nullptr;
-  std::vector<View *> modeButtons;
+  std::vector<std::pair<PracticeAnalyticsMode, Button *>> modeButtons;
 
   void build();
   void moveSelection(int delta);

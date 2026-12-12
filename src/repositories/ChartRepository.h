@@ -447,7 +447,7 @@ public:
         ChartScanSnapshotLoad load = ChartScanSnapshotLoad::Full,
         const std::vector<std::filesystem::path> &roots = {});
     // Empty roots select the whole library; scoped roots use indexed path ranges.
-    // Only identity columns are loaded, never full chart metadata.
+    // Loads chart identities and reconciliation flags without full metadata.
     std::vector<ChartScanReconcileIdentity> LoadScanReconcileIdentities(const std::vector<std::filesystem::path> &roots = {});
     std::optional<ScanBatch> BeginScanBatch();
     bool ClearScanCheckpoint();

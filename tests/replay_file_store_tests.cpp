@@ -109,6 +109,84 @@ void testInstallInspectRetryAndOccupiedRefusal() {
   }
 }
 
+void testInstallOnlyReplacesItsOwnTemporaryEntry() {
+  TempDirectory profile;
+  replay::ReplayFileStore store(profile.path);
+  const auto payload = bytes("payload");
+  const auto reservation =
+      *store.reserve(identity(), payload, "attempt").reservation;
+  const auto temporary = profile.path / reservation.temporaryRelativePath;
+  std::filesystem::create_directory(temporary.parent_path());
+  const auto other = profile.path / "other";
+  write(other, "untouched");
+  std::filesystem::create_hard_link(other, temporary);
+
+  auto mismatched = reservation;
+  mismatched.attemptToken = "another-attempt";
+  expect(store.install(mismatched, payload).state ==
+             replay::ReplayInstallState::Unsafe &&
+             std::filesystem::exists(temporary) &&
+             !std::filesystem::exists(profile.path / identity().relativePath),
+         "install cannot claim an existing temporary entry from another attempt");
+
+  const auto installed = store.install(reservation, payload);
+  expect(installed.file && !std::filesystem::exists(temporary),
+         "a retry can replace its stale temporary entry");
+  std::ifstream input(other, std::ios::binary);
+  const std::string preserved{std::istreambuf_iterator<char>(input),
+                              std::istreambuf_iterator<char>()};
+  expect(preserved == "untouched" &&
+             installed.file &&
+             !std::filesystem::equivalent(
+                 other, profile.path / identity().relativePath),
+         "retry writes a new inode without truncating a hard-linked file");
+}
+
+void testOverlappingRetriesKeepIndependentWrites() {
+  for (const bool acceptRetry : {false, true}) {
+    TempDirectory profile;
+    replay::ReplayFileStore store(profile.path);
+    const auto payload = bytes("overlapping install");
+    const auto reservation =
+        *store.reserve(identity(), payload, "attempt").reservation;
+    const auto finalPath = profile.path / reservation.identity.relativePath;
+    const auto stagedWrites = [&] {
+      return std::ranges::count_if(
+          std::filesystem::directory_iterator(finalPath.parent_path()),
+          [](const auto &entry) {
+            return replay::isPrivateReplayTemporaryFilename(
+                entry.path().filename().string());
+          });
+    };
+    bool retryJournaled = false;
+    const auto installed = store.install(
+        reservation, payload, [&](const auto &receipt, std::string &) {
+          // Pause the first installer between sync and publication while a
+          // second installer completes or abandons the very same reservation.
+          replay::ReplayFileStore retry(profile.path);
+          const auto other = retry.install(
+              reservation, payload, [&](const auto &retried, std::string &) {
+                retryJournaled = true;
+                expect(retried == receipt && !std::filesystem::exists(finalPath),
+                       "both installs journal the exact intent before publication");
+                expect(stagedWrites() == 2,
+                       "stale cleanup recognizes both isolated writes after a crash");
+                return acceptRetry;
+              });
+          expect(other.file.has_value() == acceptRetry,
+                 "only a journaled retry may publish");
+          return true;
+        });
+    expect(retryJournaled && installed.file &&
+               installed.existingIdenticalFile == acceptRetry &&
+               store.inspect(reservation.expectedMetadata).state ==
+                   replay::ReplayFileState::Available,
+           "a failed retry cannot discard the original installer's bytes");
+    expect(stagedWrites() == 0,
+           "overlapping retries leave no private staging files");
+  }
+}
+
 void testContainmentAndSymlinksFailClosed() {
   TempDirectory profile;
   replay::ReplayFileStore store(profile.path);
@@ -216,7 +294,9 @@ void testFaultsAreRecoverableAtExactReservation() {
     replay::ReplayFileStore retry(profile.path);
     const auto reconciled = retry.install(*reservation.reservation, payload);
     expect(reconciled.state == replay::ReplayInstallState::InstalledVerified &&
-               reconciled.existingIdenticalFile,
+               reconciled.existingIdenticalFile &&
+               !std::filesystem::exists(
+                   profile.path / reservation.reservation->temporaryRelativePath),
            "exact retry re-syncs and verifies ambiguous installed bytes");
   }
 }
@@ -527,6 +607,8 @@ void testStaleShareCleanupOnlyRemovesProvenPrivateSnapshots() {
 
 int main() {
   testInstallInspectRetryAndOccupiedRefusal();
+  testInstallOnlyReplacesItsOwnTemporaryEntry();
+  testOverlappingRetriesKeepIndependentWrites();
   testContainmentAndSymlinksFailClosed();
   testFaultsAreRecoverableAtExactReservation();
   testCorruptUserDeletionAndAutomaticOwnershipGuard();

@@ -1406,24 +1406,25 @@ bool PickAndroidChartFolder(std::filesystem::path &rootPath,
     return false;
   }
   const std::size_t separator = value.find('\n');
-  if (separator == std::string::npos) {
+  const auto secondSeparator = separator == std::string::npos
+                                   ? std::string::npos
+                                   : value.find('\n', separator + 1);
+  if (separator == 0 || secondSeparator == std::string::npos ||
+      value.find('\0') != std::string::npos) {
     errorMessage = "Android folder picker returned invalid data.";
     return false;
   }
-  treeUri = value.substr(0, separator);
-  const std::size_t secondSeparator = value.find('\n', separator + 1);
-  const std::string displayName =
-      secondSeparator == std::string::npos
-          ? value.substr(separator + 1)
-          : value.substr(separator + 1, secondSeparator - separator - 1);
-  const std::string directPath =
-      secondSeparator == std::string::npos ? std::string()
-                                           : value.substr(secondSeparator + 1);
+  const std::filesystem::path directPath(value.substr(secondSeparator + 1));
   if (!directPath.empty()) {
-    rootPath = std::filesystem::path(directPath).lexically_normal();
-    treeUri.clear();
+    if (!directPath.is_absolute()) {
+      errorMessage = "Android folder picker returned a relative storage path.";
+      return false;
+    }
+    rootPath = directPath.lexically_normal();
     return true;
   }
+  treeUri = value.substr(0, separator);
+  const auto displayName = value.substr(separator + 1, secondSeparator - separator - 1);
   rootPath = makeAndroidTreeRootPath(treeUri, displayName);
   RegisterAndroidChartFolder(rootPath, treeUri);
   return true;
@@ -1906,11 +1907,75 @@ bool ExistsAndroidTreeFile(const std::filesystem::path &path,
   return value == "1";
 }
 
-bool ListAndroidTreeChartFiles(const std::filesystem::path &rootPath,
-                               std::vector<AndroidTreeChartFile> &chartFiles,
-                               std::string &errorMessage,
-                               const std::stop_token *stopToken) {
-  chartFiles.clear();
+namespace {
+
+// Java calls back synchronously on the scanner thread. Never hand a native
+// pointer to Java or hold a registry lock while the visitor queues work.
+struct ChartTreeVisit;
+thread_local ChartTreeVisit *activeChartTreeVisit = nullptr;
+
+struct ChartTreeVisit {
+  const std::string prefix;
+  const std::function<bool(const AndroidTreeChartFile &)> &visit;
+  const std::stop_token *stopToken;
+  const char *error = nullptr;
+
+  ChartTreeVisit(std::string prefix,
+                 const std::function<bool(const AndroidTreeChartFile &)> &visit,
+                 const std::stop_token *stopToken)
+      : prefix(std::move(prefix)), visit(visit), stopToken(stopToken) {
+    activeChartTreeVisit = this;
+  }
+
+  ChartTreeVisit(const ChartTreeVisit &) = delete;
+  ChartTreeVisit &operator=(const ChartTreeVisit &) = delete;
+  ~ChartTreeVisit() { activeChartTreeVisit = previous; }
+
+  bool stopped() const {
+    return error || (stopToken && stopToken->stop_requested());
+  }
+
+private:
+  ChartTreeVisit *previous = activeChartTreeVisit;
+};
+
+} // namespace
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeChartScanCancelled(
+    JNIEnv *, jclass) {
+  return !activeChartTreeVisit || activeChartTreeVisit->stopped();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeVisitChartFile(
+    JNIEnv *env, jclass, jstring relativePath, jboolean hasDocument) {
+  auto *scan = activeChartTreeVisit;
+  if (!scan || scan->stopped()) return JNI_FALSE;
+  try {
+    // Only native code supplies the authorized prefix. Compare the full path
+    // so even a leading "../" in the relative part fails validation.
+    const std::string name = scan->prefix + jstringToUtf8(env, relativePath);
+    std::filesystem::path path(name);
+    if (name.find('\0') != std::string::npos ||
+        name.find_first_of("\\\n") != std::string::npos ||
+        !path.has_filename() || path.lexically_normal().native() != name) {
+      scan->error = "Invalid Android chart listing.";
+    } else if (!scan->visit({.path = std::move(path),
+                             .hasDocument = hasDocument == JNI_TRUE})) {
+      scan->error = "Scan cancelled.";
+    }
+  } catch (...) {
+    // No C++ exception may cross the JNI boundary.
+    scan->error = "Android chart visitor failed.";
+  }
+  return !scan->stopped();
+}
+
+bool VisitAndroidTreeChartFiles(
+    const std::filesystem::path &rootPath,
+    const std::function<bool(const AndroidTreeChartFile &)> &visit,
+    std::string &errorMessage, const std::stop_token *stopToken) {
   std::string treeId;
   std::filesystem::path relativePath;
   if (!splitAndroidTreePath(rootPath, treeId, relativePath) ||
@@ -1923,39 +1988,26 @@ bool ListAndroidTreeChartFiles(const std::filesystem::path &rootPath,
     errorMessage = "Android chart folder permission is not registered.";
     return false;
   }
-  if (stopToken != nullptr && stopToken->stop_requested()) {
+  if (stopToken && stopToken->stop_requested()) {
     errorMessage = "Scan cancelled.";
     return false;
   }
-
-  std::string callError;
-  const std::string result = callActivityStringMethod2(
-      "listChartFiles", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-      treeUri->c_str(), rootPath.generic_string().c_str(), callError);
-  if (!callError.empty()) {
-    errorMessage = callError;
+  auto prefix = rootPath.generic_string();
+  if (!prefix.ends_with('/')) prefix.push_back('/');
+  ChartTreeVisit scan(std::move(prefix), visit, stopToken);
+  const auto result = callActivityStringMethod(
+      "visitChartFiles", "(Ljava/lang/String;)Ljava/lang/String;",
+      treeUri->c_str(), errorMessage);
+  if (!errorMessage.empty()) return false;
+  if (scan.stopped()) {
+    errorMessage = scan.error ? scan.error : "Scan cancelled.";
     return false;
   }
-  std::string value;
-  if (!parseBridgeResult(result, value, errorMessage)) {
-    return false;
-  }
-  for (const auto &line : splitLines(value)) {
-    if (stopToken != nullptr && stopToken->stop_requested()) {
-      errorMessage = "Scan cancelled.";
-      return false;
-    }
-    const std::size_t separator = line.rfind('\t');
-    const bool hasDocument =
-        separator != std::string::npos && separator + 2 == line.size() &&
-        (line[separator + 1] == '0' || line[separator + 1] == '1');
-    chartFiles.push_back({
-        .path = std::filesystem::path(hasDocument ? line.substr(0, separator)
-                                                   : line),
-        .hasDocument = hasDocument && line[separator + 1] == '1',
-    });
-  }
-  return true;
+  if (result == kSuccessResult) return true;
+  errorMessage = result.starts_with(kErrorPrefix)
+                     ? result.substr(std::char_traits<char>::length(kErrorPrefix))
+                     : "Invalid Android chart scan result.";
+  return false;
 }
 
 bool ListAndroidTreeTextFiles(const std::filesystem::path &directoryPath,

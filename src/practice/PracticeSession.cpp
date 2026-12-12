@@ -66,9 +66,11 @@ void Session::setSkinMenuInputModifiers(bool horizontal, bool turbo) noexcept {
 
 std::optional<SkinMenuAttemptPlan>
 Session::skinMenuAttemptPlan() const noexcept {
-  return skinMenu_.has_value()
-             ? std::optional(practice::skinMenuAttemptPlan(skinMenu_->property()))
-             : std::nullopt;
+  if (!skinMenu_) return std::nullopt;
+  auto plan = practice::skinMenuAttemptPlan(skinMenu_->property());
+  // The skin controls frequency only. Preserve the practice preset's mode.
+  plan.playback.mode = skinMenu_->configuration().playback.mode;
+  return plan;
 }
 
 std::optional<SkinMenuAttemptPlan> Session::beginSkinMenuAttempt() {

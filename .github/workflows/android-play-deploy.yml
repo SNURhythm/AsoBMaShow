@@ -22,17 +22,10 @@ jobs:
       VCPKG_ROOT: /Users/xf/vcpkg
       FIREBASE_APP_DISTRIBUTION_GROUPS: ${{ vars.FIREBASE_ANDROID_DISTRIBUTION_GROUPS || 'internal' }}
       FIREBASE_APP_DISTRIBUTION_TESTERS: ${{ vars.FIREBASE_ANDROID_DISTRIBUTION_TESTERS }}
-      ANDROID_KEYSTORE_PATH: ${{ secrets.ANDROID_KEYSTORE_PATH }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-      ANDROID_UPLOAD_KEYSTORE_PATH: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PATH }}
-      ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
-      ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
-      ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           submodules: "recursive"
       - uses: actions/setup-java@v4
         with:
@@ -47,6 +40,15 @@ jobs:
         run: android/gradlew -p android lintRestricted_file_accessDebug
       - name: Build restricted-file APK and AAB
         id: build
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ secrets.ANDROID_KEYSTORE_PATH }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_UPLOAD_KEYSTORE_PATH: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PATH }}
+          ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
         run: |
           rm -f android/app/build/outputs/apk/restricted_file_access/release/app-restricted_file_access-release.apk
           rm -f android/app/build/outputs/bundle/restricted_file_accessRelease/app-restricted_file_access-release.aab
@@ -60,6 +62,10 @@ jobs:
       - name: Upload AAB as public beta draft
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
+          ANDROID_UPLOAD_KEYSTORE_PATH: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PATH }}
+          ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
         run: ./scripts/android_play_deploy.sh --skip-build
       - name: Retain signed release artifacts

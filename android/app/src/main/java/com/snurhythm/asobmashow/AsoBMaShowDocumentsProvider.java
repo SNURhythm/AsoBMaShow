@@ -64,21 +64,25 @@ public final class AsoBMaShowDocumentsProvider extends DocumentsProvider {
 
     @Override public boolean onCreate() { return true; }
 
-    static DocumentsPathPolicy initializeDocuments(Context context) throws IOException {
+    private static DocumentsPathPolicy documentsRoot(Context context) throws IOException {
         File documents = documentsDirectory(context);
-        if (!documents.isDirectory() && !documents.mkdirs()) {
-            throw new FileNotFoundException("Could not create Documents folder");
-        }
-        DocumentsPathPolicy policy = new DocumentsPathPolicy(documents);
+        if (!documents.isDirectory()) Files.createDirectories(documents.toPath());
+        return new DocumentsPathPolicy(documents);
+    }
+
+    static DocumentsPathPolicy initializeDocuments(Context context) throws IOException {
+        DocumentsPathPolicy policy = documentsRoot(context);
+        // Offer the default folder at startup. Users can rename or delete it
+        // in Files, and an existing file with this name must remain accessible.
         File skins = policy.child(policy.resolve(DocumentsPathPolicy.ROOT_DOCUMENT_ID), "Skins");
-        if (!skins.isDirectory() && !skins.mkdirs()) {
+        if (!skins.exists() && !skins.mkdir() && !skins.exists()) {
             throw new FileNotFoundException("Could not create Skins folder");
         }
         return policy;
     }
 
     private DocumentsPathPolicy paths() throws IOException {
-        return initializeDocuments(getContext());
+        return documentsRoot(getContext());
     }
 
     private static FileNotFoundException failure(IOException cause) {

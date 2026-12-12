@@ -8,9 +8,35 @@ for input, audio/video, Internet Ranking, gameplay options, tables, and skins.
 Views are reusable layout/rendering components, not owners of application
 transactions.
 
-The built-in PLAY selector includes the same three random rows as custom skins:
-Random Select, No Play Random Select, and Failed Random Select. Confirming one
-starts a matching chart immediately and leaves the random row selected on return.
+When All Songs is empty, **Browse difficulty tables** lists tables with charts
+and shows each chart count. If only one table has charts, it opens directly.
+Choosing a table expands its levels and loads its charts in the song list.
+For eligible missing charts, **Download** replaces **PLAY**. The newcomer tour
+previews that button without starting a [GingerRush download](find-bms-and-downloads.md).
+Local import stays available and becomes the primary action when no table has charts.
+
+The built-in selector's **Scroll** shortcut opens **Scroll Speed** in Play
+Options. It edits the same profile-wide Visible Time as Settings, in the
+selected Green Number or millisecond unit. Shorter times make notes scroll
+faster. The compact controls step by 10, accept a typed value and reset to
+400 green (667 ms). With Fixed Hi-Speed off, the shortcut shows the active
+Hi-Speed multiplier. A NO SPEED course keeps the saved duration untouched.
+
+Under **Assist**, check **DRAG** and **BPM GUIDE** separately or together.
+Uncheck both to turn these aids off. The BPM GUIDE shortcut also leaves DRAG
+unchanged. DRAG always counts as an assist, while BPM GUIDE alone counts
+only on charts with BPM changes.
+
+**Song Playback Rate** is a separate assist. **Pitch Shift** and **Time
+Stretch** both change tempo from 50% to 200% in 5% steps. Pitch Shift changes
+pitch with tempo and remains the default. Time Stretch preserves pitch.
+A rate other than 100% counts as an assist in either mode. Courses retain
+their required rate. Practice saves its own rate and mode with each preset.
+
+The built-in PLAY selector lists Random Select, No Play Random Select, and
+Failed Random Select above the songs whenever each choice is available.
+Choose a row and press Play to start a matching chart. The row stays selected
+on return as long as it still has eligible charts.
 Candidates come from the current folder and active search/filters, including
 favorites, difficulty tables and levels, and temporary same-folder views. Random
 Select appears with at least two candidates; No Play and Failed appear with at

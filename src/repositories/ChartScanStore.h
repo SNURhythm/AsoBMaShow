@@ -95,11 +95,13 @@ enum class ChartScanSnapshotLoad {
   Reconcile,
 };
 
-// Minimal stored-chart identity used by the scanner's reconcile pass. Only the
-// identity columns (path + md5 + sha256) are loaded, avoiding the cost of
-// materializing the full metadata row for every chart in the library.
+// The reconcile pass compares stored identities and ordinary-file flags
+// without materializing full chart metadata for the whole library.
 struct ChartScanReconcileIdentity {
   std::filesystem::path path;
   std::string md5;
   std::string sha256;
+  bool hasDocument = false;
+  // Applies only to ordinary files. Archive preferences are updated by batch.
+  bool needsSourcePreferenceRefresh = false;
 };

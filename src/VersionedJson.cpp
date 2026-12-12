@@ -9,12 +9,14 @@ LoadResult loadAndMigrate(const std::filesystem::path &path, int currentVersion,
                           std::span<const Migration> migrations) {
   LoadResult result;
   std::error_code ec;
-  if (!std::filesystem::exists(path, ec)) {
-    result.status = ec ? LoadStatus::IoError : LoadStatus::Missing;
-    if (ec) {
-      result.diagnostics.push_back("settings existence check failed: " +
-                                   ec.message());
-    }
+  const auto status = std::filesystem::status(path, ec);
+  if (status.type() == std::filesystem::file_type::not_found) {
+    return result;
+  }
+  if (ec || !std::filesystem::is_regular_file(status)) {
+    result.status = LoadStatus::IoError;
+    result.diagnostics.push_back(ec ? "settings path check failed: " + ec.message()
+                                    : "settings path must be a regular file");
     return result;
   }
 
@@ -25,16 +27,29 @@ LoadResult loadAndMigrate(const std::filesystem::path &path, int currentVersion,
     return result;
   }
   try {
-    input >> result.document;
-  } catch (const nlohmann::json::exception &error) {
+    // Stream extraction accepts a single value and ignores a second document.
+    // The lexer also treats a raw NUL as end of input, so require real EOF.
+    result.document = nlohmann::json::parse(input);
+  } catch (const nlohmann::json::parse_error &error) {
     result.status = LoadStatus::Malformed;
-    result.diagnostics.push_back(std::string("malformed JSON: ") +
-                                 error.what());
+    // Parser exception messages may quote secrets from the input.
+    result.diagnostics.push_back("malformed JSON at byte " +
+                                 std::to_string(error.byte));
+    return result;
+  } catch (const nlohmann::json::exception &) {
+    result.status = LoadStatus::Malformed;
+    result.diagnostics.push_back("invalid JSON value");
     return result;
   }
   if (input.bad()) {
     result.status = LoadStatus::IoError;
     result.diagnostics.push_back("I/O failure while reading versioned JSON");
+    return result;
+  }
+  if (!input.eof()) {
+    result.status = LoadStatus::Malformed;
+    result.document = nullptr;
+    result.diagnostics.push_back("unexpected NUL in versioned JSON");
     return result;
   }
   if (!result.document.is_object()) {
@@ -117,16 +132,4 @@ bool saveAtomic(const std::filesystem::path &path,
                                       errorMessage, operations);
 }
 
-bool saveAtomicWithoutBackup(const std::filesystem::path &path,
-                             const nlohmann::json &document,
-                             std::string &errorMessage,
-                             const atomic_file::Operations *operations) {
-  if (!document.is_object()) {
-    errorMessage = "versioned JSON root must be an object";
-    return false;
-  }
-  const std::string encoded = document.dump(2) + "\n";
-  return atomic_file::writeWithoutBackup(
-      path, std::as_bytes(std::span(encoded)), errorMessage, operations);
-}
 } // namespace versioned_json

@@ -132,6 +132,7 @@ course_capture_source = read("src/replay/CourseReplayCapture.cpp")
 chart_persistence_header = read("src/replay/ChartReplayPersistence.h")
 chart_persistence_source = read("src/replay/ChartReplayPersistence.cpp")
 course_persistence_source = read("src/replay/CourseReplayPersistence.cpp")
+persistence_support = read("src/replay/ReplayPersistenceSupport.h")
 course_result_source = read("src/replay/CourseResultPersistence.cpp")
 skin_interface = read("src/skin/ISkin.h")
 default_skin = read("src/skin/DefaultSkin.cpp")
@@ -316,9 +317,15 @@ require(
     "chart persistence must validate once, associate BRD, stage summary, then project score",
 )
 require(
+    "repository.GetResolvedProfileRoot()" in unqualified_function_body(
+        persistence_support, "fileAssociation"
+    ),
+    "shared replay file storage must use the active repository's profile root",
+)
+require(
     "repository.StageModernChartResult(result, snapshot," in chart_persistence_source
-    and "repository.GetResolvedProfileRoot()" in chart_persistence_source
-    and "codec->encodeChart(" in chart_persistence_source,
+    and "persistence_detail::fileAssociation(repository)" in chart_persistence_source
+    and "BeatorajaReplayCodec{}.encodeChart(" in chart_persistence_source,
     "chart persistence must own the Beatoraja file and modern repository boundary",
 )
 require(
@@ -346,8 +353,8 @@ require(
 )
 require(
     "repository.StageModernCourseResult(result, file, path)" in course_persistence_source
-    and "repository.GetResolvedProfileRoot()" in course_persistence_source
-    and "codec->encodeCourse(" in course_persistence_source,
+    and "persistence_detail::fileAssociation(repository)" in course_persistence_source
+    and "BeatorajaReplayCodec{}.encodeCourse(" in course_persistence_source,
     "course persistence must own the Beatoraja file and modern repository boundary",
 )
 course_result_body = function_body(

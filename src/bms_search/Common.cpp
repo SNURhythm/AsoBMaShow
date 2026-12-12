@@ -1,21 +1,6 @@
 #include "Internal.h"
 
-#include "../ArchiveFile.h"
-#include "../BmsMetadataText.h"
-
 namespace asobmshow::bms_search {
-
-std::string trimCopy(const std::string &value) {
-  return asobmshow::bms_metadata::trimCopy(value);
-}
-
-std::string lowerCopy(std::string value) {
-  return asobmshow::bms_metadata::lowerCopy(std::move(value));
-}
-
-std::string normalizedHash(const std::string &value) {
-  return asobmshow::bms_metadata::normalizedHash(value);
-}
 
 bool hostMatches(const std::string &host, std::string_view domain) {
   return std::string_view(host) == domain ||
@@ -98,90 +83,6 @@ std::optional<ParsedUrl> parseUrl(const std::string &url) {
             : url.substr(queryStart + 1, fragmentStart - queryStart - 1);
   }
   return parsed;
-}
-
-bool hasUrlScheme(const std::string &value) {
-  const size_t colon = value.find(':');
-  if (colon == std::string::npos || colon == 0) {
-    return false;
-  }
-  const size_t firstDelimiter = value.find_first_of("/?#");
-  if (firstDelimiter != std::string::npos && firstDelimiter < colon) {
-    return false;
-  }
-  if (std::isalpha(static_cast<unsigned char>(value.front())) == 0) {
-    return false;
-  }
-  for (size_t i = 1; i < colon; ++i) {
-    const unsigned char c = static_cast<unsigned char>(value[i]);
-    if (std::isalnum(c) == 0 && c != '+' && c != '-' && c != '.') {
-      return false;
-    }
-  }
-  return true;
-}
-
-std::string trimUrlForBase(std::string url) {
-  const auto fragment = url.find('#');
-  if (fragment != std::string::npos) {
-    url.erase(fragment);
-  }
-  const auto query = url.find('?');
-  if (query != std::string::npos) {
-    url.erase(query);
-  }
-  return url;
-}
-
-std::string resolveUrl(const std::string &baseUrl, const std::string &link) {
-  if (hasUrlScheme(link)) {
-    return link;
-  }
-
-  const auto schemePos = baseUrl.find("://");
-  if (schemePos == std::string::npos) {
-    return link;
-  }
-
-  const auto originStart = schemePos + 3;
-  const auto pathStart = baseUrl.find('/', originStart);
-  const std::string origin =
-      pathStart == std::string::npos ? baseUrl : baseUrl.substr(0, pathStart);
-
-  if (link.starts_with("//")) {
-    return baseUrl.substr(0, schemePos) + ":" + link;
-  }
-  if (link.starts_with("/")) {
-    return origin + link;
-  }
-
-  const std::string cleanBase = trimUrlForBase(baseUrl);
-  const auto slash = cleanBase.rfind('/');
-  const std::string directory = slash == std::string::npos
-                                    ? origin + "/"
-                                    : cleanBase.substr(0, slash + 1);
-  std::vector<std::string> parts;
-  std::stringstream stream(directory.substr(origin.size()) + link);
-  std::string part;
-  while (std::getline(stream, part, '/')) {
-    if (part.empty() || part == ".") {
-      continue;
-    }
-    if (part == "..") {
-      if (!parts.empty()) {
-        parts.pop_back();
-      }
-      continue;
-    }
-    parts.push_back(part);
-  }
-
-  std::string resolved = origin;
-  for (const auto &urlPart : parts) {
-    resolved += "/";
-    resolved += urlPart;
-  }
-  return resolved;
 }
 
 std::string queryParam(const ParsedUrl &url, const std::string &name) {
@@ -316,10 +217,6 @@ std::string displayFileNameFromUrl(const std::string &url) {
   return trimCopy(urlDecode(path.filename().string()));
 }
 
-std::string archiveExtensionFromName(std::string name) {
-  return archive_file::archiveExtensionFromName(name);
-}
-
 std::string stripArchiveExtension(std::string name) {
   const std::string extension = archiveExtensionFromName(name);
   if (!extension.empty() && name.size() >= extension.size()) {
@@ -442,10 +339,6 @@ std::string archiveExtensionFromUrl(const std::string &url) {
   return archiveExtensionFromName(fileNameFromUrl(url));
 }
 
-bool isRecognizedArchiveExtension(const std::string &extension) {
-  return archive_file::isRecognizedArchiveExtension(extension);
-}
-
 bool isSupportedArchiveExtension(const std::string &extension) {
   if (extension == ".zip") {
     return true;
@@ -471,14 +364,6 @@ bool isArchiveContentType(std::string contentType) {
          contentType == "application/x-gzip" ||
          contentType == "application/x-bzip2" ||
          contentType == "application/x-xz";
-}
-
-std::string normalizedSearchText(const std::string &value) {
-  return asobmshow::bms_metadata::normalizedSearchText(value);
-}
-
-std::vector<std::string> splitSearchTokens(const std::string &value) {
-  return asobmshow::bms_metadata::splitSearchTokens(value);
 }
 
 bool containsNonAscii(const std::string &value) {
@@ -529,46 +414,6 @@ bool normalizedHaystackMatchesTitle(const std::string &haystack,
 bool allowsRawSubstringTitleMatch(const std::string &normalizedTitle) {
   return !requiresExactTitleTokenMatch(normalizedTitle) &&
          (normalizedTitle.size() >= 4 || containsNonAscii(normalizedTitle));
-}
-
-bool isLooseQuerySeparator(char c) {
-  return asobmshow::bms_metadata::isLooseQuerySeparator(c);
-}
-
-std::string collapseWhitespaceCopy(const std::string &value) {
-  return asobmshow::bms_metadata::collapseWhitespaceCopy(value);
-}
-
-std::string cleanupDecoratedQueryText(std::string value) {
-  return asobmshow::bms_metadata::cleanupDecoratedQueryText(std::move(value));
-}
-
-bool looksLikeTitleDecoration(const std::string &value) {
-  return asobmshow::bms_metadata::looksLikeTitleDecoration(value);
-}
-
-bool looksLikeArtistDecoration(const std::string &value) {
-  return asobmshow::bms_metadata::looksLikeArtistDecoration(value);
-}
-
-std::string stripBracketedDecorations(
-    std::string value, char open, char close,
-    const std::function<bool(const std::string &)> &isDecoration) {
-  return asobmshow::bms_metadata::stripBracketedDecorations(
-      std::move(value), open, close, isDecoration);
-}
-
-std::string stripTrailingSquareBracketDecorations(std::string value) {
-  return asobmshow::bms_metadata::stripTrailingSquareBracketDecorations(
-      std::move(value));
-}
-
-std::string stripTitleDecorations(const std::string &title) {
-  return asobmshow::bms_metadata::stripTitleDecorations(title);
-}
-
-std::string stripArtistDecorations(const std::string &artist) {
-  return asobmshow::bms_metadata::stripArtistDecorations(artist);
 }
 
 std::string stripArtistAfterSlash(const std::string &artist) {

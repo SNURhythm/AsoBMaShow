@@ -16,11 +16,12 @@ class LaneCoverSceneInputTests(unittest.TestCase):
         methods = "\n".join(extract(source, signature) for signature in (
             "void MainMenuScene::buildPlayOptionsModal()",
             "void MainMenuScene::refreshPlayOptionsPanel()",
-            "void MainMenuScene::showPlayOptionsModal()",
+            "void MainMenuScene::showPlayOptionsModal(PlayOptionsSection section)",
             "void MainMenuScene::hidePlayOptionsModal()",
         ))
         contracts = "\n".join(extract(header, signature) + ";" for signature in (
-            "struct PlayOptionsPanelState", "struct PlayOptionsPanelCallbacks"))
+            "enum class PlayOptionsSection", "struct PlayOptionsPanelState",
+            "struct PlayOptionsPanelCallbacks"))
         fixture = (root / "tests/main_menu_lane_cover_fixture.cpp").read_text()
         fixture = fixture.replace("PANEL_CONTRACTS", contracts).replace("PRODUCTION_METHODS", methods)
         compiler = FixtureCompiler.from_environment()

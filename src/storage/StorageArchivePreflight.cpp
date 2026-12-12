@@ -1,5 +1,6 @@
 #include "StoragePreflight.h"
 #include "StorageArchiveDb.h"
+#include "StorageArchivePath.h"
 #include "StoragePathIndex.h"
 #include "../ArchiveFile.h"
 #include "../ArchiveSourceIdentity.h"
@@ -13,10 +14,6 @@ struct Scratch {
   fs::path path;
   ~Scratch() { if (!path.empty()) { std::error_code error; fs::remove_all(path, error); } }
 };
-std::string pathText(const fs::path &path) { const auto text = path.generic_u8string(); return {text.begin(), text.end()}; }
-std::string lower(std::string text) {
-  for (auto &c : text) if (c >= 'A' && c <= 'Z') c += 'a' - 'A'; return text;
-}
 void checkContainer(const StorageArchiveIO &source, std::uint64_t bytes, const std::string &extension) {
   if (extension == ".tar") {
     require(bytes >= 512 && source.Read(257, 6) == std::string("ustar\0", 6), "Only uncompressed USTAR supports in-place updates");
@@ -84,7 +81,7 @@ void AppendStorageArchivePreflight(StoragePreflight &result, Checkpoint check, S
   for (const auto &[path, positions] : batches) {
     try {
       active(check);
-      const auto extension = lower(path.extension().string());
+      const auto extension = lower(pathText(path.extension()));
       require(extension == ".zip" || extension == ".tar", "This archive format does not support bounded in-place updates");
       std::string error;
       const auto identity = ReadFileIdentity(path, error, result.request.pathAccessRoots);
@@ -124,7 +121,7 @@ void AppendStorageArchivePreflight(StoragePreflight &result, Checkpoint check, S
       while (entries.step()) {
         active(check); if (entries.integer(3)) continue;
         StorageArchiveEntry entry{.id = entries.integer(0), .bytes = entries.integer(2), .name = entries.bytes(1)};
-        const auto inner = fs::u8path(entry.name);
+        const auto inner = pathFromText(entry.name);
         const auto matches = selected.Ancestors(inner); if (matches.empty()) continue;
         total = plus(total, entry.bytes);
         const auto kind = asobmshow::chart_assets::ClassifyMediaPath(inner);

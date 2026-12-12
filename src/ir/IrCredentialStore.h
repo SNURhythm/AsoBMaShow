@@ -42,7 +42,8 @@ public:
       return false;
     }
     for (const unsigned char character : value) {
-      if (character <= 0x20U || character == 0x7fU) {
+      // Keys must fit the Authorization header accepted by both transports.
+      if (character <= 0x20U || character >= 0x7fU) {
         return false;
       }
     }

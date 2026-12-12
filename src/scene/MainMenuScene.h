@@ -145,7 +145,15 @@ private:
   void refreshTabPresentation();
   bool renderViewBeforeScene(const View *view) const override;
   bool showTutorial_ = false;
-  bool findBmsAvailableWithoutTutorial_ = false;
+  bool libraryDrawerOpen_ = false;
+  bool moreActionsOpen_ = false;
+  bool searchFocused_ = false;
+  bool searchPointerDown_ = false;
+  double searchScrollBeforeFocus_ = 0;
+  double searchScrollAfterFocus_ = 0;
+#if TARGET_OS_ANDROID
+  Uint64 nextKeyboardCheck_ = 0;
+#endif
   NewcomerTutorialView *tutorial_ = nullptr;
   Button *addFolderButton_ = nullptr;
   ScrollView *tutorialRightScroll_ = nullptr;
@@ -186,7 +194,6 @@ private:
   using LibraryTaskProgressSnapshot = chart_library_tasks::ProgressSnapshot;
   std::uint64_t displayedLibraryTasksRevision = 0;
   std::uint64_t displayedLibraryProgressRevision = 0;
-  std::string displayedLibraryTasksButtonText;
   struct SelectedChartRandomInfo {
     std::optional<unsigned int> seed;
     std::optional<std::string> prng;
@@ -283,7 +290,7 @@ private:
   OverlayPortal *overlayPortal = nullptr;
   DecideLoadingOverlay *decideOverlay_ = nullptr;
   std::unique_ptr<ContextMenuView> revealContextMenu;
-  std::unique_ptr<ContextMenuView> addBmsContextMenu_;
+  std::unique_ptr<ContextMenuView> selectorContextMenu_;
   std::unique_ptr<ReplayRecordsModal> recordsModal_;
   ImageView *jacketView = nullptr;
   ChartDetailsView *chartDetailsView_ = nullptr;
@@ -297,6 +304,7 @@ private:
   Button *startButton = nullptr;
   View *primaryActionSlot_ = nullptr;
   bool unzipButtonAvailable_ = false;
+  bool findBmsButtonAvailable_ = false;
   Button *rankingsButton = nullptr;
   TextView *rankingsButtonText = nullptr;
   std::unique_ptr<ir::IrRankingModal> rankingsModal;
@@ -374,8 +382,6 @@ private:
   TextView *readyAssistOptionText = nullptr;
   TextView *readyPacemakerText = nullptr;
   Button *readyPlayOptionsButton = nullptr;
-  Button *playOptionsCloseButton = nullptr;
-  TextView *playOptionsCloseButtonText = nullptr;
   replay::ReplayExportJob replayExportJob_;
   std::optional<std::filesystem::path> pendingSelectChartPath;
   struct PendingFindBmsSelectionHandoff {
@@ -443,6 +449,7 @@ private:
     std::string assistOption = assist_options::kOff;
     bool longNoteModeLocked = false;
     bool assistOptionLocked = false;
+    bool scrollSpeedLocked = false;
   };
   int lastLayoutWidth = -1;
   int lastLayoutHeight = -1;
@@ -454,8 +461,17 @@ private:
   ui_theme::ThemeMode appliedUiThemeMode = ui_theme::ThemeMode::Dark;
   i18n::Text musicStatusMessage;
 
+  void resetViewBindings();
+  void resetSelectionState();
   void initView(ApplicationContext &context);
   void updatePanelLayout();
+  void updateSelectorVisibility();
+  void trackSearchPointer(const SDL_Event &event);
+  void updateSearchFocus();
+  void setLibraryDrawerOpen(bool open);
+  void buildEmptyLibraryView(View *parent);
+  void refreshChartListActions(int count);
+  bool hasChartFilters() const;
   void updatePhonePanelLayout();
   float portraitDetailsHeight(float availableHeight) const;
   void updateMenuPresentation(bool portrait);
@@ -530,7 +546,7 @@ private:
   void setPacemakerTargetSelection(const std::string &target);
   void refreshPacemakerTargetButtons();
   void setPlaybackRateSelection(int percent);
-  void setPlaybackModeSelection(const std::string &mode);
+  void setPlaybackModeSelection(audio::PlaybackMode mode);
   void toggleGameplayClubMode();
   void refreshPlaybackSelectionControls();
   void refreshPlayOptionsPanel();
@@ -625,11 +641,15 @@ private:
 #if TARGET_OS_ANDROID
   void buildFileActionsModal();
   void resizeFileActionsModal();
-  void showFileActionsModal();
+  void showFileActionsModal(bool folder = false);
 #endif
   void resizeTasksModal();
   void resizeParseLogModal();
   void toggleAddBmsMenu();
+  void browseDifficultyTables(Button *anchor);
+  void openDifficultyTable(const std::string &key);
+  void showSelectorMenu(View *anchor, std::vector<ContextMenuView::Action> actions, int width);
+  void handleSelectorAction(const std::string &action);
   void buildTasksModal();
   void showTasksModal(bool downloads = false);
   void hideTasksModal();
@@ -645,7 +665,7 @@ private:
   void refreshReplayAvailability(const ChartMetaRecord *record);
   void setReplayButtonVisible(bool visible);
   void buildPlayOptionsModal();
-  void showPlayOptionsModal();
+  void showPlayOptionsModal(PlayOptionsSection section = PlayOptionsSection::Default);
   void hidePlayOptionsModal();
   void openReplayRecordsForSelection();
   void shareReplayFile(const replay::ReplayFileActionRequest &request);

@@ -967,7 +967,6 @@ bool SanitizedConfiguration::playable() const noexcept {
          configuration.startMicros < configuration.endMicros &&
          configuration.judge.kind == JudgeOverrideKind::Scale &&
          configuration.playback.valid() &&
-         configuration.playback.mode == audio::PlaybackMode::PitchShift &&
          validGaugeType(configuration.gaugeType);
 }
 
@@ -1048,9 +1047,8 @@ SanitizedConfiguration sanitize(Configuration value, long long chartEndMicros,
   value.playback.percent = nearestStep(value.playback.percent, 50, 200, 5);
   diagnoseChange(originalPlaybackPercent != value.playback.percent,
                  "playback rate was clamped to a supported five-percent step");
-  if (value.playback.mode != audio::PlaybackMode::PitchShift) {
-    result.diagnostics.emplace_back(
-        "time-stretch playback is recognized but not yet available");
+  if (!value.playback.valid()) {
+    result.diagnostics.emplace_back("playback mode is invalid");
   }
 
   result.configuration = std::move(value);
@@ -1078,10 +1076,7 @@ std::optional<std::string> firstPlayabilityIssue(const Configuration &value,
       value.playback.percent % 5 != 0) {
     return "Playback rate must be 50-200% in 5% steps.";
   }
-  if (value.playback.mode == audio::PlaybackMode::TimeStretch) {
-    return "Time Stretch is not available.";
-  }
-  if (value.playback.mode != audio::PlaybackMode::PitchShift) {
+  if (!value.playback.valid()) {
     return "Playback mode is invalid.";
   }
   return std::nullopt;

@@ -1994,6 +1994,25 @@ void ResultScene::updateResultPersistencePresentation() {
     normalResultActions->setDisplay(decisionRequired ? YGDisplayNone
                                                      : YGDisplayFlex);
   }
+  const auto &save = local->persistenceOptions;
+  const auto &course = local->courseOptions;
+  const bool missingReplay =
+      resultReplayUnavailable(save.chartAttempt, save.chartOutcome) ||
+      (isCourseFinalResult() && !course.savedResultBrowsing && course.session &&
+       resultReplayUnavailable(course.session->modernCourseAttempt,
+                               course.session->modernCoursePersistenceOutcome));
+  if (missingReplay && rootLayout && !rootLayout->findViewByName("resultReplayNotice")) {
+    auto *notice = new TextView(app_theme::boldFont, 22);
+    notice->setName("resultReplayNotice");
+    notice->setLocalizedText(i18n::message("result.replay.unavailable"));
+    notice->setAlign(TextView::CENTER);
+    notice->setVAlign(TextView::MIDDLE);
+    notice->setWidthPercent(100)->setHeight(40)->setFlexShrink(0);
+    notice->setThemedBackgroundColor(app_theme::panelStrong);
+    notice->setThemedColor(app_theme::amber);
+    if (normalResultActions) rootLayout->insertViewBefore(notice, normalResultActions);
+    else rootLayout->addView(notice);
+  }
   if (resultPersistenceStatus != nullptr) {
     resultPersistenceStatus->setVisible(decisionRequired);
     resultPersistenceStatus->setDisplay(decisionRequired ? YGDisplayFlex
@@ -2063,6 +2082,11 @@ void ResultScene::addRetryButtons() {
     actionHost = rootLayout;
   }
 
+  if (auto *back = dynamic_cast<Button *>(actionHost->findViewByName("backButton"))) {
+    if (auto *label = dynamic_cast<TextView *>(back->getContentView())) {
+      action_button::applyStyle(back, label, app_theme::ActionCategory::Neutral);
+    }
+  }
   auto retryRow = new View();
   retryRow->setFlexDirection(FlexDirection::Row);
   retryRow->setAlignItems(YGAlignCenter);
@@ -2186,22 +2210,15 @@ void ResultScene::addRetryButtons() {
   practiceSectionButtonText->setText(i18n::tr("result.select_section.label"));
   practiceSectionButtonText->setAlign(TextView::CENTER);
   practiceSectionButtonText->setVAlign(TextView::MIDDLE);
-  practiceSectionButtonText->setColor(
-      app_theme::sdl(app_theme::textOn(app_theme::successAction())));
   practiceSectionButton->setContentView(practiceSectionButtonText);
   practiceSectionButton->setOnClickListener(
       [this]() { practiceThisSection(); });
   practiceSectionButton->setSize(280, 64);
   practiceSectionButton->setCornerRadius(app_theme::controlRadius());
-  practiceSectionButton->setBackgroundColors(app_theme::successAction(),
-                                             app_theme::successActionHover(),
-      app_theme::successActionPressed());
-  practiceSectionButton->setBorderColors(
-      app_theme::withAlpha(app_theme::lime(), 150),
-      app_theme::withAlpha(app_theme::lime(), 190),
-      app_theme::withAlpha(app_theme::lime(), 220));
-  practiceSectionButton->setStyledBorderWidth(1);
   retryRow->addView(practiceSectionButton);
+  if (timingAnalyticsView) {
+    timingAnalyticsView->setSectionSelectionListener([this]() { updatePracticeSectionAction(); });
+  }
   updatePracticeSectionAction();
   actionHost->addView(retryRow);
 }
@@ -3940,29 +3957,25 @@ void ResultScene::updatePracticeSectionAction() {
     return;
   }
 
-  const auto availabilityRequest = makePracticeLaunchRequest(0, 1);
-  if (const auto issue = practice::validateLaunchRequest(availabilityRequest);
-      issue.has_value()) {
-    practiceSectionButton->setEnabled(false);
-    practiceSectionButtonText->setText(*issue);
-    return;
+  auto request = selectedPracticeLaunchRequest();
+  const bool selected = request.has_value();
+  if (!selected) request = makePracticeLaunchRequest(0, 1);
+  const auto issue = practice::validateLaunchRequest(*request);
+  const bool available = !issue && timingAnalyticsView && timingAnalyticsView->hasSections();
+  practiceSectionButton->setEnabled(available);
+  action_button::applyStyle(practiceSectionButton, practiceSectionButtonText,
+      available && selected ? app_theme::ActionCategory::Confirmation
+                            : app_theme::ActionCategory::Neutral);
+  if (!available) {
+    practiceSectionButtonText->setText(issue ? *issue : i18n::tr("result.practice.no_sections"));
+  } else if (!selected) {
+    practiceSectionButtonText->setText(timingAnalyticsView->showingSections()
+        ? i18n::tr("result.cancel.label") : i18n::tr("result.select_section.label"));
+  } else {
+    const auto range = practice_analytics_presentation::formatSectionRange(
+        request->startMicros, request->endMicros);
+    practiceSectionButtonText->setText(i18n::format("result.practice.range", {{"range", range}}));
   }
-
-  const auto selectedRequest = selectedPracticeLaunchRequest();
-  if (!selectedRequest.has_value()) {
-    practiceSectionButton->setEnabled(false);
-    practiceSectionButtonText->setText(i18n::tr("result.select_section.label"));
-    return;
-  }
-  if (const auto issue = practice::validateLaunchRequest(*selectedRequest);
-      issue.has_value()) {
-    practiceSectionButton->setEnabled(false);
-    practiceSectionButtonText->setText(*issue);
-    return;
-  }
-
-  practiceSectionButton->setEnabled(true);
-  practiceSectionButtonText->setText(i18n::tr("result.practice_section.label"));
 }
 
 void ResultScene::practiceThisSection() {
@@ -3971,8 +3984,18 @@ void ResultScene::practiceThisSection() {
     return;
   }
   const auto selectedRequest = selectedPracticeLaunchRequest();
-  if (!selectedRequest.has_value() ||
-      practice::validateLaunchRequest(*selectedRequest).has_value()) {
+  if (!selectedRequest.has_value()) {
+    if (!timingAnalyticsView || !timingAnalyticsView->hasSections()) return;
+    timingAnalyticsView->toggleSectionPicker();
+    if (resultScroll && timingAnalyticsView->showingSections()) {
+      const int offset = timingAnalyticsView->getY() - resultScroll->getY();
+      if (offset < 0 || offset + timingAnalyticsView->getHeight() > resultScroll->getHeight()) {
+        resultScroll->setScrollOffset(resultScroll->getScrollOffset() + offset);
+      }
+    }
+    return;
+  }
+  if (practice::validateLaunchRequest(*selectedRequest).has_value()) {
     updatePracticeSectionAction();
     return;
   }
@@ -4416,9 +4439,6 @@ void ResultScene::update(float dt) {
   updateKomboProgress();
   updateGoalAchievement();
   auto *local = localSource();
-  if (local != nullptr) {
-    updatePracticeSectionAction();
-  }
   if (local != nullptr && local->persistenceOptions.irSubmission &&
       context.irSubmissionService) {
     const auto snapshot = context.irSubmissionService->status(

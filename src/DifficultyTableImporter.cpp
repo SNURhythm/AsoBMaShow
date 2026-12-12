@@ -1,6 +1,7 @@
 #include "DifficultyTableImporter.h"
 
 #include "BmsMetadataText.h"
+#include "RelativeUrl.h"
 #include "path.h"
 #include "targets.h"
 
@@ -250,18 +251,6 @@ std::optional<std::string> fetchUrlText(const std::string &url,
 #endif
 }
 
-std::string trimUrlForBase(std::string url) {
-  const auto fragment = url.find('#');
-  if (fragment != std::string::npos) {
-    url.erase(fragment);
-  }
-  const auto query = url.find('?');
-  if (query != std::string::npos) {
-    url.erase(query);
-  }
-  return url;
-}
-
 constexpr char asciiLower(char value) noexcept {
   return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A'))
                                       : value;
@@ -309,62 +298,17 @@ std::string canonicalDifficultyTableUrl(const std::string &url) {
   return url;
 }
 
-std::string resolveUrl(const std::string &baseUrl, const std::string &link) {
-  const bool linkUsesHttp =
-      startsWithAsciiCaseInsensitive(link, "http://");
-  const bool linkUsesHttps =
-      startsWithAsciiCaseInsensitive(link, "https://");
-  if (linkUsesHttp || linkUsesHttps) {
-    if (startsWithAsciiCaseInsensitive(baseUrl, "https://") && linkUsesHttp) {
-      return "";
-    }
-    return link;
+std::string resolveUrl(std::string_view baseUrl, std::string_view link,
+                       std::string *errorMessage = nullptr) {
+  auto resolved = asobmshow::url::resolveUrl(baseUrl, link);
+  if (startsWithAsciiCaseInsensitive(resolved, "https://")) return resolved;
+  if (startsWithAsciiCaseInsensitive(resolved, "http://")) {
+    if (!startsWithAsciiCaseInsensitive(baseUrl, "https://")) return resolved;
+    if (errorMessage) *errorMessage = "HTTPS difficulty tables cannot load data over HTTP";
+  } else if (errorMessage) {
+    *errorMessage = "Difficulty table links must use HTTP or HTTPS";
   }
-  const auto schemePos = baseUrl.find("://");
-  if (schemePos == std::string::npos) {
-    return link;
-  }
-
-  const auto originStart = schemePos + 3;
-  const auto pathStart = baseUrl.find('/', originStart);
-  const std::string origin =
-      pathStart == std::string::npos ? baseUrl : baseUrl.substr(0, pathStart);
-  if (link.starts_with("//")) {
-    return baseUrl.substr(0, schemePos) + ":" + link;
-  }
-  if (link.starts_with("/")) {
-    return origin + link;
-  }
-
-  const std::string cleanBase = trimUrlForBase(baseUrl);
-  const auto slash = cleanBase.rfind('/');
-  const std::string directory = slash == std::string::npos
-                                    ? origin + "/"
-                                    : cleanBase.substr(0, slash + 1);
-  std::vector<std::string> parts;
-  std::stringstream stream(directory.substr(origin.size()) + link);
-  std::string part;
-  while (std::getline(stream, part, '/')) {
-    if (part.empty() || part == ".") {
-      continue;
-    }
-    if (part == "..") {
-      if (!parts.empty()) {
-        parts.pop_back();
-      }
-      continue;
-    }
-    parts.push_back(part);
-  }
-
-  std::string resolved = origin + "/";
-  for (std::size_t i = 0; i < parts.size(); ++i) {
-    if (i > 0) {
-      resolved += "/";
-    }
-    resolved += parts[i];
-  }
-  return resolved;
+  return {};
 }
 
 std::string jsonUrlAt(const json &object, const char *key) {
@@ -860,12 +804,8 @@ downloadDifficultyTable(const std::string &tableUrl,
   }
   result.tableName = resolved->tableName;
   const std::string dataUrl =
-      resolveUrl(resolved->headerUrl, resolved->dataUrl);
-  if (dataUrl.empty()) {
-    result.errorMessage =
-        "HTTPS difficulty tables cannot load data over HTTP";
-    return result;
-  }
+      resolveUrl(resolved->headerUrl, resolved->dataUrl, &result.errorMessage);
+  if (dataUrl.empty()) return result;
   std::string dataError;
   const auto dataBody =
       fetchText(dataUrl, &dataError, checkpoint, pauseRequested);
@@ -1317,13 +1257,8 @@ bool DifficultyTableImporter::ImportFromUrl(
   }
 
   const std::string dataUrl =
-      resolveUrl(resolved->headerUrl, resolved->dataUrl);
-  if (dataUrl.empty()) {
-    if (errorMessage != nullptr) {
-      *errorMessage = "HTTPS difficulty tables cannot load data over HTTP";
-    }
-    return false;
-  }
+      resolveUrl(resolved->headerUrl, resolved->dataUrl, errorMessage);
+  if (dataUrl.empty()) return false;
   const auto dataBody =
       fetchText_(dataUrl, errorMessage, checkpoint, pauseRequested);
   if (!dataBody.has_value()) {

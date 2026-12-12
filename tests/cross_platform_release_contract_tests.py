@@ -128,7 +128,7 @@ class CrossPlatformReleaseContractTests(unittest.TestCase):
 
         fetch_url_text = self.difficulty_importer.split(
             "std::optional<std::string> fetchUrlText", 1
-        )[1].split("std::string trimUrlForBase", 1)[0]
+        )[1].split("\n}\n", 1)[0]
         ios_import = fetch_url_text.split(
             "#if TARGET_OS_IOS || TARGET_OS_SIMULATOR", 1
         )[1].split("#elif TARGET_OS_ANDROID", 1)[0]

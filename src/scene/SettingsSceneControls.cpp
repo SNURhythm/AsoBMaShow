@@ -1,6 +1,7 @@
 #include "../i18n/Localization.h"
 #include "../GameplayKeyMode.h"
 #include "SettingsSceneShared.h"
+#include "../settings/NumericInput.h"
 #include "../view/ScrollView.h"
 #include "../view/IconText.h"
 #include "../view/ActionButtonContent.h"
@@ -12,23 +13,13 @@
 #include "../settings/BuiltInNoteEditing.h"
 #include "../settings/BuiltInScratchGradient.h"
 
-#include <charconv>
-
 using namespace settings_scene;
 
 namespace {
-float sanitizeViewportComponent(std::string_view text, float fallback,
+float sanitizeViewportComponent(const std::string &text, float fallback,
                                 float minimum, float maximum) {
-  try {
-    std::size_t consumed = 0;
-    const float value = std::stof(std::string(text), &consumed);
-    if (consumed != text.size() || !std::isfinite(value)) {
-      return fallback;
-    }
-    return std::clamp(value, minimum, maximum);
-  } catch (...) {
-    return fallback;
-  }
+  const auto value = player_settings::parseFloat(text);
+  return value ? std::clamp(*value, minimum, maximum) : fallback;
 }
 
 } // namespace
@@ -53,7 +44,9 @@ void SettingsScene::appendNumericSetting(
   });
   body->addView(makeSteppedValueRow(metrics, input, formatFloatValue(step, precision),
       [this, input, read, apply, step, precision](int direction) {
-        apply(formatFloatValue(std::stof(read()) + direction * step, precision));
+        const auto value = player_settings::parseFloat(read());
+        if (!value) return;
+        apply(formatFloatValue(*value + direction * step, precision));
         input->setEditingText(read());
         lastLayoutWidth = -1;
       }, reset));
@@ -900,200 +893,100 @@ void SettingsScene::persistSettings() {
 }
 
 void SettingsScene::syncOffsetInputText(bool force) {
-  if (offsetInput == nullptr) {
-    return;
-  }
-  if (!force && offsetInput->getSelected()) {
-    return;
-  }
+  if (!offsetInput || (!force && offsetInput->getSelected())) return;
   offsetInput->setEditingText(
       formatOffsetInputValue(context.settings.audioOffsetMs));
 }
 
 void SettingsScene::syncVisualOffsetInputText(bool force) {
-  if (visualOffsetInput == nullptr) {
-    return;
-  }
-  if (!force && visualOffsetInput->getSelected()) {
-    return;
-  }
+  if (!visualOffsetInput || (!force && visualOffsetInput->getSelected())) return;
   visualOffsetInput->setEditingText(
       formatOffsetInputValue(context.settings.visualOffsetMs));
 }
 
 void SettingsScene::syncVisibleTimeInputText(bool force) {
-  if (visibleTimeInput == nullptr) {
-    return;
-  }
-  if (!force && visibleTimeInput->getSelected()) {
-    return;
-  }
-  visibleTimeInput->setEditingText(
-      formatVisibleTimeInputValue(
-                                  context.settings.visibleTimeDurationMilliseconds,
-                                  context.settings.visibleTimeUseMilliseconds));
+  if (!visibleTimeInput || (!force && visibleTimeInput->getSelected())) return;
+  visibleTimeInput->setEditingText(formatVisibleTimeInputValue(
+      context.settings.visibleTimeDurationMilliseconds,
+      context.settings.visibleTimeUseMilliseconds));
 }
 
 void SettingsScene::syncBgaBrightnessInputText(bool force) {
-  if (bgaBrightnessInput == nullptr) {
-    return;
-  }
-  if (!force && bgaBrightnessInput->getSelected()) {
-    return;
-  }
+  if (!bgaBrightnessInput || (!force && bgaBrightnessInput->getSelected())) return;
   bgaBrightnessInput->setEditingText(
       std::to_string(context.settings.bgaBrightnessPercent));
 }
 
 void SettingsScene::syncBgaBlurInputText(bool force) {
-  if (bgaBlurInput == nullptr) {
-    return;
-  }
-  if (!force && bgaBlurInput->getSelected()) {
-    return;
-  }
+  if (!bgaBlurInput || (!force && bgaBlurInput->getSelected())) return;
   bgaBlurInput->setEditingText(
       formatFloatValue(context.settings.bgaBlurStrength));
 }
 
 void SettingsScene::syncNoteStartPositionInputText(bool force) {
-  if (noteStartPositionInput == nullptr) {
-    return;
-  }
-  if (!force && noteStartPositionInput->getSelected()) {
-    return;
-  }
+  if (!noteStartPositionInput || (!force && noteStartPositionInput->getSelected())) return;
   noteStartPositionInput->setEditingText(
       std::to_string(context.settings.presentation().noteStartPositionPercent));
 }
 
 void SettingsScene::commitOffsetInput() {
-  if (offsetInput == nullptr) {
-    return;
-  }
-
-  const std::string rawText = offsetInput->getText();
-  if (rawText.empty()) {
-    syncOffsetInputText(true);
-    return;
-  }
-
-  try {
-    context.settings.audioOffsetMs = clampOffset(std::stoi(rawText));
+  if (!offsetInput) return;
+  if (const auto value = player_settings::parseInteger(offsetInput->getText())) {
+    context.settings.audioOffsetMs = clampOffset(*value);
     persistSettings();
-    syncOffsetInputText(true);
-  } catch (const std::exception &) {
-    syncOffsetInputText(true);
   }
+  syncOffsetInputText(true);
 }
 
 void SettingsScene::commitVisualOffsetInput() {
-  if (visualOffsetInput == nullptr) {
-    return;
-  }
-
-  const std::string rawText = visualOffsetInput->getText();
-  if (rawText.empty()) {
-    syncVisualOffsetInputText(true);
-    return;
-  }
-
-  try {
-    context.settings.visualOffsetMs = clampVisualOffset(std::stoi(rawText));
+  if (!visualOffsetInput) return;
+  if (const auto value = player_settings::parseInteger(visualOffsetInput->getText())) {
+    context.settings.visualOffsetMs = clampVisualOffset(*value);
     persistSettings();
-    syncVisualOffsetInputText(true);
-  } catch (const std::exception &) {
-    syncVisualOffsetInputText(true);
   }
+  syncVisualOffsetInputText(true);
 }
 
 void SettingsScene::commitVisibleTimeInput() {
-  if (visibleTimeInput == nullptr) {
-    return;
-  }
-
-  const std::string rawText = visibleTimeInput->getText();
-  if (rawText.empty()) {
-    syncVisibleTimeInputText(true);
-    return;
-  }
-
-  try {
-    const int parsedValue = std::stoi(rawText);
+  if (!visibleTimeInput) return;
+  if (const auto value = player_settings::parseInteger(visibleTimeInput->getText())) {
     if (context.settings.visibleTimeUseMilliseconds) {
       context.settings.visibleTimeDurationMilliseconds = std::clamp(
-          parsedValue, AppSettings::kMinVisibleTimeMs,
-          AppSettings::kMaxVisibleTimeMs);
+          *value, AppSettings::kMinVisibleTimeMs, AppSettings::kMaxVisibleTimeMs);
     } else {
-      context.settings.setVisibleTimeGreenNumber(parsedValue);
+      context.settings.setVisibleTimeGreenNumber(*value);
     }
     persistSettings();
-    syncVisibleTimeInputText(true);
-  } catch (const std::exception &) {
-    syncVisibleTimeInputText(true);
   }
+  syncVisibleTimeInputText(true);
 }
 
 void SettingsScene::commitBgaBrightnessInput() {
-  if (bgaBrightnessInput == nullptr) {
-    return;
-  }
-
-  const std::string rawText = bgaBrightnessInput->getText();
-  if (rawText.empty()) {
-    syncBgaBrightnessInputText(true);
-    return;
-  }
-
-  try {
-    context.settings.bgaBrightnessPercent =
-        clampBgaBrightness(std::stoi(rawText));
+  if (!bgaBrightnessInput) return;
+  if (const auto value = player_settings::parseInteger(bgaBrightnessInput->getText())) {
+    context.settings.bgaBrightnessPercent = clampBgaBrightness(*value);
     persistSettings();
-    syncBgaBrightnessInputText(true);
-  } catch (const std::exception &) {
-    syncBgaBrightnessInputText(true);
   }
+  syncBgaBrightnessInputText(true);
 }
 
 void SettingsScene::commitBgaBlurInput() {
-  if (bgaBlurInput == nullptr) {
-    return;
-  }
-
-  const std::string rawText = bgaBlurInput->getText();
-  if (rawText.empty()) {
-    syncBgaBlurInputText(true);
-    return;
-  }
-
-  try {
-    context.settings.bgaBlurStrength = clampBgaBlur(std::stof(rawText));
+  if (!bgaBlurInput) return;
+  if (const auto value = player_settings::parseFloat(bgaBlurInput->getText())) {
+    context.settings.bgaBlurStrength = clampBgaBlur(*value);
     persistSettings();
-    syncBgaBlurInputText(true);
-  } catch (const std::exception &) {
-    syncBgaBlurInputText(true);
   }
+  syncBgaBlurInputText(true);
 }
 
 void SettingsScene::commitNoteStartPositionInput() {
-  if (noteStartPositionInput == nullptr) {
-    return;
-  }
-
-  const std::string rawText = noteStartPositionInput->getText();
-  if (rawText.empty()) {
-    syncNoteStartPositionInputText(true);
-    return;
-  }
-
-  try {
+  if (!noteStartPositionInput) return;
+  if (const auto value = player_settings::parseFloat(noteStartPositionInput->getText())) {
     context.settings.presentation().noteStartPositionPercent =
-        clampNoteStartPositionPercent(std::stof(rawText));
+        clampNoteStartPositionPercent(*value);
     persistSettings();
-    syncNoteStartPositionInputText(true);
-  } catch (const std::exception &) {
-    syncNoteStartPositionInputText(true);
   }
+  syncNoteStartPositionInputText(true);
 }
 
 void SettingsScene::closeAppearanceColorPopup() {
@@ -1364,10 +1257,8 @@ void SettingsScene::appendBuiltInNoteControls(
   thicknessInput->setEditingText(common.thickness ? std::to_string(*common.thickness)
       : i18n::message("settings.notes.mixed").resolve());
   thicknessInput->onEditingFinished([this, apply](const std::string &text) {
-    int value = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size()) {
-      apply(EditKind::Thickness, value);
+    if (const auto value = player_settings::parseInteger(text)) {
+      apply(EditKind::Thickness, *value);
     } else lastLayoutWidth = -1;
   });
   auto *reset = makePropertyReset(i18n::message(isBody(type)
@@ -1665,10 +1556,8 @@ void SettingsScene::appendBuiltInJudgeLineControls(
   auto *heightInput = makeTextInput(metrics, 140);
   heightInput->setEditingText(std::to_string(style.heightPercent));
   heightInput->onEditingFinished([this, apply](const std::string &text) {
-    int value = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size())
-      apply(std::nullopt, value);
+    if (const auto value = player_settings::parseInteger(text))
+      apply(std::nullopt, *value);
     else lastLayoutWidth = -1;
   });
   auto *resetHeight = makeReset(i18n::message("settings.judge_line.reset_height"));
@@ -1768,10 +1657,8 @@ void SettingsScene::appendBuiltInLanePercentControl(
   auto *input = makeTextInput(metrics, 140);
   input->setEditingText(std::to_string(context.settings.builtInLaneForKeyMode(keyMode).*property));
   input->onEditingFinished([this, apply, property](const std::string &text) {
-    int value = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size())
-      apply([property, value](auto &next) { next.*property = value; });
+    if (const auto value = player_settings::parseInteger(text))
+      apply([property, value = *value](auto &next) { next.*property = value; });
     else lastLayoutWidth = -1;
   });
   auto *reset = makeReset(resetLabel);

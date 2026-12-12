@@ -7,6 +7,7 @@
 
 #if ASOBMSHOW_HAS_LIBARCHIVE
 #include "../ArchiveRAII.h"
+#include "../archive/ArchiveEntryName.h"
 #endif
 
 namespace asobmshow::bms_search {
@@ -139,148 +140,9 @@ bool ensureArchiveOutputDirectory(const std::filesystem::path &path,
   return true;
 }
 
-bool isValidUtf8(const std::string &value) {
-  const auto *bytes = reinterpret_cast<const unsigned char *>(value.data());
-  size_t i = 0;
-  while (i < value.size()) {
-    const unsigned char c = bytes[i];
-    if (c <= 0x7f) {
-      ++i;
-      continue;
-    }
-    if (c >= 0xc2 && c <= 0xdf) {
-      if (i + 1 >= value.size() || (bytes[i + 1] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 2;
-      continue;
-    }
-    if (c == 0xe0) {
-      if (i + 2 >= value.size() || bytes[i + 1] < 0xa0 ||
-          bytes[i + 1] > 0xbf || (bytes[i + 2] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 3;
-      continue;
-    }
-    if ((c >= 0xe1 && c <= 0xec) || c == 0xee || c == 0xef) {
-      if (i + 2 >= value.size() || (bytes[i + 1] & 0xc0) != 0x80 ||
-          (bytes[i + 2] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 3;
-      continue;
-    }
-    if (c == 0xed) {
-      if (i + 2 >= value.size() || bytes[i + 1] < 0x80 ||
-          bytes[i + 1] > 0x9f || (bytes[i + 2] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 3;
-      continue;
-    }
-    if (c == 0xf0) {
-      if (i + 3 >= value.size() || bytes[i + 1] < 0x90 ||
-          bytes[i + 1] > 0xbf || (bytes[i + 2] & 0xc0) != 0x80 ||
-          (bytes[i + 3] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 4;
-      continue;
-    }
-    if (c >= 0xf1 && c <= 0xf3) {
-      if (i + 3 >= value.size() || (bytes[i + 1] & 0xc0) != 0x80 ||
-          (bytes[i + 2] & 0xc0) != 0x80 ||
-          (bytes[i + 3] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 4;
-      continue;
-    }
-    if (c == 0xf4) {
-      if (i + 3 >= value.size() || bytes[i + 1] < 0x80 ||
-          bytes[i + 1] > 0x8f || (bytes[i + 2] & 0xc0) != 0x80 ||
-          (bytes[i + 3] & 0xc0) != 0x80) {
-        return false;
-      }
-      i += 4;
-      continue;
-    }
-    return false;
-  }
-  return true;
-}
-
-#if ASOBMSHOW_HAS_ICONV
-std::optional<std::string> convertTextToUtf8(const std::string &input,
-                                             const char *fromEncoding) {
-  iconv_t converter = iconv_open("UTF-8", fromEncoding);
-  if (converter == reinterpret_cast<iconv_t>(-1)) {
-    return std::nullopt;
-  }
-
-  std::string output(std::max<size_t>(input.size() * 4, 32), '\0');
-  char *inputPtr = const_cast<char *>(input.data());
-  size_t inputBytes = input.size();
-  size_t outputOffset = 0;
-
-  while (inputBytes > 0) {
-    char *outputPtr = output.data() + outputOffset;
-    size_t outputBytes = output.size() - outputOffset;
-    const size_t status =
-        iconv(converter, &inputPtr, &inputBytes, &outputPtr, &outputBytes);
-    outputOffset = output.size() - outputBytes;
-    if (status != static_cast<size_t>(-1)) {
-      continue;
-    }
-    if (errno != E2BIG) {
-      iconv_close(converter);
-      return std::nullopt;
-    }
-    output.resize(output.size() * 2);
-  }
-
-  iconv_close(converter);
-  output.resize(outputOffset);
-  if (!isValidUtf8(output)) {
-    return std::nullopt;
-  }
-  return output;
-}
-#endif
-
 #if ASOBMSHOW_HAS_LIBARCHIVE
 std::string archiveEntryPathnameUtf8(archive_entry *entry) {
-  if (entry == nullptr) {
-    return "";
-  }
-  if (const char *utf8Name = archive_entry_pathname_utf8(entry);
-      utf8Name != nullptr && utf8Name[0] != '\0') {
-    return utf8Name;
-  }
-  if (const wchar_t *wideName = archive_entry_pathname_w(entry);
-      wideName != nullptr && wideName[0] != L'\0') {
-    return ws2s_utf8(wideName);
-  }
-
-  const char *rawName = archive_entry_pathname(entry);
-  if (rawName == nullptr || rawName[0] == '\0') {
-    return "";
-  }
-
-  const std::string raw(rawName);
-  if (isValidUtf8(raw)) {
-    return raw;
-  }
-
-#if ASOBMSHOW_HAS_ICONV
-  for (const char *encoding : {"CP932", "SHIFT_JIS", "SHIFT-JIS", "SJIS"}) {
-    if (const auto converted = convertTextToUtf8(raw, encoding)) {
-      return *converted;
-    }
-  }
-#endif
-  return raw;
+  return archive_file::entry_name::pathnameUtf8(entry, ws2s_utf8);
 }
 #endif
 

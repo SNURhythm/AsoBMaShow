@@ -1,11 +1,14 @@
 #include "RhythmLaneInputController.h"
+#include "GameplayCandidateSelection.h"
 #include "GameplayNoteJudgeRole.h"
+#include "LongNoteJudgement.h"
 #include "ManualKeysoundSelection.h"
+#include "../../ChartTiming.h"
 #include "../../CoursePlaySession.h"
 
 #include <algorithm>
 #include <array>
-#include <cstdlib>
+#include <cmath>
 #include <limits>
 #include <span>
 #include <utility>
@@ -22,7 +25,7 @@ long long noteTimingMicros(const bms_parser::Note *note);
 JudgeResult judgeInputNote(const gameplay::CompiledGameplayJudge &judge,
                           const bms_parser::Note *note,
                           gameplay::NoteJudgeRole role, long long inputTime) {
-  const long long diff = inputTime - noteTimingMicros(note);
+  const long long diff = chart_timing::subtract(inputTime, noteTimingMicros(note));
   const auto context = gameplay::windowContextForRole(role);
   if (note->IsPlayed) {
     const auto poor = judge.window(context, Kpoor);
@@ -61,112 +64,21 @@ std::size_t inputCandidateCapacity(const bms_parser::Chart *chart) {
   return count;
 }
 
-JudgeResult normalizeLongNoteReleaseJudge(const JudgeResult &judgeResult) {
-  if (judgeResult.judgement == None || judgeResult.judgement == Kpoor ||
-      judgeResult.judgement == Poor) {
-    return JudgeResult(Bad, judgeResult.Diff);
-  }
-  return judgeResult;
-}
-
-int longNoteJudgeSeverity(Judgement judgement) noexcept {
-  switch (judgement) {
-  case PGreat:
-    return 0;
-  case Great:
-    return 1;
-  case Good:
-    return 2;
-  case Bad:
-    return 3;
-  case Kpoor:
-  case Poor:
-    return 4;
-  case None:
-  case JudgementCount:
-    return 5;
-  }
-  return 5;
-}
-
-JudgeResult worseLongNoteJudge(const JudgeResult &head,
-                               const JudgeResult &tail) noexcept {
-  const int headSeverity = longNoteJudgeSeverity(head.judgement);
-  const int tailSeverity = longNoteJudgeSeverity(tail.judgement);
-  return JudgeResult(tailSeverity > headSeverity ? tail.judgement : head.judgement,
-                     std::llabs(tail.Diff) >= std::llabs(head.Diff)
-                         ? tail.Diff : head.Diff);
-}
-
 JudgeResult judgeClassicLongNoteRelease(
-    const gameplay::CompiledGameplayJudge &judge,
-    const bms_parser::ChartMeta &chartMeta, int longNoteModeOverride,
-    bms_parser::LongNote *tail, long long releasedTime,
-    const JudgeResult &acceptedHeadJudge) {
-  if (tail == nullptr || !tail->IsTail() || tail->Head == nullptr) {
-    return JudgeResult(None, 0);
-  }
-
-  const JudgeResult tailJudge = judge.judgeAt(
-      gameplay::judgeRoleFor(tail, chartMeta, longNoteModeOverride),
-      noteTimingMicros(tail), releasedTime);
+    GameplayRuleset ruleset, const JudgeResult &acceptedHeadJudge,
+    const JudgeResult &tailJudge) {
   const JudgeResult normalizedTail =
       tailJudge.judgement == None || tailJudge.judgement == Kpoor
           ? JudgeResult(Poor, tailJudge.Diff) : tailJudge;
-  const JudgeResult combined = worseLongNoteJudge(acceptedHeadJudge, normalizedTail);
+  const JudgeResult combined = gameplay::worseLongNoteJudge(acceptedHeadJudge, normalizedTail);
   // LR2 caps classic LN failure at BAD. Beatoraja caps early releases only.
-  return judge.rules().ruleset == GameplayRuleset::LR2 || combined.Diff < 0
-             ? normalizeLongNoteReleaseJudge(combined) : combined;
+  return ruleset == GameplayRuleset::LR2 || combined.Diff < 0
+             ? gameplay::normalizeLongNoteReleaseJudge(combined) : combined;
 }
 
 long long noteTimingMicros(const bms_parser::Note *note) {
   return note != nullptr && note->Timeline != nullptr ? note->Timeline->Timing
                                                       : 0;
-}
-
-long long absoluteTimeDistance(long long a, long long b) {
-  return a > b ? a - b : b - a;
-}
-
-bool preferByTimingWindow(const PressLaneCandidate &current,
-                          const PressLaneCandidate &next,
-                          long long inputTime,
-                          const gameplay::CompiledGameplayJudge &judge,
-                          Judgement threshold,
-                          gameplay::JudgeWindowContext windowContext) {
-  if (next.note == nullptr || next.note->IsPlayed) {
-    return false;
-  }
-  const auto window = judge.window(windowContext, threshold);
-  if (!window.has_value()) {
-    return false;
-  }
-
-  const long long currentTiming = noteTimingMicros(current.note);
-  const long long nextTiming = noteTimingMicros(next.note);
-  return currentTiming < inputTime - window->lateMicros &&
-         nextTiming <= inputTime - window->earlyMicros;
-}
-
-bool shouldPreferCandidate(const PressLaneCandidate &current,
-                           const PressLaneCandidate &next,
-                           long long inputTime,
-                           const gameplay::CompiledGameplayJudge &judge,
-                           AppSettings::NotePriorityMode mode,
-                           gameplay::JudgeWindowContext windowContext) {
-  switch (mode) {
-  case AppSettings::NotePriorityMode::Combo:
-    return preferByTimingWindow(current, next, inputTime, judge, Good, windowContext);
-  case AppSettings::NotePriorityMode::Duration:
-    return next.note != nullptr && !next.note->IsPlayed &&
-           absoluteTimeDistance(noteTimingMicros(current.note), inputTime) >
-               absoluteTimeDistance(noteTimingMicros(next.note), inputTime);
-  case AppSettings::NotePriorityMode::Score:
-    return preferByTimingWindow(current, next, inputTime, judge, Great, windowContext);
-  case AppSettings::NotePriorityMode::Lowest:
-    return false;
-  }
-  return false;
 }
 
 void setReplayEvent(RhythmLaneInputController::Result &result,
@@ -523,6 +435,7 @@ RhythmLaneInputController::ResultBatch RhythmLaneInputController::pressLane(
   const long long futureCutoff = std::max(
       judge.latestHittableNoteTiming(gameplay::NoteJudgeRole::Normal, inputTime),
       judge.latestHittableNoteTiming(gameplay::NoteJudgeRole::Scratch, inputTime));
+  const auto poorCutoff = chart_timing::subtract(inputTime, latePoorTiming);
   const bool lr2Selection = judge.rules().multiBad;
   bool hasSelectedCandidate = false;
   bool stopScanning = false;
@@ -536,7 +449,7 @@ RhythmLaneInputController::ResultBatch RhythmLaneInputController::pressLane(
       if (timeline == nullptr) {
         continue;
       }
-      if (timeline->Timing < inputTime - latePoorTiming) {
+      if (timeline->Timing < poorCutoff) {
         continue;
       }
       // Match the reference scanner's dmtime >= mjudgeend guard; the raw
@@ -581,9 +494,9 @@ RhythmLaneInputController::ResultBatch RhythmLaneInputController::pressLane(
         }
         const PressLaneCandidate candidate{lane, note, noteJudge};
         if (hasSelectedCandidate && !selectedCandidate.note->IsPlayed &&
-            !shouldPreferCandidate(selectedCandidate, candidate, inputTime,
-                                   judge, context.notePriorityMode,
-                                   gameplay::windowContextForRole(role))) {
+            (note->IsPlayed || !gameplay::preferPressCandidate(
+                context.notePriorityMode, judge, gameplay::windowContextForRole(role),
+                selectedCandidate.judge.Diff, noteJudge.Diff))) {
           continue;
         }
         if (noteJudge.judgement == None) {
@@ -591,8 +504,8 @@ RhythmLaneInputController::ResultBatch RhythmLaneInputController::pressLane(
           continue;
         }
         if (noteJudge.judgement != Kpoor || !hasSelectedCandidate ||
-            absoluteTimeDistance(noteTimingMicros(selectedCandidate.note), inputTime) >
-                absoluteTimeDistance(noteTimingMicros(note), inputTime)) {
+            gameplay::timingMagnitude(selectedCandidate.judge.Diff) >
+                gameplay::timingMagnitude(noteJudge.Diff)) {
           selectedCandidate = candidate;
           hasSelectedCandidate = true;
         }
@@ -650,7 +563,7 @@ RhythmLaneInputController::ResultBatch RhythmLaneInputController::pressLane(
       multiBad.note = multiBadNote;
       multiBad.hasJudge = true;
       multiBad.judge =
-          JudgeResult(Bad, inputTime - noteTimingMicros(multiBadNote));
+          JudgeResult(Bad, chart_timing::subtract(inputTime, noteTimingMicros(multiBadNote)));
       setReplayEvent(multiBad, ReplayEventAction::MultiBad,
                      multiBadNote->Lane, multiBadNote, inputTime, inputTime,
                      multiBad.judge);
@@ -784,8 +697,8 @@ void RhythmLaneInputController::resetLaneStates() {
 
 long long RhythmLaneInputController::inputTimeMicros(
     const InputContext &context) const {
-  return context.songTimeMicros -
-         static_cast<long long>(context.inputDelay * 1000000.0);
+  const auto delay = chart_timing::rounded(std::trunc(context.inputDelay * 1'000'000.0));
+  return chart_timing::subtract(context.songTimeMicros, delay);
 }
 
 bool RhythmLaneInputController::noteAllowed(
@@ -798,14 +711,7 @@ bool RhythmLaneInputController::noteAllowed(
 RhythmLaneInputController::ResultBatch
 RhythmLaneInputController::resultBatch(const Result &selected) const {
   ResultBatch result;
-  result.note = selected.note;
-  result.keySoundNote = selected.keySoundNote;
-  result.gainNote = selected.gainNote;
-  result.keysoundGain = selected.keysoundGain;
-  result.hasJudge = selected.hasJudge;
-  result.judge = selected.judge;
-  result.hasReplayEvent = selected.hasReplayEvent;
-  result.replayEvent = selected.replayEvent;
+  static_cast<Result &>(result) = selected;
   result.transactions = inputTransactions;
   return result;
 }
@@ -821,8 +727,7 @@ void RhythmLaneInputController::resolveQuickRetryNote(const bms_parser::Note *no
   const auto found = acceptedLongHeadJudges.find(head);
   if (found == acceptedLongHeadJudges.end() || !found->second.pending) return;
   const auto judgement = found->second.judge.judgement;
-  const auto normalized = judgement == None || judgement == Kpoor || judgement == Poor ? Bad : judgement;
-  --quickRetryProjection_.pendingClassicJudgements[normalized];
+  --quickRetryProjection_.pendingClassicJudgements[gameplay::normalizeLongNoteJudgement(judgement)];
   found->second.pending = false;
 }
 
@@ -911,20 +816,24 @@ RhythmLaneInputController::releaseNote(bms_parser::Note *note,
                        chartLaneIsScratch(chart->Meta, tail->Lane);
   if (charge && scratch && !isBackSpin && tailJudge.judgement != None &&
       tailJudge.judgement != Kpoor && tailJudge.judgement != Poor) return result;
-  auto applied = charge
-      ? ((tailJudge.judgement == None || tailJudge.judgement == Kpoor ||
-          (scratch && !isBackSpin)) ? JudgeResult(Poor, releasedTime - noteTimingMicros(tail)) : tailJudge)
-      : judgeClassicLongNoteRelease(judge, chart->Meta, longNoteModeOverride,
-                                     tail, releasedTime, acceptedLongHeadJudge(tail));
+  auto applied = tailJudge;
+  if (!charge) {
+    applied = tail->Head
+        ? judgeClassicLongNoteRelease(judge.rules().ruleset, acceptedLongHeadJudge(tail), tailJudge)
+        : JudgeResult(None, 0);
+  } else if (tailJudge.judgement == None || tailJudge.judgement == Kpoor ||
+             (scratch && !isBackSpin)) {
+    applied = JudgeResult(Poor, tailJudge.Diff);
+  }
   const bool failedRelease = (applied.judgement == Bad || applied.judgement == Poor) &&
       !(isBackSpin && scratch && charge);
   const bool failedEarly = applied.Diff < 0 && failedRelease;
   if (failedEarly && !charge && judge.rules().ruleset == GameplayRuleset::LR2)
-    applied = JudgeResult(Bad, releasedTime - noteTimingMicros(tail));
+    applied = JudgeResult(Bad, tailJudge.Diff);
   const auto margin = scratch ? judge.rules().scratchReleaseMarginMicros
                               : judge.rules().normalReleaseMarginMicros;
   if (failedEarly && margin > 0) {
-    pendingReleases[tail->Lane] = {tail, releasedTime + margin, releasedTime, applied};
+    pendingReleases[tail->Lane] = {tail, chart_timing::add(releasedTime, margin), releasedTime, applied};
     return result;
   }
   if (judge.rules().ruleset == GameplayRuleset::LR2 && charge && scratch && isBackSpin)

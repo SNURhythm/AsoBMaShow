@@ -5,6 +5,7 @@
 #include <memory>
 
 class OverlayPortal;
+class ScrollView;
 class View;
 
 // The Main Menu and skinned selector use the same retained modal rather than
@@ -19,7 +20,7 @@ public:
   [[nodiscard]] PlayOptionsPanelView *panel() const noexcept { return panel_; }
 
   void refresh(const PlayOptionsPanelState &);
-  void show();
+  void show(PlayOptionsSection section = PlayOptionsSection::Default);
   void hide();
   void resize(int width, int height);
 
@@ -27,5 +28,6 @@ private:
   MainMenuPlayOptionsModal() = default;
 
   View *root_ = nullptr;
+  ScrollView *scroll_ = nullptr;
   PlayOptionsPanelView *panel_ = nullptr;
 };

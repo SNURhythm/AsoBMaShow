@@ -2,6 +2,7 @@
 #include "ResultShareText.h"
 #include "CoursePlaySession.h"
 #include "i18n/Localization.h"
+#include "replay/ChartReplayPersistence.h"
 #include "scene/ResultPhotoExportPresentation.h"
 #include "scene/ResultSkinFailurePresentation.h"
 #include "scene/ResultSkinApplicationOverlays.h"
@@ -452,15 +453,22 @@ void testLocalPacemakerAndRecallParity() {
          "recalled local results retain pacemaker and current labels");
 
   options.previousBest.reset();
+  const auto firstWithTarget = makeLocalResultPresentation(meta, state, options);
+  expect(firstWithTarget.scoreComparison && firstWithTarget.scoreComparison->target &&
+             firstWithTarget.scoreComparison->target->value == "1725" &&
+             firstWithTarget.scoreComparison->delta == "PACEMAKER -25",
+         "the pacemaker remains a valid target before the first personal best");
   options.pacemaker.reset();
   const auto noPrevious = makeLocalResultPresentation(meta, state, options);
-  expect(noPrevious.scoreComparison && noPrevious.scoreComparison->target &&
-             noPrevious.scoreComparison->target->value == "NO PLAY" &&
-             noPrevious.scoreComparison->delta == "DELTA --" &&
-             noPrevious.comboComparison && noPrevious.comboComparison->target &&
-             noPrevious.comboComparison->target->value == "NO PLAY" &&
-             noPrevious.comboComparison->delta == "COMBO -- / BREAK --",
-         "local no-previous placeholders remain unchanged");
+  const auto *nextGrade = findInfo(noPrevious, "NEXT GRADE");
+  expect(noPrevious.scoreComparison && !noPrevious.scoreComparison->target &&
+             !noPrevious.scoreComparison->delta &&
+             noPrevious.scoreComparison->current.value == "1700" &&
+             noPrevious.lampComparison && !noPrevious.lampComparison->target &&
+             noPrevious.comboComparison && !noPrevious.comboComparison->target &&
+             !noPrevious.comboComparison->delta &&
+             nextGrade && nextGrade->value == "AAA" && nextGrade->detail == "78 to go",
+         "the first score stands alone with a clear next grade target");
 }
 
 void testLocalGasGaugeOrder() {
@@ -1030,11 +1038,12 @@ void testDefaultSkinLocalPresentationContract() {
       localMeta(), localState(), std::move(noPreviousOptions));
   const auto noPreviousRoot = buildPresentationLayout(noPreviousModel);
   const auto localTexts = descendantTexts(*noPreviousRoot);
-  expect(std::ranges::find(localTexts, "DELTA --") != localTexts.end() &&
-             std::ranges::find(localTexts, "COMBO -- / BREAK --") !=
-                 localTexts.end() &&
-             std::ranges::find(localTexts, "NO PLAY") != localTexts.end(),
-         "local no-previous comparison placeholders remain rendered");
+  expect(std::ranges::find(localTexts, "NO PLAY") == localTexts.end() &&
+             !noPreviousRoot->findViewByName("resultSummaryDelta:score") &&
+             !noPreviousRoot->findViewByName("resultSummaryDelta:combo") &&
+             noPreviousRoot->findViewByName("resultSummaryValue:lamp:current") &&
+             !noPreviousRoot->findViewByName("resultSummaryValue:lamp:target"),
+         "absent comparisons leave no placeholder columns or empty deltas");
 }
 
 void testPortraitResultKeepsComparisonCardsReadable() {
@@ -1466,6 +1475,34 @@ void testSelectedResultSkinKeepsRequiredApplicationOverlays() {
          "saved course browsing does not add application recovery overlays");
 }
 
+void testReplayNoticeOnlyForMissingExpectedFiles() {
+  using enum replay::ChartReplayPersistenceState;
+  auto chart = std::make_shared<replay::ChartReplayPersistenceAttempt>();
+  std::optional<replay::ChartReplayPersistenceOutcome> outcome(std::in_place);
+  outcome->state = SavedWithoutReplay;
+  expect(!resultReplayUnavailable(chart, outcome),
+         "intentional score-only saves have no replay warning");
+  chart->replay.emplace();
+  expect(resultReplayUnavailable(chart, outcome),
+         "an attempted replay that did not attach is visible after a successful score save");
+  outcome->state = PendingScore;
+  expect(!resultReplayUnavailable(chart, outcome),
+         "an unresolved score save never claims success");
+  outcome->state = SavedWithReplay;
+  outcome->replayAttached = true;
+  expect(!resultReplayUnavailable(chart, outcome),
+         "an attached chart replay needs no warning");
+
+  std::optional<replay::CapturedCourseReplayAttempt> course(std::in_place);
+  std::optional<replay::CourseResultPersistenceOutcome> courseOutcome(std::in_place);
+  courseOutcome->state = replay::CourseResultPersistenceState::SavedWithoutReplay;
+  expect(!resultReplayUnavailable(course, courseOutcome),
+         "an intentional course omission also stays quiet");
+  course->replay.emplace();
+  expect(resultReplayUnavailable(course, courseOutcome),
+         "a missing expected course replay receives the same notice");
+}
+
 void testResultPhotoExportLabelsDoNotRequireNativeButton() {
   expect(resultPhotoExportLabel(ResultPhotoExportPresentation::Ready) ==
              "Export Photo" &&
@@ -1536,6 +1573,7 @@ int main() {
   testResultTouchControlsHideAndRestorePresentation();
   testSelectedResultSkinDefersRootOverlaysUntilAfterSkin();
   testSelectedResultSkinKeepsRequiredApplicationOverlays();
+  testReplayNoticeOnlyForMissingExpectedFiles();
   testResultPhotoExportLabelsDoNotRequireNativeButton();
   testResultSkinFailureRestoresAUsableApplicationState();
   rendering::UniformCache::getInstance().destroyAll();

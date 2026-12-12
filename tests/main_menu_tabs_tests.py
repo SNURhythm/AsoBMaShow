@@ -30,6 +30,7 @@ class MainMenuTabsTests(unittest.TestCase):
             "Scene *MainMenuScene::activeUtilityTab() const",
             "void MainMenuScene::selectTab(Tab tab)",
             "void MainMenuScene::completeTabSwitch(Tab tab)",
+            "void MainMenuScene::openDifficultyTable(",
             "void MainMenuScene::resumeGoalNavigation()",
             "bool MainMenuScene::applyPendingTabSwitch()",
             "void MainMenuScene::cancelPendingTabSwitch()",
@@ -57,6 +58,7 @@ namespace downloads { bool browserFocused = false; bool browserHasInputFocus() {
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 constexpr int kNoClearTypeRank=-1, kMenuHeaderHeight=80;
 using path_t=std::filesystem::path;
@@ -98,6 +100,7 @@ ChartMetaQuery chartQueryForSameFolder(const std::filesystem::path &folder,
 }
 }
 namespace rendering { int window_width=1920; }
+bool menuHeaderStacks() { return rendering::window_width<1000; }
 struct Insets { int top=0; };
 Insets getSafeAreaInsetsUi() { return {}; }
 using EventHandleResult = int;
@@ -238,7 +241,7 @@ struct MainMenuScene : Scene {
   void requestLibraryReload(bool includeFolders);
   View root;
   TextInputBox search;
-  View *rootLayout=&root, *searchBox=&search, *revealContextMenu=nullptr, *addBmsContextMenu_=nullptr, *readmeModal_=nullptr, *tasksDialog_=nullptr;
+  View *rootLayout=&root, *searchBox=&search, *revealContextMenu=nullptr, *selectorContextMenu_=nullptr, *readmeModal_=nullptr, *tasksDialog_=nullptr;
   std::vector<View*> views;
   Preview *previewWorker_=nullptr;
   Recycler<ChartMetaRecord> songs;
@@ -269,12 +272,19 @@ struct MainMenuScene : Scene {
   void selectChartByPathAfterReload(const std::filesystem::path&, AutoSelectionPreview);
   ChartMetaQuery chartQueryForActiveFolder() const;
   bool chartDifficultyRangeEnabled() const { return false; }
+  std::unordered_set<std::string> expandedLibraryFolders;
+  bool drawerOpen=false;
+  void setLibraryDrawerOpen(bool open) { drawerOpen=open; }
+  void openDifficultyTable(const std::string &);
+  bool hasChartFilters() const { return false; }
+  void reloadChartListForFolderSelection() { reloadChartList(); }
   int clearRankForFolder(const std::string&) const { return kNoClearTypeRank; }
   bool chartFilterPanelVisible=false, chartKeyModeDropdownOpen=false;
   void setChartFilterPanelVisible(bool visible) {
     chartFilterPanelVisible=visible;
     if (!visible) chartKeyModeDropdownOpen=false;
   }
+  void trackSearchPointer(const SDL_Event &) {}
   void updatePanelLayout() {} void refreshTabPresentation() {}
   // Production stops playback and clears the parsed chart, retaining metadata.
   void stopAndClearSelectedChart() {}
@@ -285,6 +295,8 @@ PROJECTION
     ++folderReloads;
     sidebar.items=fixtureFolders();
     project(sidebar.items);
+    for (int i=0;i<sidebar.size();++i)
+      if (sidebar.items[i].key==activeFolder.key) sidebar.selectedIndex=i;
   }
   void reloadChartList(bool=false) {
     ++chartReloads;
@@ -327,7 +339,7 @@ PROJECTION
       {.key="favorites",.type=T::Favorites},
       {.key="archives",.type=T::SolidArchives},
       {.key="tables-heading",.sectionHeader=true},
-      {.key="table",.type=T::DifficultyTable,.tableId=7},
+      {.key="table",.type=T::DifficultyTable,.count=5,.tableId=7},
       {.key="level",.type=T::DifficultyLevel,.depth=1,.tableId=7,.tableLevel="12"},
       {.key="clear",.type=T::DifficultyClearMark,.depth=2,.tableId=7,.clearMarkFolder=true},
       {.key="courses",.type=T::CoursesRoot},
@@ -345,6 +357,24 @@ int main(int argc,char **argv) {
   MainMenuScene scene;
   auto folders=MainMenuScene::fixtureFolders();
   const std::string scenario=argv[1];
+  if(scenario=="empty-library-tables") {
+    for (int height : {200,1200}) {
+      MainMenuScene empty;
+      empty.sidebar.height=height;
+      empty.reloadFolderItems();
+      empty.openDifficultyTable("deleted");
+      empty.openDifficultyTable("tables-heading");
+      assert(empty.chartReloads==0 && !empty.drawerOpen);
+      empty.expandedLibraryFolders.insert("table");
+      empty.openDifficultyTable("table");
+      assert(empty.drawerOpen && empty.expandedLibraryFolders.contains("table"));
+      assert(empty.activeFolder.type==T::DifficultyTable && empty.chartQueryForActiveFolder().tableId==7);
+      assert(empty.chartReloads==1 && empty.songs.size()==5 && !empty.selectedChartRecord);
+      assert(empty.sidebar.get(empty.sidebar.selectedIndex).key=="table");
+      assert(empty.sidebar.scrollOffset==(height==200 ? 400 : 0));
+    }
+    return 0;
+  }
   if(scenario=="filtered-tab-selection") {
     for (auto tab : {Tab::Play, Tab::Course}) {
       MainMenuScene restored;
@@ -531,6 +561,11 @@ int main(int argc,char **argv) {
       assert(!scene.musicPlaying);
     }
   } else if(scenario=="shell-shortcuts") {
+    MainMenuScene unavailable;
+    unavailable.rootLayout=nullptr;
+    SDL_Event shortcut{.type=SDL_EVENT_KEY_DOWN,.key={.mod=SDL_KMOD_GUI,.key=SDLK_5}};
+    unavailable.handleEvents(shortcut);
+    assert(!unavailable.pendingTab_ && !unavailable.tabPreviewStop_.valid());
     for (int key=SDLK_1;key<=SDLK_5;++key) {
       scene.switchTabAndWait(Tab::Music);
       const int before=scene.musicTab_->digitEvents;
@@ -811,6 +846,9 @@ int main(int argc,char **argv) {
     def test_play_excludes_every_course_folder_kind(self):
         subprocess.run([str(self.binary), "play"], check=True)
 
+    def test_empty_library_opens_table_charts_even_when_sidebar_cannot_scroll(self):
+        subprocess.run([str(self.binary), "empty-library-tables"], check=True)
+
     def test_course_promotes_children_and_preserves_selected_group(self):
         subprocess.run([str(self.binary), "course"], check=True)
 
@@ -868,7 +906,7 @@ struct MainMenuScene {
        *findBmsModal_=&finder, *archiveUnzipModal_=&archive, *tasksDialog_=nullptr;
   View *tabLoadingOverlay_=nullptr, *playOptionsModal=nullptr,
        *overlayPortal=nullptr, *decideOverlay_=nullptr,
-       *revealContextMenu=nullptr, *addBmsContextMenu_=nullptr, *parseLogModalRoot=nullptr,
+       *revealContextMenu=nullptr, *selectorContextMenu_=nullptr, *parseLogModalRoot=nullptr,
        *musicModalRoot=nullptr, *tasksModalRoot=nullptr, *tutorial_=nullptr;
   int lastLayoutWidth=-1,lastLayoutHeight=-1,lastSafeTop=-1,lastSafeLeft=-1,
       lastSafeBottom=-1,lastSafeRight=-1;

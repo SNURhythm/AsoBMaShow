@@ -29,6 +29,16 @@ or integrity checks, and atomic replacement so active data remains recoverable.
 Profile switching rebuilds runtime services through explicit reapply hooks;
 scenes do not retain stale profile-owned resources.
 
+Profile validation rejects links to metadata, settings, input bindings,
+databases, credentials and the IR cache. If startup finds an interrupted
+overwrite and cannot safely inspect one of these files, it retains both
+directories. A confirmed missing required file allows recovery from a valid
+backup.
+
+When chart metadata needs rebuilding, score migration defers filling missing
+play durations until the rebuild finishes. The retry preserves durations
+recorded by new plays in the meantime.
+
 Profile archive execution is not interruptible. Worker shutdown waits for the
 transaction and import temporary-document cleanup, then discards completion.
 Consuming completion joins before the scene applies it. Settings retains picker

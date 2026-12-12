@@ -118,6 +118,37 @@ void writeArchivedPng(const std::filesystem::path &path) {
   archive_write_free(zip);
 }
 
+void checkArchivedThumbnailCache(const std::filesystem::path &zip) {
+  // An absent member keeps the async decoder from generating a replacement.
+  const auto path = archive_file::makeVirtualPath(zip, "missing.png");
+  auto cacheKey = path;
+  cacheKey += ".asobmashow-thumb256-v1.rgba";
+  const auto stored = archive_file::materializeFileBytes(cacheKey, {
+      'A', 'S', 'O', 'B', 'T', 'H', 'M', '1', 1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3, 255});
+  require(stored.has_value(), "archived preview fixture is saved");
+  const auto previewWidth = [&] {
+    ImageView view(0, 0, 32, 32);
+    view.setImageAsync(fspath_to_path_t(path), false);
+    return view.imageWidth();
+  };
+  require(previewWidth() == 1, "a complete archived preview appears synchronously");
+#ifndef _WIN32
+  const auto alias = zip.parent_path() / "unrelated.rgba";
+  std::filesystem::create_hard_link(*stored, alias);
+  require(previewWidth() == 0, "a hard-linked preview is ignored");
+  std::filesystem::remove(*stored);
+  std::filesystem::create_symlink(alias, *stored);
+  require(previewWidth() == 0, "a symlinked preview is ignored");
+  std::filesystem::remove(*stored);
+  std::filesystem::rename(alias, *stored);
+#endif
+  std::ofstream(*stored, std::ios::binary | std::ios::app).put('x');
+  require(previewWidth() == 0, "a preview with trailing bytes is ignored");
+  std::filesystem::resize_file(*stored, 19);
+  require(previewWidth() == 0, "a truncated preview is ignored");
+  std::filesystem::remove(*stored);
+}
+
 #ifndef _WIN32
 bool writeAll(int descriptor, const char *data, std::size_t size) {
   while (size > 0) {
@@ -232,6 +263,7 @@ int main() {
     }
     require(ready && artwork.imageWidth() == 2048 && artwork.imageHeight() == 1024,
             "archived shared artwork keeps its full requested resolution");
+    checkArchivedThumbnailCache(zip);
     ImageView::dropAllCache();
     std::filesystem::remove_all(root);
   }

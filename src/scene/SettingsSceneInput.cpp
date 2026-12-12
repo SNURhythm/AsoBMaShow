@@ -2,6 +2,7 @@
 #include "../GameplayKeyMode.h"
 #include "../i18n/Localization.h"
 #include "SettingsSceneShared.h"
+#include "../settings/NumericInput.h"
 
 #include "SettingsSceneInputActions.h"
 #include "SettingsSceneInputLayout.h"
@@ -170,19 +171,6 @@ std::string formatThreshold(float value) {
   return output.str();
 }
 
-float parseThreshold(std::string_view text) {
-  try {
-    std::size_t consumed = 0;
-    const float value = std::stof(std::string(text), &consumed);
-    if (consumed != text.size()) {
-      return std::numeric_limits<float>::quiet_NaN();
-    }
-    return value;
-  } catch (...) {
-    return std::numeric_limits<float>::quiet_NaN();
-  }
-}
-
 bool matchesDeviceFilter(const input::InputBinding &binding,
                          std::string_view filter) {
   if (filter.empty()) {
@@ -243,7 +231,7 @@ void SettingsScene::requestInputViewRebuild() {
 
 void SettingsScene::commitGyroscopeTurntableSetting(bool stepAngle,
                                                     std::string_view text) {
-  const auto value = parseGyroscopeSettingInteger(text);
+  const auto value = player_settings::parseInteger(text);
   if (!value.has_value()) {
     inputGyroscopeSettingsError = stepAngle
                                       ? i18n::tr("settings.input.step_angle_must_whole_number.message")
@@ -847,14 +835,10 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
         };
         appendNumericSetting(virtualControllerBody, metrics, i18n::message(label), read,
             defaultValue, 5.0F, 0, [this, controllerKeyMode, displayScale, member](const std::string &text) {
-              float value;
-              try {
-                std::size_t consumed = 0;
-                value = std::stof(text, &consumed) / displayScale;
-                if (consumed != text.size() || !std::isfinite(value)) return;
-              } catch (...) { return; }
+              const auto value = player_settings::parseFloat(text);
+              if (!value) return;
               auto next = context.inputProfile.virtualControllerForKeyMode(controllerKeyMode);
-              member(next) = value;
+              member(next) = *value / displayScale;
               commitVirtualControllerSetting(controllerKeyMode, next);
             });
       };
@@ -1097,7 +1081,8 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
         input->setThemedColor(app_theme::textPrimary);
         input->onEditingFinished(
             [onCommit = std::move(onCommit)](const std::string &text) {
-              onCommit(parseThreshold(text));
+              onCommit(player_settings::parseFloat(text).value_or(
+                  std::numeric_limits<float>::quiet_NaN()));
             });
         field->addView(input);
         return field;

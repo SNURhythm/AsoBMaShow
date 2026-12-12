@@ -3,6 +3,8 @@
 #include <map>
 #include <set>
 
+#include "../BmsMetadataText.h"
+#include "../CanonicalDigest.h"
 #include "../path.h"
 
 #include <algorithm>
@@ -53,33 +55,35 @@ MusicSelectRepositoryProjection::loadDirectoryRecords(
     const auto &hashes = directory.id.value.starts_with("command:lamp-update:")
                              ? improvements->lamp[day]
                              : improvements->score[day];
-    std::vector<std::filesystem::path> paths;
+    // Read full records once. Keep raw SongData so every installation of a
+    // chart contributes to folder statistics, including virtual paths.
+    constexpr std::size_t batchSize = 256;
+    auto &batch = query.allowedSha256.emplace();
+    batch.reserve(std::min(batchSize, hashes.size()));
+    std::vector<ChartMetaRecord> records;
     for (const auto &hash : hashes) {
       checkCancelled();
-      for (const auto &meta : session.SelectChartMetaByHash(hash, {}, stop)) {
-        checkCancelled();
-        paths.push_back(meta.BmsPath);
+      auto key = asobmshow::bms_metadata::normalizedHash(hash);
+      if (!canonical_digest::isCanonicalLowerHex(key, 64)) continue;
+      batch.push_back(std::move(key));
+      if (batch.size() == batchSize) {
+        session.QueryChartMeta(query, records, stop);
+        batch.clear();
       }
     }
+    if (!batch.empty()) session.QueryChartMeta(query, records, stop);
+
+    // Distinct spellings of one digest can fall in different batches. Keep
+    // one record per path in the same order as the original directory view.
+    const auto path = [&](const ChartMetaRecord &record) -> const auto & {
+      checkCancelled();
+      return record.meta.BmsPath;
+    };
+    std::erase_if(records, [&](const auto &record) { return path(record).empty(); });
+    std::ranges::sort(records, {}, path);
+    const auto duplicates = std::ranges::unique(records, {}, path);
+    records.erase(duplicates.begin(), duplicates.end());
     checkCancelled();
-    std::ranges::sort(paths, [&](const auto &left, const auto &right) {
-      checkCancelled();
-      return left < right;
-    });
-    std::vector<ChartMetaRecord> records;
-    constexpr std::size_t batchSize = 1'024;
-    for (std::size_t offset = 0; offset < paths.size(); offset += batchSize) {
-      checkCancelled();
-      auto batch = session.SelectChartMetaByPaths(std::span(paths).subspan(
-          offset, std::min(batchSize, paths.size() - offset)), stop);
-      if (batch.status != ChartMetaPathBatchReadStatus::Loaded) {
-        throw std::runtime_error(batch.diagnostic);
-      }
-      for (auto &record : batch.records) {
-        checkCancelled();
-        records.push_back(std::move(record));
-      }
-    }
     return records;
   }
   default: return {};

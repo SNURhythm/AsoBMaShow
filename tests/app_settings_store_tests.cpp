@@ -1,6 +1,8 @@
 #include "../src/AppSettingsStore.h"
+#include "../src/AssistOptionUtils.h"
 #include "../src/settings/AppearanceSections.h"
 #include "../src/scene/SettingsSearch.h"
+#include "../src/i18n/Localization.h"
 #include "../src/ScratchlessGameplayPolicy.h"
 #include "../src/AtomicFile.h"
 #include "../src/VersionedJson.h"
@@ -24,6 +26,9 @@
 #include <streambuf>
 #include <string>
 #include <system_error>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace {
 int failures = 0;
@@ -304,6 +309,27 @@ void testMonoAudioRoundTrip() {
   const auto invalid = AppSettingsStore::Load(path);
   expect(!invalid.settings.audioVideo.audio.monoAudio && !invalid.diagnostics.empty(),
          "malformed mono audio is diagnosed and retains the stereo default");
+}
+
+void testLegacyInvalidNumbersPreserveLastValidSetting() {
+  std::istringstream input(
+      "audio_offset_ms = +19\naudio_offset_ms=27ms\n"
+      "visible_time_green_number=420\nvisible_time_green_number=3.5\n"
+      "gameplay_hispeed=2.5\ngameplay_hispeed=NaN\n"
+      "bga_blur_strength=3.5\nbga_blur_strength=7px\n"
+      "bga_enabled=no\nbga_enabled=maybe\nvisual_offset_ms=-13\n");
+  const auto result = AppSettingsStore::LoadLegacyCfgStreamForTesting(input);
+  const auto &settings = result.settings;
+  expect(result.status == AppSettingsLoadStatus::Loaded &&
+             settings.audioOffsetMs == 19 && settings.visualOffsetMs == -13 &&
+             settings.visibleTimeGreenNumber() == 420 &&
+             settings.gameplayHispeed == 2.5F && settings.bgaBlurStrength == 3.5F &&
+             !settings.bgaEnabled,
+         "invalid overrides preserve earlier values and later settings still load");
+  expect(hasDiagnostic(result.diagnostics, "audio_offset_ms", "") &&
+             hasDiagnostic(result.diagnostics, "gameplay_hispeed", "") &&
+             !hasDiagnostic(result.diagnostics, "27ms", ""),
+         "bad numeric settings identify the key without logging field contents");
 }
 
 void testLegacyFixtureLoadsEverySetting() {
@@ -951,6 +977,16 @@ void testBpmGuideAssistOptionPersists() {
   expect(loaded.status == AppSettingsLoadStatus::Loaded &&
              loaded.settings.selectedAssistOption == "BPM-GUIDE",
          "BPM Guide survives settings round trip");
+
+  settings.selectedAssistOption = assist_options::kDragBpmGuide;
+  expect(AppSettingsStore::Save(path, settings, error),
+         "combined assists save successfully: " + error);
+  const auto combined = AppSettingsStore::Load(path);
+  const auto &option = combined.settings.selectedAssistOption;
+  expect(combined.status == AppSettingsLoadStatus::Loaded &&
+             option == "DRAG+BPM-GUIDE" && assist_options::isDragMode(option) &&
+             assist_options::isBpmGuide(option),
+         "Drag and BPM Guide stay enabled together after reload");
 }
 
 void testSchemaThreeMigrationDisablesCompatibility() {
@@ -1890,15 +1926,19 @@ void testIrDefaultsMigrationAndOriginSanitization() {
 void testPlaybackSelectionSanitizationAndLegacyDefaults() {
   AppSettings rounded;
   rounded.selectedPlaybackRatePercent = 73;
+  rounded.selectedPlaybackMode = audio::PlaybackMode::TimeStretch;
   rounded.sanitize();
-  expect(rounded.selectedPlaybackRatePercent == 75,
-         "normal-play rate rounds to the nearest supported step");
+  expect(rounded.selectedPlaybackRatePercent == 75 &&
+             rounded.selectedPlaybackMode == audio::PlaybackMode::TimeStretch,
+         "normal-play rate rounds without changing time stretch");
 
   AppSettings clamped;
   clamped.selectedPlaybackRatePercent = 250;
+  clamped.selectedPlaybackMode = static_cast<audio::PlaybackMode>(99);
   clamped.sanitize();
-  expect(clamped.selectedPlaybackRatePercent == 200,
-         "normal-play rate clamps to the supported maximum");
+  expect(clamped.selectedPlaybackRatePercent == 200 &&
+             clamped.selectedPlaybackMode == audio::PlaybackMode::PitchShift,
+         "normal play clamps excessive rates and resets unknown modes");
 
   AppSettings musicPlayerRounded;
   musicPlayerRounded.musicPlayerPlaybackRatePercent = 73;
@@ -1915,6 +1955,17 @@ void testPlaybackSelectionSanitizationAndLegacyDefaults() {
          "invalid music-player mode falls back to pitch shift");
 
   TempDirectory temp;
+  const auto stretchPath = temp.path() / "time-stretch-settings.json";
+  std::string error;
+  expect(AppSettingsStore::Save(stretchPath, rounded, error),
+         "time-stretch settings save");
+  const auto restored = AppSettingsStore::Load(stretchPath);
+  expect(restored.status == AppSettingsLoadStatus::Loaded &&
+             restored.settings.selectedPlaybackRatePercent == 75 &&
+             restored.settings.selectedPlaybackMode == audio::PlaybackMode::TimeStretch &&
+             restored.settings.musicPlayerPlaybackMode == audio::PlaybackMode::PitchShift,
+         "gameplay time stretch round-trips independently of music player mode");
+
   const auto path = temp.path() / "legacy-neutral-settings.json";
   writeFile(path, R"({"schemaVersion":1,"audioOffsetMs":12})");
   const auto legacy = AppSettingsStore::Load(path);
@@ -2163,6 +2214,57 @@ void testInvalidValuesAreSanitizedWithDiagnostics() {
   expect(!result.diagnostics.empty(), "invalid values produce diagnostics");
 }
 
+void testAtomicWritesPreserveRacingStagingEntries() {
+  for (const bool withBackup : {false, true}) {
+    TempDirectory temp;
+    const auto target = temp.path() / "settings.json";
+    const auto staging = temp.path() / (withBackup ? "settings.json.bak.pending"
+                                                   : "settings.json.tmp");
+    const auto other = temp.path() / "other";
+    writeFile(target, "current");
+    writeFile(other, "unrelated");
+    auto operations = withBackup ? atomic_file::defaultOperations()
+                                 : atomic_file::privateFileOperations();
+    const auto create = operations.writeAndSync;
+    operations.writeAndSync = [&](const auto &path, auto bytes, auto &error) {
+      if (path == staging) {
+        std::filesystem::create_hard_link(other, staging);
+      }
+      return create(path, bytes, error);
+    };
+    const std::string replacement = "replacement";
+    const auto bytes = std::as_bytes(std::span(replacement));
+    std::string error;
+    const bool saved = withBackup
+                           ? atomic_file::writeWithBackup(target, bytes, error, &operations)
+                           : atomic_file::writeWithoutBackup(target, bytes, error, &operations);
+    expect(!saved && !error.empty() && readFile(target) == "current",
+           "a collision during staging fails before replacing the destination");
+    expect(readFile(other) == "unrelated" && readFile(staging) == "unrelated",
+           "failed staging neither truncates nor deletes a racing hard link");
+  }
+}
+
+void testNonRegularSettingsFiles() {
+  TempDirectory temp;
+  const auto path = temp.path() / "settings.json";
+#ifdef _WIN32
+  std::filesystem::create_directory(path);
+#else
+  if (::mkfifo(path.c_str(), 0600) != 0) {
+    expect(false, "create settings FIFO fixture");
+    return;
+  }
+#endif
+  expect(versioned_json::loadAndMigrate(path, 0, {}).status ==
+             versioned_json::LoadStatus::IoError,
+         "settings load rejects non-regular entries before opening them");
+  std::string diagnostic;
+  expect(!atomic_file::writeWithBackup(path, {}, diagnostic) &&
+             !std::filesystem::exists(temp.path() / "settings.json.tmp"),
+         "backup never opens a special file or leaves a staging file");
+}
+
 void testAtomicFailureRestoresDestinationAndExistingBackup() {
   TempDirectory temp;
   const auto target = temp.path() / "settings.json";
@@ -2259,11 +2361,13 @@ void testAtomicUnicodeBackupLifecycle() {
            "atomic Unicode replacement removes staging files");
     writeFile(pending, "pending");
     writeFile(previous, "previous");
+    writeFile(temporary, "interrupted");
     const bool cleaned = atomic_file::removeBackupArtifacts(target, error);
     expect(cleaned, "atomic Unicode backup cleanup succeeds: " + error);
     expect(!std::filesystem::exists(backup) &&
                !std::filesystem::exists(pending) &&
-               !std::filesystem::exists(previous),
+               !std::filesystem::exists(previous) &&
+               !std::filesystem::exists(temporary),
            "atomic Unicode cleanup removes every backup artifact");
     expect(readFile(target) == "third",
            "atomic Unicode backup cleanup preserves the destination");
@@ -3209,9 +3313,28 @@ void testAppearanceSections() {
 
 void testSettingsSearch() {
   using namespace settings_search;
-  const auto resolve = [](std::string_view id) {
-    return id == "settings.clarity.overlays" ? std::string("공유 오버레이") : std::string(id);
-  };
+  const auto resolve = [](std::string_view id) { return i18n::tr(id.data()); };
+  const auto previousLanguage = i18n::language();
+  for (const auto language : {i18n::Language::English, i18n::Language::Korean, i18n::Language::Japanese,
+                              i18n::Language::SimplifiedChinese, i18n::Language::TraditionalChinese}) {
+    i18n::setLanguage(language);
+    const auto sfx = search("SFX", resolve);
+    expect(sfx.size() == 2 && sfx[0].title == "settings.audio.volume.gameplay_sfx.label" &&
+               sfx[1].title == "settings.audio.volume.menu_sfx.label",
+           "SFX finds both volume controls in every locale");
+    for (const auto key : {"settings.audio.volume.gameplay_sfx.label", "settings.audio.volume.menu_sfx.label",
+                           "settings.audio.count_in.label"}) {
+      const auto query = std::string(i18n::tr("settings.navigation.audio.label")) + " " + i18n::tr(key);
+      const auto matches = search(query, resolve);
+      expect(std::ranges::any_of(matches, [key](const Result &entry) {
+        return entry.destination == Destination::Audio && entry.title == key;
+      }), "a localized Audio breadcrumb reaches the named control");
+    }
+    const auto countIn = search("Count-in", resolve);
+    expect(countIn.size() == 1 && countIn[0].title == "settings.audio.count_in.label",
+           "the hyphenated Count-in alias resolves directly to the setting");
+  }
+  i18n::setLanguage(i18n::Language::Korean);
   const auto timing = search("  +/- MS  ", resolve);
   expect(!timing.empty() && timing.front().destination == Destination::Skin,
          "search accepts aliases and routes custom timing to selected skin");
@@ -3222,6 +3345,7 @@ void testSettingsSearch() {
          "search uses localized section titles");
   expect(search("not-a-setting-xyz", resolve).empty(), "unknown search has no matches");
   expect(search("   ", resolve).empty(), "empty query does not cover the settings page");
+  i18n::setLanguage(previousLanguage);
 }
 
 int main() {
@@ -3250,6 +3374,7 @@ int main() {
   testOrientationPresentationMigrationAndIndependentRoundTrip();
   testPresentationValidationAndRuntimeSelection();
   testLegacyFixtureLoadsEverySetting();
+  testLegacyInvalidNumbersPreserveLastValidSetting();
   testJsonRoundTripIncludesAudioAndVideo();
   testGameplaySkinPlayerConfigSelectorsRoundTrip();
   testGameplaySkinPlayerConfigSelectorsUseBeatorajaBounds();
@@ -3295,6 +3420,8 @@ int main() {
   testOversizedVersionsAndSettingsFailClosed();
   testLegacyIoFailuresAreInvalid();
   testInvalidValuesAreSanitizedWithDiagnostics();
+  testAtomicWritesPreserveRacingStagingEntries();
+  testNonRegularSettingsFiles();
   testAtomicFailureRestoresDestinationAndExistingBackup();
   testAtomicSuccessRotatesOneBackupGeneration();
   testAtomicFirstSaveCreatesNestedParents();

@@ -6,6 +6,7 @@
 #include "GameplayBgaFrame.h"
 #include "../rendering/ContentIdentity.h"
 #include "JukeboxSchedulerWake.h"
+#include "ScheduledAudioEvent.h"
 #include <algorithm>
 #include <array>
 #include <thread>
@@ -96,15 +97,6 @@ SelectBgaPoorSequenceIndexAt(const BgaPoorSequenceSchedule &schedule,
 [[nodiscard]] std::optional<long long>
 NextBgaPoorSequenceStartAfter(const BgaPoorSequenceSchedule &schedule,
                               long long timelineMicros) noexcept;
-
-struct ScheduledAudioEvent {
-  long long timeMicros = 0;
-  int wav = bms_parser::Parser::NoWav;
-  audio::Bus bus = audio::Bus::Bgm;
-  std::uint64_t voiceId = 0;
-  bool setVoiceGain = false;
-  float gain = 1.0F;
-};
 
 enum class JukeboxAudioSource : std::uint8_t {
   BackgroundNote,
@@ -356,11 +348,9 @@ private:
                                  const std::filesystem::path &materializedPath,
                                  const std::filesystem::path &displayPath,
                                  std::atomic_bool &isCancelled);
-  bool loadImagePath(int id, const std::filesystem::path &path,
-                     std::atomic_bool &isCancelled);
-  bool loadImageBytes(int id, const std::filesystem::path &path,
-                      const std::vector<unsigned char> &bytes,
-                      std::atomic_bool &isCancelled);
+  bool loadImage(int id, const std::filesystem::path &path,
+                 std::atomic_bool &isCancelled,
+                 std::optional<std::span<const unsigned char>> encoded = std::nullopt);
   void clearVisualResources();
   void scheduleVisuals(bms_parser::Chart &chart,
                        std::atomic_bool &isCancelled);

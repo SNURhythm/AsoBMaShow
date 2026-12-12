@@ -237,7 +237,7 @@ with tempfile.TemporaryDirectory(prefix='replay-encode-cancellation-') as direct
 print('Codec stall cancellation passed')
 
 async_start = source.index('class ReplayAsyncFrameEncoder {')
-async_end = source.index('\nReplayVideoExportResult\nrenderReplayVideoToMp4', async_start)
+async_end = source.index('\n};', async_start) + len('\n};')
 async_fixture = r'''
 #include <atomic>
 #include <chrono>
@@ -262,7 +262,7 @@ std::stop_source nativeStop;
 std::atomic_int encoded{0};
 long long elapsedMicros(std::chrono::steady_clock::time_point) { return 0; }
 void SDL_Delay(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
-class ReplayPlatformMp4StreamWriter {
+class ReplayMp4StreamWriter {
   std::stop_token stop;
 public:
   bool open(const std::filesystem::path &, const std::filesystem::path &, int, int, int,

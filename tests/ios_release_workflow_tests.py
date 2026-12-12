@@ -205,6 +205,7 @@ class IOSReleaseWorkflowTests(unittest.TestCase):
         testflight = self.workflow.split("  ios-testflight:", 1)[1]
         self.assertIn("github.event_name == 'pull_request'", firebase)
         self.assertIn("github.base_ref == 'develop'", firebase)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", firebase)
         self.assertNotIn("pull_request", testflight)
         self.assertIn("fastlane ios firebase", firebase)
         self.assertIn("fastlane ios testflight_release", testflight)

@@ -47,6 +47,7 @@ class BMSRenderer;
 class PlayfieldPresentation;
 class PlayfieldProjection;
 struct PlayfieldProjectionResult;
+namespace audio { struct Volumes; }
 namespace gameplay { class RealtimeTouchInputRouter; }
 struct GameplayGaugeRules;
 class RhythmInputHandler;
@@ -126,6 +127,7 @@ private:
   AppearancePage appearancePage = AppearancePage::Skin;
   bool skinDetailsVisible = false;
   std::string settingsSearchQuery;
+  std::string_view pendingSettingsSearchLabel;
   bool settingsSearchOpen = false;
   bool settingsScrollResetRequested = false;
   std::string pendingSectionAction;
@@ -168,7 +170,8 @@ private:
   };
 
   bool selectSettingsTab(SettingsTab tab);
-  void openSettingsSearchResult(settings_search::Destination destination);
+  void openSettingsSearchResult(settings_search::Result result);
+  void revealSettingsSearchResult();
   void appendSettingsSearch(View *body, const settings_scene::LayoutMetrics &metrics);
   void appendAppearanceNavigation(View *body, const settings_scene::LayoutMetrics &metrics);
   void appendAppearanceShortcut(View *body, const settings_scene::LayoutMetrics &metrics, AppearancePage page);
@@ -251,7 +254,6 @@ private:
   Button *judgementCounterPositionButton = nullptr;
   Button *gaugeBarPositionButton = nullptr;
   Button *bgaModeButton = nullptr;
-  Button *bgaDisplayModeButton = nullptr;
   Button *uiThemeModeButton = nullptr;
   Button *archiveCacheCleanupButton = nullptr;
   Button *profileTabButton = nullptr;
@@ -308,11 +310,12 @@ private:
   ChoiceControlView *displayVsyncDropdown = nullptr;
   DropdownView *displayFrameCapDropdown = nullptr;
   DropdownView *displayAntiAliasingDropdown = nullptr;
-  TextInputBox *masterVolumeInput = nullptr;
-  TextInputBox *bgmVolumeInput = nullptr;
-  TextInputBox *keysoundVolumeInput = nullptr;
-  TextInputBox *menuSfxVolumeInput = nullptr;
-  TextInputBox *gameplaySfxVolumeInput = nullptr;
+  using VolumeMember = float audio::Volumes::*;
+  struct VolumeInput {
+    TextInputBox *input;
+    VolumeMember member;
+  };
+  std::vector<VolumeInput> volumeInputs;
   TextView *audioEffectiveText = nullptr;
   std::optional<audio::RuntimeState> displayedAudioState;
   TextView *audioStatusText = nullptr;
@@ -708,8 +711,7 @@ private:
   void setAudioStatus(const i18n::Text &message, const SDL_Color &color);
   void setDisplayStatus(const i18n::Text &message, const SDL_Color &color);
   void syncVolumeInputText(bool force = false);
-  void commitVolumeInput(TextInputBox *input, int busIndex);
-  void adjustVolume(int busIndex, int deltaPercent);
+  void commitVolumeInput(VolumeMember member, std::optional<int> percent);
   bool playSettingsTestSound();
   void syncOffsetInputText(bool force = false);
   void syncVisualOffsetInputText(bool force = false);

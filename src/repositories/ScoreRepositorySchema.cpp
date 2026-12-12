@@ -60,10 +60,7 @@ constexpr const char *kCourseScoreIdentityIndexSql =
     "course_scores(course_key, ln_mode, clear_type)";
 
 using asobmshow::bms_metadata::normalizedHash;
-using asobmshow::chart_sql::boundNormalizedHashMatchCondition;
-using asobmshow::chart_sql::boundStoredOrLegacyBmsPathMatchCondition;
-using asobmshow::chart_sql::chartSourceArchiveSizeExpr;
-using asobmshow::chart_sql::chartSourcePriorityExpr;
+using asobmshow::chart_sql::chartSourceOrderBy;
 using asobmshow::chart_sql::normalizedSqlHash;
 using asobmshow::chart_sql::storedOrLegacyBmsPathMatchCondition;
 
@@ -83,13 +80,6 @@ bool ensureScorePlayDurationColumn(sqlite3 *db);
 bool ensureScorePlayDurationInvariant(sqlite3 *db, bool repairExistingRows);
 bool ensureScoreSelectorMetricColumns(sqlite3 *db);
 bool backfillScoreSelectorMetrics(sqlite3 *db);
-bool attachChartDatabaseForScoreMigration(
-    sqlite3 *db, const std::filesystem::path &chartPath);
-void detachChartDatabaseForScoreMigration(sqlite3 *db);
-bool scoreMigrationChartDatabaseIsAttached(sqlite3 *db);
-bool chartDatabaseHasRowsForScoreMigration(sqlite3 *db);
-std::string scoreMigrationChartMatchPredicate(std::string_view chartAlias);
-std::string scoreMigrationChartMatchRankExpr(std::string_view chartAlias);
 
 bool ensureScoreDatabaseDirectory(const std::filesystem::path &path,
                                   std::string &errorMessage) {
@@ -1275,8 +1265,7 @@ bool migrateScoreDatabaseToVersion11(sqlite3 *db) {
   return true;
 }
 
-bool migrateScoreDatabaseToVersion12(
-    sqlite3 *db, const std::filesystem::path &chartDatabasePath) {
+bool migrateScoreDatabaseToVersion12(sqlite3 *db) {
   std::string versionError;
   const auto version = readSqliteUserVersion(db, versionError);
   if (!version.has_value()) {
@@ -1296,69 +1285,10 @@ bool migrateScoreDatabaseToVersion12(
             kCourseScoreProjectionSchemaVersion);
     return false;
   }
-  if (!ensureScorePlayDurationColumn(db)) {
-    return false;
-  }
-
-  bool updated = false;
-  const bool attachedHere = !scoreMigrationChartDatabaseIsAttached(db);
-  if (!attachedHere ||
-      attachChartDatabaseForScoreMigration(db, chartDatabasePath)) {
-    if (chartDatabaseHasRowsForScoreMigration(db)) {
-      const std::string chartTable =
-          std::string(kScoreMigrationChartSchema) + ".chart_meta";
-      const std::string matchPredicate =
-          scoreMigrationChartMatchPredicate("cm");
-      const std::string matchRank = scoreMigrationChartMatchRankExpr("cm");
-      const std::string betterMatchRank =
-          scoreMigrationChartMatchRankExpr("cm_better");
-      const std::string sourcePriority = chartSourcePriorityExpr("cm");
-      const std::string betterSourcePriority =
-          chartSourcePriorityExpr("cm_better");
-      const std::string sourceArchiveSize = chartSourceArchiveSizeExpr("cm");
-      const std::string betterSourceArchiveSize =
-          chartSourceArchiveSizeExpr("cm_better");
-      const std::string betterMatchPredicate =
-          "NOT EXISTS (SELECT 1 FROM " + chartTable + " cm_better WHERE " +
-          scoreMigrationChartMatchPredicate("cm_better") + " AND (" +
-          betterMatchRank + " < " + matchRank + " OR (" +
-          betterMatchRank + " = " + matchRank + " AND (" +
-          betterSourcePriority + " < " + sourcePriority + " OR (" +
-          betterSourcePriority + " = " + sourcePriority + " AND (" +
-          betterSourceArchiveSize + " < " + sourceArchiveSize + " OR (" +
-          betterSourceArchiveSize + " = " + sourceArchiveSize +
-          " AND cm_better.path < cm.path)))))))";
-      const std::string bestMatchPredicate =
-          matchPredicate + " AND " + betterMatchPredicate;
-      const std::string updateQuery =
-          "UPDATE scores SET play_duration_seconds = COALESCE((SELECT "
-          "MIN(" +
-          std::to_string(ScoreStageProvenance::kMaximumPlayDurationSeconds) +
-          ", MAX(0, CAST(cm.length / 1000000 AS INTEGER))) FROM " +
-          chartTable + " cm WHERE " + bestMatchPredicate +
-          " ORDER BY cm.path LIMIT 1), 0) WHERE score_source = " +
-          std::to_string(static_cast<int>(ScoreStorageSource::LocalGameplay)) +
-          " AND play_duration_seconds = 0";
-      if (!execSql(db, updateQuery.c_str(),
-                   "backfilling score play durations from chart metadata")) {
-        if (attachedHere) {
-          detachChartDatabaseForScoreMigration(db);
-        }
-        return false;
-      }
-      updated = sqlite3_changes(db) > 0;
-    }
-    if (attachedHere) {
-      detachChartDatabaseForScoreMigration(db);
-    }
-  }
-  if (!setDatabaseUserVersion(db, kScorePlayDurationSchemaVersion)) {
-    return false;
-  }
-  if (updated) {
-    score_repository_detail::IncrementRevision();
-  }
-  return true;
+  // Version 13 runs next and owns the backfill. A chart awaiting rebuild
+  // may still have a nonzero stale length that a later retry cannot correct.
+  return ensureScorePlayDurationColumn(db) &&
+         setDatabaseUserVersion(db, kScorePlayDurationSchemaVersion);
 }
 
 bool sqliteTableExists(sqlite3 *db, const char *tableName, bool &exists,
@@ -1702,8 +1632,8 @@ void detachChartDatabaseForScoreMigration(sqlite3 *db) {
 }
 
 bool chartDatabaseHasRowsForScoreMigration(sqlite3 *db) {
-  const std::string query = std::string("SELECT COUNT(*) FROM ") +
-                            kScoreMigrationChartSchema + ".chart_meta";
+  const std::string query = std::string("SELECT EXISTS(SELECT 1 FROM ") +
+                            kScoreMigrationChartSchema + ".chart_meta)";
   return selectScalarInt(db, query, 0) > 0;
 }
 
@@ -1736,6 +1666,25 @@ bool scoreMigrationChartDatabaseIsAttached(sqlite3 *db) {
     }
   }
   return false;
+}
+
+// Both legacy migrations use the same chart identity and source preference.
+// Rank the candidates directly so duplicate charts need only one lookup per
+// score. Hashes can still contain whitespace or uppercase letters before v3.
+std::string scoreMigrationChartValue(std::string_view expression) {
+  const auto hashMatch = [](std::string_view score, std::string_view chart) {
+    return asobmshow::chart_sql::sqlTextHasValue(score) + " AND " +
+           normalizedSqlHash(chart) + " = " + normalizedSqlHash(score);
+  };
+  const auto sha = hashMatch("scores.chart_sha256", "cm.sha256");
+  const auto md5 = hashMatch("scores.chart_md5", "cm.md5");
+  const auto path =
+      storedOrLegacyBmsPathMatchCondition("scores.chart_path", "cm.path");
+  return "(SELECT " + std::string(expression) + " FROM " +
+         kScoreMigrationChartSchema + ".chart_meta cm WHERE (" + sha +
+         ") OR (" + md5 + ") OR (" + path + ") ORDER BY CASE WHEN " +
+         sha + " THEN 0 WHEN " + md5 + " THEN 1 ELSE 2 END, " +
+         chartSourceOrderBy("cm") + " LIMIT 1)";
 }
 
 bool migrateScoreDatabaseToVersion13(
@@ -1782,9 +1731,9 @@ bool migrateScoreDatabaseToVersion13(
         chartDatabaseHasRowsForScoreMigration(db);
     if (!chartDatabaseHasRows) {
       const std::string pendingDurationQuery =
-          "SELECT COUNT(*) FROM scores WHERE score_source = " +
+          "SELECT EXISTS(SELECT 1 FROM scores WHERE score_source = " +
           std::to_string(static_cast<int>(ScoreStorageSource::LocalGameplay)) +
-          " AND play_duration_seconds = 0";
+          " AND play_duration_seconds = 0)";
       if (chartDatabaseRebuildState != 0 &&
           selectScalarInt(db, pendingDurationQuery, 0) > 0) {
         if (attachedHere) {
@@ -1796,36 +1745,13 @@ bool migrateScoreDatabaseToVersion13(
       }
     }
     if (chartDatabaseHasRows) {
-      const std::string chartTable =
-          std::string(kScoreMigrationChartSchema) + ".chart_meta";
-      const std::string matchPredicate = scoreMigrationChartMatchPredicate("cm");
-      const std::string matchRank = scoreMigrationChartMatchRankExpr("cm");
-      const std::string betterMatchRank =
-          scoreMigrationChartMatchRankExpr("cm_better");
-      const std::string sourcePriority = chartSourcePriorityExpr("cm");
-      const std::string betterSourcePriority =
-          chartSourcePriorityExpr("cm_better");
-      const std::string sourceArchiveSize = chartSourceArchiveSizeExpr("cm");
-      const std::string betterSourceArchiveSize =
-          chartSourceArchiveSizeExpr("cm_better");
-      const std::string betterMatchPredicate =
-          "NOT EXISTS (SELECT 1 FROM " + chartTable + " cm_better WHERE " +
-          scoreMigrationChartMatchPredicate("cm_better") + " AND (" +
-          betterMatchRank + " < " + matchRank + " OR (" +
-          betterMatchRank + " = " + matchRank + " AND (" +
-          betterSourcePriority + " < " + sourcePriority + " OR (" +
-          betterSourcePriority + " = " + sourcePriority + " AND (" +
-          betterSourceArchiveSize + " < " + sourceArchiveSize + " OR (" +
-          betterSourceArchiveSize + " = " + sourceArchiveSize +
-          " AND cm_better.path < cm.path)))))))";
-      const std::string updateQuery =
-          "UPDATE scores SET play_duration_seconds = COALESCE((SELECT "
+      const std::string duration =
           "MIN(" +
           std::to_string(ScoreStageProvenance::kMaximumPlayDurationSeconds) +
-          ", MAX(0, CAST(cm.length / 1000000 AS INTEGER))) FROM " +
-          chartTable + " cm WHERE " + matchPredicate + " AND " +
-          betterMatchPredicate +
-          " ORDER BY cm.path LIMIT 1), 0) WHERE score_source = " +
+          ", MAX(0, CAST(cm.length / 1000000 AS INTEGER)))";
+      const std::string updateQuery =
+          "UPDATE scores SET play_duration_seconds = COALESCE(" +
+          scoreMigrationChartValue(duration) + ", 0) WHERE score_source = " +
           std::to_string(static_cast<int>(ScoreStorageSource::LocalGameplay)) +
           " AND play_duration_seconds = 0";
       if (!execSql(db, updateQuery.c_str(),
@@ -2027,47 +1953,6 @@ bool migrateScoreGoalsToVersion15(sqlite3 *db) {
          execSql(db, "INSERT INTO score_v15_migration_state VALUES(1)", "recording goal migration completion");
 }
 
-std::string scoreMigrationHashHasValue(std::string_view columnName) {
-  const std::string column(columnName);
-  return "scores." + column + " IS NOT NULL AND trim(scores." + column +
-         ") != ''";
-}
-
-std::string scoreMigrationHashMatchCondition(std::string_view scoreColumn,
-                                             std::string_view chartAlias,
-                                             std::string_view chartColumn) {
-  const std::string score(scoreColumn);
-  const std::string alias(chartAlias);
-  const std::string chart(chartColumn);
-  return scoreMigrationHashHasValue(score) + " AND lower(trim(" + alias + "." +
-         chart + ")) = lower(trim(scores." + score + "))";
-}
-
-std::string scoreMigrationPathMatchCondition(std::string_view chartAlias) {
-  const std::string alias(chartAlias);
-  return storedOrLegacyBmsPathMatchCondition("scores.chart_path",
-                                             alias + ".path");
-}
-
-std::string scoreMigrationChartMatchPredicate(std::string_view chartAlias) {
-  return "((" +
-         scoreMigrationHashMatchCondition("chart_sha256", chartAlias,
-                                          "sha256") +
-         ") OR (" +
-         scoreMigrationHashMatchCondition("chart_md5", chartAlias, "md5") +
-         ") OR (" + scoreMigrationPathMatchCondition(chartAlias) + "))";
-}
-
-std::string scoreMigrationChartMatchRankExpr(std::string_view chartAlias) {
-  return "(CASE WHEN " +
-         scoreMigrationHashMatchCondition("chart_sha256", chartAlias,
-                                          "sha256") +
-         " THEN 0 WHEN " +
-         scoreMigrationHashMatchCondition("chart_md5", chartAlias, "md5") +
-         " THEN 1 WHEN " + scoreMigrationPathMatchCondition(chartAlias) +
-         " THEN 2 ELSE 3 END)";
-}
-
 bool migrateLegacyScoreLongNoteModes(
     sqlite3 *db, const std::filesystem::path &chartDatabasePath,
     bool &completed) {
@@ -2078,9 +1963,9 @@ bool migrateLegacyScoreLongNoteModes(
     return false;
   }
 
-  const int scoreCount = selectScalarInt(db, "SELECT COUNT(*) FROM scores", 0);
-  if (scoreCount > 0 &&
-      chartDatabaseRebuildStateForScoreMigration(db) > 0) {
+  const bool hasScores =
+      selectScalarInt(db, "SELECT EXISTS(SELECT 1 FROM scores)") != 0;
+  if (hasScores && chartDatabaseRebuildStateForScoreMigration(db) > 0) {
     if (attachedHere) {
       detachChartDatabaseForScoreMigration(db);
     }
@@ -2089,7 +1974,7 @@ bool migrateLegacyScoreLongNoteModes(
     completed = true;
     return true;
   }
-  if (scoreCount > 0 && !chartDatabaseHasRowsForScoreMigration(db)) {
+  if (hasScores && !chartDatabaseHasRowsForScoreMigration(db)) {
     if (attachedHere) {
       detachChartDatabaseForScoreMigration(db);
     }
@@ -2099,36 +1984,14 @@ bool migrateLegacyScoreLongNoteModes(
     return true;
   }
 
-  const std::string chartTable =
-      std::string(kScoreMigrationChartSchema) + ".chart_meta";
-  const std::string matchPredicate = scoreMigrationChartMatchPredicate("cm");
-  const std::string matchRank = scoreMigrationChartMatchRankExpr("cm");
-  const std::string betterMatchRank =
-      scoreMigrationChartMatchRankExpr("cm_better");
-  const std::string sourcePriority = chartSourcePriorityExpr("cm");
-  const std::string betterSourcePriority = chartSourcePriorityExpr("cm_better");
-  const std::string sourceArchiveSize = chartSourceArchiveSizeExpr("cm");
-  const std::string betterSourceArchiveSize =
-      chartSourceArchiveSizeExpr("cm_better");
-  const std::string betterMatchPredicate =
-      "NOT EXISTS (SELECT 1 FROM " + chartTable + " cm_better WHERE " +
-      scoreMigrationChartMatchPredicate("cm_better") + " AND (" +
-      betterMatchRank + " < " + matchRank + " OR (" + betterMatchRank + " = " +
-      matchRank + " AND (" + betterSourcePriority + " < " + sourcePriority +
-      " OR (" + betterSourcePriority + " = " + sourcePriority + " AND (" +
-      betterSourceArchiveSize + " < " + sourceArchiveSize + " OR (" +
-      betterSourceArchiveSize + " = " + sourceArchiveSize +
-      " AND cm_better.path < cm.path)))))))";
-  const std::string bestMatchPredicate =
-      matchPredicate + " AND " + betterMatchPredicate;
   const std::string effectiveModeExpr =
       "CASE WHEN COALESCE(cm.total_long_notes, 0) + "
       "COALESCE(cm.total_backspin_notes, 0) <= 0 THEN 0 ELSE " +
       std::to_string(long_note_mode::kLnValue) + " END";
   const std::string updateQuery =
-      "UPDATE scores SET ln_mode = COALESCE((SELECT " + effectiveModeExpr +
-      " FROM " + chartTable + " cm WHERE " + bestMatchPredicate +
-      " ORDER BY cm.path LIMIT 1), ln_mode) WHERE ln_mode = 0";
+      "UPDATE scores SET ln_mode = COALESCE(" +
+      scoreMigrationChartValue(effectiveModeExpr) +
+      ", ln_mode) WHERE ln_mode = 0";
 
   bool ok = execSql(db, "SAVEPOINT score_lnmode_migration",
                     "starting score ln_mode migration");
@@ -2548,7 +2411,7 @@ bool score_repository_detail::EnsureSchemaOnConnection(
       !migrateScoreDatabaseToVersion9(db) ||
       !migrateScoreDatabaseToVersion10(db) ||
       !migrateScoreDatabaseToVersion11(db) ||
-      !migrateScoreDatabaseToVersion12(db, chartDatabasePath) ||
+      !migrateScoreDatabaseToVersion12(db) ||
       !migrateScoreDatabaseToVersion13(db, chartDatabasePath) ||
       !migrateScoreDatabaseToVersion14(db)) {
     return false;

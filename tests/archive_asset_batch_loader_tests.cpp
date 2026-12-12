@@ -155,6 +155,42 @@ void testInlineConsumptionRejectsIncompleteDeliveryAndConsumerFailure() {
   }
 }
 
+void testDeliveryExceptionsReturnThroughCaller() {
+  for (const auto workers : {1U, 4U}) {
+    std::atomic_bool cancelled = false;
+    bool escapedCallback = false;
+    unsigned deliveries = 0;
+    const auto deliver = [&](auto onFile) {
+      ++deliveries;
+      try {
+        return onFile({.path = "first", .bytes = {42}});
+      } catch (...) {
+        escapedCallback = true;
+        return false;
+      }
+    };
+    auto concurrent = [&](const auto &, const auto &, auto onFile, auto, auto,
+                          auto *, auto, auto) {
+      return std::async(std::launch::async, deliver, onFile).get();
+    };
+    auto streaming = [&](const auto &, const auto &, auto onFile, auto *, auto) {
+      return deliver(onFile);
+    };
+    bool caught = false;
+    try {
+      // Fail inside the inline decoder or the concurrent producer's queue.
+      audio::ConsumeArchiveAssetBatch("fixture.7z", paths, workers, 32,
+          [](archive_file::FileData &&) -> bool { throw std::bad_alloc(); },
+          nullptr, cancelled, concurrent, streaming,
+          [](const auto &) -> std::size_t { throw std::bad_alloc(); });
+    } catch (const std::bad_alloc &) {
+      caught = true;
+    }
+    require(!escapedCallback && caught && deliveries == 1,
+            "archive delivery exceptions reach the caller without crossing SDK callbacks or retrying");
+  }
+}
+
 void testOversizedDeliveryReachesConsumer(std::size_t workers,
                                          bool singlePath) {
   std::atomic_bool cancelled = false;
@@ -227,6 +263,7 @@ int main() {
     testSerialOnlyReaderConsumesEveryEntryOnce(2);
     testConsumerFailureDoesNotRestartExtraction();
     testInlineConsumptionRejectsIncompleteDeliveryAndConsumerFailure();
+    testDeliveryExceptionsReturnThroughCaller();
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

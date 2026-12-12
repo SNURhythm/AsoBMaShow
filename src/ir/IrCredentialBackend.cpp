@@ -103,9 +103,12 @@ public:
         return failedWrite(std::move(diagnostic));
       }
       std::error_code error;
-      std::filesystem::remove(path, error);
+      const bool removed = std::filesystem::remove(path, error);
       if (error) {
         return failedWrite("credential file could not be removed");
+      }
+      if (removed && !atomic_file::syncDirectory(path.parent_path(), diagnostic)) {
+        return failedWrite("credential file removal could not be persisted");
       }
       return {.succeeded = true};
     } catch (...) {

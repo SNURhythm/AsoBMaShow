@@ -55,7 +55,8 @@ IntroScene::~IntroScene() { cleanup(); }
 
 void IntroScene::init() {
   navigation_.reset(
-      musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput));
+      musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput),
+      context.applicationUiState.newcomerTutorialCompleted);
   buildView();
   startInputListening();
   syncNavigationSelection();
@@ -81,15 +82,18 @@ void IntroScene::buildView() {
   menu_->setFlexDirection(FlexDirection::Column)->setGap(1)
       ->setJustifyContent(YGJustifyCenter);
   content_->addView(menu_);
-  startButton_ = button(i18n::tr("intro.start.label"));
+  startButton_ = button(i18n::tr(navigation_.showsTutorialReplay()
+      ? "intro.start.label" : "tutorial.get_started.label"));
   startButton_->setOnClickListener([this] { start(); });
   menu_->addView(startButton_);
   settingsButton_ = button(i18n::tr("intro.settings.label"));
   settingsButton_->setOnClickListener([this] { openSettings(); });
   menu_->addView(settingsButton_);
-  tutorialButton_ = button(i18n::tr("tutorial.replay.label"));
-  tutorialButton_->setOnClickListener([this] { startTutorial(); });
-  menu_->addView(tutorialButton_);
+  if (navigation_.showsTutorialReplay()) {
+    tutorialButton_ = button(i18n::tr("tutorial.replay.label"));
+    tutorialButton_->setOnClickListener([this] { startTutorial(); });
+    menu_->addView(tutorialButton_);
+  }
   apologyButton_ = button(i18n::tr("intro.apology.label"));
   apologyButton_->setName("introPublicApology");
   apologyButton_->setOnClickListener([this] { openPublicApology(); });
@@ -120,10 +124,11 @@ void IntroScene::layoutView() {
   menu_->setFlexShrink(0);
   title_->setVAlign(portrait ? TextView::BOTTOM : TextView::MIDDLE);
   title_->setAutoFitText(rendering::compactMenuCanvasActive);
+  const int buttonCount = tutorialButton_ ? 4 : 3;
   const int buttonHeight = std::clamp(
-      (layoutHeight_ - safe.top - safe.bottom - inset * 2 - 3) / 4, 48, 80);
+      (layoutHeight_ - safe.top - safe.bottom - inset * 2 - (buttonCount - 1)) / buttonCount, 48, 80);
   for (auto *control : {startButton_, settingsButton_, tutorialButton_, apologyButton_})
-    control->setHeight(buttonHeight)->setFlexShrink(0);
+    if (control) control->setHeight(buttonHeight)->setFlexShrink(0);
   rootLayout_->applyYogaLayout();
   apologyModal_->resize(layoutWidth_, layoutHeight_);
 }
@@ -299,23 +304,24 @@ void IntroScene::syncNavigationSelection() {
     const bool selected = static_cast<std::size_t>(navigation_.choice()) == i;
     buttons[i]->setSelected(selected);
     if (buttons[i] == apologyButton_) {
-      buttons[i]->setBackgroundColors(Color(255, 200, 87, 255),
-                                       Color(255, 216, 132, 255),
-                                       Color(235, 173, 52, 255));
-      buttons[i]->setThemedBorderColors(app_theme::darkText,
-                                        app_theme::darkText,
-                                        app_theme::darkText);
-      buttons[i]->setStyledBorderWidth(selected ? 4 : 1);
+      buttons[i]->setThemedBackgroundColors(
+          [selected] { return app_theme::withAlpha(app_theme::amber(), selected ? 48 : 0); },
+          [] { return app_theme::withAlpha(app_theme::amber(), 36); },
+          [] { return app_theme::withAlpha(app_theme::amber(), 64); });
+      buttons[i]->setThemedBorderColors(app_theme::amber, app_theme::amber, app_theme::amber);
+      buttons[i]->setStyledBorderWidth(selected ? 4 : 2);
       if (auto *label = dynamic_cast<TextView *>(buttons[i]->getContentView()))
-        label->setThemedColor(app_theme::darkText);
+        label->setThemedColor(app_theme::amber);
       continue;
     }
+    const bool primary = selected && buttons[i] == startButton_;
     buttons[i]->setThemedBackgroundColors(
-        selected ? app_theme::primaryAction : app_theme::control,
-        selected ? app_theme::primaryActionHover : app_theme::controlHover,
-        selected ? app_theme::primaryActionPressed : app_theme::controlPressed);
+        primary ? app_theme::primaryAction : selected ? app_theme::mainMenuItemSelected : app_theme::control,
+        primary ? app_theme::primaryActionHover : app_theme::controlHover,
+        primary ? app_theme::primaryActionPressed : app_theme::controlPressed);
+    buttons[i]->setStyledBorderWidth(selected && !primary ? 3 : 0);
     if (auto *label = dynamic_cast<TextView *>(buttons[i]->getContentView()))
-      label->setThemedColor(selected ? app_theme::onAction : app_theme::textPrimary);
+      label->setThemedColor(primary ? app_theme::onAction : app_theme::textPrimary);
     buttons[i]->setThemedBorderColors(
         selected ? app_theme::accentBorderStrong : app_theme::hairlineStrong,
         app_theme::accentBorder, app_theme::accentBorderStrong);

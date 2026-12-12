@@ -1,4 +1,5 @@
 #include "IrProfileSettings.h"
+#include "../utils/Ascii.h"
 
 #include <algorithm>
 #include <cctype>
@@ -7,12 +8,7 @@
 namespace ir {
 namespace {
 
-char asciiLower(char value) {
-  if (value >= 'A' && value <= 'Z') {
-    return static_cast<char>(value - 'A' + 'a');
-  }
-  return value;
-}
+namespace ascii = asobmshow::ascii;
 
 bool isForbiddenByte(unsigned char value) {
   return value <= 0x20U || value == 0x7fU || value == '\\';
@@ -32,7 +28,7 @@ bool validDnsHost(std::string_view host) {
       continue;
     }
     previousDot = false;
-    if (!(std::isalnum(character) != 0 || character == '-')) {
+    if (!(ascii::isAlphanumeric(character) || character == '-')) {
       return false;
     }
   }
@@ -73,7 +69,7 @@ normalizeServerOrigin(std::string_view value) noexcept {
       return std::nullopt;
     }
     std::string scheme(value.substr(0, schemeSeparator));
-    std::ranges::transform(scheme, scheme.begin(), asciiLower);
+    std::ranges::transform(scheme, scheme.begin(), ascii::lower<char>);
     if (scheme != "http" && scheme != "https") {
       return std::nullopt;
     }
@@ -138,7 +134,7 @@ normalizeServerOrigin(std::string_view value) noexcept {
     }
 
     std::string normalizedHost(host);
-    std::ranges::transform(normalizedHost, normalizedHost.begin(), asciiLower);
+    std::ranges::transform(normalizedHost, normalizedHost.begin(), ascii::lower<char>);
     std::string normalized = scheme + "://" + normalizedHost;
     const bool defaultPort =
         (scheme == "http" && portNumber == 80) ||

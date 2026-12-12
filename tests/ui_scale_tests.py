@@ -208,7 +208,12 @@ int main() {
                                  (root / "src/scene/MainMenuScene.cpp").read_text(),
                                  "float MainMenuScene::portraitDetailsHeight(float availableHeight) const")
         method += "\n" + extract((root / "src/scene/MainMenuScene.cpp").read_text(), "void MainMenuScene::updatePhonePanelLayout()")
-        for signature in ("void MainMenuScene::refreshPrimaryActionVisibility()",
+        method = extract((root / "src/view/ViewVisibility.h").read_text(), "inline void setLayoutVisible(") + "\n" + method
+        method = extract((root / "src/scene/MainMenuScene.cpp").read_text(), "bool menuHeaderStacks()") + "\n" + method
+        for signature in ("void MainMenuScene::updateSelectorVisibility()",
+                          "void MainMenuScene::trackSearchPointer(",
+                          "void MainMenuScene::updateSearchFocus()",
+                          "void MainMenuScene::refreshPrimaryActionVisibility()",
                           "void MainMenuScene::setFindBmsButtonVisible(bool visible)",
                           "void MainMenuScene::setUnzipButtonVisible(bool visible)"):
             method += "\n" + extract((root / "src/scene/MainMenuScene.cpp").read_text(), signature)
@@ -249,6 +254,8 @@ struct View {
   void setAutoFitText(bool) {}
   void setVisible(bool v) { visible=v; }
   bool getVisible() { return visible; }
+  bool selected=false;
+  bool getSelected() const { return selected; }
   int getHeight() const { return YGNodeLayoutGetHeight(node); }
   void setDisplay(YGDisplay v) { YGNodeStyleSetDisplay(node,v); }
   bool moveTo(View& target) { if(parent==&target)return true; if(parent) { YGNodeRemoveChild(parent->node,node); std::erase(parent->children,this); } target.add(*this); return true; }
@@ -256,7 +263,15 @@ struct View {
   auto& getChildren() {return children;}
   View* findViewByName(const std::string &n) { if(name==n)return this; for(auto* c:children)if(auto* found=c->findViewByName(n))return found;return nullptr; }
 };
-struct Button:View { View content{"content"}; using View::View; View* getContentView() { return &content; } };
+enum { SDL_EVENT_FINGER_DOWN, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_FINGER_UP, SDL_EVENT_FINGER_CANCELED,
+       SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_WINDOW_FOCUS_LOST };
+struct SDL_Event { int type; };
+struct Button:View {
+  View content{"content"}, label{"selectorButtonLabel"}, icon{"selectorButtonIcon"};
+  explicit Button(std::string n):View(n) { if (n!="options") { content.add(icon);content.add(label); } }
+  View* getContentView() { return &content; }
+  void setSelected(bool) {}
+};
 struct ScrollView:View { using View::View; void refreshContentLayout() {} };
 struct ChartDetails:View { static constexpr float minimumChartHeight() { return 448; } View best{"best"}; ChartDetails():View("chart") { add(best); } void setCompact(bool) {} void setScoreContainer(View* v) { best.moveTo(v?*v:*this); } };
 using ChartDetailsView = ChartDetails;
@@ -266,8 +281,13 @@ SafeAreaInsets getSafeAreaInsetsUi() { return {}; }
 constexpr int kRootPadding=0,kLibraryPanelWidth=350,kDetailsPanelWidth=540,kDetailsContentWidth=472;
 constexpr int kMenuHeaderHeight=80,kPlayDockHeight=120;
 constexpr int kPortraitMenuActionHeight=64,kMenuActionHeight=56;
-enum class NewcomerTutorialStep { Download };
-struct Tutorial { bool getVisible() { return false; } NewcomerTutorialStep step() { return NewcomerTutorialStep::Download; } };
+enum class NewcomerTutorialStep { Download, PlayOptions };
+struct Tutorial {
+  bool visible=true;
+  NewcomerTutorialStep current=NewcomerTutorialStep::Download;
+  bool getVisible() const { return visible; }
+  NewcomerTutorialStep step() const { return current; }
+};
 struct MainMenuScene {
   View* rootLayout;
   View *detailsContent_, *detailsControlsContent_;
@@ -281,8 +301,19 @@ struct MainMenuScene {
   void updatePhonePanelLayout();
   float portraitDetailsHeight(float) const;
   View *primaryActionSlot_=nullptr;
-  bool unzipButtonAvailable_=false,findBmsAvailableWithoutTutorial_=false;
+  bool unzipButtonAvailable_=false;
+  bool findBmsButtonAvailable_=false;
   Tutorial *tutorial_=nullptr;
+  bool libraryDrawerOpen_=false,moreActionsOpen_=false,searchFocused_=false;
+  bool searchPointerDown_=false,chartFilterPanelVisible=false,chartSortPanelVisible=false;
+  double searchScrollBeforeFocus_=0,searchScrollAfterFocus_=0;
+  struct Songs { double scrollOffset=0; void rebindVisibleItems() {} } songs;
+  Songs *recyclerView=&songs;
+  void setChartFilterPanelVisible(bool visible) { chartFilterPanelVisible=visible; }
+  void trackSearchPointer(const SDL_Event &event);
+  void updateSearchFocus();
+  void updateSelectorVisibility();
+  bool selectorTabActive() const { return true; }
   Button *parseLogButton=nullptr, *tasksButton=nullptr, *addFolderButton_=nullptr;
   void refreshPrimaryActionVisibility();
   void setFindBmsButtonVisible(bool visible);
@@ -301,7 +332,7 @@ int main() {
   root.setPadding(Edge::All,0)->setGap(0)->setAlignItems(YGAlignStretch);
   browser.setFlexDirection(FlexDirection::Row)->setGap(0)->setMinWidth(0)->setMinHeight(0);
   root.add(header);header.setHeight(80)->setFlexShrink(0)->setFlexDirection(FlexDirection::Row);header.add(wordmark);header.add(tabs);tabs.setWidth(320);header.add(toolbar);
-  std::array<View,4> tabButtons={View("PLAY"),View("COURSE"),View("MUSIC"),View("IR")};
+  std::array<Button,5> tabButtons={Button("PLAY"),Button("COURSE"),Button("MUSIC"),Button("IR"),Button("KOMBO")};
   for(auto &tab:tabButtons){tabs.add(tab);tab.setHeight(66);}
   tabs.setFlexDirection(FlexDirection::Row)->setHeight(80);
   root.add(body);root.add(dock);body.setFlex(1)->setMinHeight(0)->setGap(0);
@@ -311,7 +342,10 @@ int main() {
   library.setPadding(Edge::All,14);button.setWidth(292)->setHeight(84);
   songs.setFlex(1)->setMinWidth(0)->setMinHeight(0)->setPadding(Edge::All,16);
   songs.add(searchRow);searchRow.setFlexDirection(FlexDirection::Row)->setGap(10);
-  searchRow.add(search);search.setFlex(1)->setMinWidth(0);searchRow.add(filter);searchRow.add(sort);
+  Button libraryToggle("mainMenuLibraryToggle"),done("mainMenuSearchDone"),more("mainMenuMore");
+  libraryToggle.setWidth(66);done.setWidth(66);more.setHeight(66);
+  searchRow.add(libraryToggle);searchRow.add(search);search.setFlex(1)->setMinWidth(0);
+  searchRow.add(done);searchRow.add(filter);searchRow.add(sort);
   toolbar.setFlexDirection(FlexDirection::Row)->setGap(12);
   std::array<Button,3> headerButtons={Button("logs"),Button("tasks"),Button("files")};
   int widths[]={56,56,140};
@@ -323,7 +357,7 @@ int main() {
   controlsScroll.setWidthPercent(100)->setFlex(1)->setMinHeight(0);
   primary.setFlexShrink(0);scroll.setFlex(1)->setMinWidth(0)->setMinHeight(0);
   primary.add(actionSlot);actionSlot.setFlexShrink(0);actionSlot.add(start);actionSlot.add(findSlot);actionSlot.add(unzipSlot);
-  primary.add(records);primary.add(tools);primary.add(settings);
+  primary.add(records);primary.add(tools);primary.add(more);primary.add(settings);
   tools.setFlexDirection(FlexDirection::Row);tools.add(viewer);tools.add(reveal);viewer.setFlex(1);reveal.setFlex(1);
   records.setFlexDirection(FlexDirection::Row);records.add(replaySlot);records.add(ranking);
   replaySlot.setFlex(1)->setMinWidth(0);ranking.setFlex(1)->setMinWidth(0);
@@ -381,6 +415,20 @@ int main() {
     assert(findSlot.visible && !unzipSlot.visible && !start.visible);
     scene.setFindBmsButtonVisible(false);
     assert(unzipSlot.visible && !start.visible);
+    Tutorial tour;
+    scene.tutorial_=&tour;
+    scene.refreshPrimaryActionVisibility();
+    assert(findSlot.visible && !start.visible && !unzipSlot.visible);
+    tour.current=NewcomerTutorialStep::PlayOptions;
+    scene.refreshPrimaryActionVisibility();
+    assert(!findSlot.visible && unzipSlot.visible);
+    tour.current=NewcomerTutorialStep::Download;
+    scene.setUnzipButtonVisible(false);
+    assert(findSlot.visible && !start.visible);
+    tour.visible=false;
+    scene.refreshPrimaryActionVisibility();
+    assert(start.visible && !findSlot.visible);
+    scene.tutorial_=nullptr;
     scene.setUnzipButtonVisible(false);
     assert(YGNodeLayoutGetLeft(reveal.node)==YGNodeLayoutGetLeft(ranking.node));
     assert(YGNodeLayoutGetWidth(viewer.node)==YGNodeLayoutGetWidth(replaySlot.node));
@@ -439,13 +487,13 @@ int main() {
     assert(YGNodeLayoutGetLeft(controls.node)+YGNodeLayoutGetWidth(controls.node)<=YGNodeLayoutGetWidth(details.node)+1);
   }
   rendering::compactMenuCanvasActive=true;
-  for (const auto dimensions : {std::pair{585,1266},std::pair{1266,585},std::pair{1470,750},std::pair{1020,600},std::pair{585,1266}}) {
+  for (const auto dimensions : {std::pair{585,1266},std::pair{1266,585},std::pair{960,540},std::pair{1470,750},std::pair{1020,600},std::pair{585,1266}}) {
     rendering::window_width=dimensions.first;rendering::window_height=dimensions.second;
     root.setWidth(dimensions.first)->setHeight(dimensions.second);
     scene.updatePanelLayout();root.applyYogaLayout();
     options.content.setWidth(YGNodeLayoutGetWidth(options.node))->setHeight(YGNodeLayoutGetHeight(options.node));
     options.content.applyYogaLayout();
-    assert(YGNodeStyleGetDisplay(library.node)==YGDisplayFlex);
+    assert(library.visible==(dimensions.second>dimensions.first));
     assert(YGNodeStyleGetDisplay(songs.node)==YGDisplayFlex);
     assert(YGNodeStyleGetDisplay(details.node)==YGDisplayFlex);
     assert(YGNodeLayoutGetWidth(songs.node)>180);
@@ -466,9 +514,34 @@ int main() {
       assert(primary.parent==&controls && options.parent==&controlsContent);
       assert(YGNodeStyleGetDisplay(dock.node)==YGDisplayNone);
     } else {
-      assert(YGNodeLayoutGetWidth(library.node)>=250);
-      assert(YGNodeStyleGetDisplay(summaryCells[0].node)==YGDisplayNone);
-      for (size_t i=1;i<summaryCells.size();++i) {
+      assert(YGNodeLayoutGetHeight(header.node)==80);
+      assert(YGNodeLayoutGetWidth(search.node)>200);
+      assert(YGNodeLayoutGetHeight(scroll.node)>=240);
+      assert(YGNodeLayoutGetLeft(toolbar.node)+YGNodeLayoutGetWidth(toolbar.node)<=dimensions.first+1);
+      for (auto &tab : tabButtons) assert(YGNodeLayoutGetWidth(tab.node)>=66);
+      assert(more.visible && !records.visible && !tools.visible && libraryToggle.visible);
+      scene.moreActionsOpen_=true;
+      scene.updateSelectorVisibility();root.applyYogaLayout();
+      assert(records.visible && tools.visible && YGNodeLayoutGetHeight(scroll.node)>0);
+      scene.moreActionsOpen_=false;scene.libraryDrawerOpen_=true;
+      scene.updateSelectorVisibility();root.applyYogaLayout();
+      assert(library.visible && YGNodeLayoutGetWidth(library.node)>=250 && !details.visible);
+      scene.libraryDrawerOpen_=false;scene.chartSortPanelVisible=true;
+      search.selected=true;scene.updateSearchFocus();
+      assert(!scene.chartSortPanelVisible);
+      assert(!header.visible && !dock.visible && !library.visible && !details.visible);
+      assert(done.visible && !filter.visible && !sort.visible);
+      assert(YGNodeLayoutGetWidth(search.node)>dimensions.first-120);
+      assert(YGNodeLayoutGetTop(searchRow.node)==0);
+      scene.trackSearchPointer({SDL_EVENT_FINGER_DOWN});
+      search.selected=false;scene.updateSearchFocus();
+      assert(!header.visible && "do not move a result out from under the finger");
+      scene.trackSearchPointer({SDL_EVENT_FINGER_UP});
+      scene.updateSearchFocus();
+      assert(header.visible && dock.visible && details.visible && filter.visible && sort.visible);
+      for (size_t i=0;i<summaryCells.size();++i) {
+        assert(summaryCells[i].visible==(i<=2 || i==4));
+        if (!summaryCells[i].visible) continue;
         const auto cell=summaryCells[i].node;
         assert(YGNodeLayoutGetWidth(cell)>=120);
         assert(YGNodeLayoutGetTop(cell)+YGNodeLayoutGetHeight(cell)<=YGNodeLayoutGetHeight(options.node)-8);

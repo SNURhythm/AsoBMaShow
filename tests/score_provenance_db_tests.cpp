@@ -749,10 +749,17 @@ void testLegacyScoreUpgradeReusesChartAttachment(
                   "length INTEGER, source_priority INTEGER, "
                   "source_archive_size INTEGER, total_long_notes INTEGER, "
                   "total_backspin_notes INTEGER);");
+      // Both migrations must prefer SHA-256 to MD5/path, then the smaller
+      // archive at equal priority, even if another path sorts first.
+      const std::string sha(kShaA);
       execOrAbort(charts.get(),
-                  "INSERT INTO chart_meta VALUES ('BMS/legacy.bms','" +
-                      std::string(kMd5A) + "','" + std::string(kShaA) +
-                      "',12999999,0,0,5,0)");
+                  "INSERT INTO chart_meta VALUES "
+                  "('BMS/legacy.bms','" + std::string(kMd5A) +
+                      "','different',3000000,0,0,0,0),"
+                      "('a.zip/chart.bms','','" + sha +
+                      "',4000000,1,200,0,0),"
+                      "('b.zip/chart.bms','','" + sha +
+                      "',12999999,1,100,5,0)");
     }
     if (version >= 0) {
       auto scores = openDatabase(scorePath);
@@ -1716,6 +1723,23 @@ void testChartScoreHistoryMatchesPinnedScoreDataUpdateRules(
   assert(player.playDurationSeconds == 603);
 }
 
+ScoreProvenance durationProvenance(const bms_parser::ChartMeta &meta) {
+  ScoreProvenanceBuildInput input;
+  input.chartMeta = meta;
+  input.longNoteMode = meta.LnMode;
+  input.judgeRankSource = JudgeRankSource::Chart;
+  input.sourceJudgeRank = meta.Rank;
+  input.effectiveJudgeWindows = {
+      {PGreat, {-10'000, 10'000}}, {Great, {-30'000, 30'000}},
+      {Good, {-75'000, 75'000}},   {Bad, {-200'000, 200'000}},
+      {Kpoor, {-1'000'000, 0}},
+  };
+  input.totalNotes = meta.TotalNotes;
+  input.effectiveGaugeTotal = 176.0;
+  input.ruleset = RulesetDescriptor::Current();
+  return makeScoreProvenance(input);
+}
+
 void testPlayerHistoryUsesPinnedLastPlayableNoteDuration(
     const std::filesystem::path &root) {
   const auto path = root / "player-history-play-duration" / "score.db";
@@ -1723,22 +1747,7 @@ void testPlayerHistoryUsesPinnedLastPlayableNoteDuration(
   auto meta = sampleMeta(root, "player-history-play-duration");
   meta.PlayLength = 12'999'999;
 
-  ScoreProvenanceBuildInput input;
-  input.chartMeta = meta;
-  input.longNoteMode = meta.LnMode;
-  input.judgeRankSource = JudgeRankSource::Chart;
-  input.sourceJudgeRank = meta.Rank;
-  input.effectiveJudgeWindows = {
-      {PGreat, {-10'000, 10'000}}, {Great, {-30'000, 30'000}},
-      {Good, {-75'000, 75'000}},   {Bad, {-200'000, 200'000}},
-      {Kpoor, {-1'000'000, 0}},
-  };
-  input.totalNotes = meta.TotalNotes;
-  input.effectiveGaugeTotal = 176.0;
-  input.ruleset = RulesetDescriptor::Current();
-  const ScoreProvenance provenance = makeScoreProvenance(input);
-
-  assert(helper.SaveScore(meta, sampleState(20, 5), provenance));
+  assert(helper.SaveScore(meta, sampleState(20, 5), durationProvenance(meta)));
   auto db = openDatabase(path);
   assert(queryInt(db.get(), "SELECT play_duration_seconds FROM scores") ==
          12);
@@ -1746,41 +1755,35 @@ void testPlayerHistoryUsesPinnedLastPlayableNoteDuration(
   assert(helper.LoadPlayerScoreHistory().playDurationSeconds == 12);
 }
 
-void testVersion12BackfillsLocalPlayDurationFromChartMetadata(
+bms_parser::ChartMeta seedDurationMigrationScore(
+    const std::filesystem::path &scorePath, int version) {
+  auto meta = sampleMeta(scorePath.parent_path(), "chart");
+  meta.PlayLength = 12'999'999;
+
+  ScoreRepository bootstrap(scorePath);
+  assert(bootstrap.SaveScore(meta, sampleState(20, 5),
+                             durationProvenance(meta)));
+  auto scores = openDatabase(scorePath);
+  execOrAbort(scores.get(), "UPDATE scores SET play_duration_seconds=0");
+  execOrAbort(scores.get(), "PRAGMA user_version = " + std::to_string(version));
+  return meta;
+}
+
+void createDurationChartTable(sqlite3 *charts) {
+  execOrAbort(charts,
+              "CREATE TABLE chart_meta(path TEXT, md5 TEXT, sha256 TEXT, "
+              "length INTEGER, source_priority INTEGER, "
+              "source_archive_size INTEGER)");
+}
+
+void testUpgradeFromVersion11BackfillsLocalPlayDuration(
     const std::filesystem::path &root) {
   const auto scorePath = root / "version12-play-duration" / "score.db";
   const auto chartPath = root / "version12-play-duration" / "chart.db";
-  auto meta = sampleMeta(root, "version12-play-duration");
-  meta.PlayLength = 12'999'999;
-
-  ScoreProvenanceBuildInput input;
-  input.chartMeta = meta;
-  input.longNoteMode = meta.LnMode;
-  input.judgeRankSource = JudgeRankSource::Chart;
-  input.sourceJudgeRank = meta.Rank;
-  input.effectiveJudgeWindows = {
-      {PGreat, {-10'000, 10'000}}, {Great, {-30'000, 30'000}},
-      {Good, {-75'000, 75'000}},   {Bad, {-200'000, 200'000}},
-      {Kpoor, {-1'000'000, 0}},
-  };
-  input.totalNotes = meta.TotalNotes;
-  input.effectiveGaugeTotal = 176.0;
-  input.ruleset = RulesetDescriptor::Current();
-
-  {
-    ScoreRepository bootstrap(scorePath);
-    assert(bootstrap.SaveScore(meta, sampleState(20, 5),
-                               makeScoreProvenance(input)));
-    auto scores = openDatabase(scorePath);
-    execOrAbort(scores.get(), "UPDATE scores SET play_duration_seconds=0");
-    execOrAbort(scores.get(), "PRAGMA user_version = 11");
-  }
+  const auto meta = seedDurationMigrationScore(scorePath, 11);
   {
     auto charts = openDatabase(chartPath);
-    execOrAbort(charts.get(),
-                "CREATE TABLE chart_meta(path TEXT, md5 TEXT, sha256 TEXT, "
-                "length INTEGER, source_priority INTEGER, "
-                "source_archive_size INTEGER)");
+    createDurationChartTable(charts.get());
     execOrAbort(charts.get(),
                 "INSERT INTO chart_meta VALUES ('chart.bms','" + meta.MD5 +
                     "','" + meta.SHA256 +
@@ -1801,37 +1804,14 @@ void testVersion13RetriesDurationBackfillAfterChartMetadataRebuild(
     const std::filesystem::path &root) {
   const auto scorePath = root / "version13-duration-retry" / "score.db";
   const auto chartPath = root / "version13-duration-retry" / "chart.db";
-  auto meta = sampleMeta(root, "version13-duration-retry");
-  meta.PlayLength = 12'999'999;
-
-  ScoreProvenanceBuildInput input;
-  input.chartMeta = meta;
-  input.longNoteMode = meta.LnMode;
-  input.judgeRankSource = JudgeRankSource::Chart;
-  input.sourceJudgeRank = meta.Rank;
-  input.effectiveJudgeWindows = {
-      {PGreat, {-10'000, 10'000}}, {Great, {-30'000, 30'000}},
-      {Good, {-75'000, 75'000}},   {Bad, {-200'000, 200'000}},
-      {Kpoor, {-1'000'000, 0}},
-  };
-  input.totalNotes = meta.TotalNotes;
-  input.effectiveGaugeTotal = 176.0;
-  input.ruleset = RulesetDescriptor::Current();
-
-  {
-    ScoreRepository bootstrap(scorePath);
-    assert(bootstrap.SaveScore(meta, sampleState(20, 5),
-                               makeScoreProvenance(input)));
-    auto scores = openDatabase(scorePath);
-    execOrAbort(scores.get(), "UPDATE scores SET play_duration_seconds=0");
-    execOrAbort(scores.get(), "PRAGMA user_version = 12");
-  }
+  const auto meta = seedDurationMigrationScore(scorePath, 11);
   {
     auto charts = openDatabase(chartPath);
+    createDurationChartTable(charts.get());
+    // During a rebuild, a matching row can still contain the old duration.
     execOrAbort(charts.get(),
-                "CREATE TABLE chart_meta(path TEXT, md5 TEXT, sha256 TEXT, "
-                "length INTEGER, source_priority INTEGER, "
-                "source_archive_size INTEGER)");
+                "INSERT INTO chart_meta VALUES ('chart.bms','" + meta.MD5 +
+                    "','" + meta.SHA256 + "',99000000,0,0)");
     execOrAbort(charts.get(),
                 "CREATE TABLE chart_meta_rebuild_state(required INTEGER)");
     execOrAbort(charts.get(),
@@ -1847,11 +1827,14 @@ void testVersion13RetriesDurationBackfillAfterChartMetadataRebuild(
          0);
   scores.reset();
 
+  // A new play while version 12 is pending has an authoritative duration.
+  auto played = meta;
+  played.PlayLength = 33'000'000;
+  assert(migrated.SaveScore(played, sampleState(21, 4),
+                            durationProvenance(played)));
   {
     auto charts = openDatabase(chartPath);
-    execOrAbort(charts.get(),
-                "INSERT INTO chart_meta VALUES ('chart.bms','" + meta.MD5 +
-                    "','" + meta.SHA256 + "',12999999,0,0)");
+    execOrAbort(charts.get(), "UPDATE chart_meta SET length = 12999999");
     execOrAbort(charts.get(),
                 "UPDATE chart_meta_rebuild_state SET required = 0");
   }
@@ -1859,45 +1842,20 @@ void testVersion13RetriesDurationBackfillAfterChartMetadataRebuild(
   scores = openDatabase(scorePath);
   assert(queryInt(scores.get(), "PRAGMA user_version") ==
          ScoreRepository::kCurrentSchemaVersion);
-  assert(queryInt(scores.get(), "SELECT play_duration_seconds FROM scores") ==
-         12);
+  assert(queryInt(scores.get(),
+                  "SELECT play_duration_seconds FROM scores WHERE id=1") == 12);
+  assert(queryInt(scores.get(),
+                  "SELECT play_duration_seconds FROM scores WHERE id=2") == 33);
 }
 
 void testVersion13RetriesDurationBackfillAfterEmptyChartLibrary(
     const std::filesystem::path &root) {
   const auto scorePath = root / "version13-duration-empty-library" / "score.db";
   const auto chartPath = root / "version13-duration-empty-library" / "chart.db";
-  auto meta = sampleMeta(root, "version13-duration-empty-library");
-  meta.PlayLength = 12'999'999;
-
-  ScoreProvenanceBuildInput input;
-  input.chartMeta = meta;
-  input.longNoteMode = meta.LnMode;
-  input.judgeRankSource = JudgeRankSource::Chart;
-  input.sourceJudgeRank = meta.Rank;
-  input.effectiveJudgeWindows = {
-      {PGreat, {-10'000, 10'000}}, {Great, {-30'000, 30'000}},
-      {Good, {-75'000, 75'000}},   {Bad, {-200'000, 200'000}},
-      {Kpoor, {-1'000'000, 0}},
-  };
-  input.totalNotes = meta.TotalNotes;
-  input.effectiveGaugeTotal = 176.0;
-  input.ruleset = RulesetDescriptor::Current();
-
-  {
-    ScoreRepository bootstrap(scorePath);
-    assert(bootstrap.SaveScore(meta, sampleState(20, 5),
-                               makeScoreProvenance(input)));
-    auto scores = openDatabase(scorePath);
-    execOrAbort(scores.get(), "UPDATE scores SET play_duration_seconds=0");
-    execOrAbort(scores.get(), "PRAGMA user_version = 12");
-  }
+  seedDurationMigrationScore(scorePath, 12);
   {
     auto charts = openDatabase(chartPath);
-    execOrAbort(charts.get(),
-                "CREATE TABLE chart_meta(path TEXT, md5 TEXT, sha256 TEXT, "
-                "length INTEGER, source_priority INTEGER, "
-                "source_archive_size INTEGER)");
+    createDurationChartTable(charts.get());
   }
 
   ScoreRepository migrated(scorePath);
@@ -1928,31 +1886,7 @@ void testVersion13RetriesDurationBackfillAfterChartAttachFailure(
     const std::filesystem::path &root) {
   const auto scorePath = root / "version13-duration-attach-failure" / "score.db";
   const auto chartPath = root / "version13-duration-attach-failure" / "chart.db";
-  auto meta = sampleMeta(root, "version13-duration-attach-failure");
-  meta.PlayLength = 12'999'999;
-
-  ScoreProvenanceBuildInput input;
-  input.chartMeta = meta;
-  input.longNoteMode = meta.LnMode;
-  input.judgeRankSource = JudgeRankSource::Chart;
-  input.sourceJudgeRank = meta.Rank;
-  input.effectiveJudgeWindows = {
-      {PGreat, {-10'000, 10'000}}, {Great, {-30'000, 30'000}},
-      {Good, {-75'000, 75'000}},   {Bad, {-200'000, 200'000}},
-      {Kpoor, {-1'000'000, 0}},
-  };
-  input.totalNotes = meta.TotalNotes;
-  input.effectiveGaugeTotal = 176.0;
-  input.ruleset = RulesetDescriptor::Current();
-
-  {
-    ScoreRepository bootstrap(scorePath);
-    assert(bootstrap.SaveScore(meta, sampleState(20, 5),
-                               makeScoreProvenance(input)));
-    auto scores = openDatabase(scorePath);
-    execOrAbort(scores.get(), "UPDATE scores SET play_duration_seconds=0");
-    execOrAbort(scores.get(), "PRAGMA user_version = 12");
-  }
+  const auto meta = seedDurationMigrationScore(scorePath, 12);
   std::filesystem::create_directories(chartPath);
 
   ScoreRepository migrated(scorePath);
@@ -1967,10 +1901,7 @@ void testVersion13RetriesDurationBackfillAfterChartAttachFailure(
   std::filesystem::remove_all(chartPath);
   {
     auto charts = openDatabase(chartPath);
-    execOrAbort(charts.get(),
-                "CREATE TABLE chart_meta(path TEXT, md5 TEXT, sha256 TEXT, "
-                "length INTEGER, source_priority INTEGER, "
-                "source_archive_size INTEGER)");
+    createDurationChartTable(charts.get());
     execOrAbort(charts.get(),
                 "INSERT INTO chart_meta VALUES ('chart.bms','" + meta.MD5 +
                     "','" + meta.SHA256 + "',12999999,0,0)");
@@ -2022,9 +1953,7 @@ void testDeferredDurationMigrationRebuildsSummariesOnlyOnce(
     }
     {
       auto charts = openDatabase(chartPath);
-      execOrAbort(charts.get(),
-          "CREATE TABLE chart_meta(path TEXT,md5 TEXT,sha256 TEXT,length INTEGER,"
-          "source_priority INTEGER,source_archive_size INTEGER)");
+      createDurationChartTable(charts.get());
       execOrAbort(charts.get(), "CREATE TABLE chart_meta_rebuild_state(required INTEGER)");
       execOrAbort(charts.get(), "INSERT INTO chart_meta_rebuild_state VALUES(1)");
     }
@@ -4329,7 +4258,7 @@ int main() {
   testRecentScoreImprovementsUseLocalCalendarDays(root);
   testChartScoreHistoryMatchesPinnedScoreDataUpdateRules(root);
   testPlayerHistoryUsesPinnedLastPlayableNoteDuration(root);
-  testVersion12BackfillsLocalPlayDurationFromChartMetadata(root);
+  testUpgradeFromVersion11BackfillsLocalPlayDuration(root);
   testVersion13RetriesDurationBackfillAfterChartMetadataRebuild(root);
   testVersion13RetriesDurationBackfillAfterEmptyChartLibrary(root);
   testVersion13RetriesDurationBackfillAfterChartAttachFailure(root);

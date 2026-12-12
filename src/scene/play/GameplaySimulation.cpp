@@ -1,12 +1,13 @@
 #include "../../bms_parser.hpp"
 #include "../../ChartTiming.h"
 #include "GameplaySimulation.h"
+#include "GameplayCandidateSelection.h"
 #include "GameplayNoteJudgeRole.h"
+#include "LongNoteJudgement.h"
 #include "ManualKeysoundSelection.h"
 
 #include <algorithm>
 #include <array>
-#include <cstdlib>
 #include <limits>
 #include <tuple>
 #include <utility>
@@ -18,49 +19,6 @@ constexpr std::int64_t kHellChargeGaugeTickMicros = 200'000;
 std::int64_t atTimingDeadline(const NoteDefinition &note) noexcept {
   // Resolve mines after every input edge stamped at their authored time.
   return chart_timing::add(note.timingMicros, note.kind == NoteKind::Landmine ? 1 : 0);
-}
-
-JudgeResult normalizeReleaseJudge(const JudgeResult &judge) {
-  if (judge.judgement == None || judge.judgement == Kpoor ||
-      judge.judgement == Poor) {
-    return JudgeResult(Bad, judge.Diff);
-  }
-  return judge;
-}
-
-std::int64_t absoluteDistance(std::int64_t value) {
-  return value < 0 ? chart_timing::subtract(0, value) : value;
-}
-
-int longNoteJudgeSeverity(Judgement judgement) noexcept {
-  switch (judgement) {
-  case PGreat:
-    return 0;
-  case Great:
-    return 1;
-  case Good:
-    return 2;
-  case Bad:
-    return 3;
-  case Kpoor:
-  case Poor:
-    return 4;
-  case None:
-  case JudgementCount:
-    return 5;
-  }
-  return 5;
-}
-
-JudgeResult worseLongNoteJudge(const JudgeResult &head,
-                               const JudgeResult &tail) noexcept {
-  const int headSeverity = longNoteJudgeSeverity(head.judgement);
-  const int tailSeverity = longNoteJudgeSeverity(tail.judgement);
-  const Judgement judgement = tailSeverity > headSeverity
-                                  ? tail.judgement : head.judgement;
-  return JudgeResult(judgement,
-                     absoluteDistance(tail.Diff) >= absoluteDistance(head.Diff)
-                         ? tail.Diff : head.Diff);
 }
 
 GameplaySimulationConfig withCompiledGaugeRules(
@@ -660,9 +618,9 @@ GameplayInputResult GameplaySimulation::commitAutomaticRelease(
 
   const JudgeResult tailJudge = config_.judge.judgeAt(
       judgeRoleFor(tail), tail.timingMicros, songTimeMicros);
-  JudgeResult applied = releaseJudge.value_or(normalizeReleaseJudge(tailJudge));
+  JudgeResult applied = releaseJudge.value_or(normalizeLongNoteReleaseJudge(tailJudge));
   if (!releaseJudge && tail.longNoteRule == LongNoteRule::Classic) {
-    applied = normalizeReleaseJudge(headState.acceptedHeadJudge);
+    applied = normalizeLongNoteReleaseJudge(headState.acceptedHeadJudge);
   }
 
   GameplayInputResult result;
@@ -1600,39 +1558,8 @@ NoteId GameplaySimulation::selectPressCandidate(int mainLane,
     return !config_.allowedNoteRange.has_value() ||
            config_.allowedNoteRange->contains(note.timingMicros);
   };
-  const auto shouldPrefer = [&](NoteId current, NoteId next) {
-    const auto &currentNote = definition_.note(current);
-    const auto &nextNote = definition_.note(next);
-    if (noteStates_[current].played) {
-      return true;
-    }
-    if (noteStates_[next].played) {
-      return false;
-    }
-    const auto context = windowContextForRole(judgeRoleFor(currentNote));
-    switch (config_.notePriorityMode) {
-    case AppSettings::NotePriorityMode::Duration:
-      return absoluteDistance(chart_timing::subtract(currentNote.timingMicros, inputTimeMicros)) >
-             absoluteDistance(chart_timing::subtract(nextNote.timingMicros, inputTimeMicros));
-    case AppSettings::NotePriorityMode::Combo: {
-      const auto window = config_.judge.window(context, Good);
-      return window.has_value() &&
-             currentNote.timingMicros < chart_timing::subtract(inputTimeMicros, window->lateMicros) &&
-             nextNote.timingMicros <= chart_timing::subtract(inputTimeMicros, window->earlyMicros);
-    }
-    case AppSettings::NotePriorityMode::Score: {
-      const auto window = config_.judge.window(context, Great);
-      return window.has_value() &&
-             currentNote.timingMicros < chart_timing::subtract(inputTimeMicros, window->lateMicros) &&
-             nextNote.timingMicros <= chart_timing::subtract(inputTimeMicros, window->earlyMicros);
-    }
-    case AppSettings::NotePriorityMode::Lowest:
-      return false;
-    }
-    return false;
-  };
-
   NoteId selected = kInvalidNoteId;
+  std::int64_t selectedDiff = 0;
   while (true) {
     std::size_t chosen = scanCount;
     for (std::size_t index = 0; index < scanCount; ++index) {
@@ -1701,18 +1628,19 @@ NoteId GameplaySimulation::selectPressCandidate(int mainLane,
     if (judge.judgement == None) {
       continue;
     }
-    if (selected == kInvalidNoteId) {
-      selected = id;
-      if (config_.notePriorityMode == AppSettings::NotePriorityMode::Lowest &&
-          !state.played) {
-        return selected;
-      }
-    } else if (shouldPrefer(selected, id) &&
-               (judge.judgement != Kpoor ||
-                absoluteDistance(definition_.note(selected).timingMicros -
-                                 inputTimeMicros) > absoluteDistance(judge.Diff))) {
-      selected = id;
+    if (selected != kInvalidNoteId) {
+      if (!noteStates_[selected].played &&
+          (state.played || !preferPressCandidate(config_.notePriorityMode, config_.judge,
+              windowContextForRole(judgeRoleFor(definition_.note(selected))),
+              selectedDiff, judge.Diff))) continue;
+      if (judge.judgement == Kpoor &&
+          timingMagnitude(selectedDiff) <= timingMagnitude(judge.Diff)) continue;
+    } else if (config_.notePriorityMode == AppSettings::NotePriorityMode::Lowest &&
+               !state.played) {
+      return id;
     }
+    selected = id;
+    selectedDiff = judge.Diff;
   }
   if (config_.judge.rules().multiBad) {
     multiBadSourceIndices_.resize(pressCandidates_.size());
@@ -2307,8 +2235,9 @@ GameplaySimulation::releaseLane(int lane, const GameplayInputContext &context,
 
   JudgeResult applied = tailJudge;
   if (tail.longNoteRule == LongNoteRule::Classic) {
-    applied = worseLongNoteJudge(normalizeReleaseJudge(noteStates_[tail.pairId].acceptedHeadJudge),
-                                 normalizeReleaseJudge(tailJudge));
+    applied = worseLongNoteJudge(
+        normalizeLongNoteReleaseJudge(noteStates_[tail.pairId].acceptedHeadJudge),
+        normalizeLongNoteReleaseJudge(tailJudge));
   } else if (directionalScratch && !isBackSpin) {
     applied = JudgeResult(Poor, chart_timing::subtract(judgedTime, tail.timingMicros));
   } else if (tailJudge.judgement == None || tailJudge.judgement == Kpoor) {

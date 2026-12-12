@@ -3,6 +3,7 @@
 #include <vector>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <stop_token>
@@ -11,6 +12,9 @@
 // Preserve the historical floating-point decode conversion for both full
 // gameplay buffers and the preview's native-rate cached PCM pages.
 inline short audioSampleToPcm16(double sample) {
+  // A floating-point WAV can contain NaNs. Clamping leaves them unordered,
+  // and converting one to an integer is undefined. Silence only that sample.
+  if (std::isnan(sample)) return 0;
   return static_cast<short>(std::clamp(sample, -1.0, 1.0) * 32767);
 }
 

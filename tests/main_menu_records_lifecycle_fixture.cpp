@@ -232,7 +232,11 @@ struct MainMenuScene {
   ReplayRecordsModal *recordsModal_ = &modal;
   ReplayRecordsModal *readmeModal_ = nullptr;
   PreviewWorker *previewWorker_ = nullptr;
-  // Explicit owner teardown must stop the modal before callback dependencies.
+  struct FindBmsModal {
+    bool stopped = false;
+    void cancelAndWait() { stopped = true; }
+  };
+  FindBmsModal *findBmsModal_ = nullptr;
   std::atomic_bool willStart = false;
   replay::ReplayExportJob replayExportJob_;
   ReplayRecordTask replayLoadTask_;
@@ -240,7 +244,7 @@ struct MainMenuScene {
   std::atomic_bool selectedChartMediaReady = true, selectedChartReusableForStart = true;
   Recycler *recyclerView = nullptr;
   View *revealContextMenu = nullptr, *rankingsModal = nullptr;
-  View *addBmsContextMenu_ = nullptr;
+  View *selectorContextMenu_ = nullptr;
   struct Cache { void releasePages() {} } chartListCache;
   std::vector<int> replayIrObservedRevisions;
   int scoreClearRanks = 0, scoreBestScores = 0, folderClearData = 0, scoreClearRanksRevision = 0;
@@ -444,6 +448,7 @@ void testDestructionStopsPreparationBeforePreviewDependencies() {
   std::atomic_bool loadStopped = false, exportStopped = false;
   std::atomic_bool loadStarted = false, exportStarted = false;
   bool previewStopped = false;
+  MainMenuScene::FindBmsModal finder;
   PreviewWorker preview;
   preview.onStop = [&] {
     expect(loadStopped && exportStopped, "preview stop must follow both preparation owners");
@@ -451,6 +456,7 @@ void testDestructionStopsPreparationBeforePreviewDependencies() {
   };
   {
     MainMenuScene scene;
+    scene.findBmsModal_ = &finder;
     scene.previewWorker_ = &preview;
     scene.replayLoadTask_.start([&](std::shared_ptr<std::atomic_bool> cancelled) {
       loadStarted = true;
@@ -471,6 +477,7 @@ void testDestructionStopsPreparationBeforePreviewDependencies() {
       std::this_thread::yield();
     expect(loadStarted && exportStarted, "both preparation workers must reach the teardown barrier");
   }
+  expect(finder.stopped, "destruction must stop modal callbacks before releasing their dependencies");
   expect(previewStopped && loadStopped && exportStopped,
          "destruction must join playback work while its scene dependencies are alive");
 }

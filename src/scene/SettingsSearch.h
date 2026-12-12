@@ -10,6 +10,7 @@
 namespace settings_search {
 enum class Destination { Profile, Calibration, Scroll, Input, Background, General, Audio, Display, Tables, Library, Ir, Legal, Skin, BuiltInLane, Notes, Effects, Hud, Overlays, Manage };
 struct Result { Destination destination; std::string_view title; std::string_view aliases; };
+// The first entry for each destination names the section shown in search results.
 inline constexpr auto entries = std::to_array<Result>({
   {Destination::Skin, "settings.clarity.skin_edit", "skin options fast slow fast/slow timing +/- ms +-ms ±ms judge detail wmix lr2 beatoraja framing viewport"},
   {Destination::Overlays, "settings.clarity.overlays", "shared hud judgement indicator counter histogram colors colour"},
@@ -24,12 +25,38 @@ inline constexpr auto entries = std::to_array<Result>({
   {Destination::Background, "settings.navigation.background.label", "background bga brightness blur video"},
   {Destination::Profile, "settings.navigation.profile.label", "player profile name switch export import"},
   {Destination::General, "settings.navigation.general.label", "language theme dark light"},
-  {Destination::Audio, "settings.navigation.audio.label", "audio sound volume device buffer latency mono"},
+  {Destination::Audio, "settings.navigation.audio.label", "audio sound latency"},
   {Destination::Display, "settings.navigation.display.label", "display screen resolution fullscreen refresh monitor orientation"},
   {Destination::Tables, "settings.navigation.difficulty_tables.label", "difficulty tables update url"},
   {Destination::Library, "settings.navigation.bms_library.label", "bms library folder scan cache archive storage"},
   {Destination::Ir, "settings.clarity.ir", "internet ranking account login upload sync"},
   {Destination::Legal, "settings.legal.title", "licenses credits legal"},
+  {Destination::Audio, "settings.audio.volume.master.label", "master volume"},
+  {Destination::Audio, "settings.audio.volume.bgm.label", "bgm volume background music"},
+  {Destination::Audio, "settings.audio.volume.keysound.label", "keysound volume"},
+  {Destination::Audio, "settings.audio.volume.gameplay_sfx.label", "gameplay sfx volume sound effects"},
+  {Destination::Audio, "settings.audio.volume.menu_sfx.label", "menu non-gameplay sfx volume sound effects"},
+  {Destination::Audio, "settings.timing.input_audio.label", "keysound input trigger auto timed"},
+  {Destination::Audio, "settings.audio.count_in.label", "count-in count in countin metronome"},
+  {Destination::Audio, "settings.audio.mono.label", "mono audio"},
+  {Destination::Audio, "settings.audio.output_device.label", "output device speakers headphones"},
+  {Destination::Audio, "settings.audio.sample_rate.label", "sample rate hz"},
+  {Destination::Audio, "settings.audio.buffer_size.label", "buffer size latency"},
+  {Destination::Calibration, "settings.timing.audio_offset.label", "audio offset delay"},
+  {Destination::Calibration, "settings.timing.visual_offset.label", "visual offset delay"},
+  {Destination::Input, "settings.timing.note_priority.label", "note priority"},
+  {Destination::Input, "settings.visual.touch_points.label", "touch points"},
+  {Destination::Display, "settings.display.window_mode.label", "window mode fullscreen"},
+  {Destination::Display, "settings.display.resolution.label", "resolution"},
+  {Destination::Display, "settings.display.vertical_sync.label", "vsync vertical sync"},
+  {Destination::Display, "settings.display.frame_cap.label", "frame cap fps"},
+  {Destination::Display, "settings.display.anti_aliasing.label", "anti-aliasing antialiasing msaa"},
+  {Destination::Background, "settings.visual.bga_playback.label", "bga playback"},
+  {Destination::Background, "settings.visual.bga_aspect.label", "bga aspect ratio"},
+  {Destination::Background, "settings.visual.bga_brightness.label", "bga brightness dim"},
+  {Destination::Background, "settings.visual.bga_blur.label", "bga blur"},
+  {Destination::General, "settings.language.title", "language"},
+  {Destination::General, "settings.misc.theme.label", "theme light dark"},
   {Destination::Overlays, "settings.skins.judgement_indicator.label", "judgement timing histogram indicator"},
   {Destination::Overlays, "settings.skins.judgement_counter.label", "judgement totals counter"},
   {Destination::Overlays, "settings.skins.counter_position.label", "counter position top left right"},
@@ -50,6 +77,11 @@ inline constexpr auto entries = std::to_array<Result>({
   {Destination::Scroll, "settings.visual.start_lane_indicators.label", "start lane indicators"},
 });
 
+inline constexpr std::string_view sectionTitle(Destination destination) {
+  const auto section = std::ranges::find(entries, destination, &Result::destination);
+  return section == entries.end() ? std::string_view{} : section->title;
+}
+
 inline std::string folded(std::string_view text) {
   std::string result(text);
   for (auto &c : result) if (static_cast<unsigned char>(c) < 128)
@@ -69,7 +101,9 @@ std::vector<Result> search(std::string_view query, Resolve resolve) {
   if (words.empty()) return {};
   std::vector<Result> results;
   for (const auto &entry : entries) {
-    const auto haystack = folded(resolve(entry.title)) + " " + std::string(entry.aliases);
+    auto haystack = folded(resolve(entry.title)) + " " + std::string(entry.aliases);
+    const auto section = sectionTitle(entry.destination);
+    if (section != entry.title) haystack += " " + folded(resolve(section));
     if (std::ranges::all_of(words, [&](const auto &word) { return haystack.find(word) != std::string::npos; }))
       results.push_back(entry);
   }

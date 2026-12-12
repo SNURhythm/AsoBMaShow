@@ -1,6 +1,6 @@
 #include "PackageDownloadCandidate.h"
 
-#include "../ArchiveFile.h"
+#include "../archive/ArchiveExtensions.h"
 #include "../downloads/DownloadUrlPolicy.h"
 
 #include <cctype>

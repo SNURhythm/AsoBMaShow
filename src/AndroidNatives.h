@@ -121,10 +121,11 @@ struct AndroidTreeChartFile {
   std::filesystem::path path;
   bool hasDocument = false;
 };
-bool ListAndroidTreeChartFiles(const std::filesystem::path &rootPath,
-                               std::vector<AndroidTreeChartFile> &chartFiles,
-                               std::string &errorMessage,
-                               const std::stop_token *stopToken = nullptr);
+// Visits on the calling thread. Returning false aborts the entire traversal.
+bool VisitAndroidTreeChartFiles(
+    const std::filesystem::path &rootPath,
+    const std::function<bool(const AndroidTreeChartFile &)> &visit,
+    std::string &errorMessage, const std::stop_token *stopToken = nullptr);
 bool ListAndroidTreeTextFiles(const std::filesystem::path &directoryPath,
                               std::vector<std::filesystem::path> &files,
                               std::string &errorMessage);

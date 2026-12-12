@@ -2,21 +2,26 @@
 
 #include "../scene/play/GameplayRuleset.h"
 #include "../LaneCover.h"
+#include "../AppSettings.h"
 #include "../scene/play/RhythmState.h"
 #include "View.h"
 
+#include <array>
 #include <functional>
 #include <string>
 
 class Button;
 class ToggleButtonContent;
 class ChoiceControlView;
-class DropdownView;
+class TextInputBox;
 class OverlayPortal;
 class PlayOptionSectionView;
+class ScrollView;
 class SnappedSlider;
 class TextView;
 class LaneCoverControlsView;
+
+enum class PlayOptionsSection { Default, Gauge, Speed, Assist, Target, Random, Count };
 
 struct PlayOptionsPanelState {
   GameplayRuleset ruleset = kDefaultGameplayRuleset;
@@ -31,7 +36,12 @@ struct PlayOptionsPanelState {
   std::string assistOption = "OFF";
   bool assistOptionLocked = false;
   int playbackRatePercent = 100;
+  audio::PlaybackMode playbackMode = audio::PlaybackMode::PitchShift;
   bool playbackLocked = false;
+  int visibleTimeDurationMilliseconds = AppSettings::kDefaultVisibleTimeDurationMilliseconds;
+  bool visibleTimeUseMilliseconds = false;
+  bool fixedHiSpeed = true;
+  bool scrollSpeedLocked = false;
   bool clubMode = false;
   bool quickRetryEnabled = false;
   bool quickRetryAllConditionsFail = false;
@@ -57,7 +67,8 @@ struct PlayOptionsPanelCallbacks {
   std::function<void(const std::string &)> onLongNoteModeSelected;
   std::function<void(const std::string &)> onAssistOptionSelected;
   std::function<void(int)> onPlaybackRateSelected;
-  std::function<void(const std::string &)> onPlaybackModeSelected;
+  std::function<void(audio::PlaybackMode)> onPlaybackModeSelected;
+  std::function<void(int)> onVisibleTimeChanged;
   std::function<void()> onClubModeToggled;
   std::function<void(bool)> onQuickRetrySelected;
   std::function<void(bool)> onQuickRetryFailurePolicySelected;
@@ -85,12 +96,14 @@ public:
                        OverlayPortal *overlayPortal);
 
   void refresh(const PlayOptionsPanelState &state);
+  void scrollToSection(ScrollView &scroll, PlayOptionsSection section) const;
   void setLaneOrderMessage(std::string message, bool error = false);
   void closeDropdowns();
 
 private:
   PlayOptionsPanelCallbacks callbacks;
   PlayOptionsPanelState state;
+  std::array<View *, static_cast<std::size_t>(PlayOptionsSection::Count)> sectionHeaders{};
   PlayOptionSectionView *playOptionSection = nullptr;
   LaneCoverControlsView *laneCoverControls = nullptr;
   ChoiceControlView *rulesetChoice = nullptr;
@@ -100,7 +113,9 @@ private:
   TextView *gaugeSectionLabel = nullptr;
   View *gaugeAutoShiftBoundsSection = nullptr;
   ChoiceControlView *longNoteModeChoice = nullptr;
-  ChoiceControlView *assistOptionChoice = nullptr;
+  Button *dragCheckbox = nullptr;
+  Button *bpmGuideCheckbox = nullptr;
+  void changeAssists(bool drag, bool bpmGuide);
   ChoiceControlView *quickRetryChoice = nullptr;
   ChoiceControlView *quickRetryFailurePolicyChoice = nullptr;
   Button *quickRetryGaugeCheckbox = nullptr;
@@ -112,8 +127,12 @@ private:
   TextView *assistOptionLabel = nullptr;
   SnappedSlider *playbackRateSlider = nullptr;
   TextView *playbackRateText = nullptr;
-  DropdownView *playbackModeDropdown = nullptr;
-  bool playbackModeDropdownOpen = false;
+  ChoiceControlView *playbackModeChoice = nullptr;
+  TextView *scrollSpeedLabel = nullptr;
+  TextView *scrollSpeedHelp = nullptr;
+  View *speedRow = nullptr;
+  TextInputBox *visibleTimeInput = nullptr;
+  void changeVisibleTime(int milliseconds);
   Button *clubModeButton = nullptr;
   ToggleButtonContent *clubModeButtonContent = nullptr;
 };

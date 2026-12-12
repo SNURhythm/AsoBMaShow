@@ -1281,7 +1281,14 @@ void testNativePauseKeepsPcmAndScheduleOnTheGeneratedTimeline(
 
 void testSeekPreservesContinuousPhase() {
   TemporaryArchivedVisualFixture directory;
-  struct Case { int sourceRate, speed; long long trigger; bool layers, continued; int frameLimit = 0; bool bounded = false; };
+  struct Case {
+    int sourceRate, speed;
+    long long trigger;
+    bool layers, continued;
+    int frameLimit = 0;
+    bool bounded = false;
+    audio::PlaybackMode mode = audio::PlaybackMode::PitchShift;
+  };
   const std::array cases{
       Case{44100, 125, 1'000'000, false, false},
       Case{44100, 195, 1'000'020, false, false, 14},
@@ -1290,12 +1297,15 @@ void testSeekPreservesContinuousPhase() {
       Case{32000, 150, 1'000'020, true, true},
       Case{44100, 50, 1'002'500, false, true},
       Case{44100, 100, 1'005'000, false, false},
-      Case{48000, 200, 1'010'000, true, true}};
+      Case{48000, 200, 1'010'000, true, true},
+      Case{48000, 135, 1'000'020, true, true, 0, false, audio::PlaybackMode::TimeStretch},
+      Case{44100, 75, 1'002'500, false, true, 0, false, audio::PlaybackMode::TimeStretch}};
   int index = 0;
   for (const auto &c : cases) {
     BmsonPhaseFixture fixture(directory.directory / std::to_string(index++), c.sourceRate,
                               c.trigger, c.frameLimit ? 0 : 1'600'058, c.layers, c.layers, c.continued, c.frameLimit, c.bounded);
-    const auto continuous = fixture.continuous(c.speed, BmsonPhaseFixture::frameAt(3'200'000, c.speed));
+    const auto continuous = fixture.continuous(
+        c.speed, BmsonPhaseFixture::frameAt(3'200'000, c.speed), 193, c.mode);
     Stopwatch stopwatch;
     auto control = std::make_shared<BackendControl>();
     Jukebox jukebox(&stopwatch, std::make_unique<TestFactory>(control));
@@ -1304,7 +1314,7 @@ void testSeekPreservesContinuousPhase() {
             "phase seek loads parsed bmson resources");
     require(jukebox.stop().success, "phase seek drains before rate selection");
     std::string error;
-    require(jukebox.setPlaybackRate({.percent = c.speed}, error), "phase seek selects rate");
+    require(jukebox.setPlaybackRate({.percent = c.speed, .mode = c.mode}, error), "phase seek selects rate");
     jukebox.schedule(*fixture.chart, false, cancelled);
     jukebox.appendScheduledAudioEvents(fixture.schedule);
     require(jukebox.play(0).success, "phase seek starts production playback");

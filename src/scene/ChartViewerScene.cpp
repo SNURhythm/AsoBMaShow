@@ -3800,8 +3800,13 @@ void ChartViewerScene::rebuildOptionsDrawer() {
        .onPlaybackRateSelected = [this](int percent) {
          setViewerPlaybackRate(percent);
        },
-       .onPlaybackModeSelected = [this](const std::string &mode) {
+       .onPlaybackModeSelected = [this](audio::PlaybackMode mode) {
          setViewerPlaybackMode(mode);
+       },
+       .onVisibleTimeChanged = [this](int milliseconds) {
+         context.settings.visibleTimeDurationMilliseconds = milliseconds;
+         if (!context.saveSettings()) SDL_Log("Failed to save chart viewer visible time");
+         refreshViewerOptionControls();
        },
        .onClubModeToggled = [this]() { toggleViewerClubMode(); }},
       {.width = kContentWidth,
@@ -3880,12 +3885,9 @@ void ChartViewerScene::setViewerPlaybackRate(int percent) {
   refreshViewerOptionControls();
 }
 
-void ChartViewerScene::setViewerPlaybackMode(const std::string &mode) {
-  if (mode != "pitch-shift") {
-    return;
-  }
+void ChartViewerScene::setViewerPlaybackMode(audio::PlaybackMode mode) {
   auto configuration = practiceConfiguration;
-  configuration.playback.mode = audio::PlaybackMode::PitchShift;
+  configuration.playback.mode = mode;
   onPracticeConfigurationChanged(configuration);
   refreshViewerOptionControls();
 }
@@ -3922,7 +3924,11 @@ void ChartViewerScene::refreshViewerOptionControls() {
        .assistOption = viewerAssistOption,
        .assistOptionLocked = false,
        .playbackRatePercent = practiceConfiguration.playback.percent,
+       .playbackMode = practiceConfiguration.playback.mode,
        .playbackLocked = false,
+       .visibleTimeDurationMilliseconds = context.settings.visibleTimeDurationMilliseconds,
+       .visibleTimeUseMilliseconds = context.settings.visibleTimeUseMilliseconds,
+       .fixedHiSpeed = context.settings.hispeedFixMode != AppSettings::HiSpeedFixMode::Off,
        .clubMode = context.settings.gameplayClubModeEnabled,
        .profileId = context.profileManager.activeProfile().id});
 }

@@ -720,7 +720,6 @@ asobmashow_fix_bgfx_vulkan()
 include(cmake/BgfxMetalReadback.cmake)
 asobmashow_fix_bgfx_metal()
 add_subdirectory(src)
-target_sources(main PRIVATE src/CourseIdentity.cpp)
 if(APPLE)
     enable_language(Swift)
     add_subdirectory(cmake/ReadmeTranslationApple)
@@ -1695,11 +1694,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
             ${CMAKE_SOURCE_DIR}/src
         )
         target_compile_features(music_select_preview_tests PRIVATE cxx_std_23)
-        if(TARGET SDL3::SDL3)
-            target_link_libraries(music_select_preview_tests PRIVATE SDL3::SDL3)
-        elseif(TARGET SDL3::SDL3-static)
-            target_link_libraries(music_select_preview_tests PRIVATE SDL3::SDL3-static)
-        endif()
+        target_link_libraries(music_select_preview_tests PRIVATE SDL3::SDL3)
         add_executable(music_select_system_sound_tests
             tests/music_select_system_sound_tests.cpp
             src/audio/SkinSystemSoundService.cpp
@@ -3049,13 +3044,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ASOBMASHOW_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     )
     target_compile_features(beatoraja_replay_codec_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(beatoraja_replay_codec_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(beatoraja_replay_codec_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(beatoraja_replay_codec_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(beatoraja_replay_codec_tests PRIVATE SDL3::SDL3)
 
     add_executable(replay_file_lifecycle_tests
         tests/replay_file_lifecycle_tests.cpp
@@ -3122,13 +3111,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(replay_file_action_service_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(replay_file_action_service_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(replay_file_action_service_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(replay_file_action_service_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(replay_file_action_service_tests PRIVATE SDL3::SDL3)
 
     add_executable(replay_file_reconciler_tests
         tests/replay_file_reconciler_tests.cpp
@@ -3244,13 +3227,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(course_replay_capture_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(course_replay_capture_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(course_replay_capture_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(course_replay_capture_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(course_replay_capture_tests PRIVATE SDL3::SDL3)
 
     add_executable(result_record_summary_tests
         tests/result_record_summary_tests.cpp
@@ -3416,17 +3393,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_features(ir_score_import_projection_tests PRIVATE
         cxx_std_23
     )
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(ir_score_import_projection_tests PRIVATE
-            SDL3::SDL3
-        )
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(ir_score_import_projection_tests PRIVATE
-            SDL3::SDL3-static
-        )
-    elseif(TARGET SDL3)
-        target_link_libraries(ir_score_import_projection_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(ir_score_import_projection_tests PRIVATE SDL3::SDL3)
 
     add_executable(tachi_user_score_parser_tests
         tests/tachi_user_score_parser_tests.cpp
@@ -3544,13 +3511,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     target_include_directories(ir_submission_service_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(ir_submission_service_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(ir_submission_service_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(ir_submission_service_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(ir_submission_service_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(ir_submission_service_tests PRIVATE SDL3::SDL3)
 
     add_executable(ir_ranking_service_tests
         tests/ir_ranking_service_tests.cpp
@@ -3695,13 +3656,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_definitions(replay_legacy_migration_tests PRIVATE
         ASOBMASHOW_ENABLE_REPLAY_MIGRATION_TEST_ACCESS=1
     )
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(replay_legacy_migration_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(replay_legacy_migration_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(replay_legacy_migration_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(replay_legacy_migration_tests PRIVATE SDL3::SDL3)
 
     add_executable(legacy_result_summary_tests
         tests/legacy_result_summary_tests.cpp
@@ -3738,13 +3693,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(legacy_result_summary_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(legacy_result_summary_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(legacy_result_summary_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(legacy_result_summary_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(legacy_result_summary_tests PRIVATE SDL3::SDL3)
 
     add_executable(replay_repository_modern_chart_tests
         tests/replay_repository_modern_chart_tests.cpp
@@ -3782,16 +3731,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_features(replay_repository_modern_chart_tests PRIVATE
         cxx_std_23
     )
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(replay_repository_modern_chart_tests PRIVATE
-            SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(replay_repository_modern_chart_tests PRIVATE
-            SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(replay_repository_modern_chart_tests PRIVATE
-            SDL3)
-    endif()
+    target_link_libraries(replay_repository_modern_chart_tests PRIVATE SDL3::SDL3)
 
     add_executable(replay_repository_modern_course_tests
         tests/replay_repository_modern_course_tests.cpp
@@ -3831,16 +3771,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_features(replay_repository_modern_course_tests PRIVATE
         cxx_std_23
     )
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(replay_repository_modern_course_tests PRIVATE
-            SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(replay_repository_modern_course_tests PRIVATE
-            SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(replay_repository_modern_course_tests PRIVATE
-            SDL3)
-    endif()
+    target_link_libraries(replay_repository_modern_course_tests PRIVATE SDL3::SDL3)
 
     add_executable(chart_replay_persistence_tests
         tests/chart_replay_persistence_tests.cpp
@@ -3902,13 +3833,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(chart_replay_persistence_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(chart_replay_persistence_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(chart_replay_persistence_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(chart_replay_persistence_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(chart_replay_persistence_tests PRIVATE SDL3::SDL3)
 
     add_executable(replay_file_association_coordinator_tests
         tests/replay_file_association_coordinator_tests.cpp
@@ -3981,13 +3906,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(course_replay_persistence_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(course_replay_persistence_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(course_replay_persistence_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(course_replay_persistence_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(course_replay_persistence_tests PRIVATE SDL3::SDL3)
 
     add_executable(chart_replay_context_tests
         tests/chart_replay_context_tests.cpp
@@ -4039,13 +3958,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(chart_replay_context_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(chart_replay_context_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(chart_replay_context_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(chart_replay_context_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(chart_replay_context_tests PRIVATE SDL3::SDL3)
 
     add_executable(course_replay_context_tests
         tests/course_replay_context_tests.cpp
@@ -4097,13 +4010,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(course_replay_context_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(course_replay_context_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(course_replay_context_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(course_replay_context_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(course_replay_context_tests PRIVATE SDL3::SDL3)
 
     add_executable(course_replay_consumer_tests
         tests/course_replay_consumer_tests.cpp
@@ -4288,13 +4195,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(chart_repository_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(chart_repository_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(chart_repository_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(chart_repository_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(chart_repository_tests PRIVATE SDL3::SDL3)
     target_link_libraries(chart_repository_tests PRIVATE ${COMMON_LIBS})
     if(APPLE)
         target_link_libraries(chart_repository_tests PRIVATE iconv)
@@ -4459,13 +4360,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_definitions(chart_library_scanner_tests PRIVATE
         ASOBMASHOW_ARCHIVE_FILE_STREAMING_TEST_HOOKS=1
     )
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(chart_library_scanner_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(chart_library_scanner_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(chart_library_scanner_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(chart_library_scanner_tests PRIVATE SDL3::SDL3)
     target_link_libraries(chart_library_scanner_tests PRIVATE ${COMMON_LIBS})
     if(NOT WIN32)
         target_sources(chart_library_scanner_tests PRIVATE
@@ -4548,13 +4443,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(difficulty_table_importer_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(difficulty_table_importer_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(difficulty_table_importer_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(difficulty_table_importer_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(difficulty_table_importer_tests PRIVATE SDL3::SDL3)
     target_link_libraries(difficulty_table_importer_tests PRIVATE ${COMMON_LIBS})
     if(APPLE)
         target_link_libraries(difficulty_table_importer_tests PRIVATE iconv)
@@ -4579,13 +4468,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(result_persistence_model_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(result_persistence_model_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(result_persistence_model_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(result_persistence_model_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(result_persistence_model_tests PRIVATE SDL3::SDL3)
     if(WIN32)
         target_link_libraries(result_persistence_model_tests PRIVATE shell32 ole32)
     endif()
@@ -4605,13 +4488,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(modern_result_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(modern_result_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(modern_result_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(modern_result_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(modern_result_tests PRIVATE SDL3::SDL3)
 
     add_executable(result_contract_tests
         tests/result_contract_tests.cpp
@@ -4639,13 +4516,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(ir_submission_snapshot_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(ir_submission_snapshot_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(ir_submission_snapshot_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(ir_submission_snapshot_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(ir_submission_snapshot_tests PRIVATE SDL3::SDL3)
 
     add_executable(modern_result_recall_tests
         tests/modern_result_recall_tests.cpp
@@ -4669,13 +4540,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(modern_result_recall_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(modern_result_recall_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(modern_result_recall_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(modern_result_recall_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(modern_result_recall_tests PRIVATE SDL3::SDL3)
     target_link_libraries(modern_result_recall_tests PRIVATE ${COMMON_LIBS})
     if(APPLE)
         target_link_libraries(modern_result_recall_tests PRIVATE iconv)
@@ -4715,13 +4580,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     target_include_directories(score_provenance_db_tests PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_features(score_provenance_db_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(score_provenance_db_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(score_provenance_db_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(score_provenance_db_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(score_provenance_db_tests PRIVATE SDL3::SDL3)
 
     include(cmake/ReplayLoadTests.cmake)
 
@@ -4744,13 +4603,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_definitions(main_menu_library_tests PRIVATE
         ASOBMASHOW_FOLDER_QUERY_ONLY=1
     )
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(main_menu_library_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(main_menu_library_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(main_menu_library_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(main_menu_library_tests PRIVATE SDL3::SDL3)
 
     add_executable(chart_library_task_service_tests
         tests/chart_library_task_service_tests.cpp
@@ -4803,13 +4656,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(chart_library_operations_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(chart_library_operations_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(chart_library_operations_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(chart_library_operations_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(chart_library_operations_tests PRIVATE SDL3::SDL3)
     target_link_libraries(chart_library_operations_tests PRIVATE ${COMMON_LIBS})
     if(APPLE)
         target_link_libraries(chart_library_operations_tests PRIVATE iconv)
@@ -4872,13 +4719,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(audio_video_settings_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(audio_video_settings_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(audio_video_settings_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(audio_video_settings_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(audio_video_settings_tests PRIVATE SDL3::SDL3)
     target_link_libraries(audio_video_settings_tests PRIVATE utf8proc::utf8proc)
     if(WIN32)
         target_link_libraries(audio_video_settings_tests PRIVATE shell32 ole32)
@@ -5803,13 +5644,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     target_include_directories(play_option_summary_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(play_option_summary_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(play_option_summary_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(play_option_summary_tests PRIVATE SDL3::SDL3-static)
-    else()
-        target_link_libraries(play_option_summary_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(play_option_summary_tests PRIVATE SDL3::SDL3)
 
     add_executable(play_options_panel_view_tests
         tests/play_options_panel_view_tests.cpp
@@ -6056,13 +5891,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     target_include_directories(input_profile_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(input_profile_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(input_profile_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(input_profile_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(input_profile_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(input_profile_tests PRIVATE SDL3::SDL3)
 
     if (NOT IOS AND NOT PLATFORM_ANDROID)
         add_executable(platform_document_handoff_tests
@@ -6102,13 +5931,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     target_include_directories(input_binding_resolver_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(input_binding_resolver_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(input_binding_resolver_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(input_binding_resolver_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(input_binding_resolver_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(input_binding_resolver_tests PRIVATE SDL3::SDL3)
 
     add_executable(windows_realtime_input_mapping_tests
         tests/windows_realtime_input_mapping_tests.cpp
@@ -6120,13 +5943,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_features(windows_realtime_input_mapping_tests PRIVATE
         cxx_std_23
     )
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(windows_realtime_input_mapping_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(windows_realtime_input_mapping_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(windows_realtime_input_mapping_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(windows_realtime_input_mapping_tests PRIVATE SDL3::SDL3)
 
     add_executable(input_timestamp_tests
         tests/input_timestamp_tests.cpp
@@ -6157,13 +5974,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_include_directories(android_input_timestamp_ingress_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(android_input_timestamp_ingress_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(android_input_timestamp_ingress_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(android_input_timestamp_ingress_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(android_input_timestamp_ingress_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(android_input_timestamp_ingress_tests PRIVATE SDL3::SDL3)
 
     add_executable(ios_touch_gesture_router_tests
         tests/ios_touch_gesture_router_tests.cpp src/input/NativeRawTouchInput.cpp)
@@ -6214,13 +6025,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_definitions(app_settings_store_tests PRIVATE
         APP_SETTINGS_STORE_TESTING
     )
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(app_settings_store_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(app_settings_store_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(app_settings_store_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(app_settings_store_tests PRIVATE SDL3::SDL3)
     target_link_libraries(app_settings_store_tests PRIVATE utf8proc::utf8proc)
 
     add_executable(image_alpha_bounds_tests tests/image_alpha_bounds_tests.cpp)
@@ -6230,13 +6035,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     add_executable(localization_tests tests/localization_tests.cpp)
     target_include_directories(localization_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(localization_tests PRIVATE cxx_std_20)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(localization_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(localization_tests PRIVATE SDL3::SDL3-static)
-    else()
-        target_link_libraries(localization_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(localization_tests PRIVATE SDL3::SDL3)
     set(scene_language_lifecycle_source
         ${CMAKE_CURRENT_BINARY_DIR}/generated/scene_language_lifecycle_tests.cpp)
     add_custom_command(
@@ -6566,13 +6365,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME find_bms_verification_tests
         COMMAND find_bms_download_tests --verification)
     set_tests_properties(find_bms_verification_tests PROPERTIES TIMEOUT 60)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(find_bms_download_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(find_bms_download_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(find_bms_download_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(find_bms_download_tests PRIVATE SDL3::SDL3)
     target_link_libraries(find_bms_download_tests PRIVATE ${COMMON_LIBS} SQLite3 SndFile::sndfile ${FFMPEG_LIBRARIES})
     if(APPLE)
         target_link_libraries(find_bms_download_tests PRIVATE iconv)
@@ -7603,13 +7396,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(gameplay_playback_startup_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(gameplay_playback_startup_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(gameplay_playback_startup_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(gameplay_playback_startup_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(gameplay_playback_startup_tests PRIVATE SDL3::SDL3)
 
     add_executable(gameplay_practice_input_boundary_tests
         tests/gameplay_practice_input_boundary_tests.cpp
@@ -7799,13 +7586,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_definitions(realtime_gameplay_worker_tests PRIVATE
         BX_CONFIG_DEBUG=1
     )
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(realtime_gameplay_worker_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(realtime_gameplay_worker_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(realtime_gameplay_worker_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(realtime_gameplay_worker_tests PRIVATE SDL3::SDL3)
     if(WIN32)
         target_link_libraries(realtime_gameplay_worker_tests PRIVATE avrt)
     endif()
@@ -7882,16 +7663,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/bgfx/bgfx/include)
     target_compile_features(sdl_touch_input_source_tests PRIVATE cxx_std_23)
     target_compile_definitions(sdl_touch_input_source_tests PRIVATE SDL_MAIN_HANDLED)
-    if(TARGET SDL3::SDL3)
-        target_include_directories(sdl_touch_input_source_tests PRIVATE
-            $<TARGET_PROPERTY:SDL3::SDL3,INTERFACE_INCLUDE_DIRECTORIES>)
-    elseif(TARGET SDL3::SDL3-static)
-        target_include_directories(sdl_touch_input_source_tests PRIVATE
-            $<TARGET_PROPERTY:SDL3::SDL3-static,INTERFACE_INCLUDE_DIRECTORIES>)
-    elseif(TARGET SDL3)
-        target_include_directories(sdl_touch_input_source_tests PRIVATE
-            $<TARGET_PROPERTY:SDL3,INTERFACE_INCLUDE_DIRECTORIES>)
-    endif()
+    target_include_directories(sdl_touch_input_source_tests PRIVATE $<TARGET_PROPERTY:SDL3::SDL3,INTERFACE_INCLUDE_DIRECTORIES>)
 
     add_executable(replay_keysound_schedule_tests
         tests/replay_keysound_schedule_tests.cpp
@@ -8188,13 +7960,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(player_profile_manager_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(player_profile_manager_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(player_profile_manager_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(player_profile_manager_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(player_profile_manager_tests PRIVATE SDL3::SDL3)
     target_link_libraries(player_profile_manager_tests PRIVATE utf8proc::utf8proc)
     if(WIN32)
         target_link_libraries(player_profile_manager_tests PRIVATE shell32 ole32)
@@ -8276,13 +8042,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(profile_switch_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(profile_switch_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(profile_switch_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(profile_switch_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(profile_switch_tests PRIVATE SDL3::SDL3)
     target_link_libraries(profile_switch_tests PRIVATE ${COMMON_LIBS})
     if(APPLE)
         target_link_libraries(profile_switch_tests PRIVATE iconv)
@@ -8383,13 +8143,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_compile_features(logical_gameplay_input_tests PRIVATE cxx_std_23)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(logical_gameplay_input_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(logical_gameplay_input_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(logical_gameplay_input_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(logical_gameplay_input_tests PRIVATE SDL3::SDL3)
 
     add_executable(guided_access_reminder_tests tests/guided_access_reminder_tests.cpp)
     target_compile_features(guided_access_reminder_tests PRIVATE cxx_std_23)
@@ -8508,13 +8262,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     target_compile_features(sdl_display_backend_tests PRIVATE cxx_std_23)
     target_link_libraries(sdl_display_backend_tests PRIVATE bgfx)
-    if(TARGET SDL3::SDL3)
-        target_link_libraries(sdl_display_backend_tests PRIVATE SDL3::SDL3)
-    elseif(TARGET SDL3::SDL3-static)
-        target_link_libraries(sdl_display_backend_tests PRIVATE SDL3::SDL3-static)
-    elseif(TARGET SDL3)
-        target_link_libraries(sdl_display_backend_tests PRIVATE SDL3)
-    endif()
+    target_link_libraries(sdl_display_backend_tests PRIVATE SDL3::SDL3)
 
     add_executable(midi_input_tests
         tests/midi_input_tests.cpp

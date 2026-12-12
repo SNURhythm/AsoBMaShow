@@ -1,6 +1,7 @@
 #include "ResultSkinStateBridge.h"
 
 #include "BeatorajaBooleanPropertyNames.h"
+#include "BeatorajaFloatPropertyNames.h"
 #include "BeatorajaIntegerPropertyNames.h"
 #include "BeatorajaStringPropertyNames.h"
 #include "BeatorajaTargetPropertyNames.h"
@@ -200,54 +201,12 @@ resultFloatSelector(const SkinBuiltinPropertySelector &selector) {
   if (name == nullptr) {
     return std::nullopt;
   }
-  // This mirrors FloatPropertyFactory's name table. Lua's convenience
-  // helpers use `rate` and the three volume names directly, while authored
-  // skins can use every factory name below.
-  static constexpr std::array<std::pair<std::string_view, int>, 75> aliases{{
-      {"rate", 110},
-      {"volume_sys", 17}, {"volume_key", 18}, {"volume_bg", 19},
-      {"musicselect_position", 1}, {"lanecover", 4},
-      {"lanecover2", 5}, {"music_progress", 6},
-      {"skinselect_position", 7}, {"ranking_position", 8},
-      {"mastervolume", 17}, {"keyvolume", 18}, {"bgmvolume", 19},
-      {"practice_position", 20}, {"music_progress_bar", 101},
-      {"load_progress", 102}, {"level", 103},
-      {"level_beginner", 105}, {"level_normal", 106},
-      {"level_hyper", 107}, {"level_another", 108}, {"level_insane", 109},
-      {"score_rate", 1102}, {"total_rate", 1115},
-      {"score_rate2", 155}, {"scorerate", 110},
-      {"scorerate_final", 111}, {"bestscorerate_now", 112},
-      {"bestscorerate", 113}, {"targetscorerate_now", 114},
-      {"targetscorerate", 115}, {"rate_pgreat", 140},
-      {"rate_great", 141}, {"rate_good", 142}, {"rate_bad", 143},
-      {"rate_poor", 144}, {"rate_maxcombo", 145},
-      {"rate_exscore", 147}, {"duration_average", 372},
-      {"timing_average", 374}, {"timign_stddev", 376},
-      {"perfect_rate", 85}, {"great_rate", 86}, {"good_rate", 87},
-      {"bad_rate", 88}, {"poor_rate", 89},
-      {"rival_perfect_rate", 285}, {"rival_great_rate", 286},
-      {"rival_good_rate", 287}, {"rival_bad_rate", 288},
-      {"rival_poor_rate", 289}, {"best_rate", 183},
-      {"rival_rate", 122}, {"target_rate", 135}, {"target_rate2", 157},
-      {"hispeed", 310}, {"groovegauge_1p", 1107},
-      {"chart_averagedensity", 367}, {"chart_enddensity", 362},
-      {"chart_peakdensity", 360}, {"chart_totalgauge", 368},
-      {"loading_progress", 165}, {"ir_totalclearrate", 227},
-      {"ir_totalfullcomborate", 229},
-      {"ir_player_noplay_rate", 203}, {"ir_player_failed_rate", 211},
-      {"ir_player_assist_rate", 205},
-      {"ir_player_lightassist_rate", 207},
-      {"ir_player_easy_rate", 213}, {"ir_player_normal_rate", 215},
-      {"ir_player_hard_rate", 217}, {"ir_player_exhard_rate", 209},
-      {"ir_player_fullcombo_rate", 219},
-      {"ir_player_perfect_rate", 223}, {"ir_player_max_rate", 225},
-  }};
-  for (const auto &[alias, id] : aliases) {
-    if (*name == alias) {
-      return id;
-    }
-  }
-  return std::nullopt;
+  // These aliases belong to the result Lua helpers, outside the factory.
+  if (*name == "rate") return 110;
+  if (*name == "volume_sys") return 17;
+  if (*name == "volume_key") return 18;
+  if (*name == "volume_bg") return 19;
+  return beatorajaFloatPropertySelector(*name);
 }
 
 std::optional<int> resultNumberedRankingSelector(std::string_view name) {

@@ -1,0 +1,24 @@
+target_sources(main PRIVATE
+    ChartRepository.cpp
+    ChartRepositoryDifficulty.cpp
+    ChartRepositoryQueries.cpp
+    ChartScanStore.cpp
+    ChartStorageIdentity.cpp
+    MusicPlaylistRepository.cpp
+    ReplayRepository.cpp
+    ReplayRepositoryIrOutbox.cpp
+    ReplayRepositoryIrRemoteScores.cpp
+    ReplayRepositoryLegacyMigration.cpp
+    ReplayRepositoryLegacySummaries.cpp
+    ReplayRepositoryModernResults.cpp
+    ReplayRepositoryRecords.cpp
+    ReplayRepositorySchema.cpp
+    ScoreRepository.cpp
+    ScoreRepositoryChartSession.cpp
+    ScoreRepositoryFolderGoals.cpp
+    ScoreRepositoryGoals.cpp
+    ScoreRepositoryIrImport.cpp
+    ScoreRepositoryKombo.cpp
+    ScoreRepositoryQueries.cpp
+    ScoreRepositorySchema.cpp
+)

@@ -49,9 +49,7 @@ public:
 
 private:
   friend class SkinPackageStore;
-  bool recover();
-  bool loadSnapshotFromDisk(SkinPackageCatalogSnapshot &,
-                            std::vector<SkinDiagnostic> &) const;
+  bool recover(std::string_view expectedDigest = {});
   bool decodeSnapshotBytes(std::string_view,
                            SkinPackageCatalogSnapshot &) const;
   bool replaceSnapshotDurably(SkinPackageCatalogSnapshot,

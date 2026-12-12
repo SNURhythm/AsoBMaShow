@@ -3176,13 +3176,13 @@ void MusicSelectScene::applyInputAction(
     context.settings.markProcessedNotes = !context.settings.markProcessedNotes;
     saveSettings = true;
     break;
-  case MusicSelectInputActionKind::ToggleBpmGuide:
-    context.settings.selectedAssistOption =
-        assist_options::isBpmGuide(context.settings.selectedAssistOption)
-            ? assist_options::kOff
-            : assist_options::kBpmGuide;
+  case MusicSelectInputActionKind::ToggleBpmGuide: {
+    auto &option = context.settings.selectedAssistOption;
+    option = assist_options::fromFlags(assist_options::isDragMode(option),
+                                       !assist_options::isBpmGuide(option));
     saveSettings = true;
     break;
+  }
   case MusicSelectInputActionKind::ToggleNoMine:
     context.settings.mineMode = context.settings.mineMode == 1 ? 0 : 1;
     saveSettings = true;
@@ -4377,6 +4377,10 @@ PlayOptionsPanelState MusicSelectScene::playOptionsState() const {
       .longNoteMode = selections.longNoteMode,
       .assistOption = selections.assistOption,
       .playbackRatePercent = context.settings.selectedPlaybackRatePercent,
+      .playbackMode = context.settings.selectedPlaybackMode,
+      .visibleTimeDurationMilliseconds = context.settings.visibleTimeDurationMilliseconds,
+      .visibleTimeUseMilliseconds = context.settings.visibleTimeUseMilliseconds,
+      .fixedHiSpeed = context.settings.hispeedFixMode != AppSettings::HiSpeedFixMode::Off,
       .clubMode = context.settings.gameplayClubModeEnabled,
       .quickRetryEnabled = context.settings.quickRetryEnabled,
       .quickRetryAllConditionsFail = context.settings.quickRetryAllConditionsFail,
@@ -4481,13 +4485,17 @@ void MusicSelectScene::openPlayOptions() {
            }
            refreshPlayOptionsModal();
          },
-         .onPlaybackModeSelected = [this](const std::string &mode) {
-           if (mode != "pitch-shift") return;
-           context.settings.selectedPlaybackMode = audio::PlaybackMode::PitchShift;
+         .onPlaybackModeSelected = [this](audio::PlaybackMode mode) {
+           context.settings.selectedPlaybackMode = mode;
            context.settings.sanitize();
            if (!context.saveSettings()) {
              SDL_Log("Failed to save music-select playback mode");
            }
+           refreshPlayOptionsModal();
+         },
+         .onVisibleTimeChanged = [this](int milliseconds) {
+           context.settings.visibleTimeDurationMilliseconds = milliseconds;
+           if (!context.saveSettings()) SDL_Log("Failed to save music-select visible time");
            refreshPlayOptionsModal();
          },
          .onClubModeToggled = [this] {

@@ -35,10 +35,10 @@ inline Color selectedSecondary() { return light() ? Color(184, 199, 223, 255) : 
 inline Color selectedAccent() { return light() ? Color(167, 185, 255, 255) : Color(66, 87, 214, 255); }
 inline Color warning() { return light() ? Color(132, 84, 14, 255) : Color(241, 195, 108, 255); }
 inline Color error() { return light() ? Color(171, 38, 55, 255) : Color(255, 148, 159, 255); }
-inline Color dock() { return Color(16, 22, 34, 112); }
-inline Color dockHover() { return Color(38, 49, 69, 144); }
-inline Color dockPressed() { return Color(49, 64, 91, 160); }
-inline Color dockText() { return Color(232, 237, 247, 255); }
-inline Color dockSecondary() { return Color(167, 181, 204, 255); }
+inline Color dock() { return light() ? Color(228, 235, 247, 255) : Color(16, 22, 34, 112); }
+inline Color dockHover() { return light() ? Color(212, 224, 244, 255) : Color(38, 49, 69, 144); }
+inline Color dockPressed() { return light() ? Color(192, 210, 239, 255) : Color(49, 64, 91, 160); }
+inline Color dockText() { return ink(); }
+inline Color dockSecondary() { return light() ? Color(64, 80, 107, 255) : secondary(); }
 
 } // namespace main_menu_theme

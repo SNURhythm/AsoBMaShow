@@ -497,7 +497,8 @@ void testReplacementChartReloadUsesNewEndBeforeStateIsConsumed() {
 void testFirstSaveAsSeedsLastUsedFromSuppliedConfiguration() {
   TempDirectory temp;
   practice::PresetStore store(temp.path());
-  const auto supplied = configuration(1'000'000, 3'000'000);
+  auto supplied = configuration(1'000'000, 3'000'000);
+  supplied.playback.mode = audio::PlaybackMode::TimeStretch;
   std::string error;
   const auto id = store.saveNamed(kHash, "Opening", supplied, error);
   expect(id.has_value(), "first Save As creates its named preset: " + error);
@@ -506,8 +507,10 @@ void testFirstSaveAsSeedsLastUsedFromSuppliedConfiguration() {
   auto expected = supplied;
   expected.chartSha256 = std::string(kNormalizedHash);
   expect(loaded.status == versioned_json::LoadStatus::Loaded &&
-             loaded.data.lastUsed == expected,
-         "first Save As seeds last used from the supplied configuration");
+             loaded.diagnostics.empty() && loaded.data.lastUsed == expected &&
+             loaded.data.named.size() == 1 &&
+             loaded.data.named.front().configuration == expected,
+         "first Save As retains time stretch in both last used and the named preset");
 }
 
 void testFailedAtomicReplacePreservesPreviousFile() {

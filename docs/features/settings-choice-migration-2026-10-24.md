@@ -17,6 +17,7 @@
 - Flick/Tap scratch input.
 - LR2/Beatoraja ruleset.
 - Visible-time unit Green Number/Milliseconds.
+- Playback mode Pitch Shift/Time Stretch in Play Options and Practice.
 - Judgement indicator World/HUD layout.
 - Keysound Input Trigger/Auto-Timed (Audio and Calibration).
 - Input binding player1/player2.
@@ -25,6 +26,10 @@
 - Calibration meter 4/4 versus 3/4.
 
 These use buttons if their labels fit, otherwise a dropdown. They do not cycle.
+
+## Independent checkboxes
+
+- DRAG and BPM GUIDE in Play Options. Players can enable either, both or neither.
 
 ## Adaptive three/four-choice groups
 
@@ -37,7 +42,6 @@ These use buttons if their labels fit, otherwise a dropdown. They do not cycle.
 - Skin safety three levels.
 - Side-tap Edge Lane/Scratch/Ignore.
 - Long-note LN/CN/HCN.
-- Assist Off/Drag/BPM Guide.
 - Calibration four chart patterns.
 - Window mode: Windowed / Borderless / Exclusive Fullscreen.
 
@@ -60,7 +64,7 @@ Calibration spacing, input key mode, note type and keybomb judgement were alread
 - Skin-defined configuration options with one or two entries now use dropdowns.
 - Skin-defined file choices with one or two entries now use dropdowns.
 
-Larger skin lists were already dropdowns. Language, devices, resolution, sample rates/buffers, AA and frame caps remain dropdowns. Unsupported playback time stretch remains visible but disabled in its existing dropdown.
+Larger skin lists were already dropdowns. Language, devices, resolution, sample rates/buffers, AA and frame caps remain dropdowns.
 
 ## Existing toggles given a cycle affordance
 

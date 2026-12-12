@@ -1,4 +1,5 @@
 #include "REPOSITORY_ROOT/src/audio/AudioMix.h"
+#include "REPOSITORY_ROOT/src/audio/PlaybackRate.h"
 #include "REPOSITORY_ROOT/src/scene/ReplayRecordTask.h"
 #include <atomic>
 #include <chrono>
@@ -150,7 +151,6 @@ PlayOptionReplayInfo applySelectedPlayOptions(bms_parser::Chart &, const std::st
 }
 void applyEffectiveLongNoteModeToChart(bms_parser::Chart &chart, int mode) { chart.longNoteMode = mode; }
 namespace pacemaker { constexpr int kTargetOff = -1; }
-namespace audio { struct PlaybackRate { int percent, mode; }; }
 using Playback = audio::PlaybackRate;
 struct StartOptions {
   int startPosition = 0;
@@ -254,7 +254,8 @@ struct MusicSelectScene {
       const Profile &activeProfile() const { return profile; }
     } profileManager;
     struct {
-      int selectedLnMode = 1, selectedPlaybackRatePercent = 100, selectedPlaybackMode = 0;
+      int selectedLnMode = 1, selectedPlaybackRatePercent = 100;
+      audio::PlaybackMode selectedPlaybackMode = audio::PlaybackMode::PitchShift;
       bool inputKeysoundEnabled = true, gameplayClubModeEnabled = false;
       int selectedPacemakerTarget = 43;
     } settings;
@@ -398,6 +399,10 @@ void testAutoPlayAudio() {
     scene.sceneActive_ = true;
     parseAvailable = outcome != 2;
     scene.context.settings.gameplayClubModeEnabled = outcome == 0;
+    if (outcome == 0) {
+      scene.context.settings.selectedPlaybackRatePercent = 80;
+      scene.context.settings.selectedPlaybackMode = audio::PlaybackMode::TimeStretch;
+    }
     scene.context.jukebox.success = outcome == 0;
     scene.context.jukebox.cancel = outcome == 3;
     ChartMetaRecord record;
@@ -444,7 +449,10 @@ void testAutoPlayAudio() {
     assert(options.playOption2 == "MIRROR" && options.playOption2Seed == 34);
     assert(options.gaugeType == 3 && options.gaugeAutoShift == 4 && options.gaugeAutoShiftLowerBound == 5);
     assert(options.longNoteMode == 2 && options.assistOption == 6 && options.ruleset == 7);
-    assert(options.pacemakerTarget == pacemaker::kTargetOff && options.playback.percent == 100);
+    assert(options.pacemakerTarget == pacemaker::kTargetOff);
+    assert(options.playback.percent == (outcome == 0 ? 80 : 100));
+    assert(options.playback.mode == (outcome == 0 ? audio::PlaybackMode::TimeStretch
+                                                  : audio::PlaybackMode::PitchShift));
     assert(scene.manager.gameplay->chart->longNoteMode == 2 && bms_parser::Chart::alive == 1);
     assert(scene.context.jukebox.loadThread != std::this_thread::get_id());
   }

@@ -27,6 +27,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Set up Beatoraja-compatible Java
@@ -122,11 +123,12 @@ jobs:
             exit 1
           fi
           APP_BUNDLE="${{ steps.find-bundle.outputs.bundle_path }}"
-          NOTARY_ARCHIVE="$RUNNER_TEMP/AsoBMaShow-notary.zip"
-          NOTARY_KEY="$RUNNER_TEMP/AuthKey_$MACOS_NOTARY_KEY_ID.p8"
-          trap 'rm -f "$NOTARY_KEY" "$NOTARY_ARCHIVE"' EXIT
+          umask 077
+          NOTARY_DIR="$(mktemp -d "$RUNNER_TEMP/asobmashow-notary.XXXXXX")"
+          NOTARY_ARCHIVE="$NOTARY_DIR/AsoBMaShow-notary.zip"
+          NOTARY_KEY="$NOTARY_DIR/AuthKey.p8"
+          trap 'rm -f "$NOTARY_KEY" "$NOTARY_ARCHIVE" && rmdir "$NOTARY_DIR"' EXIT
           printf '%s' "$MACOS_NOTARY_KEY_P8" > "$NOTARY_KEY"
-          chmod 600 "$NOTARY_KEY"
           ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ARCHIVE"
           xcrun notarytool submit "$NOTARY_ARCHIVE" --key "$NOTARY_KEY" --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER_ID" --wait
           xcrun stapler staple "$APP_BUNDLE"

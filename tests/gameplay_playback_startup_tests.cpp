@@ -37,7 +37,7 @@ bool testLocalReplaySetupCapture() {
     provenance.gaugeAutoShiftLowerBound = GaugeType::Easy;
     provenance.player1 = {.option = "RANDOM", .seed = 123};
     provenance.player2 = {.option = layout.players == 2 ? "MIRROR" : "NORMAL"};
-    provenance.assistOption = assist_options::kOff;
+    provenance.assistOption = assist_options::kDragBpmGuide;
     provenance.clubMode = true;
     provenance.playback = {.percent = 75,
                            .mode = audio::PlaybackMode::PitchShift};
@@ -66,6 +66,8 @@ bool testLocalReplaySetupCapture() {
     if (!expect(setup.has_value() && diagnostic.empty(),
                 "supported key mode captures a canonical replay setup") ||
         !expect(setup->chart == facts.chart && setup->longNoteMode == 2 &&
+                    setup->assistOption == assist_options::kDragBpmGuide &&
+                    replay::replaySetupAgreesWithProvenance(*setup, provenance) &&
                     setup->hasUndefinedLongNotes &&
                     setup->chartRandomValues == std::vector<int>({3, 1, 4}) &&
                     setup->player1.option == "RANDOM" &&
@@ -294,20 +296,20 @@ int main() {
   applyReplayProvenanceToStartOptions(replayOptions, replay);
 
   const auto failure = gameplay_startup::playbackInitializationResult(
-      false, "TimeStretch playback mode is not supported");
+      false, "Time Stretch initialization failed");
   bool recordingStarted = false;
   bool sessionStarted = false;
   if (failure.mayStartAttempt) {
     recordingStarted = true;
     sessionStarted = true;
   }
-  if (!expect(replayOptions.playback.mode == audio::PlaybackMode::TimeStretch,
-              "replay provenance retains the unsupported playback mode") ||
+  if (!expect(replayOptions.playback == replay.provenance.playback,
+              "replay provenance restores the time-stretch mode and rate") ||
       !expect(replayOptions.clubMode,
               "replay provenance restores Club audio independently") ||
       !expect(!failure.mayStartAttempt,
               "failed playback initialization blocks attempt startup") ||
-      !expect(failure.visibleStatus.find("TimeStretch") != std::string::npos,
+      !expect(failure.visibleStatus.find("Time Stretch") != std::string::npos,
               "failed playback initialization exposes a visible reason") ||
       !expect(!recordingStarted && !sessionStarted,
               "recording and practice session start remain after the gate") ||
@@ -322,7 +324,7 @@ int main() {
 
   const auto success = gameplay_startup::playbackInitializationResult(true, {});
   if (!expect(success.mayStartAttempt && success.visibleStatus.empty(),
-              "successful PitchShift or normal playback may start")) {
+              "successful playback initialization allows the attempt to start")) {
     return 1;
   }
 

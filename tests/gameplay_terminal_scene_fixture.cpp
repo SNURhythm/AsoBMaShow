@@ -19,6 +19,8 @@
 #include "scene/play/GameplaySkinPracticeSongInformation.h"
 #include "scene/play/CompletionCelebrationSound.h"
 #include "scene/play/GameplayNoteJudgeRole.h"
+#include "scene/play/LongNoteJudgement.h"
+#include "ChartTiming.h"
 #include "scene/play/QuickRetry.h"
 #include "scene/play/RhythmLaneInputController.h"
 #include "scene/play/StartSelectControl.h"
@@ -972,7 +974,8 @@ void testPausePenaltyAndFreshAttemptBoundary() {
                 warning.getVisible() && warning.display == YGDisplayFlex,
             "a fresh attempt can acquire its own pause penalty and warning");
   }
-  for (const auto *assist : {assist_options::kDrag, assist_options::kBpmGuide}) {
+  for (const auto *assist : {assist_options::kDrag, assist_options::kBpmGuide,
+                             assist_options::kDragBpmGuide}) {
     GamePlayScene scene;
     scene.options.assistOption = assist;
     scene.chart->Meta.MinBpm = 120;

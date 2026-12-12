@@ -296,28 +296,24 @@ inline const char *gaugeTypeToShortLabel(GaugeType gaugeType) {
   }
 }
 
-inline int gaugeTypeToClearRank(GaugeType gaugeType) {
+inline ClearType gaugeTypeToClearType(GaugeType gaugeType) noexcept {
   switch (gaugeType) {
   case GaugeType::AssistedEasy:
-    return kClearTypeAssistedEasyClearRank;
+    return ClearType::AssistedEasyClear;
   case GaugeType::Easy:
-    return kClearTypeEasyClearRank;
-  case GaugeType::Normal:
-    return kClearTypeNormalClearRank;
+    return ClearType::EasyClear;
   case GaugeType::Hard:
-    return kClearTypeHardClearRank;
-  case GaugeType::ExHard:
-    return kClearTypeExHardClearRank;
-  case GaugeType::Hazard:
-    return kClearTypeFullComboRank;
-  case GaugeType::Grade:
-    return kClearTypeNormalClearRank;
   case GaugeType::ExGrade:
-    return kClearTypeHardClearRank;
+    return ClearType::HardClear;
+  case GaugeType::ExHard:
   case GaugeType::ExHardGrade:
-    return kClearTypeExHardClearRank;
+    return ClearType::ExHardClear;
+  case GaugeType::Hazard:
+    return ClearType::FullCombo;
+  case GaugeType::Grade:
+  case GaugeType::Normal:
   default:
-    return kClearTypeNormalClearRank;
+    return ClearType::NormalClear;
   }
 }
 
@@ -418,6 +414,10 @@ inline int clearTypeToRank(ClearType clearType) {
   default:
     return kClearTypeFailedRank;
   }
+}
+
+inline int gaugeTypeToClearRank(GaugeType gaugeType) {
+  return clearTypeToRank(gaugeTypeToClearType(gaugeType));
 }
 
 inline const char *clearTypeToLabel(ClearType clearType) {

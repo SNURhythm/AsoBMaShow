@@ -5,11 +5,17 @@
 #include <array>
 #include <functional>
 #include <string>
+#include <vector>
 
 class Button;
 class TextView;
 
-enum class NewcomerTutorialStep { Language, Tables, Download, Folder, PlayOptions };
+enum class NewcomerTutorialStep { Language, Folder, Tables, Download, PlayOptions };
+
+struct NewcomerTutorialOptions {
+  bool importChoices = false;
+  bool showTables = true;
+};
 
 struct NewcomerTutorialCallbacks {
   std::function<bool(const std::string &)> saveLanguage;
@@ -23,8 +29,8 @@ struct NewcomerTutorialCallbacks {
 class NewcomerTutorialView final : public BlockingOverlayView {
 public:
   explicit NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
-                                bool folderImportCopies = false);
-  NewcomerTutorialStep step() const { return step_; }
+                                NewcomerTutorialOptions options = {});
+  NewcomerTutorialStep step() const { return steps_[index_]; }
   void chooseLanguage(const std::string &language);
   void advance();
   void back();
@@ -34,20 +40,27 @@ public:
 private:
   bool handleEventsImpl(SDL_Event &event) override;
   void refresh();
-  void changeStep(NewcomerTutorialStep step);
+  void changeStep(std::size_t index);
   bool saveLanguage();
   void finish();
 
   NewcomerTutorialCallbacks callbacks_;
-  NewcomerTutorialStep step_ = NewcomerTutorialStep::Language;
+  std::vector<NewcomerTutorialStep> steps_{NewcomerTutorialStep::Language,
+                                          NewcomerTutorialStep::Folder};
+  std::size_t index_ = 0;
   std::string language_;
-  bool folderImportCopies_ = false;
+  bool importChoices_ = false;
   bool saveFailed_ = false;
   std::array<View *, 4> scrims_{};
   View *highlight_ = nullptr;
   View *panel_ = nullptr;
   View *languages_ = nullptr;
-  std::array<Button *, 5> languageButtons_{};
+  struct LanguageChoice {
+    Button *button;
+    TextView *caption;
+    View *check;
+  };
+  std::array<LanguageChoice, 5> languageButtons_{};
   TextView *progress_ = nullptr;
   TextView *title_ = nullptr;
   TextView *body_ = nullptr;

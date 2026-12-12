@@ -1440,10 +1440,20 @@ ChartScanSnapshot ChartRepository::Session::LoadScanSnapshot(
 std::vector<ChartScanReconcileIdentity>
 ChartRepository::Session::LoadScanReconcileIdentities(const std::vector<std::filesystem::path> &roots) {
   std::vector<ChartScanReconcileIdentity> identities;
-  visitScopedRows(impl_->database(), "SELECT path, md5, sha256 FROM chart_meta", roots, [&](sqlite3_stmt *row) {
-    identities.push_back({.path = storedPathFromDatabase(sqliteColumnString(row, 0)),
-        .md5 = normalizedHash(sqliteColumnString(row, 1)), .sha256 = normalizedHash(sqliteColumnString(row, 2))});
-  });
+  // Ordinary sources use (0, 0). IS NOT also matches legacy NULLs, as in
+  // ensureSourcePreferenceUpdateStatement's conditional update.
+  visitScopedRows(impl_->database(),
+      "SELECT path, md5, sha256, has_document, "
+      "source_priority IS NOT 0 OR source_archive_size IS NOT 0 FROM chart_meta",
+      roots, [&](sqlite3_stmt *row) {
+        identities.push_back({
+            .path = storedPathFromDatabase(sqliteColumnString(row, 0)),
+            .md5 = normalizedHash(sqliteColumnString(row, 1)),
+            .sha256 = normalizedHash(sqliteColumnString(row, 2)),
+            .hasDocument = sqlite3_column_int(row, 3) != 0,
+            .needsSourcePreferenceRefresh = sqlite3_column_int(row, 4) != 0,
+        });
+      });
   return identities;
 }
 

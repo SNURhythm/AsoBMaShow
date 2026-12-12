@@ -716,8 +716,8 @@ bool insertDifficultyTableEntry(sqlite3 *database, int tableId,
   }
   sqlite3_bind_int(statement.get(), 1, tableId);
   bindSqliteText(statement.get(), 2, chart.level);
-  bindSqliteText(statement.get(), 3, chart.md5);
-  bindSqliteText(statement.get(), 4, chart.sha256);
+  bindSqliteText(statement.get(), 3, normalizedHash(chart.md5));
+  bindSqliteText(statement.get(), 4, normalizedHash(chart.sha256));
   bindSqliteText(statement.get(), 5, chart.title);
   bindSqliteText(statement.get(), 6, chart.subtitle);
   bindSqliteText(statement.get(), 7, chart.artist);
@@ -789,8 +789,8 @@ bool insertDifficultyCourseEntry(sqlite3 *database, int courseId,
   }
   sqlite3_bind_int(statement.get(), 1, courseId);
   bindSqliteText(statement.get(), 2, chart.level);
-  bindSqliteText(statement.get(), 3, chart.md5);
-  bindSqliteText(statement.get(), 4, chart.sha256);
+  bindSqliteText(statement.get(), 3, normalizedHash(chart.md5));
+  bindSqliteText(statement.get(), 4, normalizedHash(chart.sha256));
   bindSqliteText(statement.get(), 5, chart.title);
   bindSqliteText(statement.get(), 6, chart.subtitle);
   bindSqliteText(statement.get(), 7, chart.artist);
@@ -816,7 +816,6 @@ bool replaceDifficultyTable(sqlite3 *database,
     return false;
   }
 
-  chart_repository_detail::InvalidateDifficultyLabelCache();
   std::string transactionError;
   SqliteTransactionHandle transaction(database, "BEGIN", transactionError);
   if (!transaction.active()) {
@@ -887,7 +886,6 @@ bool deleteDifficultyTable(sqlite3 *db, int tableId) {
     return false;
   }
 
-  chart_repository_detail::InvalidateDifficultyLabelCache();
   std::string transactionError;
   SqliteTransactionHandle transaction(db, "BEGIN", transactionError);
   if (!transaction.active()) {
@@ -921,11 +919,10 @@ bool deleteDifficultyTable(sqlite3 *db, int tableId) {
   return true;
 }
 
+// OpenSession requires a ready schema. Keep reads independent of migrations
+// and course-key repair while a background library writer holds the database.
 std::vector<DifficultyTableInfo>
 selectDifficultyTables(sqlite3 *db) {
-  if (!chart_repository_detail::EnsureDifficultySchema(db)) {
-    return {};
-  }
   auto query = "SELECT dt.id, dt.name, dt.symbol, dt.source_url, "
                "COUNT(dte.id) "
                "FROM difficulty_tables dt "
@@ -955,9 +952,6 @@ selectDifficultyTables(sqlite3 *db) {
 
 std::vector<DifficultyLevelInfo>
 selectDifficultyLevels(sqlite3 *db, int tableId) {
-  if (!chart_repository_detail::EnsureDifficultySchema(db)) {
-    return {};
-  }
   auto query = "SELECT dte.table_id, dt.name, dt.symbol, dte.level, "
                "COUNT(dte.id), MIN(dte.sort_order) "
                "FROM difficulty_table_entries dte "
@@ -988,9 +982,6 @@ selectDifficultyLevels(sqlite3 *db, int tableId) {
 
 std::vector<DifficultyCourseTableInfo>
 selectDifficultyCourseTables(sqlite3 *db) {
-  if (!chart_repository_detail::EnsureDifficultySchema(db)) {
-    return {};
-  }
   std::string query =
       "SELECT dc.table_id, dt.name, dt.symbol "
       "FROM difficulty_courses dc "
@@ -1018,9 +1009,6 @@ selectDifficultyCourseTables(sqlite3 *db) {
 
 std::vector<DifficultyCourseGroupInfo>
 selectDifficultyCourseGroups(sqlite3 *db, int tableId) {
-  if (!chart_repository_detail::EnsureDifficultySchema(db)) {
-    return {};
-  }
   std::string query =
       "SELECT dc.table_id, dt.name, dc.group_name, "
       "COUNT(dc.id), MIN(dc.id), MIN(dc.course_key), MIN(dc.level), "
@@ -1064,9 +1052,6 @@ selectDifficultyCourseGroups(sqlite3 *db, int tableId) {
 std::vector<DifficultyCourseInfo>
 selectDifficultyCourses(sqlite3 *db, int tableId,
                         const std::string &groupName) {
-  if (!chart_repository_detail::EnsureDifficultySchema(db)) {
-    return {};
-  }
   std::string query =
       "SELECT dc.id, dc.course_key, dc.table_id, dt.name, dc.group_name, "
       "dc.level, dc.name, dc.constraint_json, dc.trophy_json "
@@ -1103,10 +1088,6 @@ selectDifficultyCourses(sqlite3 *db, int tableId,
 
 std::vector<course_identity::Definition>
 selectDifficultyCourseDefinitions(sqlite3 *db) {
-  if (!chart_repository_detail::EnsureDifficultySchema(db)) {
-    return {};
-  }
-
   bool chartMetaExists = false;
   if (!sqliteTableExists(db, "chart_meta", chartMetaExists,
                          "checking chart metadata for course definitions")) {

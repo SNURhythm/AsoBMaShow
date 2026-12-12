@@ -6,6 +6,7 @@ class Camera;
 #include <string>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #define SHADER_SIMPLE "vs_simple.bin", "fs_simple.bin"
 #define SHADER_TEXT "vs_text.bin", "fs_text.bin"
 #define SHADER_UI_SHADOW "vs_text.bin", "fs_shadow.bin"
@@ -218,57 +219,40 @@ inline bool allocateTransientQuad(bgfx::TransientVertexBuffer &vertices,
       indices.size >= 6U * sizeof(uint16_t);
 }
 
-static PosTexCoord0Vertex s_quadVertices[] = {
-    {-1.0f, 1.0f, 0.0f, 0.0f, 0.0f},
-    {1.0f, 1.0f, 0.0f, 1.0f, 0.0f},
-    {-1.0f, -1.0f, 0.0f, 0.0f, 1.0f},
-    {1.0f, -1.0f, 0.0f, 1.0f, 1.0f},
+struct QuadBounds {
+  float left, top, right, bottom;
+
+  bool isFinite() const {
+    return std::isfinite(left) && std::isfinite(top) &&
+           std::isfinite(right) && std::isfinite(bottom);
+  }
 };
-static const uint16_t s_quadIndices[] = {0, 1, 2, 1, 3, 2};
-inline bool screenSpaceQuad() {
+
+// Each UV edge corresponds to the same destination edge. Either pair can
+// be reversed for clip-space coordinates or flipped sprites.
+inline bool bindTexturedQuad(QuadBounds bounds,
+                             QuadBounds uv = {0.0f, 0.0f, 1.0f, 1.0f}) {
+  const auto &layout = PosTexCoord0Vertex::ms_decl;
+  if (!bounds.isFinite() || !uv.isFinite() ||
+      layout.getStride() != sizeof(PosTexCoord0Vertex)) return false;
   bgfx::TransientVertexBuffer tvb{};
   bgfx::TransientIndexBuffer tib{};
-
-  //  SDL_Log("Rendering video texture frame %d; time: %f", currentFrame,
-  //  currentFrame / 30.0f);
-
-  bgfx::VertexLayout &layout = rendering::PosTexCoord0Vertex::ms_decl;
   if (!allocateTransientQuad(tvb, tib, layout)) return false;
-  auto *vertex = (rendering::PosTexCoord0Vertex *)tvb.data;
-
-  // Define quad vertices
-  vertex[0].x = -1.0f;
-  vertex[0].y = -1.0f;
-  vertex[0].z = 0.0f;
-  vertex[0].u = 0.0f;
-  vertex[0].v = 1.0f;
-
-  vertex[1].x = 1.0f;
-  vertex[1].y = -1.0f;
-  vertex[1].z = 0.0f;
-  vertex[1].u = 1.0f;
-  vertex[1].v = 1.0f;
-
-  vertex[2].x = -1.0f;
-  vertex[2].y = 1.0f;
-  vertex[2].z = 0.0f;
-  vertex[2].u = 0.0f;
-  vertex[2].v = 0.0f;
-
-  vertex[3].x = 1.0f;
-  vertex[3].y = 1.0f;
-  vertex[3].z = 0.0f;
-  vertex[3].u = 1.0f;
-  vertex[3].v = 0.0f;
-  auto *indices = (uint16_t *)tib.data;
-  indices[0] = 0;
-  indices[1] = 1;
-  indices[2] = 2;
-  indices[3] = 1;
-  indices[4] = 3;
-  indices[5] = 2;
+  const PosTexCoord0Vertex vertices[] = {
+      {bounds.left, bounds.bottom, 0.0f, uv.left, uv.bottom},
+      {bounds.right, bounds.bottom, 0.0f, uv.right, uv.bottom},
+      {bounds.left, bounds.top, 0.0f, uv.left, uv.top},
+      {bounds.right, bounds.top, 0.0f, uv.right, uv.top},
+  };
+  constexpr uint16_t indices[] = {0, 1, 2, 1, 3, 2};
+  std::memcpy(tvb.data, vertices, sizeof(vertices));
+  std::memcpy(tib.data, indices, sizeof(indices));
   bgfx::setVertexBuffer(0, &tvb);
   bgfx::setIndexBuffer(&tib);
   return true;
+}
+
+inline bool screenSpaceQuad() {
+  return bindTexturedQuad({-1.0f, 1.0f, 1.0f, -1.0f});
 }
 } // namespace rendering

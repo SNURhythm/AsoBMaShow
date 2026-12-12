@@ -3,10 +3,9 @@
 #include "../../ResultContracts.h"
 #include "../IrOutboxModels.h"
 
-#include "nlohmann/json.hpp"
+#include "TachiFields.h"
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -23,31 +22,9 @@ namespace {
 using Json = nlohmann::json;
 
 constexpr std::size_t kMaximumRankingPageEntries = 100;
-constexpr std::size_t kMaximumChartIdBytes = 256;
 
 std::string malformedDiagnostic(std::string_view message) {
   return sanitizeDiagnostic(message);
-}
-
-std::optional<std::int64_t> jsonInteger(const Json &value) {
-  if (value.is_number_unsigned()) {
-    const auto number = value.get<std::uint64_t>();
-    if (number >
-        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-      return std::nullopt;
-    }
-    return static_cast<std::int64_t>(number);
-  }
-  if (!value.is_number_integer()) {
-    return std::nullopt;
-  }
-  return value.get<std::int64_t>();
-}
-
-std::optional<std::int64_t> requiredInteger(const Json &object,
-                                            std::string_view key) {
-  const auto value = object.find(key);
-  return value == object.end() ? std::nullopt : jsonInteger(*value);
 }
 
 const Json *successfulBody(const Json &document) {
@@ -71,15 +48,6 @@ std::optional<std::string_view> gameFor(const IrChartQuery &query) {
     return "bms-14k";
   }
   return std::nullopt;
-}
-
-bool validChartId(std::string_view value) {
-  if (value.empty() || value.size() > kMaximumChartIdBytes) {
-    return false;
-  }
-  return std::ranges::none_of(value, [](unsigned char character) {
-    return character <= 0x20U || character == 0x7fU;
-  });
 }
 
 bool validUtf8Name(std::string_view value) {
@@ -129,46 +97,6 @@ bool validUtf8Name(std::string_view value) {
   return codePoints > 0;
 }
 
-std::optional<int> mapLamp(std::string_view lamp) {
-  if (lamp == "NO PLAY" || lamp == "FAILED") {
-    return kClearTypeFailedRank;
-  }
-  if (lamp == "ASSIST CLEAR") {
-    return kClearTypeAssistedEasyClearRank;
-  }
-  if (lamp == "EASY CLEAR") {
-    return kClearTypeEasyClearRank;
-  }
-  if (lamp == "CLEAR") {
-    return kClearTypeNormalClearRank;
-  }
-  if (lamp == "HARD CLEAR") {
-    return kClearTypeHardClearRank;
-  }
-  if (lamp == "EX HARD CLEAR") {
-    return kClearTypeExHardClearRank;
-  }
-  if (lamp == "FULL COMBO") {
-    return kClearTypeFullComboRank;
-  }
-  return std::nullopt;
-}
-
-bool readOptionalNonnegativeInt(const Json &object, std::string_view key,
-                                std::optional<int> &result) {
-  const auto value = object.find(key);
-  if (value == object.end() || value->is_null()) {
-    result.reset();
-    return true;
-  }
-  const auto parsed = jsonInteger(*value);
-  if (!parsed || *parsed < 0 || *parsed > std::numeric_limits<int>::max()) {
-    return false;
-  }
-  result = static_cast<int>(*parsed);
-  return true;
-}
-
 std::optional<std::map<std::int64_t, std::string>>
 parseUsers(const Json &users) {
   if (!users.is_array() || users.size() > kMaximumRankingPageEntries) {
@@ -179,7 +107,7 @@ parseUsers(const Json &users) {
     if (!user.is_object()) {
       return std::nullopt;
     }
-    const auto id = requiredInteger(user, "id");
+    const auto id = fields::requiredInteger(user, "id");
     const auto username = user.find("username");
     if (!id || *id <= 0 || username == user.end() || !username->is_string()) {
       return std::nullopt;
@@ -203,7 +131,7 @@ parsePb(const Json &pb, const IrChartQuery &query,
   const auto expectedGame = gameFor(query);
   const auto game = pb.find("game");
   const auto chartId = pb.find("chartID");
-  const auto userId = requiredInteger(pb, "userID");
+  const auto userId = fields::requiredInteger(pb, "userID");
   const auto rankingData = pb.find("rankingData");
   const auto scoreData = pb.find("scoreData");
   if (!expectedGame || game == pb.end() || !game->is_string() ||
@@ -219,8 +147,8 @@ parsePb(const Json &pb, const IrChartQuery &query,
     return std::nullopt;
   }
 
-  const auto rank = requiredInteger(*rankingData, "rank");
-  const auto rowOutOf = requiredInteger(*rankingData, "outOf");
+  const auto rank = fields::requiredInteger(*rankingData, "rank");
+  const auto rowOutOf = fields::requiredInteger(*rankingData, "outOf");
   if (!rank || !rowOutOf || *rank <= 0 || *rowOutOf <= 0 || *rank > *rowOutOf ||
       *rank > std::numeric_limits<int>::max() ||
       *rowOutOf > static_cast<std::int64_t>(kMaximumRankingEntries)) {
@@ -232,7 +160,7 @@ parsePb(const Json &pb, const IrChartQuery &query,
     return std::nullopt;
   }
 
-  const auto score = requiredInteger(*scoreData, "score");
+  const auto score = fields::requiredInteger(*scoreData, "score");
   const auto lamp = scoreData->find("lamp");
   const auto maximumScore =
       result_contract::maximumScoreForNotes(query.totalNotes);
@@ -241,7 +169,7 @@ parsePb(const Json &pb, const IrChartQuery &query,
       !lamp->is_string()) {
     return std::nullopt;
   }
-  const auto clearType = mapLamp(lamp->get_ref<const std::string &>());
+  const auto clearType = fields::mapBmsLamp(lamp->get_ref<const std::string &>());
   if (!clearType) {
     return std::nullopt;
   }
@@ -250,46 +178,15 @@ parsePb(const Json &pb, const IrChartQuery &query,
   if (optional == scoreData->end() || !optional->is_object()) {
     return std::nullopt;
   }
-  std::optional<int> pGreat;
-  std::optional<int> great;
-  std::optional<int> good;
-  std::optional<int> bad;
-  std::optional<int> poor;
+  IrChartRankingEntry entry;
   const auto judgements = scoreData->find("judgements");
-  if (judgements != scoreData->end() && !judgements->is_null()) {
-    if (!judgements->is_object() ||
-        !readOptionalNonnegativeInt(*judgements, "pgreat", pGreat) ||
-        !readOptionalNonnegativeInt(*judgements, "great", great) ||
-        !readOptionalNonnegativeInt(*judgements, "good", good) ||
-        !readOptionalNonnegativeInt(*judgements, "bad", bad) ||
-        !readOptionalNonnegativeInt(*judgements, "poor", poor)) {
-      return std::nullopt;
-    }
+  if (judgements != scoreData->end() && !judgements->is_null() &&
+      !fields::parseJudgements(*judgements, entry)) {
+    return std::nullopt;
   }
-  std::optional<int> epg;
-  std::optional<int> lpg;
-  std::optional<int> egr;
-  std::optional<int> lgr;
-  std::optional<int> egd;
-  std::optional<int> lgd;
-  std::optional<int> ebd;
-  std::optional<int> lbd;
-  std::optional<int> epr;
-  std::optional<int> lpr;
-  std::optional<int> badPoints;
-  std::optional<int> maxCombo;
-  if (!readOptionalNonnegativeInt(*optional, "epg", epg) ||
-      !readOptionalNonnegativeInt(*optional, "lpg", lpg) ||
-      !readOptionalNonnegativeInt(*optional, "egr", egr) ||
-      !readOptionalNonnegativeInt(*optional, "lgr", lgr) ||
-      !readOptionalNonnegativeInt(*optional, "egd", egd) ||
-      !readOptionalNonnegativeInt(*optional, "lgd", lgd) ||
-      !readOptionalNonnegativeInt(*optional, "ebd", ebd) ||
-      !readOptionalNonnegativeInt(*optional, "lbd", lbd) ||
-      !readOptionalNonnegativeInt(*optional, "epr", epr) ||
-      !readOptionalNonnegativeInt(*optional, "lpr", lpr) ||
-      !readOptionalNonnegativeInt(*optional, "bp", badPoints) ||
-      !readOptionalNonnegativeInt(*optional, "maxCombo", maxCombo)) {
+  if (!fields::parseTiming(*optional, entry) ||
+      !fields::readOptionalNonnegativeInt(*optional, "bp", entry.badPoints) ||
+      !fields::readOptionalNonnegativeInt(*optional, "maxCombo", entry.maxCombo)) {
     return std::nullopt;
   }
 
@@ -311,36 +208,29 @@ parsePb(const Json &pb, const IrChartQuery &query,
           late.reset();
         }
       };
-  validatePair(epg, lpg, pGreat);
-  validatePair(egr, lgr, great);
-  validatePair(egd, lgd, good);
-  validatePair(ebd, lbd, bad);
-  validatePair(epr, lpr, poor);
+  validatePair(entry.earlyPGreat, entry.latePGreat, entry.pGreat);
+  validatePair(entry.earlyGreat, entry.lateGreat, entry.great);
+  validatePair(entry.earlyGood, entry.lateGood, entry.good);
+  validatePair(entry.earlyBad, entry.lateBad, entry.bad);
+  validatePair(entry.earlyPoor, entry.latePoor, entry.poor);
 
-  if (!pGreat && !great) {
-    const std::array timingPresent{epg.has_value(), lpg.has_value(),
-                                   egr.has_value(), lgr.has_value()};
-    const bool hasAnyTiming =
-        std::ranges::any_of(timingPresent, [](bool value) { return value; });
-    const bool hasAllTiming =
-        std::ranges::all_of(timingPresent, [](bool value) { return value; });
-    if (hasAllTiming) {
+  if (!entry.pGreat && !entry.great) {
+    // Each timing pair is now either complete or empty. Without totals we
+    // can retain the two scoring pairs only if they reproduce the EX score.
+    bool consistent = false;
+    if (entry.earlyPGreat && entry.earlyGreat) {
       const std::int64_t timingPGreat =
-          static_cast<std::int64_t>(*epg) + *lpg;
+          static_cast<std::int64_t>(*entry.earlyPGreat) + *entry.latePGreat;
       const std::int64_t timingGreat =
-          static_cast<std::int64_t>(*egr) + *lgr;
-      if (timingPGreat + timingGreat > query.totalNotes ||
-          timingPGreat * 2 + timingGreat != *score) {
-        epg.reset();
-        lpg.reset();
-        egr.reset();
-        lgr.reset();
-      }
-    } else if (hasAnyTiming) {
-      epg.reset();
-      lpg.reset();
-      egr.reset();
-      lgr.reset();
+          static_cast<std::int64_t>(*entry.earlyGreat) + *entry.lateGreat;
+      consistent = timingPGreat + timingGreat <= query.totalNotes &&
+                   timingPGreat * 2 + timingGreat == *score;
+    }
+    if (!consistent) {
+      entry.earlyPGreat.reset();
+      entry.latePGreat.reset();
+      entry.earlyGreat.reset();
+      entry.lateGreat.reset();
     }
   }
 
@@ -350,7 +240,7 @@ parsePb(const Json &pb, const IrChartQuery &query,
     return std::nullopt;
   }
   if (!time->is_null()) {
-    const auto parsed = jsonInteger(*time);
+    const auto parsed = fields::jsonInteger(*time);
     if (!parsed || *parsed < 0) {
       return std::nullopt;
     }
@@ -359,33 +249,15 @@ parsePb(const Json &pb, const IrChartQuery &query,
     }
   }
 
-  return IrChartRankingEntry{
-      .rank = static_cast<int>(*rank),
-      .providerEntryId = std::to_string(*userId),
-      .playerName = user->second,
-      .score = static_cast<int>(*score),
-      .maxScore = *maximumScore,
-      .pGreat = pGreat,
-      .great = great,
-      .good = good,
-      .bad = bad,
-      .poor = poor,
-      .earlyPGreat = epg,
-      .latePGreat = lpg,
-      .earlyGreat = egr,
-      .lateGreat = lgr,
-      .earlyGood = egd,
-      .lateGood = lgd,
-      .earlyBad = ebd,
-      .lateBad = lbd,
-      .earlyPoor = epr,
-      .latePoor = lpr,
-      .clearType = *clearType,
-      .badPoints = badPoints,
-      .maxCombo = maxCombo,
-      .achievedAtUnixMillis = achievedAt,
-      .currentUser = authenticatedUserId && *userId == *authenticatedUserId,
-  };
+  entry.rank = static_cast<int>(*rank);
+  entry.providerEntryId = std::to_string(*userId);
+  entry.playerName = user->second;
+  entry.score = static_cast<int>(*score);
+  entry.maxScore = *maximumScore;
+  entry.clearType = *clearType;
+  entry.achievedAtUnixMillis = achievedAt;
+  entry.currentUser = authenticatedUserId && *userId == *authenticatedUserId;
+  return entry;
 }
 
 } // namespace
@@ -404,7 +276,7 @@ parseRankingIdentityResponse(std::string_view body) noexcept {
       return {.diagnostic = malformedDiagnostic(
                   "Tachi identity response envelope is invalid")};
     }
-    const auto userId = requiredInteger(*responseBody, "whoami");
+    const auto userId = fields::requiredInteger(*responseBody, "whoami");
     if (!userId || *userId <= 0) {
       return {.diagnostic = malformedDiagnostic(
                   "Tachi identity response has no authenticated user")};
@@ -441,7 +313,7 @@ parseChartResolveResponse(std::string_view body,
     const auto game = chart->find("game");
     const auto data = chart->find("data");
     if (chartId == chart->end() || !chartId->is_string() ||
-        !validChartId(chartId->get_ref<const std::string &>()) ||
+        !fields::validChartId(chartId->get_ref<const std::string &>()) ||
         game == chart->end() || !game->is_string() ||
         game->get_ref<const std::string &>() != *expectedGame ||
         data == chart->end() || !data->is_object()) {
@@ -449,7 +321,7 @@ parseChartResolveResponse(std::string_view body,
                   malformedDiagnostic("Tachi resolved chart is invalid")};
     }
     const auto hash = data->find("hashSHA256");
-    const auto noteCount = requiredInteger(*data, "notecount");
+    const auto noteCount = fields::requiredInteger(*data, "notecount");
     if (hash == data->end() || !hash->is_string() ||
         hash->get_ref<const std::string &>() != query.chartSha256 ||
         !noteCount || *noteCount != query.totalNotes) {
@@ -477,7 +349,7 @@ parseRankingPageResponse(std::string_view body, const IrChartQuery &query,
     }
     if (query.totalNotes <= 0 ||
         !result_contract::maximumScoreForNotes(query.totalNotes) ||
-        !gameFor(query) || !validChartId(expectedChartId) ||
+        !gameFor(query) || !fields::validChartId(expectedChartId) ||
         (authenticatedUserId && *authenticatedUserId <= 0)) {
       return {.diagnostic =
                   malformedDiagnostic("Tachi ranking request is invalid")};
@@ -508,14 +380,14 @@ parseRankingPageResponse(std::string_view body, const IrChartQuery &query,
     std::set<std::int64_t> seenUsers;
     int previousRank = 0;
     for (const auto &pb : *pbs) {
-      const auto userId = requiredInteger(pb, "userID");
+      const auto userId = fields::requiredInteger(pb, "userID");
       if (!userId || !seenUsers.insert(*userId).second) {
         return {.diagnostic = malformedDiagnostic(
                     "Tachi ranking page has duplicate users")};
       }
       const auto rankingData = pb.find("rankingData");
       if (rankingData != pb.end() && rankingData->is_object()) {
-        const auto outOf = requiredInteger(*rankingData, "outOf");
+        const auto outOf = fields::requiredInteger(*rankingData, "outOf");
         if (outOf &&
             *outOf > static_cast<std::int64_t>(kMaximumRankingEntries)) {
           return {.status = ChartRankingStatus::OversizedResponse,
@@ -558,7 +430,7 @@ parseNearbyRankingResponse(std::string_view body, const IrChartQuery &query,
     const auto &above = response.at("adjacentAbove");
     const auto &below = response.at("adjacentBelow");
     auto users = parseUsers(response.at("users"));
-    if (!users || requiredInteger(own, "userID") != authenticatedUserId ||
+    if (!users || fields::requiredInteger(own, "userID") != authenticatedUserId ||
         !above.is_array() || !below.is_array() ||
         above.size() > 5 || below.size() > 5) {
       return {.diagnostic = "Tachi nearby ranking data is invalid"};

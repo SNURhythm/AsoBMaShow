@@ -2867,7 +2867,7 @@ void testProfileCrudConstraintsAndDataIsolation() {
          "the last profile cannot be deleted");
 }
 
-void testOptionalOperationalFilesRejectLinksWithoutTouchingTargets() {
+void testProfileRejectsLinkedOperationalFilesAndDatabases() {
   TempDirectory temp("profile-operational-file-safety");
   TempDirectory external("profile-operational-file-external");
   PlayerProfileManager manager(temp.path(), dependenciesFor());
@@ -2897,6 +2897,29 @@ void testOptionalOperationalFilesRejectLinksWithoutTouchingTargets() {
       std::filesystem::remove(profilePath, linkError);
       expect(!linkError, std::string(label) + " symlink fixture removes");
     }
+    std::filesystem::create_hard_link(externalTarget, profilePath, linkError);
+    expect(!linkError, std::string(label) + " hard-link fixture creates");
+    if (!linkError) {
+      expect(manager.validateProfile(profileId).error == ProfileError::IntegrityFailure,
+             std::string(label) + " validation rejects a shared file");
+      std::filesystem::remove(profilePath, linkError);
+      expect(!linkError && readFile(externalTarget) == sentinel,
+             std::string(label) + " external data survives rejection");
+    }
+  }
+
+  for (const auto &database : {paths.scoresDb, paths.replaysDb}) {
+    const auto alias = external.path() / database.filename();
+    std::error_code error;
+    std::filesystem::create_hard_link(database, alias, error);
+    expect(!error, "database hard-link fixture creates");
+    if (error) continue;
+    expect(manager.validateProfileForActivation(profileId).error ==
+               ProfileError::IntegrityFailure && manager.listProfiles().empty(),
+           "a database shared with another path blocks activation and listing");
+    std::filesystem::remove(alias, error);
+    expect(!error && manager.validateProfile(profileId).ok(),
+           "removing the alias restores profile usability");
   }
 }
 
@@ -3171,7 +3194,7 @@ void runDeletionShard() {
 
 void runIntegrityShard() {
   testProfileCrudConstraintsAndDataIsolation();
-  testOptionalOperationalFilesRejectLinksWithoutTouchingTargets();
+  testProfileRejectsLinkedOperationalFilesAndDatabases();
   testPracticeDirectoryLifecycleAndValidation();
   testReplayDirectoryDuplicationUsesOwnedVerifiedInventory();
   testFutureVersionsFailClosed();

@@ -2,6 +2,7 @@
 #define MINIAUDIO_IMPLEMENTATION
 #include "AudioWrapper.h"
 #include "AudioFrameTiming.h"
+#include "ScheduledAudioEvent.h"
 #include <stdexcept>
 #include <SDL3/SDL.h>
 #include "decoder.h"
@@ -501,7 +502,7 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
     return;
   }
   AudioCallbackState &state = *userData->callbackState;
-  audio::playback::DrainRealtimeCommands(state, true);
+  audio::playback::DrainRealtimeCommands(state);
   audio::playback::DrainCommands(state);
 
   if (userData->applicationSuspended.load(std::memory_order_acquire)) {
@@ -527,10 +528,9 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
   if (sampleRate <= 0) {
     sampleRate = 44100;
   }
-  const int playbackRatePercent =
-      userData->playbackRatePercent
-          ? userData->playbackRatePercent->load(std::memory_order_acquire)
-          : 100;
+  const auto playback = userData->playbackRate
+      ? userData->playbackRate->load(std::memory_order_acquire)
+      : audio::PlaybackRate{};
 
   long long bufferStartMicros = 0;
   std::int64_t bufferStartFrame = 0;
@@ -540,7 +540,7 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
   if (clockRunning) {
     userData->pendingRenderTiming = timing;
     bufferStartMicros = beginAudioClockBuffer(
-        userData, frameCount, sampleRate, playbackRatePercent, bufferStartFrame);
+        userData, frameCount, sampleRate, playback.percent, bufferStartFrame);
     userData->pendingRenderTiming = {};
   }
 
@@ -558,7 +558,7 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
     const ma_uint32 chunkFrames = std::min(scratchFrames, frameCount - offset);
     if (clockRunning) {
       audio::playback::ActivateScheduledSounds(state, bufferStartMicros,
-          sampleRate, chunkFrames, playbackRatePercent, offset, bufferStartFrame);
+          sampleRate, chunkFrames, playback.percent, offset, bufferStartFrame);
     }
     if (state.playingSoundCount == 0 && !state.scheduledMixPending) {
       fillSilence<Additive>(pOutput +
@@ -586,7 +586,7 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
             : 1.0f;
     audio::playback::MixActiveSounds(
         state, std::span<float>(mixBuffer, requiredSamples), chunkFrames,
-        outputChannels, bgmGain, keysoundGain, playbackRatePercent, mixScope,
+        outputChannels, bgmGain, keysoundGain, playback, sampleRate, mixScope,
         userData->menuSfxGain ? userData->menuSfxGain->load(std::memory_order_acquire) : 1.0F,
         userData->gameplaySfxGain ? userData->gameplaySfxGain->load(std::memory_order_acquire) : 1.0F);
 
@@ -714,7 +714,7 @@ void AudioWrapper::initializeUserData() {
   userData.audioClockAnchorRatePercent = &audioClockAnchorRatePercent;
   userData.audioClockAnchorSequence = &audioClockAnchorSequence;
   userData.audioClockAnchorWriter = &audioClockAnchorWriter;
-  userData.playbackRatePercent = &playbackRatePercent;
+  userData.playbackRate = &activePlaybackRate;
   userData.bgmGain = &bgmGain;
   userData.keysoundGain = &keysoundGain;
   userData.menuSfxGain = &menuSfxGain;
@@ -739,7 +739,7 @@ void AudioWrapper::invalidateNativePresentationHistory() {
                           {.micros = position,
                            .wallMicros = 0,
                            .endMicros = position,
-                           .ratePercent = playbackRatePercent.load(std::memory_order_acquire)},
+                           .ratePercent = playbackRate().percent},
                           true);
   userData.audioClockTimelineGeneration.fetch_add(1, std::memory_order_release);
   audioClockPublishedMicros.store(position, std::memory_order_release);
@@ -913,7 +913,7 @@ void AudioWrapper::seekClock(long long micros) {
       {.micros = micros,
        .wallMicros = wallMicros,
        .endMicros = micros,
-       .ratePercent = playbackRatePercent.load(std::memory_order_acquire)},
+       .ratePercent = playbackRate().percent},
       true);
   userData.audioClockTimelineGeneration.fetch_add(1, std::memory_order_release);
   audioClockPublishedMicros.store(micros, std::memory_order_release);
@@ -923,13 +923,9 @@ void AudioWrapper::seekClock(long long micros) {
 bool AudioWrapper::setPlaybackRate(audio::PlaybackRate rate,
                                    std::string &errorMessage) {
   errorMessage.clear();
-  if (rate.mode == audio::PlaybackMode::TimeStretch) {
-    errorMessage = "TimeStretch playback mode is not supported";
-    return false;
-  }
   if (!rate.valid()) {
     errorMessage =
-        "Playback rate must be 50%-200% in five-percent PitchShift steps";
+        "Playback requires a supported mode and 50%-200% in five-percent steps";
     return false;
   }
 
@@ -961,7 +957,7 @@ bool AudioWrapper::setPlaybackRate(audio::PlaybackRate rate,
   userData.audioClockTimelineGeneration.fetch_add(1, std::memory_order_acq_rel);
   audioClockBaseMicros.store(rebasedMicros, std::memory_order_release);
   audioClockFrameCursor.store(0, std::memory_order_release);
-  playbackRatePercent.store(rate.percent, std::memory_order_release);
+  activePlaybackRate.store(rate, std::memory_order_release);
   publishAudioClockAnchor(&userData,
                           {.micros = rebasedMicros,
                            .wallMicros = wallMicros,
@@ -975,8 +971,7 @@ bool AudioWrapper::setPlaybackRate(audio::PlaybackRate rate,
 }
 
 audio::PlaybackRate AudioWrapper::playbackRate() const {
-  return {.percent = playbackRatePercent.load(std::memory_order_acquire),
-          .mode = audio::PlaybackMode::PitchShift};
+  return activePlaybackRate.load(std::memory_order_acquire);
 }
 
 std::shared_ptr<const audio::DecodedAssetCache::DecodedSound>
@@ -1259,7 +1254,7 @@ bool AudioWrapper::playSound(const path_t &path, audio::Bus bus,
     return false;
   }
   const int sampleRate = currentSampleRate.load(std::memory_order_acquire);
-  const int speed = playbackRatePercent.load(std::memory_order_acquire);
+  const int speed = playbackRate().percent;
   std::uint64_t position = 0;
   if (restore) {
     position = audio::frame_timing::restoredPosition(
@@ -1760,7 +1755,7 @@ bool AudioWrapper::canRestoreSound(const path_t &path, audio::VoiceRestorePositi
   const auto position = audio::frame_timing::restoredPosition(
       restore.triggerMicros, restore.originMicros,
       currentSampleRate.load(std::memory_order_acquire),
-      playbackRatePercent.load(std::memory_order_acquire));
+      playbackRate().percent);
   return (position >> 32) < sound->outputFrameCount;
 }
 
@@ -1896,60 +1891,86 @@ void AudioWrapper::releaseRealtimeSoundReservation() const noexcept {
 bool AudioWrapper::stageScheduledSound(const path_t &path, audio::Bus bus,
                                        long long startMicros, std::uint64_t voiceId,
                                        bool setVoiceGain, float gain) {
-  std::lock_guard<std::mutex> lifecycleLock(deviceLifecycleMutex);
-  std::lock_guard<std::mutex> soundDataLock(soundDataListMutex);
+  const ScheduledAudioEvent event{.timeMicros = startMicros, .wav = 0, .bus = bus,
+                                  .voiceId = voiceId, .setVoiceGain = setVoiceGain,
+                                  .gain = gain};
+  return stageScheduledSoundsImpl({&event, 1}, [&](int) { return &path; });
+}
 
-  const auto indexIt = soundDataIndexMap.find(path);
-  if (indexIt == soundDataIndexMap.end()) {
-    SDL_Log("Sound not found: %s", path_t_to_utf8(path).c_str());
-    return false;
+bool AudioWrapper::stageScheduledSounds(
+    std::span<const ScheduledAudioEvent> events,
+    const std::unordered_map<int, path_t> &paths) {
+  return stageScheduledSoundsImpl(events, [&](int wav) -> const path_t * {
+    const auto found = paths.find(wav);
+    return found == paths.end() ? nullptr : &found->second;
+  });
+}
+
+template <typename FindPath>
+bool AudioWrapper::stageScheduledSoundsImpl(
+    std::span<const ScheduledAudioEvent> events, FindPath findPath) {
+  if (events.empty()) return true;
+  std::lock_guard lifecycleLock(deviceLifecycleMutex);
+  std::lock_guard soundDataLock(soundDataListMutex);
+
+  // Validate under the same locks used to publish. A missing owner or failed
+  // growth must leave the previous schedule intact, including on a seek.
+  size_t count = 0;
+  for (const auto &event : events) {
+    const auto *path = findPath(event.wav);
+    if (!path) continue;
+    const auto owner = soundDataIndexMap.find(*path);
+    if (owner == soundDataIndexMap.end() ||
+        owner->second >= soundDataList.size() || !soundDataList[owner->second]) {
+      SDL_Log("Sound not found: %s", path_t_to_utf8(*path).c_str());
+      return false;
+    }
+    ++count;
   }
+  if (count == 0) return true;
 
   if (!backend) {
     closeRealtimeSoundGateAndWait();
     backendState.store(audio::playback::BackendRunState::Unknown,
                        std::memory_order_release);
     SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
-                 "Audio backend is unavailable for scheduled %s",
-                 path_t_to_utf8(path).c_str());
+                 "Audio backend is unavailable for chart scheduling");
     return false;
   }
   const auto observed = backend->observeState();
   backendState.store(observed.state, std::memory_order_release);
   if (!audio::playback::CanMutateCallbackStateDirectly(observed.state)) {
     SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
-                 "Audio backend is not stopped for staged %s: %s",
-                 path_t_to_utf8(path).c_str(), observed.diagnostic.c_str());
+                 "Audio backend is not stopped for chart scheduling: %s",
+                 observed.diagnostic.c_str());
     return false;
   }
   closeRealtimeSoundGateAndWait();
 
-  auto &soundData = soundDataList[indexIt->second];
-  const uint64_t sequence =
-      scheduledSoundSequence.fetch_add(1, std::memory_order_acq_rel);
-
-  {
-    std::lock_guard<std::mutex> commandLock(audioCommandMutex);
-    if (!audio::playback::PrepareScheduledSoundCapacity(
-            callbackState, callbackState.scheduledSoundCount + 1)) {
-      SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
-                   "Unable to allocate the complete chart audio schedule");
-      return false;
-    }
+  std::lock_guard commandLock(audioCommandMutex);
+  if (count > std::numeric_limits<size_t>::max() - callbackState.scheduledSoundCount ||
+      !audio::playback::PrepareScheduledSoundCapacity(
+          callbackState, callbackState.scheduledSoundCount + count)) {
+    SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
+                 "Unable to allocate the complete chart audio schedule");
+    return false;
+  }
+  auto sequence = scheduledSoundSequence.fetch_add(count, std::memory_order_acq_rel);
+  for (const auto &event : events) {
+    const auto *path = findPath(event.wav);
+    if (!path) continue;
+    const auto &sound = soundDataList[soundDataIndexMap.at(*path)];
     if (!audio::playback::InsertScheduledSound(
-            callbackState, {.soundData = soundData.get(),
-                            .bus = bus,
-                            .startMicros = startMicros,
-                            .sequence = sequence,
-                            .gain = gain,
-                            .voiceId = voiceId,
-                            .setVoiceGain = setVoiceGain})) {
-      SDL_Log("Audio scheduling capacity exhausted; dropping scheduled %s",
-              path_t_to_utf8(path).c_str());
+            callbackState, {.soundData = sound.get(),
+                            .bus = event.bus,
+                            .startMicros = event.timeMicros,
+                            .sequence = sequence++,
+                            .gain = event.gain,
+                            .voiceId = event.voiceId,
+                            .setVoiceGain = event.setVoiceGain})) {
       return false;
     }
   }
-
   return true;
 }
 

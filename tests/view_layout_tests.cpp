@@ -7,6 +7,7 @@
 #include "ir/IrRankingModal.h"
 #include "scene/SettingsSceneInputActions.h"
 #include "scene/SettingsSceneInputLayout.h"
+#include "settings/NumericInput.h"
 #include "scene/SettingsSceneInputRebuild.h"
 #include "scene/SettingsSceneProfileEditorState.h"
 #include "skin/SkinTypes.h"
@@ -1341,15 +1342,15 @@ void testGyroscopeSettingsLayoutAndPresentation() {
   assert(settings_scene::inputDeviceStatusLabel(
              input::InputDeviceStatus::Retrying).resolve() == "Retrying");
 
-  assert(settings_scene::parseGyroscopeSettingInteger("3") ==
+  assert(player_settings::parseInteger("3") ==
          std::optional<int>{3});
-  assert(settings_scene::parseGyroscopeSettingInteger("-20") ==
+  assert(player_settings::parseInteger("-20") ==
          std::optional<int>{-20});
-  assert(!settings_scene::parseGyroscopeSettingInteger("").has_value());
-  assert(!settings_scene::parseGyroscopeSettingInteger("3.0").has_value());
+  assert(!player_settings::parseInteger("").has_value());
+  assert(!player_settings::parseInteger("3.0").has_value());
   assert(
-      !settings_scene::parseGyroscopeSettingInteger("3 degrees").has_value());
-  assert(!settings_scene::parseGyroscopeSettingInteger("999999999999999999")
+      !player_settings::parseInteger("3 degrees").has_value());
+  assert(!player_settings::parseInteger("999999999999999999")
               .has_value());
 
   assert(settings_scene::shouldShowGyroscopeSettingsCard(

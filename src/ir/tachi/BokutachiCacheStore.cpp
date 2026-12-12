@@ -4,19 +4,20 @@
 #include "../../VersionedJson.h"
 #include "../IrProfileSettings.h"
 
-#include "nlohmann/json.hpp"
+#include "TachiFields.h"
 
 #include <algorithm>
 #include <array>
 #include <exception>
 #include <iterator>
-#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
 namespace ir::tachi {
 namespace {
+
+static_assert(BokutachiCacheStore::kMaximumChartIdBytes == fields::kMaximumChartIdBytes);
 
 bool validNormalizedOrigin(std::string_view value) {
   const auto normalized = normalizeServerOrigin(value);
@@ -25,31 +26,6 @@ bool validNormalizedOrigin(std::string_view value) {
 
 bool validGame(std::string_view value) {
   return value == "bms-7k" || value == "bms-14k";
-}
-
-bool validChartId(std::string_view value) {
-  return !value.empty() &&
-         value.size() <= BokutachiCacheStore::kMaximumChartIdBytes &&
-         std::ranges::none_of(value, [](unsigned char character) {
-           return character <= 0x20U || character == 0x7fU;
-         });
-}
-
-std::optional<std::int64_t> positiveInteger(const nlohmann::json &value) {
-  if (value.is_number_unsigned()) {
-    const auto encoded = value.get<std::uint64_t>();
-    if (encoded == 0 ||
-        encoded > static_cast<std::uint64_t>(
-                      std::numeric_limits<std::int64_t>::max())) {
-      return std::nullopt;
-    }
-    return static_cast<std::int64_t>(encoded);
-  }
-  if (!value.is_number_integer()) {
-    return std::nullopt;
-  }
-  const auto encoded = value.get<std::int64_t>();
-  return encoded > 0 ? std::optional(encoded) : std::nullopt;
 }
 
 std::string firstDiagnostic(const versioned_json::LoadResult &loaded,
@@ -141,7 +117,7 @@ bool BokutachiCacheStore::activate(const std::filesystem::path &path,
       OriginEntry entry{.serverOrigin = origin->get<std::string>()};
       if (const auto user = encodedOrigin.find("userID");
           user != encodedOrigin.end()) {
-        entry.userId = positiveInteger(*user);
+        entry.userId = fields::positiveInteger(*user);
         if (!entry.userId) {
           diagnostic = "Bokutachi cache user identity is invalid";
           return false;
@@ -164,7 +140,7 @@ bool BokutachiCacheStore::activate(const std::filesystem::path &path,
             !canonical_digest::isCanonicalLowerHex(
                 sha->get_ref<const std::string &>(), 64) ||
             chartId == encodedChart.end() || !chartId->is_string() ||
-            !validChartId(chartId->get_ref<const std::string &>())) {
+            !fields::validChartId(chartId->get_ref<const std::string &>())) {
           diagnostic = "Bokutachi cache chart fields are invalid";
           return false;
         }
@@ -278,7 +254,7 @@ bool BokutachiCacheStore::rememberChartId(std::string_view serverOrigin,
     }
     if (!validNormalizedOrigin(serverOrigin) || !validGame(game) ||
         !canonical_digest::isCanonicalLowerHex(chartSha256, 64) ||
-        !validChartId(chartId)) {
+        !fields::validChartId(chartId)) {
       diagnostic = "Bokutachi cache chart mapping is invalid";
       return false;
     }
@@ -353,7 +329,7 @@ bool BokutachiCacheStore::rememberSnapshot(
     for (const auto &mapping : chartMappings) {
       if (!validGame(mapping.game) ||
           !canonical_digest::isCanonicalLowerHex(mapping.chartSha256, 64) ||
-          !validChartId(mapping.chartId)) {
+          !fields::validChartId(mapping.chartId)) {
         diagnostic = "Bokutachi cache snapshot chart mapping is invalid";
         return false;
       }

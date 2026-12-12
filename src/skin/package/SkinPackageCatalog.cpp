@@ -4,6 +4,7 @@
 #include "../../FileChecksum.h"
 #include "../../targets.h"
 #include "../beatoraja/SkinDiagnosticHistory.h"
+#include "SkinPackageMetadata.h"
 #include "SkinPathPolicy.h"
 
 #include <nlohmann/json.hpp>
@@ -41,7 +42,6 @@ using Json = nlohmann::json;
 using OrderedJson = nlohmann::ordered_json;
 
 constexpr int kCatalogSchemaVersion = 1;
-constexpr std::uint64_t kMaximumCatalogBytes = 32ULL * 1024 * 1024;
 constexpr int kDiagnosticHistorySchemaVersion = 1;
 constexpr std::string_view kDiagnosticHistoryFile = "diagnostic-history.json";
 
@@ -150,28 +150,36 @@ bool ensureDirectoryNoFollow(const fs::path &directory) {
 #endif
 }
 
-std::optional<std::string> readBoundedCatalogFile(const fs::path &path,
-                                                  bool &missing) {
-  missing = false;
+} // namespace
+
+std::optional<std::string> package_metadata::readFile(const fs::path &path,
+                                                      bool *missing) {
+  if (missing) {
+    *missing = false;
+  }
 #if defined(_WIN32)
   HANDLE handle = CreateFileW(
       path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
     const DWORD error = GetLastError();
-    missing = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    if (missing) {
+      *missing = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
     return std::nullopt;
   }
-  FILE_ATTRIBUTE_TAG_INFO tags{};
+  struct CloseFile {
+    HANDLE handle;
+    ~CloseFile() { CloseHandle(handle); }
+  } closeFile{handle};
+  BY_HANDLE_FILE_INFORMATION info{};
   LARGE_INTEGER size{};
-  if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tags,
-                                    sizeof(tags)) ||
-      (tags.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-      (tags.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
-      GetFileType(handle) != FILE_TYPE_DISK || !GetFileSizeEx(handle, &size) ||
-      size.QuadPart < 0 ||
-      static_cast<std::uint64_t>(size.QuadPart) > kMaximumCatalogBytes) {
-    CloseHandle(handle);
+  if (GetFileType(handle) != FILE_TYPE_DISK ||
+      !GetFileInformationByHandle(handle, &info) || info.nNumberOfLinks != 1 ||
+      (info.dwFileAttributes &
+       (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 ||
+      !GetFileSizeEx(handle, &size) || size.QuadPart < 0 ||
+      static_cast<std::uint64_t>(size.QuadPart) > maximumBytes) {
     return std::nullopt;
   }
   std::string bytes(static_cast<std::size_t>(size.QuadPart), '\0');
@@ -183,31 +191,33 @@ std::optional<std::string> readBoundedCatalogFile(const fs::path &path,
                       std::min<std::size_t>(bytes.size() - offset, MAXDWORD)),
                   &amount, nullptr) ||
         amount == 0) {
-      CloseHandle(handle);
       return std::nullopt;
     }
     offset += amount;
   }
   char extra = 0;
   DWORD extraAmount = 0;
-  const bool exact = ReadFile(handle, &extra, 1, &extraAmount, nullptr) != 0 &&
-                     extraAmount == 0;
-  CloseHandle(handle);
-  if (!exact) {
+  if (!ReadFile(handle, &extra, 1, &extraAmount, nullptr) || extraAmount != 0) {
     return std::nullopt;
   }
 #else
-  const int descriptor =
-      ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  // A FIFO can otherwise block startup before fstat can reject it.
+  const int descriptor = ::open(
+      path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | skinOpenNoFollowFlag());
   if (descriptor < 0) {
-    missing = errno == ENOENT;
+    if (missing) {
+      *missing = errno == ENOENT;
+    }
     return std::nullopt;
   }
+  struct CloseFile {
+    int descriptor;
+    ~CloseFile() { ::close(descriptor); }
+  } closeFile{descriptor};
   struct stat status{};
   if (::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode) ||
       status.st_nlink != 1 || status.st_size < 0 ||
-      static_cast<std::uint64_t>(status.st_size) > kMaximumCatalogBytes) {
-    ::close(descriptor);
+      static_cast<std::uint64_t>(status.st_size) > maximumBytes) {
     return std::nullopt;
   }
   std::string bytes(static_cast<std::size_t>(status.st_size), '\0');
@@ -219,20 +229,27 @@ std::optional<std::string> readBoundedCatalogFile(const fs::path &path,
       continue;
     }
     if (amount <= 0) {
-      ::close(descriptor);
       return std::nullopt;
     }
     offset += static_cast<std::size_t>(amount);
   }
   char extra = 0;
-  const ssize_t extraAmount = ::read(descriptor, &extra, 1);
-  ::close(descriptor);
+  ssize_t extraAmount;
+  do {
+    extraAmount = ::read(descriptor, &extra, 1);
+  } while (extraAmount < 0 && errno == EINTR);
   if (extraAmount != 0) {
     return std::nullopt;
   }
 #endif
+  // The JSON lexer treats a raw NUL as EOF even when bytes follow it.
+  if (bytes.find('\0') != std::string::npos) {
+    return std::nullopt;
+  }
   return bytes;
 }
+
+namespace {
 
 bool lowercaseSha256(std::string_view digest) {
   return digest.size() == 64 &&
@@ -527,7 +544,7 @@ bool encodedCatalogBytes(SkinPackageCatalogSnapshot snapshot,
       return false;
     }
     bytes = encodeCatalog(snapshot).dump() + "\n";
-    return bytes.size() <= kMaximumCatalogBytes;
+    return bytes.size() <= package_metadata::maximumBytes;
   } catch (...) {
     bytes.clear();
     return false;
@@ -542,6 +559,21 @@ bool getString(const Json &object, std::string_view key, std::string &value) {
   value = iterator->get<std::string>();
   return value.size() <= SkinPackagePolicy::maxPathBytes &&
          value.find('\0') == std::string::npos;
+}
+
+bool getInt(const Json &object, std::string_view key, int &value) {
+  const auto field = object.find(key);
+  if (field == object.end() || !field->is_number_integer()) {
+    return false;
+  }
+  const bool fits = field->is_number_unsigned()
+                        ? std::in_range<int>(field->get<std::uint64_t>())
+                        : std::in_range<int>(field->get<std::int64_t>());
+  if (!fits) {
+    return false;
+  }
+  value = field->get<int>();
+  return true;
 }
 
 bool decodeStringArray(const Json &encoded, std::size_t maximum,
@@ -685,7 +717,7 @@ bool encodedDiagnosticHistoryBytes(
       return false;
     }
     bytes = encodeDiagnosticHistory(records).dump() + "\n";
-    return bytes.size() <= kMaximumCatalogBytes;
+    return bytes.size() <= package_metadata::maximumBytes;
   } catch (...) {
     bytes.clear();
     return false;
@@ -698,11 +730,9 @@ bool decodeDiagnosticHistory(const Json &document,
     if (!document.is_object()) {
       return false;
     }
-    const auto schemaVersion = document.find("schemaVersion");
     const auto encodedRecords = document.find("records");
-    if (schemaVersion == document.end() ||
-        !schemaVersion->is_number_integer() ||
-        schemaVersion->get<int>() != kDiagnosticHistorySchemaVersion ||
+    if (!package_metadata::hasSchemaVersion(document,
+                                            kDiagnosticHistorySchemaVersion) ||
         encodedRecords == document.end() || !encodedRecords->is_array() ||
         encodedRecords->size() > SkinDiagnosticHistory::maxGlobalRecords) {
       return false;
@@ -760,20 +790,17 @@ bool decodeDiagnosticHistory(const Json &document,
 bool decodeMetadata(const Json &encoded, SkinEntryMetadataSnapshot &metadata) {
   if (!encoded.is_object() ||
       !getString(encoded, "displayName", metadata.displayName) ||
-      !getString(encoded, "author", metadata.author)) {
+      !getString(encoded, "author", metadata.author) ||
+      !getInt(encoded, "skinType", metadata.skinType) ||
+      !getInt(encoded, "authoredWidth", metadata.authoredWidth) ||
+      !getInt(encoded, "authoredHeight", metadata.authoredHeight)) {
     return false;
   }
-  const auto skinType = encoded.find("skinType");
-  const auto width = encoded.find("authoredWidth");
-  const auto height = encoded.find("authoredHeight");
   const auto categories = encoded.find("categories");
   const auto options = encoded.find("options");
   const auto files = encoded.find("files");
   const auto offsets = encoded.find("offsets");
-  if (skinType == encoded.end() || !skinType->is_number_integer() ||
-      width == encoded.end() || !width->is_number_integer() ||
-      height == encoded.end() || !height->is_number_integer() ||
-      categories == encoded.end() || !categories->is_array() ||
+  if (categories == encoded.end() || !categories->is_array() ||
       options == encoded.end() || !options->is_array() ||
       files == encoded.end() || !files->is_array() ||
       offsets == encoded.end() || !offsets->is_array()) {
@@ -785,9 +812,6 @@ bool decodeMetadata(const Json &encoded, SkinEntryMetadataSnapshot &metadata) {
       offsets->size() > maxDeclarations) {
     return false;
   }
-  metadata.skinType = skinType->get<int>();
-  metadata.authoredWidth = width->get<int>();
-  metadata.authoredHeight = height->get<int>();
   for (const Json &item : *categories) {
     SkinCatalogCategoryDeclaration category;
     const auto values = item.find("items");
@@ -817,13 +841,11 @@ bool decodeMetadata(const Json &encoded, SkinEntryMetadataSnapshot &metadata) {
     }
     for (const Json &choiceValue : *choices) {
       SkinCatalogOptionChoice choice;
-      const auto value = choiceValue.find("value");
       if (!choiceValue.is_object() ||
           !getString(choiceValue, "label", choice.label) ||
-          value == choiceValue.end() || !value->is_number_integer()) {
+          !getInt(choiceValue, "value", choice.value)) {
         return false;
       }
-      choice.value = value->get<int>();
       option.choices.push_back(std::move(choice));
     }
     metadata.options.push_back(std::move(option));
@@ -848,15 +870,13 @@ bool decodeMetadata(const Json &encoded, SkinEntryMetadataSnapshot &metadata) {
   }
   for (const Json &item : *offsets) {
     SkinCatalogOffsetDeclaration offset;
-    const auto id = item.find("id");
     const auto permissions = item.find("permissions");
     if (!item.is_object() || !getString(item, "category", offset.category) ||
-        !getString(item, "name", offset.name) || id == item.end() ||
-        !id->is_number_integer() || permissions == item.end() ||
+        !getString(item, "name", offset.name) ||
+        !getInt(item, "id", offset.id) || permissions == item.end() ||
         !permissions->is_number_unsigned()) {
       return false;
     }
-    offset.id = id->get<int>();
     const auto permissionValue = permissions->get<std::uint64_t>();
     if (permissionValue > std::numeric_limits<std::uint8_t>::max()) {
       return false;
@@ -1272,55 +1292,38 @@ SkinPackageCatalog::SkinPackageCatalog(fs::path privateCatalogRoot)
 
 SkinPackageCatalog::~SkinPackageCatalog() { shutdown(); }
 
-bool SkinPackageCatalog::loadSnapshotFromDisk(
-    SkinPackageCatalogSnapshot &snapshot,
-    std::vector<SkinDiagnostic> &diagnostics) const {
-  snapshot = {};
-  bool missing = false;
-  const auto bytes =
-      readBoundedCatalogFile(impl_->root / "catalog.json", missing);
-  if (missing) {
-    return true;
-  }
-  if (!bytes || !decodeSnapshotBytes(*bytes, snapshot)) {
-    diagnostics.push_back(catalogDiagnostic(
-        "skin_catalog_load_failed",
-        "private skin catalog metadata is missing or malformed"));
-    snapshot = {};
-    return false;
-  }
-  return true;
-}
-
 bool SkinPackageCatalog::decodeSnapshotBytes(
     std::string_view bytes, SkinPackageCatalogSnapshot &snapshot) const {
   try {
-    if (bytes.size() > kMaximumCatalogBytes) {
+    snapshot = {};
+    if (bytes.size() > package_metadata::maximumBytes) {
       return false;
     }
     const Json document = Json::parse(bytes);
-    const auto schemaVersion = document.find("schemaVersion");
-    if (!document.is_object() || schemaVersion == document.end() ||
-        !schemaVersion->is_number_integer() ||
-        schemaVersion->get<int>() != kCatalogSchemaVersion) {
-      snapshot = {};
-      return false;
-    }
-    snapshot = {};
-    return decodeCatalog(document, snapshot);
+    return package_metadata::hasSchemaVersion(document, kCatalogSchemaVersion) &&
+           decodeCatalog(document, snapshot);
   } catch (...) {
     snapshot = {};
     return false;
   }
 }
 
-bool SkinPackageCatalog::recover() {
-  SkinPackageCatalogSnapshot recovered;
-  std::vector<SkinDiagnostic> ignored;
-  if (!loadSnapshotFromDisk(recovered, ignored)) {
-    return false;
-  }
+bool SkinPackageCatalog::recover(std::string_view expectedDigest) {
   try {
+    SkinPackageCatalogSnapshot recovered;
+    bool missing = false;
+    const auto bytes =
+        package_metadata::readFile(impl_->root / "catalog.json", &missing);
+    // A journal names exact durable bytes. Verify and decode the same read.
+    if (!bytes) {
+      if (!missing || !expectedDigest.empty()) {
+        return false;
+      }
+    } else if ((!expectedDigest.empty() &&
+                file_checksum::sha256(*bytes) != expectedDigest) ||
+               !decodeSnapshotBytes(*bytes, recovered)) {
+      return false;
+    }
     auto published =
         std::make_shared<SkinPackageCatalogSnapshot>(std::move(recovered));
     std::scoped_lock lock(impl_->mutex);
@@ -1408,10 +1411,9 @@ SkinPackageCatalog::snapshot() const noexcept {
 
 std::vector<SkinDiagnosticHistoryRecord>
 SkinPackageCatalog::loadDiagnosticHistory() const {
-  bool missing = false;
   const auto bytes =
-      readBoundedCatalogFile(impl_->root / kDiagnosticHistoryFile, missing);
-  if (missing || !bytes || bytes->size() > kMaximumCatalogBytes) {
+      package_metadata::readFile(impl_->root / kDiagnosticHistoryFile);
+  if (!bytes) {
     return {};
   }
   try {
