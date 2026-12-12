@@ -5,9 +5,9 @@
 #include "BmsChartFile.h"
 #include "BmsMetadataText.h"
 #include "CanonicalDigest.h"
+#include "ChartScanDirectory.h"
 #include "ChartScanWorkScheduler.h"
 #include "ThreadCompat.h"
-#include "Utils.h"
 #include "path.h"
 #include "repositories/ChartStorageIdentity.h"
 #include "targets.h"
@@ -20,24 +20,25 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cctype>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <system_error>
-#include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace {
@@ -64,8 +65,8 @@ constexpr int kArchiveParseCheckpointInterval = 100;
 // modes in unchanged archives. Only missing charts are read: known metadata
 // must never be rebuilt by a recognition upgrade.
 constexpr int kArchiveChartRecognitionVersion = 2;
-constexpr std::size_t kIndividualParseBatchSize = 512;
-constexpr std::size_t kIndividualCommitInterval = 1000;
+constexpr std::size_t kMaxPendingOrdinaryCharts = 512;
+constexpr std::size_t kDeleteChunkSize = 512;
 constexpr std::size_t kArchiveParseMaxInFlightFiles = 12;
 constexpr std::size_t kArchiveParseResultChunkSize =
     kArchiveParseMaxInFlightFiles;
@@ -215,57 +216,15 @@ ChartSequenceFeatures sequenceFeatures(const bms_parser::ChartScanResult &chart)
   return result;
 }
 
-bool hasTextDocumentExtension(const std::filesystem::path &path) {
-  std::string filename = fspath_to_utf8(path.filename());
-  if (filename.size() < 4) {
-    return false;
-  }
-  for (char &character : filename) {
-    character = static_cast<char>(
-        std::tolower(static_cast<unsigned char>(character)));
-  }
-  return filename.ends_with(".txt");
-}
+using chart_scan::hasTextDocumentExtension;
+using chart_scan::isPreviewAudioFile;
 
-// Mirrors beatoraja's SQLiteSongDatabaseAccessor.isPreviewFile(): a file whose
-// lowercased name starts with "preview" and ends in a supported audio
-// extension is the folder's fallback preview when a chart has no #PREVIEW.
-bool isPreviewAudioFile(const std::filesystem::path &path) {
-  std::string filename = fspath_to_utf8(path.filename());
-  if (filename.size() < 8) {
-    return false;
+std::filesystem::path normalizedFolder(const std::filesystem::path &path) {
+  auto folder = path.lexically_normal();
+  if (folder.has_relative_path() && !folder.has_filename()) {
+    folder = folder.parent_path();
   }
-  for (char &character : filename) {
-    character = static_cast<char>(
-        std::tolower(static_cast<unsigned char>(character)));
-  }
-  if (!filename.starts_with("preview")) {
-    return false;
-  }
-  return filename.ends_with(".wav") || filename.ends_with(".ogg") ||
-         filename.ends_with(".mp3") || filename.ends_with(".flac");
-}
-
-bool folderContainsTextDocument(const std::filesystem::path &folder) {
-  // SQLiteSongDatabaseAccessor.BMSFolder.addFile() sets SongData's
-  // CONTENT_TEXT flag from any immediate, non-directory child whose
-  // Locale.ROOT-lowercased name ends in ".txt". This is deliberately not a
-  // BMS-header or recursive-file check.
-  std::error_code error;
-  std::filesystem::directory_iterator iterator(
-      folder, std::filesystem::directory_options::skip_permission_denied,
-      error);
-  for (const auto end = std::filesystem::directory_iterator();
-       !error && iterator != end; iterator.increment(error)) {
-    std::error_code typeError;
-    if (iterator->is_directory(typeError) || typeError) {
-      continue;
-    }
-    if (hasTextDocumentExtension(iterator->path())) {
-      return true;
-    }
-  }
-  return false;
+  return folder;
 }
 
 struct ArchiveScanResult {
@@ -273,8 +232,8 @@ struct ArchiveScanResult {
   bool solid = false;
   int fileCount = 0;
   std::uint64_t uncompressedSize = 0;
-  std::vector<std::filesystem::path> chartPaths;
-  std::unordered_set<path_t> documentedChartPaths;
+  std::vector<std::filesystem::path> innerPaths;
+  std::unordered_set<path_t> documentedFolders;
   // Inner-folder path -> preview filename (first preview* audio file seen in
   // that folder), mirroring beatoraja's per-folder preview fallback.
   std::unordered_map<path_t, path_t> folderPreviews;
@@ -307,7 +266,6 @@ scanArchiveForChartsOrSolid(const std::filesystem::path &archivePath,
   }
   result.readable = true;
   std::unordered_set<path_t> seenArchiveChartPaths;
-  std::unordered_set<path_t> documentedFolders;
   for (std::size_t entryIndex = 0; entryIndex < entries.size(); ++entryIndex) {
     if (entryIndex > 0 &&
         entryIndex % kArchiveClassificationPauseInterval == 0 &&
@@ -327,7 +285,7 @@ scanArchiveForChartsOrSolid(const std::filesystem::path &archivePath,
       result.solid = true;
     }
     if (hasTextDocumentExtension(entry.path)) {
-      documentedFolders.insert(
+      result.documentedFolders.insert(
           fspath_to_path_t(entry.path.parent_path().lexically_normal()));
     }
     if (isPreviewAudioFile(entry.path)) {
@@ -340,21 +298,8 @@ scanArchiveForChartsOrSolid(const std::filesystem::path &archivePath,
         !asobmshow::bms_chart_file::isBmsChartPath(entry.path)) {
       continue;
     }
-    const std::filesystem::path chartPath =
-        archive_file::makeVirtualPath(archivePath, entry.path);
-    const path_t key = fspath_to_path_t(chartPath);
-    if (!seenArchiveChartPaths.insert(key).second) {
-      continue;
-    }
-    result.chartPaths.push_back(chartPath);
-  }
-  for (const auto &chartPath : result.chartPaths) {
-    std::filesystem::path parsedArchivePath;
-    std::filesystem::path innerPath;
-    if (archive_file::splitVirtualPath(chartPath, parsedArchivePath, innerPath) &&
-        documentedFolders.contains(
-            fspath_to_path_t(innerPath.parent_path().lexically_normal()))) {
-      result.documentedChartPaths.insert(fspath_to_path_t(chartPath));
+    if (seenArchiveChartPaths.insert(fspath_to_path_t(entry.path)).second) {
+      result.innerPaths.push_back(entry.path);
     }
   }
   if (!pauseIfNeeded()) {
@@ -362,12 +307,12 @@ scanArchiveForChartsOrSolid(const std::filesystem::path &archivePath,
     return result;
   }
   if (result.solid) {
-    result.chartPaths.clear();
+    result.innerPaths.clear();
   }
 
   archive_file::appendDebugLogLine(
       "Archive chart scan complete: " + archiveText +
-      " charts=" + std::to_string(result.chartPaths.size()) +
+      " charts=" + std::to_string(result.innerPaths.size()) +
       " entries=" + std::to_string(entries.size()) +
       " files=" + std::to_string(result.fileCount) +
       " solid=" + std::string(result.solid ? "yes" : "no") +
@@ -442,25 +387,6 @@ archiveBatchSourcePreference(const std::filesystem::path &archivePath,
       .archiveSize = static_cast<std::uint64_t>(std::min<std::uintmax_t>(
           size, std::numeric_limits<std::uint64_t>::max())),
   };
-}
-
-bool pathAtOrInsideRoot(const std::filesystem::path &path,
-                        const std::filesystem::path &root) {
-  if (path.empty() || root.empty()) {
-    return false;
-  }
-  const auto normalizedPath = path.lexically_normal();
-  const auto normalizedRoot = root.lexically_normal();
-  if (normalizedPath == normalizedRoot) {
-    return true;
-  }
-  const auto relative = normalizedPath.lexically_relative(normalizedRoot);
-  if (relative.empty() || relative.is_absolute()) {
-    return false;
-  }
-  const auto first = relative.begin();
-  return first != relative.end() && *first != std::filesystem::path("..") &&
-         *first != std::filesystem::path(".");
 }
 
 } // namespace
@@ -608,8 +534,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   ChartScanSnapshot scanSnapshot = session.LoadScanSnapshot(
       reconcileExisting ? ChartScanSnapshotLoad::Reconcile
                         : ChartScanSnapshotLoad::CheckpointOnly, scopedRoots);
-  // The reconcile pass only needs each stored chart's identity (path + md5 +
-  // sha256), so load those lightweight records instead of full metadata rows.
+  // Load only identities and the flags needed to skip unchanged ordinary rows.
   std::vector<ChartScanReconcileIdentity> storedChartIdentities;
   if (reconcileExisting) {
     storedChartIdentities = session.LoadScanReconcileIdentities(scopedRoots);
@@ -618,16 +543,12 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   const ChartScanCheckpoint checkpoint =
       scanSnapshot.checkpoint.value_or(ChartScanCheckpoint{});
 
-  struct ScanDiff {
-    std::filesystem::path path;
-    bool deleted = false;
-    bool parseAttempted = false;
-    bool hasDocument = false;
-    std::optional<ParsedChartMetadata> preparedMeta;
-  };
-  std::vector<ScanDiff> diffs;
-  std::vector<std::pair<std::filesystem::path, bool>> documentFlagUpdates;
-  std::vector<std::filesystem::path> sourcePreferenceRefreshPaths;
+  // Null means already discovered. Workers only consult the separate immutable
+  // set of archive identities during recognition upgrades.
+  using Identity = ChartScanReconcileIdentity;
+  std::unordered_map<path_t, const Identity *> ordinaryCharts;
+  std::unordered_map<path_t, std::vector<const Identity *>> storedByFolder;
+  std::vector<std::filesystem::path> staleCharts;
   struct CachedSourcePreferenceUpdate {
     std::filesystem::path archivePath;
     int priority = 0;
@@ -658,7 +579,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   // Existing rows retained during an additive format-recognition upgrade.
   std::unordered_map<path_t, int> recognitionUpgradeChartCounts;
   std::vector<std::filesystem::path> liveArchivePaths;
-  std::unordered_set<path_t> knownChartPaths;
+  std::unordered_set<path_t> knownArchiveCharts;
   std::unordered_map<path_t, int> knownArchiveChartCounts;
   std::unordered_map<path_t, int> storedArchiveChartCounts;
   std::unordered_set<path_t> scannedArchivePaths;
@@ -669,23 +590,20 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   // a chart is inserted (new/refreshed charts; legacy rows without #PREVIEW
   // stay empty until the user refreshes them).
   std::unordered_map<path_t, path_t> folderPreviews;
-  diffs.reserve(storedChartIdentities.size());
-  documentFlagUpdates.reserve(storedChartIdentities.size());
-  sourcePreferenceRefreshPaths.reserve(storedChartIdentities.size());
-  cachedSourcePreferenceUpdates.reserve(storedChartIdentities.size());
+  ordinaryCharts.reserve(storedChartIdentities.size());
+  cachedSourcePreferenceUpdates.reserve(scanSnapshot.archiveCache.size());
 
-  auto archiveScanKey = [](const std::filesystem::path &archivePath) {
-    return fspath_to_path_t(archivePath.lexically_normal());
+  auto scanKey = [](const std::filesystem::path &path) {
+    return fspath_to_path_t(path.lexically_normal());
   };
 
   std::unordered_map<path_t, const ArchiveScanCacheRecord *> archiveCacheByPath;
   archiveCacheByPath.reserve(scanSnapshot.archiveCache.size());
   for (const auto &record : scanSnapshot.archiveCache) {
-    archiveCacheByPath.emplace(archiveScanKey(record.path), &record);
+    archiveCacheByPath.emplace(scanKey(record.path), &record);
   }
 
   struct ArchiveKnownState {
-    bool checked = false;
     bool fileAvailable = false;
     std::int64_t archiveSize = 0;
     std::int64_t mtimeNs = 0;
@@ -695,12 +613,11 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   std::unordered_map<path_t, ArchiveKnownState> archiveStates;
   auto archiveStateForPath =
       [&](const std::filesystem::path &archivePath) -> ArchiveKnownState & {
-    const path_t archiveKey = archiveScanKey(archivePath);
+    const path_t archiveKey = scanKey(archivePath);
     auto [it, inserted] =
-        archiveStates.emplace(archiveKey, ArchiveKnownState{});
+        archiveStates.try_emplace(archiveKey);
     ArchiveKnownState &state = it->second;
-    if (!state.checked) {
-      state.checked = true;
+    if (inserted) {
       state.fileAvailable =
           archiveFileState(archivePath, state.archiveSize, state.mtimeNs);
       if (state.fileAvailable) {
@@ -721,8 +638,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     const auto modified = std::filesystem::last_write_time(path, error);
     const std::int64_t dateSeconds =
         error ? -1 : fileTimeToUnixSeconds(modified);
-    const auto normalized = path.lexically_normal();
-    folderScanNodes.insert_or_assign(
+    const auto normalized = normalizedFolder(path);
+    folderScanNodes.try_emplace(
         normalized, ChartFolderScanNode{.path = fspath_to_path_t(normalized),
                                         .dateSeconds = dateSeconds});
   };
@@ -732,35 +649,33 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       return {};
     }
     if (!reconcileIdentityHasStableIdentity(identity)) {
-      diffs.push_back({.path = identity.path, .deleted = true});
+      staleCharts.push_back(identity.path);
       continue;
     }
 
-    std::filesystem::path archivePath;
-    std::filesystem::path innerPath;
-    const bool liveArchivePath =
-        archive_file::splitVirtualPath(identity.path, archivePath, innerPath);
     std::filesystem::path storedArchivePathValue;
     std::filesystem::path storedInnerPath;
     const bool storedArchivePath = splitStoredArchiveVirtualPath(
         identity.path, storedArchivePathValue, storedInnerPath);
     if (storedArchivePath) {
-      ++storedArchiveChartCounts[archiveScanKey(storedArchivePathValue)];
-    }
-    if (!liveArchivePath && storedArchivePath) {
-      archivePath = storedArchivePathValue;
-      innerPath = storedInnerPath;
-    }
-    if (liveArchivePath || storedArchivePath) {
-      const ArchiveKnownState &archiveState = archiveStateForPath(archivePath);
-      if (liveArchivePath || archiveState.fileAvailable) {
-        const path_t archiveKey = archiveScanKey(archivePath);
+      ++storedArchiveChartCounts[scanKey(storedArchivePathValue)];
+      // Reuse the physical archive stat across all of its virtual rows.
+      // Fall back to a live split for directories named like archives.
+      auto archivePath = storedArchivePathValue;
+      std::filesystem::path innerPath;
+      const bool available = archiveStateForPath(archivePath).fileAvailable;
+      if (available || archive_file::splitVirtualPath(identity.path, archivePath, innerPath)) {
+        const auto &archiveState = archiveStateForPath(archivePath);
+        const auto archiveKey = scanKey(archivePath);
         ++knownArchiveChartCounts[archiveKey];
         if (archiveState.fileAvailable && archiveState.cacheFound &&
             archiveState.cache.archiveSize == archiveState.archiveSize &&
             archiveState.cache.mtimeNs == archiveState.mtimeNs &&
             archiveState.cache.chartCount >= 0) {
-          knownChartPaths.insert(fspath_to_path_t(identity.path));
+          if (!archiveState.cache.solid &&
+              archiveState.cache.recognitionVersion < kArchiveChartRecognitionVersion) {
+            knownArchiveCharts.insert(scanKey(identity.path));
+          }
           cachedSourcePreferenceUpdates[archiveKey] = {
               .archivePath = archivePath,
               .priority = archiveState.cache.solid ? 2 : 1,
@@ -772,12 +687,11 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       }
     }
 
-    if (archive_file::exists(identity.path)) {
-      knownChartPaths.insert(fspath_to_path_t(identity.path));
-      sourcePreferenceRefreshPaths.push_back(identity.path);
-    } else {
-      diffs.push_back({.path = identity.path, .deleted = true});
-    }
+    // Discovery proves presence for most ordinary rows. Only stat the rows
+    // missing from their completed directory (or outside the traversed roots).
+    ordinaryCharts.emplace(scanKey(identity.path), &identity);
+    storedByFolder[fspath_to_path_t(identity.path.parent_path().lexically_normal())]
+        .push_back(&identity);
   }
 
   for (const auto &solidArchive : scanSnapshot.solidArchives) {
@@ -793,7 +707,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
 
   ScanParserTotals parserTotals;
   auto parseChartMeta = [&](const std::filesystem::path &path,
-                            const std::vector<unsigned char> *bytes)
+                            const std::vector<unsigned char> *bytes,
+                            const std::filesystem::path &parserPath)
       -> std::optional<ParsedChartMetadata> {
     const std::string chartText = fspath_to_utf8(path);
     bms_parser::Parser parser;
@@ -804,17 +719,9 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       // Only buffers persist between jobs. Parser state and its random seed
       // remain fresh for each chart, as before.
       thread_local bms_parser::ScanWorkspace workspace;
-      const bool inputWasFile = bytes == nullptr;
-      std::filesystem::path archivePath;
-      std::filesystem::path innerPath;
-      const bool isArchive =
-          archive_file::splitVirtualPath(path, archivePath, innerPath);
-      bool bufferedRead = isArchive;
 #if TARGET_OS_ANDROID
-      bufferedRead = bufferedRead || IsAndroidTreePath(path);
-#endif
       std::vector<unsigned char> fileBytes;
-      if (inputWasFile && bufferedRead) {
+      if (!bytes && IsAndroidTreePath(path)) {
         std::string error;
         const auto readStart = std::chrono::steady_clock::now();
         const bool read = archive_file::readFile(path, fileBytes, &error);
@@ -828,17 +735,12 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         }
         bytes = &fileBytes;
       }
+#endif
       if (bytes != nullptr) {
-        chart = parser.Scan(*bytes, cancelled, isArchive ? innerPath : path,
-                            workspace, &sample.timings);
+        chart = parser.Scan(*bytes, cancelled, parserPath, workspace, &sample.timings);
         if (chart) {
           chart->Meta.BmsPath = path;
-          if (isArchive) {
-            chart->Meta.Folder = archive_file::makeVirtualPath(
-                archivePath, innerPath.parent_path());
-          } else if (inputWasFile) {
-            chart->Meta.Folder = path.parent_path();
-          }
+          chart->Meta.Folder = path.parent_path();
         }
       } else {
         chart = parser.Scan(path, cancelled, workspace, &sample.timings);
@@ -923,66 +825,24 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         archiveParseResultCv.notify_all();
       };
 
-  struct PreparedOrdinaryChart {
-    std::filesystem::path path;
-    bool parseAttempted = false;
-    bool hasDocument = false;
-    std::optional<ParsedChartMetadata> meta;
-  };
   struct PreparedArchive {
     std::filesystem::path path;
     std::int64_t archiveSize = 0;
     std::int64_t mtimeNs = 0;
     const ArchiveScanCacheRecord *cache = nullptr;
-    bool cacheAccepted = false;
     bool recognitionUpgrade = false;
     int retainedChartCount = 0;
     std::optional<ArchiveScanResult> scan;
-    std::string chartParseError;
   };
-  using PreparedEntity = std::variant<PreparedOrdinaryChart, PreparedArchive>;
-
-  std::mutex preparedEntityMutex;
-  std::condition_variable preparedEntityCv;
-  std::vector<std::optional<PreparedEntity>> preparedEntities;
-  std::unordered_set<path_t> discoveredOrdinaryChartPaths;
+  std::vector<PreparedArchive> preparedArchives;
+  std::vector<std::future<PreparedArchive>> archiveIndexes;
   const std::size_t entityWorkerCount =
-      chart_scan::recommendedWorkerCount(kIndividualParseBatchSize);
+      chart_scan::recommendedWorkerCount(kMaxPendingOrdinaryCharts);
   const std::size_t archiveIoLimit =
       entityWorkerCount > 1 ? entityWorkerCount - 1 : std::size_t{1};
 
-  auto reservePreparedEntity = [&]() {
-    std::lock_guard lock(preparedEntityMutex);
-    const std::size_t sequence = preparedEntities.size();
-    preparedEntities.emplace_back(std::nullopt);
-    return sequence;
-  };
-
-  auto storePreparedEntity = [&](std::size_t sequence,
-                                 PreparedEntity prepared) {
-    {
-      std::lock_guard lock(preparedEntityMutex);
-      if (sequence < preparedEntities.size()) {
-        preparedEntities[sequence] = std::move(prepared);
-      }
-    }
-    preparedEntityCv.notify_all();
-  };
-  auto storePreparedEntityIfMissing = [&](std::size_t sequence,
-                                          PreparedEntity prepared) {
-    {
-      std::lock_guard lock(preparedEntityMutex);
-      if (sequence < preparedEntities.size() &&
-          !preparedEntities[sequence].has_value()) {
-        preparedEntities[sequence] = std::move(prepared);
-      }
-    }
-    preparedEntityCv.notify_all();
-  };
-
   chart_scan::WorkScheduler entityScheduler(entityWorkerCount, archiveIoLimit);
   std::atomic_bool discoveryHealthy{true};
-  int scheduledArchiveIndexCount = 0;
 
   struct IndexedArchivePrefetch {
     path_t archiveKey;
@@ -1069,7 +929,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
                     archive_file::makeVirtualPath(archivePath, file.path),
             };
             try {
-              parsed.meta = parseChartMeta(parsed.chartPath, &file.bytes);
+              parsed.meta = parseChartMeta(parsed.chartPath, &file.bytes, file.path);
             } catch (const std::exception &e) {
               immediateResult.errorMessage = e.what();
             } catch (...) {
@@ -1221,7 +1081,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
                 };
                 try {
                   if (!shouldStop()) {
-                    parsed.meta = parseChartMeta(parsed.chartPath, &file.bytes);
+                    parsed.meta = parseChartMeta(parsed.chartPath, &file.bytes, file.path);
                   }
                 } catch (const std::exception &e) {
                   std::lock_guard lock(state->mutex);
@@ -1376,132 +1236,218 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         });
   };
 
-  auto prepareArchiveCharts =
-      [&](std::size_t sequence,
-          std::shared_ptr<PreparedArchive> preparedArchive) {
-        if (!preparedArchive->scan.has_value() ||
-            preparedArchive->scan->solid ||
-            preparedArchive->scan->chartPaths.empty() || checkpoint.found) {
-          storePreparedEntity(sequence, std::move(*preparedArchive));
-          return;
-        }
-        std::vector<std::filesystem::path> innerPaths;
-        innerPaths.reserve(preparedArchive->scan->chartPaths.size());
-        for (const auto &chartPath : preparedArchive->scan->chartPaths) {
-          std::filesystem::path parsedArchivePath;
-          std::filesystem::path innerPath;
-          if (!archive_file::splitVirtualPath(chartPath, parsedArchivePath,
-                                              innerPath)) {
-            preparedArchive->chartParseError =
-                "Indexed archive chart path was not virtual.";
-            storePreparedEntity(sequence, std::move(*preparedArchive));
-            return;
-          }
-          innerPaths.push_back(std::move(innerPath));
-        }
-
-        IndexedArchivePrefetch current{
-            .archiveKey = archiveScanKey(preparedArchive->path),
-            .archivePath = preparedArchive->path,
-            .innerPaths = std::move(innerPaths),
-        };
-        if (entityWorkerCount > 1 && preparedArchive->scan->chartPaths.size() >=
-                                         kArchiveDirectConcurrentMinCharts) {
-          {
-            std::lock_guard lock(indexedArchivePrefetchMutex);
-            if (!multiArchivePrefetchActive &&
-                !heldLargeArchivePrefetch.has_value()) {
-              heldLargeArchivePrefetch = std::move(current);
-            } else {
-              if (!multiArchivePrefetchActive) {
-                multiArchivePrefetchActive = true;
-                queueIndexedArchivePrefetch(activateIndexedArchivePrefetch(
-                    std::move(*heldLargeArchivePrefetch)));
-                heldLargeArchivePrefetch.reset();
-              }
-              queueIndexedArchivePrefetch(
-                  activateIndexedArchivePrefetch(std::move(current)));
-            }
-          }
-
-          storePreparedEntity(sequence, std::move(*preparedArchive));
-          return;
-        }
-
-        {
-          std::lock_guard lock(indexedArchivePrefetchMutex);
-          queueIndexedArchivePrefetch(
-              activateIndexedArchivePrefetch(std::move(current)));
-        }
-        storePreparedEntity(sequence, std::move(*preparedArchive));
-      };
-
-  std::unordered_map<path_t, bool> documentByFolder;
-  auto hasDocumentForChartPath = [&](const std::filesystem::path &path) {
-    const std::filesystem::path folder = path.parent_path();
-    const path_t key = fspath_to_path_t(folder.lexically_normal());
-    if (const auto found = documentByFolder.find(key);
-        found != documentByFolder.end()) {
-      return found->second;
+  auto prepareArchiveCharts = [&](const PreparedArchive &archive) {
+    const auto &scan = *archive.scan;
+    if (!scan.readable || scan.solid || scan.innerPaths.empty() || checkpoint.found) {
+      return;
     }
-    const bool hasDocument = folderContainsTextDocument(folder);
-    return documentByFolder.emplace(key, hasDocument).first->second;
+    IndexedArchivePrefetch current{
+        .archiveKey = scanKey(archive.path),
+        .archivePath = archive.path,
+        .innerPaths = scan.innerPaths,
+    };
+    std::lock_guard lock(indexedArchivePrefetchMutex);
+    if (entityWorkerCount > 1 && scan.innerPaths.size() >= kArchiveDirectConcurrentMinCharts &&
+        !multiArchivePrefetchActive) {
+      if (!heldLargeArchivePrefetch) {
+        heldLargeArchivePrefetch = std::move(current);
+        return;
+      }
+      multiArchivePrefetchActive = true;
+      queueIndexedArchivePrefetch(activateIndexedArchivePrefetch(
+          std::move(*heldLargeArchivePrefetch)));
+      heldLargeArchivePrefetch.reset();
+    }
+    queueIndexedArchivePrefetch(activateIndexedArchivePrefetch(std::move(current)));
   };
 
+  // SQLite stays on the scanner thread. Begin only on the first write so a
+  // marker lookup during discovery cannot pin an old read snapshot. Nothing
+  // staged here becomes durable until every root and index is healthy.
+  std::optional<ChartRepository::Session::ScanBatch> scanBatch;
+  bool storageHealthy = true;
+  std::uint64_t chartUpsertNanoseconds = 0;
+  std::vector<std::filesystem::path> upsertedChartPaths;
+  auto ensureBatch = [&] {
+    if (storageHealthy && !scanBatch) {
+      scanBatch = session.BeginScanBatch();
+      storageHealthy = scanBatch.has_value();
+    }
+    return storageHealthy;
+  };
+  auto recordStorageResult = [&](bool success) {
+    storageHealthy = success && storageHealthy;
+    return success;
+  };
+  auto insertChart = [&](ParsedChartMetadata &parsed, bool hasDocument,
+                         std::optional<ChartSourcePreference> preference) {
+    if (!ensureBatch()) return false;
+    if (parsed.meta.Preview.empty()) {
+      const auto folder = fspath_to_path_t(parsed.meta.Folder.lexically_normal());
+      if (const auto it = folderPreviews.find(folder); it != folderPreviews.end()) {
+        parsed.meta.Preview = it->second;
+      }
+    }
+    const auto start = ScanClock::now();
+    const bool inserted = scanBatch->UpsertChart(
+        parsed.meta, preference, hasDocument, parsed.sequenceFeatures);
+    chartUpsertNanoseconds += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            ScanClock::now() - start).count());
+    if (inserted && !reconcileExisting) {
+      upsertedChartPaths.push_back(parsed.meta.BmsPath);
+    }
+    return recordStorageResult(inserted);
+  };
+
+  // Publish exactly one result per accepted job, including failures. Workers
+  // never wait for space in the writer queue or touch the scan session.
+  auto submit = [&](auto work,
+                    chart_scan::WorkClass lane = chart_scan::WorkClass::Cpu) {
+    using Result = std::invoke_result_t<decltype(work)>;
+    auto result = std::make_shared<std::promise<Result>>();
+    auto future = result->get_future();
+    if (!entityScheduler.enqueue([&, result, work = std::move(work)] {
+          try {
+            result->set_value(work());
+          } catch (...) {
+            discoveryHealthy.store(false, std::memory_order_relaxed);
+            result->set_value(Result{});
+            throw;
+          }
+        }, lane)) {
+      discoveryHealthy.store(false, std::memory_order_relaxed);
+      result->set_value(Result{});
+    }
+    return future;
+  };
+  auto discoveryRunning = [&] {
+    return storageHealthy && discoveryHealthy.load(std::memory_order_relaxed) &&
+           !shouldStop();
+  };
+
+  struct PendingChart {
+    std::future<std::optional<ParsedChartMetadata>> result;
+    bool hasDocument;
+  };
+  std::deque<PendingChart> pendingCharts;
+  std::filesystem::path lastIndividualPath;
+  int ordinaryCount = 0;
+  int deletedCount = 0;
+  auto drainCharts = [&](bool waitForOne) {
+    // At capacity, refill the worker queue as soon as a slot is free.
+    // For extracted folders leave the final result for the cancellable
+    // indexing stage, after every source has passed its readability checks.
+    while (!pendingCharts.empty() && discoveryRunning()) {
+      if (!waitForOne && requireReadableStorage && pendingCharts.size() == 1) break;
+      auto &next = pendingCharts.front();
+      const auto timeout = std::chrono::milliseconds(waitForOne ? 20 : 0);
+      if (next.result.wait_for(timeout) != std::future_status::ready) {
+        if (waitForOne) continue;
+        break;
+      }
+      if (auto parsed = next.result.get()) {
+        insertChart(*parsed, next.hasDocument, ChartSourcePreference{});
+      }
+      pendingCharts.pop_front();
+      if (waitForOne) break;
+    }
+  };
+
+  auto refreshSourcePreference = [&](const Identity &stored) {
+    if (stored.needsSourcePreferenceRefresh && ensureBatch()) {
+      recordStorageResult(scanBatch->UpdateSourcePreference({.path = stored.path}));
+    }
+  };
   auto scheduleOrdinaryChart = [&](const std::filesystem::path &path,
                                    bool hasDocument) {
+    auto [it, inserted] = ordinaryCharts.try_emplace(scanKey(path), nullptr);
+    const Identity *stored = std::exchange(it->second, nullptr);
+    if (!inserted && !stored) return;
     if (requireReadableStorage && !std::ifstream(path, std::ios::binary)) {
       discoveryHealthy.store(false, std::memory_order_relaxed);
       archive_file::appendDebugLogLine("Chart source is unreadable: " +
                                        fspath_to_utf8(path));
       return;
     }
-    const path_t key = fspath_to_path_t(path);
-    if (reconcileMode != ReconcileMode::Scoped && knownChartPaths.contains(key)) {
-      documentFlagUpdates.emplace_back(path, hasDocument);
-      return;
+    if (stored) {
+      refreshSourcePreference(*stored);
+      if (reconcileMode != ReconcileMode::Scoped) {
+        if (stored->hasDocument != hasDocument && ensureBatch()) {
+          recordStorageResult(scanBatch->UpdateChartHasDocument(path, hasDocument));
+        }
+        return;
+      }
     }
-    if (!discoveredOrdinaryChartPaths.insert(key).second) {
-      return;
-    }
+    if (pendingCharts.size() >= kMaxPendingOrdinaryCharts) drainCharts(true);
+    if (!discoveryRunning()) return;
+    // Archive checkpoints never cover loose files. On resume they use the
+    // same queue, with already durable rows filtered by the snapshot above.
+    pendingCharts.push_back({submit([&, path] {
+      if (shouldStop()) return std::optional<ParsedChartMetadata>{};
+      return parseChartMeta(path, nullptr, path);
+    }), hasDocument});
+    lastIndividualPath = path;
+    ++ordinaryCount;
+  };
 
-    const std::size_t sequence = reservePreparedEntity();
-    if (checkpoint.found) {
-      storePreparedEntity(sequence, PreparedOrdinaryChart{
-                                        .path = path,
-                                        .hasDocument = hasDocument,
-                                    });
-      return;
+  auto deleteStaleCharts = [&] {
+    if (staleCharts.empty() || !ensureBatch()) return;
+    if (ordinaryCount == 0) lastIndividualPath = staleCharts.back();
+    std::span<const std::filesystem::path> paths(staleCharts);
+    while (!paths.empty() && discoveryRunning()) {
+      const auto chunk = paths.first(std::min(kDeleteChunkSize, paths.size()));
+      if (!recordStorageResult(scanBatch->DeleteCharts(chunk))) return;
+      deletedCount += static_cast<int>(chunk.size());
+      paths = paths.subspan(chunk.size());
     }
-
-    if (!entityScheduler.enqueue([&, sequence, path, hasDocument] {
-          if (shouldStop()) {
-            return;
-          }
-          try {
-            PreparedOrdinaryChart prepared{
-                .path = path,
-                .parseAttempted = true,
-                .hasDocument = hasDocument,
-                .meta = parseChartMeta(path, nullptr),
-            };
-            storePreparedEntity(sequence, std::move(prepared));
-          } catch (...) {
-            discoveryHealthy.store(false, std::memory_order_relaxed);
-            storePreparedEntityIfMissing(sequence,
-                                         PreparedOrdinaryChart{
-                                             .path = path,
-                                             .hasDocument = hasDocument,
-                                         });
-            throw;
-          }
-        })) {
-      discoveryHealthy.store(false, std::memory_order_relaxed);
-      storePreparedEntity(sequence, PreparedOrdinaryChart{
-                                        .path = path,
-                                        .hasDocument = hasDocument,
-                                    });
+    staleCharts.clear();
+  };
+#if TARGET_OS_ANDROID
+  std::vector<std::string> listedTreePrefixes;
+#endif
+  auto reconcileMissing = [&](const std::vector<const Identity *> &stored) {
+    for (const auto *row : stored) {
+      if (!discoveryRunning()) return;
+      const auto unseen = ordinaryCharts.find(scanKey(row->path));
+      if (unseen == ordinaryCharts.end() || !unseen->second) continue;
+      // A direct-file root or a skipped folder can leave live paths unseen.
+      bool exists = false;
+#if TARGET_OS_ANDROID
+      if (IsAndroidTreePath(row->path)) {
+        // A successful provider traversal is authoritative. Looking the path
+        // up again could return a cached ID for a document that was removed.
+        const auto path = row->path.generic_string();
+        const bool listed = std::ranges::any_of(listedTreePrefixes, [&](const auto &prefix) {
+          return path.starts_with(prefix);
+        });
+        if (!listed) {
+          std::string error;
+          exists = ExistsAndroidTreeFile(row->path, error);
+          if (!error.empty()) continue;
+        }
+      } else
+#endif
+      {
+        std::error_code error;
+        exists = std::filesystem::exists(row->path, error);
+        if (error) {
+          // An inaccessible subtree is not evidence that its charts vanished.
+          archive_file::appendDebugLogLine("Cannot confirm missing chart: " +
+                                           fspath_to_utf8(row->path) + ": " + error.message());
+          continue;
+        }
+      }
+      if (exists) {
+        refreshSourcePreference(*row);
+      } else {
+        // If a later overlapping root discovers it again, reparse the file.
+        ordinaryCharts.erase(unseen);
+        staleCharts.push_back(row->path);
+        if (staleCharts.size() >= kDeleteChunkSize) deleteStaleCharts();
+      }
     }
+    deleteStaleCharts();
   };
 
   auto scheduleArchivePath = [&](const std::filesystem::path &archivePath) {
@@ -1514,11 +1460,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     if (shouldStop()) {
       return;
     }
-    const path_t archiveKey = archiveScanKey(archivePath);
-    if (scannedArchivePaths.find(archiveKey) != scannedArchivePaths.end()) {
-      return;
-    }
-    scannedArchivePaths.insert(archiveKey);
+    const path_t archiveKey = scanKey(archivePath);
+    if (!scannedArchivePaths.insert(archiveKey).second) return;
 
     std::int64_t archiveSize = 0;
     std::int64_t mtimeNs = 0;
@@ -1563,14 +1506,12 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
             " cachedCharts=" + std::to_string(cache->chartCount) +
             " dbCharts=" + std::to_string(knownChartCount));
       } else {
-        const std::size_t sequence = reservePreparedEntity();
-        storePreparedEntity(sequence, PreparedArchive{
-                                          .path = archivePath,
-                                          .archiveSize = archiveSize,
-                                          .mtimeNs = mtimeNs,
-                                          .cache = cache,
-                                          .cacheAccepted = true,
-                                      });
+        preparedArchives.push_back({
+            .path = archivePath,
+            .archiveSize = archiveSize,
+            .mtimeNs = mtimeNs,
+            .cache = cache,
+        });
         return;
       }
     }
@@ -1579,105 +1520,79 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
                                        archiveText);
     }
 
-    const std::size_t sequence = reservePreparedEntity();
-    if (entityScheduler.enqueue(
-            [&, sequence, archivePath, archiveSize, mtimeNs, cache,
-             recognitionUpgrade] {
-              if (shouldStop()) {
-                return;
-              }
-              try {
-                auto prepared =
-                    std::make_shared<PreparedArchive>(PreparedArchive{
-                        .path = archivePath,
-                        .archiveSize = archiveSize,
-                        .mtimeNs = mtimeNs,
-                        .cache = cache,
-                        .scan = scanArchiveForChartsOrSolid(archivePath,
-                                                            pauseCallback),
-                    });
-                if (recognitionUpgrade && prepared->scan->readable &&
-                    !prepared->scan->solid) {
-                  prepared->recognitionUpgrade = true;
-                  const auto known = knownArchiveChartCounts.find(
-                      archiveScanKey(archivePath));
-                  if (known != knownArchiveChartCounts.end()) {
-                    prepared->retainedChartCount = known->second;
-                  }
-                  // Filter before prefetch: only missing chart payloads are
-                  // read/parsed. listEntries reuses the archive metadata index.
-                  std::erase_if(prepared->scan->chartPaths, [&](const auto &path) {
-                    return knownChartPaths.contains(fspath_to_path_t(path));
-                  });
-                }
-                prepareArchiveCharts(sequence, std::move(prepared));
-              } catch (...) {
-                discoveryHealthy.store(false, std::memory_order_relaxed);
-                storePreparedEntityIfMissing(sequence,
-                                             PreparedArchive{
-                                                 .path = archivePath,
-                                                 .archiveSize = archiveSize,
-                                                 .mtimeNs = mtimeNs,
-                                                 .cache = cache,
-                                             });
-                throw;
-              }
-            },
-            chart_scan::WorkClass::ArchiveIndex)) {
-      ++scheduledArchiveIndexCount;
-    } else {
-      discoveryHealthy.store(false, std::memory_order_relaxed);
-      storePreparedEntity(sequence, PreparedArchive{
-                                        .path = archivePath,
-                                        .archiveSize = archiveSize,
-                                        .mtimeNs = mtimeNs,
-                                        .cache = cache,
-                                    });
-    }
+    archiveIndexes.push_back(submit(
+        [&, archivePath, archiveSize, mtimeNs, recognitionUpgrade] {
+          if (shouldStop()) return PreparedArchive{};
+          PreparedArchive prepared{
+              .path = archivePath,
+              .archiveSize = archiveSize,
+              .mtimeNs = mtimeNs,
+              .recognitionUpgrade = recognitionUpgrade,
+              .scan = scanArchiveForChartsOrSolid(archivePath, pauseCallback),
+          };
+          if (recognitionUpgrade && prepared.scan->readable && !prepared.scan->solid) {
+            const auto known = knownArchiveChartCounts.find(scanKey(archivePath));
+            if (known != knownArchiveChartCounts.end()) {
+              prepared.retainedChartCount = known->second;
+            }
+            // A recognition upgrade needs only previously missing payloads.
+            std::erase_if(prepared.scan->innerPaths, [&](const auto &path) {
+              return knownArchiveCharts.contains(
+                  scanKey(archive_file::makeVirtualPath(archivePath, path)));
+            });
+          }
+          prepareArchiveCharts(prepared);
+          return prepared;
+        },
+        chart_scan::WorkClass::ArchiveIndex));
   };
 
+  // Jobs refer to the scan's local state. Join them before that state can
+  // unwind, including when a progress callback throws.
+  struct JoinDiscovery {
+    chart_scan::WorkScheduler &scheduler;
+    ~JoinDiscovery() { scheduler.cancel(); }
+  } joinDiscovery{entityScheduler};
+
+  struct PendingFolder {
+    std::filesystem::path path;
+    std::future<chart_scan::DirectoryListing> listing;
+  };
+  std::unordered_map<path_t, bool> directFileDocuments;
   int scannedRootCount = 0;
   bool traversalHealthy = true;
   const auto folderTraversalStart = scanPhaseStart();
   const int rootCount =
       static_cast<int>(std::max<std::size_t>(roots.size(), 1));
+  deleteStaleCharts();
   for (const auto &root : roots) {
-    if (shouldStop() || root.empty()) {
-      continue;
-    }
+    if (!traversalHealthy || !discoveryRunning()) return {};
+    if (root.empty()) continue;
+    drainCharts(false);
     reportProgress(scannedRootCount, rootCount,
                    ChartScanProgressStage::ScanningRoots);
+    if (!discoveryRunning()) return {};
 #if TARGET_OS_ANDROID
     if (IsAndroidTreePath(root)) {
-      std::vector<AndroidTreeChartFile> androidChartFiles;
       std::string androidError;
-      if (!ListAndroidTreeChartFiles(root, androidChartFiles, androidError,
-                                     stopToken)) {
+      const bool listed = VisitAndroidTreeChartFiles(
+          root, [&](const AndroidTreeChartFile &file) {
+            if (!discoveryRunning()) return false;
+            if (asobmshow::bms_chart_file::isBmsChartPath(file.path)) {
+              scheduleOrdinaryChart(file.path, file.hasDocument);
+              drainCharts(false);
+            }
+            return discoveryRunning();
+          }, androidError, stopToken);
+      if (!listed) {
+        if (!discoveryRunning()) return {};
         traversalHealthy = false;
         archive_file::appendDebugLogLine("Failed while scanning Android chart folder " +
                                          fspath_to_utf8(root) + ": " + androidError);
-        if (!androidError.empty()) {
-          SDL_Log("Failed while scanning Android chart folder %s: %s",
-                  fspath_to_utf8(root).c_str(), androidError.c_str());
-        }
-        ++scannedRootCount;
-        continue;
-      }
-      for (const auto &chartFile : androidChartFiles) {
-        if (shouldStop()) {
-          entityScheduler.cancel();
-          return {};
-        }
-        const std::filesystem::path &path = chartFile.path;
-        if (asobmshow::bms_chart_file::isBmsChartPath(path)) {
-          scheduleOrdinaryChart(path, chartFile.hasDocument);
-          continue;
-        }
-        if (archive_file::hasSupportedArchiveExtension(path)) {
-          archive_file::appendDebugLogLine(
-              "Skipping Android SAF archive during library scan: " +
-              fspath_to_utf8(path));
-        }
+        SDL_Log("Failed while scanning Android chart folder %s: %s",
+                fspath_to_utf8(root).c_str(), androidError.c_str());
+      } else {
+        listedTreePrefixes.push_back(normalizedFolder(root).generic_string() + "/");
       }
       ++scannedRootCount;
       continue;
@@ -1731,7 +1646,16 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     if (std::filesystem::is_regular_file(root, rootTypeError) &&
         !rootTypeError) {
       if (asobmshow::bms_chart_file::isBmsChartPath(root)) {
-        scheduleOrdinaryChart(root, hasDocumentForChartPath(root));
+        const auto folder = root.parent_path();
+        auto [it, first] = directFileDocuments.try_emplace(scanKey(folder));
+        if (first) {
+          // A direct root can be staged before its parent is also visited.
+          auto listing = chart_scan::listDirectory(folder, false, shouldStop,
+                                                   /*metadataOnly=*/true);
+          it->second = listing.hasDocument;
+          if (listing.preview) folderPreviews.emplace(it->first, std::move(*listing.preview));
+        }
+        scheduleOrdinaryChart(root, it->second);
       } else if (archive_file::hasSupportedArchiveExtension(root)) {
         scheduleArchivePath(root);
       }
@@ -1742,131 +1666,122 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     std::error_code rootDirectoryError;
     if (std::filesystem::is_directory(root, rootDirectoryError) &&
         !rootDirectoryError) {
-      const auto normalizedRoot = root.lexically_normal();
+      const auto normalizedRoot = normalizedFolder(root);
       observeFolder(normalizedRoot);
       folderScanRoots.push_back(normalizedRoot);
     }
 
-    std::filesystem::recursive_directory_iterator iterator(
-        root, requireReadableStorage ? std::filesystem::directory_options::none
-                                     : std::filesystem::directory_options::skip_permission_denied,
-        error);
-    for (const auto end = std::filesystem::recursive_directory_iterator();
-         !error && iterator != end; iterator.increment(error)) {
-      if (shouldStop()) {
-        entityScheduler.cancel();
-        return {};
-      }
-      std::error_code directoryTypeError;
-      if (iterator->is_directory(directoryTypeError) && !directoryTypeError) {
-        const auto incomplete = isIncompleteUnzipFolder(iterator->path(), session);
+    // Keep a small window of listings running alongside the parser jobs.
+    // The scanner alone inspects recovery journals and controls descent.
+    std::deque<std::filesystem::directory_entry> children;
+    std::deque<PendingFolder> folders;
+    auto listFolder = [&](const std::filesystem::path &path) {
+      folders.push_back({path, submit([&, path] {
+        return chart_scan::listDirectory(path, requireReadableStorage, [&] {
+          // The caller polls the pause callback while waiting for this job.
+          return interrupted.load(std::memory_order_relaxed) || stopRequested(stopToken);
+        });
+      })});
+    };
+    listFolder(root);
+    while (!folders.empty() || !children.empty()) {
+      if (!traversalHealthy || !discoveryRunning()) return {};
+      while (!children.empty() && folders.size() < 2 * entityWorkerCount) {
+        if (!discoveryRunning()) return {};
+        const auto &entry = children.front();
+        const auto &path = entry.path();
+        const auto incomplete = isIncompleteUnzipFolder(path, session);
         if (!incomplete || *incomplete) {
           if (!incomplete || requireReadableStorage) {
             traversalHealthy = false;
-            archive_file::appendDebugLogLine("Chart folder has an incomplete or unreadable unzip marker: " +
-                                             fspath_to_utf8(iterator->path()));
+            archive_file::appendDebugLogLine(
+                "Chart folder has an incomplete or unreadable unzip marker: " +
+                fspath_to_utf8(path));
           }
-          iterator.disable_recursion_pending();
-          continue;
+        } else {
+          observeFolder(path);
+          std::error_code symlinkError;
+          if (!isFindBmsPrivateStorageDirectory(path) &&
+              !entry.is_symlink(symlinkError) && !symlinkError) {
+            listFolder(path);
+          }
+          if (symlinkError) traversalHealthy = false;
         }
-        observeFolder(iterator->path());
-        if (isFindBmsPrivateStorageDirectory(iterator->path())) {
-          iterator.disable_recursion_pending();
+        children.pop_front();
+      }
+      drainCharts(false);
+      if (folders.empty()) continue;
+      auto &next = folders.front();
+      while (next.listing.wait_for(std::chrono::milliseconds(20)) !=
+             std::future_status::ready) {
+        if (!discoveryRunning()) return {};
+        drainCharts(false);
+      }
+      auto listing = next.listing.get();
+      const auto folder = normalizedFolder(next.path);
+      folders.pop_front();
+      if (!listing.healthy) return {};
+      const path_t key = fspath_to_path_t(folder);
+      if (listing.preview) folderPreviews.emplace(key, std::move(*listing.preview));
+      if (!listing.charts.empty()) {
+        if (const auto node = folderScanNodes.find(folder); node != folderScanNodes.end()) {
+          node->second.containsBms = true;
         }
-        continue;
       }
-      if (requireReadableStorage && directoryTypeError) {
-        traversalHealthy = false;
-        archive_file::appendDebugLogLine("Failed to inspect chart directory " +
-                                         fspath_to_utf8(iterator->path()) + ": " +
-                                         directoryTypeError.message());
-      }
-      std::error_code typeError;
-      if (!iterator->is_regular_file(typeError) || typeError) {
-        if (requireReadableStorage && typeError) {
-          traversalHealthy = false;
-          archive_file::appendDebugLogLine("Failed to inspect chart file " +
-                                           fspath_to_utf8(iterator->path()) + ": " +
-                                           typeError.message());
-        }
-        continue;
-      }
-      const std::filesystem::path path = iterator->path();
-      if (isPreviewAudioFile(path)) {
-        const path_t folder =
-            fspath_to_path_t(path.parent_path().lexically_normal());
-        folderPreviews.emplace(folder, fspath_to_path_t(path.filename()));
-      }
-      if (asobmshow::bms_chart_file::isBmsChartPath(path)) {
-        if (const auto folder = folderScanNodes.find(
-                path.parent_path().lexically_normal());
-            folder != folderScanNodes.end()) {
-          folder->second.containsBms = true;
-        }
-        scheduleOrdinaryChart(path, hasDocumentForChartPath(path));
-        continue;
-      }
-      if (archive_file::hasSupportedArchiveExtension(path)) {
+      for (const auto &path : listing.archives) {
+        if (!discoveryRunning()) return {};
         scheduleArchivePath(path);
       }
-    }
-    if (error) {
-      traversalHealthy = false;
-      archive_file::appendDebugLogLine("Failed while scanning chart folder " +
-                                       fspath_to_utf8(root) + ": " + error.message());
-      SDL_Log("Failed while scanning chart folder %s: %s",
-              fspath_to_utf8(root).c_str(), error.message().c_str());
+      for (const auto &path : listing.charts) {
+        if (!discoveryRunning()) return {};
+        scheduleOrdinaryChart(path, listing.hasDocument);
+      }
+      if (auto stored = storedByFolder.extract(key)) reconcileMissing(stored.mapped());
+      for (auto &child : listing.folders) children.push_back(std::move(child));
     }
     ++scannedRootCount;
   }
-  if (scheduledArchiveIndexCount > 0) {
-    reportProgress(0, scheduledArchiveIndexCount,
-                   ChartScanProgressStage::IndexingArchives);
+  if (!traversalHealthy || !discoveryRunning()) return {};
+  for (const auto &[_, stored] : storedByFolder) {
+    if (!discoveryRunning()) return {};
+    reconcileMissing(stored);
   }
-  if (shouldStop()) {
-    entityScheduler.cancel();
-  } else {
-    std::unique_lock lock(preparedEntityMutex);
-    while (!shouldStop() &&
-           !std::all_of(preparedEntities.begin(), preparedEntities.end(),
-                        [](const auto &slot) { return slot.has_value(); })) {
-      preparedEntityCv.wait_for(lock, std::chrono::milliseconds(20));
+  storedByFolder.clear();
+  ordinaryCharts.clear();
+  storedChartIdentities.clear();
+  // Only archive ordering depends on the complete index set. Drain loose
+  // charts independently while any slow index is still outstanding.
+  const int indexCount = static_cast<int>(archiveIndexes.size());
+  if (indexCount) reportProgress(0, indexCount, ChartScanProgressStage::IndexingArchives);
+  int indexed = 0;
+  for (auto &index : archiveIndexes) {
+    while (index.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready) {
+      if (!discoveryRunning()) return {};
+      drainCharts(false);
     }
-    lock.unlock();
-    if (!shouldStop() && scheduledArchiveIndexCount > 0) {
-      reportProgress(scheduledArchiveIndexCount, scheduledArchiveIndexCount,
-                     ChartScanProgressStage::IndexingArchives);
-    }
-    if (shouldStop()) {
-      entityScheduler.cancel();
-    }
+    if (!discoveryRunning()) return {};
+    preparedArchives.push_back(index.get());
+    reportProgress(++indexed, indexCount, ChartScanProgressStage::IndexingArchives);
   }
-  traversalHealthy =
-      traversalHealthy && discoveryHealthy.load(std::memory_order_relaxed);
+  archiveIndexes.clear();
+  if (!discoveryRunning()) return {};
   scanPhaseEnd("folder-traversal-and-entity-prep", folderTraversalStart);
+  archive_file::appendDebugLogLine(
+      "Chart discovery: ordinary=" + std::to_string(ordinaryCount) +
+      " pending=" + std::to_string(pendingCharts.size()) +
+      " deleted=" + std::to_string(deletedCount) +
+      " staged=" + std::to_string(scanBatch ? scanBatch->ChangedCount() : 0));
   const auto reconcileDiffBuildStart = scanPhaseStart();
   scanPhase("reconcile-diff-build");
 
-  for (auto &preparedSlot : preparedEntities) {
-    if (!preparedSlot.has_value()) {
-      continue;
-    }
-    if (auto *ordinary = std::get_if<PreparedOrdinaryChart>(&*preparedSlot)) {
-      knownChartPaths.insert(fspath_to_path_t(ordinary->path));
-      diffs.push_back({
-          .path = std::move(ordinary->path),
-          .deleted = false,
-          .parseAttempted = ordinary->parseAttempted,
-          .hasDocument = ordinary->hasDocument,
-          .preparedMeta = std::move(ordinary->meta),
-      });
-      continue;
-    }
-
-    auto &prepared = std::get<PreparedArchive>(*preparedSlot);
-    const path_t archiveKey = archiveScanKey(prepared.path);
+  std::vector<path_t> archiveBatchOrder;
+  std::unordered_map<path_t, ArchiveParseBatch> archiveBatches;
+  int archiveChartCount = 0;
+  for (auto &prepared : preparedArchives) {
+    if (!discoveryRunning()) return {};
+    const path_t archiveKey = scanKey(prepared.path);
     if (!prepared.scan.has_value()) {
-      if (prepared.cacheAccepted && prepared.cache != nullptr &&
+      if (prepared.cache != nullptr &&
           prepared.cache->archiveSize == prepared.archiveSize &&
           prepared.cache->mtimeNs == prepared.mtimeNs &&
           prepared.cache->chartCount >= 0) {
@@ -1890,15 +1805,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     }
 
     ArchiveScanResult &archiveScan = *prepared.scan;
-    if (!archiveScan.readable) {
-      traversalHealthy = false;
-      continue;
-    }
-    if (!prepared.chartParseError.empty()) {
-      archive_file::appendDebugLogLine(
-          "Deferred archive chart parse after pipeline error: " +
-          fspath_to_utf8(prepared.path) + ": " + prepared.chartParseError);
-    }
+    if (!archiveScan.readable) return {};
     if (prepared.recognitionUpgrade) {
       recognitionUpgradeChartCounts[archiveKey] = prepared.retainedChartCount;
     } else {
@@ -1910,7 +1817,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         .uncompressedSize = archiveScan.uncompressedSize,
         .fileCount = archiveScan.fileCount,
         .chartCount = prepared.retainedChartCount +
-                      static_cast<int>(archiveScan.chartPaths.size()),
+                      static_cast<int>(archiveScan.innerPaths.size()),
     };
     if (archiveScan.solid) {
       archiveCacheDiffs.push_back(cacheDiff);
@@ -1936,40 +1843,37 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
               prepared.path, std::filesystem::path(innerFolder))),
           preview);
     }
-    if (archiveScan.chartPaths.empty()) {
+    if (archiveScan.innerPaths.empty()) {
       archiveCacheDiffs.push_back(cacheDiff);
-    } else {
-      pendingArchiveCacheDiffs[archiveKey] = cacheDiff;
+      continue;
     }
-    for (std::size_t chartIndex = 0; chartIndex < archiveScan.chartPaths.size();
-         ++chartIndex) {
-      auto &chartPath = archiveScan.chartPaths[chartIndex];
-      knownChartPaths.insert(fspath_to_path_t(chartPath));
-      const bool hasDocument = archiveScan.documentedChartPaths.contains(
-          fspath_to_path_t(chartPath));
-      ScanDiff diff{
-          .path = std::move(chartPath),
-          .deleted = false,
-          .hasDocument = hasDocument,
-      };
-      diffs.push_back(std::move(diff));
+    pendingArchiveCacheDiffs[archiveKey] = cacheDiff;
+    archiveBatchOrder.push_back(archiveKey);
+    auto &batch = archiveBatches[archiveKey];
+    batch.archivePath = prepared.path;
+    batch.innerPaths = std::move(archiveScan.innerPaths);
+    archiveChartCount += static_cast<int>(batch.innerPaths.size());
+    batch.hasDocument.reserve(batch.innerPaths.size());
+    for (const auto &path : batch.innerPaths) {
+      batch.hasDocument.push_back(archiveScan.documentedFolders.contains(
+          fspath_to_path_t(path.parent_path().lexically_normal())));
     }
   }
+  preparedArchives.clear();
+  if (!traversalHealthy || !discoveryRunning()) return {};
 
   reportProgress(rootCount, rootCount,
                  ChartScanProgressStage::PreparingUpdates);
   scanPhaseEnd("reconcile-diff-build", reconcileDiffBuildStart);
   archive_file::appendDebugLogLine(
-      "Preparing updates: diffs=" + std::to_string(diffs.size()) +
-      " documentFlagUpdates=" + std::to_string(documentFlagUpdates.size()) +
+      "Preparing updates: ordinary=" + std::to_string(ordinaryCount) +
+      " deleted=" + std::to_string(deletedCount) +
+      " archives=" + std::to_string(archiveChartCount) +
       " checkpointFound=" + std::to_string(checkpoint.found) +
       " checkpointPhase=" +
       (checkpoint.found ? checkpoint.phase : std::string("(none)")));
 
-  if (shouldStop()) {
-    entityScheduler.cancel();
-    return {};
-  }
+  if (shouldStop()) return {};
 
   std::uint64_t completedFlushRequest = 0;
   auto pendingFlushRequest = [&]() -> std::uint64_t {
@@ -2011,8 +1915,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   };
 
   const bool noScanWork =
-      diffs.empty() && documentFlagUpdates.empty() &&
-      sourcePreferenceRefreshPaths.empty() &&
+      !scanBatch && ordinaryCount == 0 &&
       cachedSourcePreferenceUpdates.empty() && solidArchiveDiffs.empty() &&
       archiveCacheDiffs.empty() && pendingArchiveCacheDiffs.empty() &&
       staleSolidArchives.empty() && reindexedArchives.empty() &&
@@ -2053,40 +1956,6 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   // resume decision is made on archive identity plus subIndex); a fixed
   // literal is written and nothing validates it.
   const auto orderingStart = std::chrono::steady_clock::now();
-  std::vector<ScanDiff> individualDiffs;
-  std::vector<path_t> archiveBatchOrder;
-  std::unordered_map<path_t, ArchiveParseBatch> archiveBatches;
-  individualDiffs.reserve(diffs.size());
-  for (auto &diff : diffs) {
-    if (diff.deleted) {
-      individualDiffs.push_back(std::move(diff));
-      continue;
-    }
-    std::filesystem::path archivePath;
-    std::filesystem::path innerPath;
-    if (!archive_file::splitVirtualPath(diff.path, archivePath, innerPath)) {
-      individualDiffs.push_back(std::move(diff));
-      continue;
-    }
-
-    const path_t archiveKey = archiveScanKey(archivePath);
-    auto batchIt = archiveBatches.find(archiveKey);
-    if (batchIt == archiveBatches.end()) {
-      archiveBatchOrder.push_back(archiveKey);
-      batchIt = archiveBatches
-                    .emplace(archiveKey,
-                             ArchiveParseBatch{
-                                 .archivePath = archivePath,
-                                 .innerPaths = {},
-                             })
-                    .first;
-    }
-    batchIt->second.innerPaths.push_back(innerPath);
-    batchIt->second.hasDocument.push_back(diff.hasDocument);
-  }
-
-  // Sort the archive order by path so the archive resume indexes stay
-  // deterministic across runs (the scan signature is informational only).
   std::ranges::sort(archiveBatchOrder, [&](const path_t &left, const path_t &right) {
     const auto leftIt = archiveBatches.find(left);
     const auto rightIt = archiveBatches.find(right);
@@ -2106,24 +1975,16 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
           .count();
   archive_file::appendDebugLogLine(
       "Deterministic ordering took " + std::to_string(orderingMillis) +
-      "ms for " + std::to_string(individualDiffs.size()) + " individual diffs and " +
+      "ms for " + std::to_string(ordinaryCount + deletedCount) + " individual diffs and " +
       std::to_string(archiveBatchOrder.size()) + " archive batches.");
 
-  int parseTotal = static_cast<int>(individualDiffs.size());
-  for (const auto &archiveKey : archiveBatchOrder) {
-    const auto batchIt = archiveBatches.find(archiveKey);
-    if (batchIt != archiveBatches.end()) {
-      parseTotal += static_cast<int>(batchIt->second.innerPaths.size());
-    }
-  }
-  parseTotal = std::max(parseTotal, 1);
-  int parseCurrent = 0;
+  const int parseTotal = std::max(1, ordinaryCount + deletedCount + archiveChartCount);
+  int parseCurrent = ordinaryCount + deletedCount - static_cast<int>(pendingCharts.size());
 
   const std::string kArchiveCheckpointSignature = "chart-scan-archives-v1";
   struct ResumePlan {
     bool valid = false;
     bool archivePhase = false;
-    std::size_t individualStart = 0;
     std::size_t archiveStart = 0;
     std::size_t archiveSubStart = 0;
     std::unordered_set<path_t> protectedArchiveKeys;
@@ -2162,7 +2023,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   std::unordered_map<path_t, bool> completedArchiveCache;
   auto archiveIdentityCompleted =
       [&](const std::filesystem::path &archivePath) -> bool {
-    const path_t archiveKey = archiveScanKey(archivePath);
+    const path_t archiveKey = scanKey(archivePath);
     // A completion marker from an older recognizer says nothing about the
     // newly supported entries. Missing paths are reconciled even on resume.
     if (recognitionUpgradeChartCounts.contains(archiveKey)) {
@@ -2225,11 +2086,6 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     }
     resumePlan.valid = true;
     resumePlan.archivePhase = true;
-    // The individual (regular-file) diffs are recomputed fresh every run and
-    // are idempotent (parseAttempted skips already-committed charts), so always
-    // process them from index 0 on a resume instead of skipping them because a
-    // stale archive-phase checkpoint is present.
-    resumePlan.individualStart = 0;
     resumePlan.archiveStart = resumeStart;
     resumePlan.archiveSubStart = 0;
 
@@ -2266,9 +2122,6 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       }
     }
 
-    // Individual diffs are always reprocessed from index 0 on a resume (see
-    // individualStart = 0 above); parseCurrent must not pre-count them, or the
-    // individual loop would double-count and overshoot parseTotal.
     // Completed archives that sort after the resume point are skipped (not
     // parsed) by the archive loop, so their inner-path counts are already-done
     // baseline too; without them progress would plateau below parseTotal on a
@@ -2284,8 +2137,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     const std::size_t resumedCount =
         archiveBatchInnerCountBefore(resumeStart) +
         skippedCompletedInnerCount + resumePlan.archiveSubStart;
-    parseCurrent = static_cast<int>(std::min<std::size_t>(
-        resumedCount, static_cast<std::size_t>(parseTotal)));
+    parseCurrent += static_cast<int>(resumedCount);
     return true;
   };
 
@@ -2303,41 +2155,18 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     // Only a full-library scan may wipe the resume state. A scoped/added scan
     // operates on a subset of roots and would otherwise destroy the whole
     // library's completed-archive markers on a stale checkpoint row.
-    if (reconcileMode == ReconcileMode::Full) {
-      session.ClearScanCheckpoint();
+    if (reconcileMode == ReconcileMode::Full && !session.ClearScanCheckpoint()) {
+      return {};
     }
     archive_file::appendDebugLogLine(
         "Discarded stale chart scan checkpoint before parsing.");
   }
 
-  auto scanBatch = session.BeginScanBatch();
-  archive_file::appendDebugLogLine(
-      scanBatch.has_value()
-          ? "Chart scan batch begun."
-          : "Chart scan batch begin failed.");
-  if (!scanBatch.has_value()) {
-    entityScheduler.cancel();
-    return {};
-  }
-  bool storageHealthy = true;
-  std::uint64_t chartUpsertNanoseconds = 0;
-  auto timedChartUpsert = [&](auto &&write) {
-    const auto start = std::chrono::steady_clock::now();
-    const bool success = write();
-    chartUpsertNanoseconds += static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - start).count());
-    return success;
-  };
-  auto recordStorageResult = [&](bool success) {
-    storageHealthy = success && storageHealthy;
-    return success;
-  };
+  if (!ensureBatch()) return {};
   std::vector<ChartFolderScanNode> scannedFolders;
   scannedFolders.reserve(folderScanNodes.size());
   for (const auto &[_, node] : folderScanNodes) {
     if (shouldStop()) {
-      entityScheduler.cancel();
       return {};
     }
     scannedFolders.push_back(node);
@@ -2365,13 +2194,11 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         std::to_string(syncStats.childChecks) + " subtreeChecks=" +
         std::to_string(syncStats.subtreeChecks));
     if (!synchronized) {
-      entityScheduler.cancel();
       return {};
     }
   }
   const auto reconcileLoopStart = scanPhaseStart();
   scanPhase("reconcile-update-loops");
-  std::vector<std::filesystem::path> upsertedChartPaths;
 
   auto makeCheckpoint = [&](const std::string &signature,
                             const std::string &phase, std::size_t nextIndex,
@@ -2398,7 +2225,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   };
 
   auto saveCheckpoint = [&](const ChartScanCheckpoint &nextCheckpoint) -> bool {
-    if (!recordStorageResult(
+    if (!storageHealthy || !recordStorageResult(
             scanBatch->CheckpointAndContinue(nextCheckpoint))) {
       archive_file::appendDebugLogLine(
           "Failed to save chart scan checkpoint: phase=" +
@@ -2430,7 +2257,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         if (resumePlan.valid && !resumePlan.archivePhase) {
           return false;
         }
-        const path_t archiveKey = archiveScanKey(archivePath);
+        const path_t archiveKey = scanKey(archivePath);
         if (resumePlan.valid &&
             resumePlan.protectedArchiveKeys.find(archiveKey) !=
                 resumePlan.protectedArchiveKeys.end()) {
@@ -2442,20 +2269,6 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         // if it sorts after the resume point this run.
         return archiveIdentityCompleted(archivePath);
       };
-
-  const auto loopSourcePrefRefreshStart = scanPhaseStart();
-  for (const auto &path : sourcePreferenceRefreshPaths) {
-    if (shouldStop()) {
-      break;
-    }
-    const auto preference = archive_file::sourcePreferenceForPath(path);
-    recordStorageResult(scanBatch->UpdateSourcePreference({
-        .path = path,
-        .priority = preference.priority,
-        .archiveSize = preference.archiveSize,
-    }));
-  }
-  scanPhaseEnd("loop-source-preference-refresh", loopSourcePrefRefreshStart);
 
   const auto loopCachedSourcePrefStart = scanPhaseStart();
   for (auto &[_, update] : cachedSourcePreferenceUpdates) {
@@ -2532,225 +2345,45 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   }
   scanPhaseEnd("loop-solid-archive-diffs", loopSolidArchiveDiffsStart);
 
-  auto insertIndividualChartMeta = [&](ParsedChartMetadata &parsed,
-                                       bool hasDocument) -> bool {
-    // Beatoraja preview fallback: a chart without #PREVIEW uses the first
-    // preview* audio file in its folder (SQLiteSongDatabaseAccessor
-    // isPreviewFile). Only newly-parsed/refreshed charts get this; legacy rows
-    // without a #PREVIEW stay empty until the user refreshes them.
-    if (parsed.meta.Preview.empty()) {
-      const path_t folderKey =
-          fspath_to_path_t(parsed.meta.Folder.lexically_normal());
-      if (const auto found = folderPreviews.find(folderKey);
-          found != folderPreviews.end()) {
-        parsed.meta.Preview = found->second;
-      }
-    }
-    if (!recordStorageResult(timedChartUpsert([&] {
-          return scanBatch->UpsertChart(parsed.meta, std::nullopt, hasDocument,
-                                        parsed.sequenceFeatures);
-        }))) {
-      return false;
-    }
-    if (!reconcileExisting) {
-      upsertedChartPaths.push_back(parsed.meta.BmsPath);
-    }
-    return true;
-  };
-
-  const auto loopDocumentFlagStart = scanPhaseStart();
-  for (const auto &[path, hasDocument] : documentFlagUpdates) {
-    if (shouldStop()) {
-      break;
-    }
-    std::filesystem::path flagArchivePath;
-    std::filesystem::path flagInnerPath;
-    if (archive_file::splitVirtualPath(path, flagArchivePath, flagInnerPath) &&
-        archiveIdentityCompleted(flagArchivePath)) {
-      // The chart belongs to an unchanged, previously completed archive, so
-      // its stored document flag is already current.
-      continue;
-    }
-    recordStorageResult(scanBatch->UpdateChartHasDocument(path, hasDocument));
-  }
-  scanPhaseEnd("loop-document-flag-updates", loopDocumentFlagStart);
   scanPhaseEnd("reconcile-update-loops", reconcileLoopStart);
-  const auto individualParseStart = scanPhaseStart();
-  scanPhase("individual-chart-parse");
+  if (!storageHealthy || shouldStop()) return {};
 
-  auto individualParseWorkerCount = [](std::size_t fileCount) {
-    return static_cast<std::size_t>(parallel_worker_count(fileCount));
-  };
-
-  auto parseIndividualChartBatch = [&](std::size_t begin, std::size_t end)
-      -> std::vector<std::optional<ParsedChartMetadata>> {
-    using Clock = std::chrono::steady_clock;
-    const std::size_t count = end > begin ? end - begin : 0;
-    std::vector<std::optional<ParsedChartMetadata>> parsedMetas(count);
-    if (count == 0) {
-      return parsedMetas;
-    }
-
-    const std::size_t requiredParseCount =
-        static_cast<std::size_t>(std::count_if(
-            individualDiffs.begin() +
-                static_cast<std::vector<ScanDiff>::difference_type>(begin),
-            individualDiffs.begin() +
-                static_cast<std::vector<ScanDiff>::difference_type>(end),
-            [](const ScanDiff &diff) { return !diff.parseAttempted; }));
-    const std::size_t workerCount = std::max<std::size_t>(
-        1, individualParseWorkerCount(requiredParseCount));
-    const auto parseStart = Clock::now();
-    if (workerCount > 1) {
-      archive_file::appendDebugLogLine(
-          "Starting concurrent DB individual chart parse: files=" +
-          std::to_string(count) + " workers=" + std::to_string(workerCount));
-    }
-
-    auto parseOne = [&](std::size_t offset) {
-      if (shouldStop()) {
-        return;
-      }
-      ScanDiff &diff = individualDiffs[begin + offset];
-      if (diff.parseAttempted) {
-        parsedMetas[offset] = std::move(diff.preparedMeta);
-      } else {
-        parsedMetas[offset] = parseChartMeta(diff.path, nullptr);
-      }
-    };
-
-    if (workerCount <= 1) {
-      for (std::size_t offset = 0; offset < count; ++offset) {
-        parseOne(offset);
-      }
-    } else {
-      std::atomic_size_t nextOffset{0};
-      std::vector<std::jthread> workers;
-      workers.reserve(workerCount);
-      for (std::size_t worker = 0; worker < workerCount; ++worker) {
-        workers.emplace_back([&]() {
-          for (;;) {
-            if (shouldStop()) {
-              return;
-            }
-            const std::size_t offset =
-                nextOffset.fetch_add(1, std::memory_order_relaxed);
-            if (offset >= count) {
-              return;
-            }
-            parseOne(offset);
-          }
-        });
-      }
-      for (auto &worker : workers) {
-        if (worker.joinable()) {
-          worker.join();
-        }
-      }
-    }
-
-    if (workerCount > 1) {
-      const auto parseMs =
-          std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
-                                                                parseStart)
-              .count();
-      const std::size_t parsedCount = static_cast<std::size_t>(
-          std::count_if(parsedMetas.begin(), parsedMetas.end(),
-                        [](const auto &meta) { return meta.has_value(); }));
-      archive_file::appendDebugLogLine(
-          "Finished concurrent DB individual chart parse: files=" +
-          std::to_string(count) + " parsed=" + std::to_string(parsedCount) +
-          " workers=" + std::to_string(workerCount) +
-          " parseMs=" + std::to_string(parseMs));
-    }
-    return parsedMetas;
-  };
-
-  const std::size_t individualStartIndex =
-      resumePlan.valid ? resumePlan.individualStart : 0;
-  std::size_t lastCommitDiffIndex = individualStartIndex;
-  // Commit periodically so individually-parsed charts are durable even if the
-  // app is killed mid-scan. On restart the diffs are recomputed and any
-  // already-committed charts become no-ops; no resume position is needed.
-  // Gate on the number of diffs consumed since the last commit (not a modulo
-  // of the stride-quantized diff index, whose first multiple of the interval
-  // could land orders of magnitude late). Applies to both the delete and the
-  // parse paths so a delete-heavy individual phase cannot run one unbounded
-  // transaction. Returns false when the commit failed and the caller should
-  // stop.
-  auto maybeCommitForProgress = [&](std::size_t diffIndex) {
-    if (shouldStop() ||
-        diffIndex - lastCommitDiffIndex < kIndividualCommitInterval) {
-      return true;
-    }
-    lastCommitDiffIndex = diffIndex;
-    if (!recordStorageResult(scanBatch->CommitForProgress())) {
-      return false;
-    }
-    acknowledgeFlushRequest(pendingFlushRequest());
-    return true;
-  };
-  for (std::size_t diffIndex = individualStartIndex;
-       diffIndex < individualDiffs.size();) {
-    const auto &diff = individualDiffs[diffIndex];
-    if (shouldStop()) {
-      break;
-    }
-    if (diff.deleted) {
-      reportProgress(parseCurrent, parseTotal,
-                     ChartScanProgressStage::RemovingDeleted);
-      recordStorageResult(scanBatch->DeleteChart(diff.path));
-      ++parseCurrent;
-      diffIndex = diffIndex + 1;
-      if (!maybeCommitForProgress(diffIndex)) {
-        break;
-      }
-      continue;
-    }
-
-    const std::size_t batchStart = diffIndex;
-    std::size_t batchEnd = batchStart;
-    while (batchEnd < individualDiffs.size() &&
-           !individualDiffs[batchEnd].deleted &&
-           batchEnd - batchStart < kIndividualParseBatchSize) {
-      ++batchEnd;
-    }
-
-    reportProgress(parseCurrent, parseTotal,
-                   ChartScanProgressStage::ParsingCharts);
-    auto parsedMetas = parseIndividualChartBatch(batchStart, batchEnd);
-    for (std::size_t offset = 0; offset < parsedMetas.size(); ++offset) {
-      if (shouldStop()) {
-        break;
-      }
-      const std::size_t currentIndex = batchStart + offset;
-      reportProgress(parseCurrent, parseTotal,
-                     ChartScanProgressStage::ParsingCharts);
-      if (parsedMetas[offset].has_value()) {
-        insertIndividualChartMeta(*parsedMetas[offset],
-                                  individualDiffs[currentIndex].hasDocument);
-      }
-      ++parseCurrent;
-    }
-    diffIndex = batchEnd;
-    if (!maybeCommitForProgress(diffIndex)) {
-      break;
+  // The total is now known. Include work already staged during discovery
+  // and drain only the tail, before advancing the archive checkpoint.
+  if (deletedCount > 0) {
+    reportProgress(deletedCount, parseTotal, ChartScanProgressStage::RemovingDeleted);
+  }
+  if (ordinaryCount > 0) {
+    reportProgress(parseCurrent, parseTotal, ChartScanProgressStage::ParsingCharts);
+  }
+  while (!pendingCharts.empty() && discoveryRunning()) {
+    const auto before = pendingCharts.size();
+    drainCharts(true);
+    parseCurrent += static_cast<int>(before - pendingCharts.size());
+    reportProgress(parseCurrent, parseTotal, ChartScanProgressStage::ParsingCharts);
+  }
+  // Once traversal has succeeded, an interrupted indexing pass can commit
+  // its applied prefix. The unzip journal stays pending until completion.
+  if (!storageHealthy || !discoveryHealthy.load(std::memory_order_relaxed)) return {};
+  // On resume there is no initial archive checkpoint to satisfy a pending
+  // flush. Commit the loose-file changes without altering the resume cursor.
+  if (!shouldStop() && resumePlan.valid && !archiveBatchOrder.empty() &&
+      (ordinaryCount || deletedCount)) {
+    if (const auto request = checkpointSaveRequest(false)) {
+      if (!recordStorageResult(scanBatch->CommitForProgress())) return {};
+      acknowledgeFlushRequest(*request);
     }
   }
 
-  scanPhaseEnd("individual-chart-parse", individualParseStart);
   const auto archiveScheduleStart = scanPhaseStart();
   scanPhase("archive-schedule-and-stream");
   if (!shouldStop() && !archiveBatchOrder.empty() &&
       (!resumePlan.valid || !resumePlan.archivePhase)) {
-    const std::filesystem::path lastPath = individualDiffs.empty()
-                                               ? std::filesystem::path()
-                                               : individualDiffs.back().path;
     const auto checkpointRequest = checkpointSaveRequest(true);
     if (checkpointRequest.has_value()) {
       saveCheckpointForFlush(
           makeCheckpoint(kArchiveCheckpointSignature,
-                         kScanCheckpointPhaseArchive, 0, 0, lastPath, {}, ""),
+                         kScanCheckpointPhaseArchive, 0, 0, lastIndividualPath, {}, ""),
           *checkpointRequest);
     }
   }
@@ -2763,7 +2396,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   auto writePendingArchiveCache = [&](const ArchiveParseBatch &batch,
                                       int parsedChartCount) {
     const auto cacheIt =
-        pendingArchiveCacheDiffs.find(archiveScanKey(batch.archivePath));
+        pendingArchiveCacheDiffs.find(scanKey(batch.archivePath));
     if (cacheIt == pendingArchiveCacheDiffs.end()) {
       return;
     }
@@ -2935,7 +2568,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
           };
           try {
             if (!shouldStop()) {
-              parsed.meta = parseChartMeta(parsed.chartPath, &file.bytes);
+              parsed.meta = parseChartMeta(parsed.chartPath, &file.bytes, file.path);
             }
           } catch (const std::exception &e) {
             std::lock_guard lock(resultMutex);
@@ -3019,7 +2652,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     }
   }
 
-  chart_scan::WorkScheduler *archiveParseScheduler = &entityScheduler;
+  JoinDiscovery joinArchiveJobs{entityScheduler};
 
   for (const std::size_t archiveIndex : unpreparedArchiveIndexes) {
     if (shouldStop()) {
@@ -3050,7 +2683,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         pendingInnerPaths.size() >= kArchiveDirectConcurrentMinCharts
             ? chart_scan::WorkClass::ArchiveReadHeavy
             : chart_scan::WorkClass::ArchiveRead;
-    if (!archiveParseScheduler->enqueue(
+    if (!entityScheduler.enqueue(
             [&, archiveIndex, innerStart, archivePath = batch->archivePath,
              pendingInnerPaths = std::move(pendingInnerPaths)]() mutable {
               const auto publishErrorResult = [&](std::string message) {
@@ -3075,7 +2708,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
               };
               try {
                 runArchiveChartPipeline(
-                    *archiveParseScheduler, std::move(archivePath),
+                    entityScheduler, std::move(archivePath),
                     std::move(pendingInnerPaths),
                     [&, archiveIndex,
                      innerStart](ArchiveChartPipelineResult result) {
@@ -3211,16 +2844,21 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
 
     std::size_t insertedCharts = 0;
     std::size_t deliveredCharts = 0;
-    std::vector<std::filesystem::path> pendingChartPaths;
-    pendingChartPaths.reserve(requestedCharts);
-    for (std::size_t innerIndex = innerStart;
-         innerIndex < batch.innerPaths.size(); ++innerIndex) {
-      pendingChartPaths.push_back(archive_file::makeVirtualPath(
-          batch.archivePath, batch.innerPaths[innerIndex]));
-    }
+    // Only a resume or failed read needs virtual paths for the pending suffix.
+    auto deletePendingCharts = [&] {
+      std::vector<std::filesystem::path> paths;
+      paths.reserve(std::min(requestedCharts, kDeleteChunkSize));
+      for (std::size_t i = innerStart; i < batch.innerPaths.size(); ++i) {
+        paths.push_back(archive_file::makeVirtualPath(batch.archivePath, batch.innerPaths[i]));
+        if (paths.size() == kDeleteChunkSize) {
+          if (!scanBatch->DeleteCharts(paths)) return false;
+          paths.clear();
+        }
+      }
+      return paths.empty() || scanBatch->DeleteCharts(paths);
+    };
     bool archiveStorageHealthy = true;
-    if (innerStart > 0 &&
-        !recordStorageResult(scanBatch->DeleteCharts(pendingChartPaths))) {
+    if (innerStart > 0 && !recordStorageResult(deletePendingCharts())) {
       archiveStorageHealthy = false;
       archive_file::appendDebugLogLine(
           "Failed to clear uncheckpointed archive chart rows: " +
@@ -3263,24 +2901,9 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
           const bool hasDocument =
               parsedInBatch < batch.hasDocument.size() &&
               batch.hasDocument[parsedInBatch];
-          if (parsed.meta->meta.Preview.empty()) {
-            const path_t folderKey = fspath_to_path_t(
-                parsed.meta->meta.Folder.lexically_normal());
-            if (const auto found = folderPreviews.find(folderKey);
-                found != folderPreviews.end()) {
-              parsed.meta->meta.Preview = found->second;
-            }
-          }
-          if (recordStorageResult(timedChartUpsert([&] {
-                return scanBatch->UpsertChart(
-                    parsed.meta->meta, storedArchiveSourcePreference,
-                    hasDocument, parsed.meta->sequenceFeatures);
-              }))) {
+          if (insertChart(*parsed.meta, hasDocument, storedArchiveSourcePreference)) {
             ++insertedCharts;
             ++storedChartCount;
-            if (!reconcileExisting) {
-              upsertedChartPaths.push_back(parsed.meta->meta.BmsPath);
-            }
           } else {
             archiveStorageHealthy = false;
           }
@@ -3344,9 +2967,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       if (!shouldStop()) {
         parseCurrent +=
             static_cast<int>(batch.innerPaths.size() - parsedInBatch);
-        if (insertedCharts > 0 &&
-            !recordStorageResult(
-                scanBatch->DeleteCharts(pendingChartPaths))) {
+        if (insertedCharts > 0 && !recordStorageResult(deletePendingCharts())) {
           archiveStorageHealthy = false;
           archive_file::appendDebugLogLine(
               "Failed to remove partially streamed DB chart batch: " +
@@ -3431,11 +3052,11 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   }
   scanPhaseEnd("archive-schedule-and-stream", archiveScheduleStart);
   if (shouldStop()) {
-    archiveParseScheduler->cancel();
+    entityScheduler.cancel();
   } else {
-    archiveParseScheduler->finish();
+    entityScheduler.finish();
   }
-  for (const auto &exception : archiveParseScheduler->takeExceptions()) {
+  for (const auto &exception : entityScheduler.takeExceptions()) {
     traversalHealthy = false;
     try {
       if (exception != nullptr) {
@@ -3459,7 +3080,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       " parseUs=" + std::to_string(parserTotals.parse.load() / 1000) +
       " chartUpsertUs=" + std::to_string(chartUpsertNanoseconds / 1000));
   const int changedCount = scanBatch->ChangedCount();
-  const bool commitSucceeded = traversalHealthy && scanBatch->Commit();
+  const bool commitSucceeded =
+      storageHealthy && traversalHealthy && scanBatch->Commit();
   if (!traversalHealthy) {
     archive_file::appendDebugLogLine(
         "Discarded chart scan batch after incomplete source traversal.");
@@ -3468,7 +3090,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         "Failed to commit final chart scan batch.");
   }
   const bool scanInterrupted = shouldStop();
-  bool committed = storageHealthy && traversalHealthy && commitSucceeded;
+  bool committed = commitSucceeded;
   if (!scanInterrupted && committed) {
     bool finalized = true;
     const bool fullLibraryCoverage = coversFullLibrary();

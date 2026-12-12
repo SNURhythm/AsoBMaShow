@@ -11,7 +11,7 @@ public final class AndroidResourcePathFixture {
         int length() { return names.size(); }
     }
     private void requireChartFilesCursor(Cursor cursor) { if (cursor == null) throw new IllegalStateException(); }
-    private final ConcurrentHashMap<String, String> documentIdCache = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, String>> chartIdsByTree = new HashMap<>();
     private final ConcurrentHashMap<String, String> transientDocumentIdCache = new ConcurrentHashMap<>();
     // CACHE_FIELD
     private final Resolver resolver = new Resolver();

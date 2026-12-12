@@ -63,8 +63,11 @@ import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -72,6 +75,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
 
 public class AsoBMaShowActivity extends SDLActivity {
     // deviceId comes from the active AAudio stream, not the connected-device list.
@@ -284,7 +289,8 @@ public class AsoBMaShowActivity extends SDLActivity {
     private volatile boolean pendingArchiveImportsDestroyed = false;
     private Thread pendingArchiveImportWorker;
     private PendingImportRequest activePendingImportRequest;
-    private final ConcurrentHashMap<String, String> documentIdCache = new ConcurrentHashMap<>();
+    // Guarded by resourceDirectoryCache, including lookups on parser workers.
+    private final Map<String, Map<String, String>> chartIdsByTree = new HashMap<>();
     private final ConcurrentHashMap<String, String> transientDocumentIdCache = new ConcurrentHashMap<>();
     private final ResourceDirectoryCache resourceDirectoryCache = new ResourceDirectoryCache();
     private final Object nativeMusicLock = new Object();
@@ -622,6 +628,8 @@ public class AsoBMaShowActivity extends SDLActivity {
                                                                long totalBytes);
     private static native boolean nativeDownloadUrlToFileCancelled(long progressToken);
     private static native boolean nativeChartFolderPickerCancelled(String cancellationToken);
+    private static native boolean nativeChartScanCancelled();
+    private static native boolean nativeVisitChartFile(String relativePath, boolean hasDocument);
     private static native boolean nativeDownloadUrlTextCheckpoint(long checkpointToken);
     private static native boolean nativeDownloadUrlTextPauseRequested(long checkpointToken);
     private static native long nativeRefreshDocumentsLibrary();
@@ -876,16 +884,9 @@ public class AsoBMaShowActivity extends SDLActivity {
         super.onActivityResult(requestCode, resultCode, data);
     }
 
-    public String listChartFiles(String treeUriText, String syntheticRoot) {
-        try {
-            Uri treeUri = Uri.parse(treeUriText);
-            String rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri);
-            StringBuilder output = new StringBuilder(64 * 1024);
-            listChartFilesRecursive(treeUri, rootDocumentId, "", syntheticRoot, output);
-            return output.length() == 0 ? "\n" : output.toString();
-        } catch (Exception e) {
-            return ERROR_PREFIX + e.getMessage();
-        }
+    public String visitChartFiles(String treeUriText) {
+        return visitChartTree(treeUriText, AsoBMaShowActivity::nativeVisitChartFile,
+                AsoBMaShowActivity::nativeChartScanCancelled);
     }
 
     public String existsTreeFile(String treeUriText, String relativePath) {
@@ -3054,63 +3055,96 @@ public class AsoBMaShowActivity extends SDLActivity {
         return name.replace('/', '_').replace('\\', '_');
     }
 
-    private void listChartFilesRecursive(Uri treeUri, String parentDocumentId,
-                                         String relativeDir, String syntheticRoot,
-                                         StringBuilder output) {
-        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                treeUri, parentDocumentId);
-        String[] columns = new String[] {
-                Document.COLUMN_DOCUMENT_ID,
-                Document.COLUMN_DISPLAY_NAME,
-                Document.COLUMN_MIME_TYPE
-        };
-        try (Cursor cursor = getContentResolver().query(
-                childrenUri, columns, null, null, null)) {
-            requireChartFilesCursor(cursor);
-            int idColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID);
-            int nameColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME);
-            int mimeColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE);
-            ArrayList<String> documentIds = new ArrayList<>();
-            ArrayList<String> names = new ArrayList<>();
-            ArrayList<String> mimeTypes = new ArrayList<>();
-            boolean hasTextDocument = false;
-            while (cursor.moveToNext()) {
-                String documentId = cursor.getString(idColumn);
-                String name = cursor.getString(nameColumn);
-                String mimeType = cursor.getString(mimeColumn);
-                // Each provider name must occupy one path component and one
-                // record in the native chart listing, including directory names.
-                if (documentId == null || documentId.isEmpty() || name == null || name.isEmpty()
-                        || name.equals(".") || name.equals("..") || name.indexOf('/') >= 0
-                        || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0 || name.indexOf('\n') >= 0) {
-                    continue;
+    private static final class ChartTreeEntry {
+        final String id, path;
+        final boolean directory;
+        final ChartTreeEntry parent;
+
+        ChartTreeEntry(String id, String path, boolean directory, ChartTreeEntry parent) {
+            this.id = id;
+            this.path = path;
+            this.directory = directory;
+            this.parent = parent;
+        }
+    }
+
+    // Deliver one directory at a time. Provider cursors and cache locks must
+    // be released before a callback can wait for a native parser worker.
+    String visitChartTree(String treeUriText, BiPredicate<String, Boolean> visit,
+                          BooleanSupplier cancelled) {
+        try {
+            Uri treeUri = Uri.parse(treeUriText);
+            ArrayDeque<ChartTreeEntry> folders = new ArrayDeque<>();
+            folders.push(new ChartTreeEntry(DocumentsContract.getTreeDocumentId(treeUri), "", true, null));
+            Map<String, String> chartIds = new HashMap<>();
+            String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
+                    Document.COLUMN_MIME_TYPE};
+            while (!folders.isEmpty()) {
+                if (cancelled.getAsBoolean()) return ERROR_PREFIX + "Scan cancelled.";
+                ChartTreeEntry folder = folders.pop();
+                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, folder.id);
+                LinkedHashMap<String, ChartTreeEntry> entries = new LinkedHashMap<>();
+                boolean hasTextDocument = false;
+                try (Cursor cursor = getContentResolver().query(children, columns, null, null, null)) {
+                    requireChartFilesCursor(cursor);
+                    int idColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID);
+                    int nameColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME);
+                    int mimeColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE);
+                    int rows = 0;
+                    while (cursor.moveToNext()) {
+                        if ((rows++ & 63) == 0 && cancelled.getAsBoolean()) {
+                            return ERROR_PREFIX + "Scan cancelled.";
+                        }
+                        String id = cursor.getString(idColumn);
+                        String name = cursor.getString(nameColumn);
+                        // A provider name must be a single synthetic path component.
+                        if (id == null || id.isEmpty() || name == null || name.isEmpty()
+                                || name.equals(".") || name.equals("..") || name.indexOf('/') >= 0
+                                || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0 || name.indexOf('\n') >= 0) {
+                            continue;
+                        }
+                        boolean directory = Document.MIME_TYPE_DIR.equals(cursor.getString(mimeColumn));
+                        if (directory) {
+                            for (ChartTreeEntry ancestor = folder; ancestor != null; ancestor = ancestor.parent) {
+                                if (ancestor.id.equals(id)) return ERROR_PREFIX + "Cyclic chart directory.";
+                            }
+                        } else if (!isChartFile(name)) {
+                            if (name.toLowerCase(Locale.ROOT).endsWith(".txt")) hasTextDocument = true;
+                            continue;
+                        }
+                        String path = folder.path.isEmpty() ? name : folder.path + "/" + name;
+                        if (entries.put(name, new ChartTreeEntry(id, path, directory, folder)) != null) {
+                            return ERROR_PREFIX + "Duplicate chart path: " + path;
+                        }
+                    }
+                    requireChartFilesCursor(cursor);
                 }
-                documentIds.add(documentId);
-                names.add(name);
-                mimeTypes.add(mimeType);
-                if (!Document.MIME_TYPE_DIR.equals(mimeType)
-                        && name.toLowerCase(Locale.ROOT).endsWith(".txt")) {
-                    hasTextDocument = true;
+                if (folder.parent == null) {
+                    // Only replace the cache after a complete root query. A
+                    // miss during discovery falls back to the live provider.
+                    String prefix = cacheKey(treeUri, "");
+                    synchronized (resourceDirectoryCache) {
+                        chartIdsByTree.put(treeUriText, chartIds);
+                        transientDocumentIdCache.keySet().removeIf(key -> key.startsWith(prefix));
+                        resourceDirectoryCache.clear();
+                    }
+                }
+                for (ChartTreeEntry entry : entries.values()) {
+                    if (cancelled.getAsBoolean()) return ERROR_PREFIX + "Scan cancelled.";
+                    synchronized (resourceDirectoryCache) {
+                        transientDocumentIdCache.remove(cacheKey(treeUri, entry.path));
+                        chartIds.put(entry.path, entry.id);
+                    }
+                    if (entry.directory) {
+                        folders.push(entry);
+                    } else if (!visit.test(entry.path, hasTextDocument)) {
+                        return ERROR_PREFIX + "Scan cancelled.";
+                    }
                 }
             }
-            for (int index = 0; index < names.size(); ++index) {
-                String documentId = documentIds.get(index);
-                String name = names.get(index);
-                String mimeType = mimeTypes.get(index);
-                String relativePath = relativeDir.isEmpty() ? name : relativeDir + "/" + name;
-                boolean isDirectory = Document.MIME_TYPE_DIR.equals(mimeType);
-                boolean isChart = isChartFile(name);
-                if (isDirectory || isChart) {
-                    documentIdCache.put(cacheKey(treeUri, relativePath), documentId);
-                }
-                if (isDirectory) {
-                    listChartFilesRecursive(treeUri, documentId, relativePath,
-                            syntheticRoot, output);
-                } else if (isChart) {
-                    output.append(syntheticRoot).append('/').append(relativePath)
-                            .append('\t').append(hasTextDocument ? '1' : '0').append('\n');
-                }
-            }
+            return SUCCESS_RESULT;
+        } catch (Exception e) {
+            return ERROR_PREFIX + e.getMessage();
         }
     }
 
@@ -3118,6 +3152,11 @@ public class AsoBMaShowActivity extends SDLActivity {
         if (cursor == null) {
             throw new IllegalStateException(
                     "Android chart folder query returned no cursor.");
+        }
+        Bundle extras = cursor.getExtras();
+        if (extras != null && (extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)
+                || extras.containsKey(DocumentsContract.EXTRA_ERROR))) {
+            throw new IllegalStateException("Android chart folder listing is incomplete.");
         }
     }
 
@@ -3174,9 +3213,10 @@ public class AsoBMaShowActivity extends SDLActivity {
             if (cached != null) {
                 return cached;
             }
-            cached = documentIdCache.get(cacheKey(treeUri, relativePath));
-            if (cached != null) {
-                return cached;
+            Map<String, String> chartIds = chartIdsByTree.get(treeUri.toString());
+            if (chartIds != null) {
+                cached = chartIds.get(relativePath);
+                if (cached != null) return cached;
             }
 
             String currentDocumentId = DocumentsContract.getTreeDocumentId(treeUri);

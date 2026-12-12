@@ -419,10 +419,97 @@ void testBasicNoOpAndDeleteScan() {
   assert(scanner.Scan(*session, {root}) == 0);
   assert(repository.GetLibraryRevision() == stableRevision);
 
+  // Absence is actionable when a folder finishes. A later, overlapping
+  // file root may find the path again and must parse its new contents.
+  std::filesystem::remove(chartPath);
+  bool sawDeletion = false;
+  const auto rediscovered = scanner.ScanWithResult(
+      *session, {root, chartPath}, nullptr, [&](const ChartScanProgress &value) {
+        if (value.stage == ChartScanProgressStage::ScanningRoots && value.current == 1) {
+          assert(session->CountAllChartMeta() == 0);
+          assert(repository.GetLibraryRevision() == stableRevision);
+          sawDeletion = true;
+          writeChart(root, "sample", "Restored");
+        }
+      });
+  assert(sawDeletion && rediscovered.completed);
+  const auto rows = session->SelectChartMetaByPaths(std::array{chartPath});
+  assert(rows.records.size() == 1 && rows.records.front().meta.Title == "Restored");
+
   std::filesystem::remove(chartPath);
   assert(scanner.Scan(*session, {root}) == 1);
   assert(session->CountAllChartMeta() == 0);
   assert(repository.GetLibraryRevision() > stableRevision);
+}
+
+void testOrdinaryChartsAreStagedDuringTraversal() {
+  TempDirectory temporary;
+  const auto existing = temporary.path() / "existing";
+  const auto added = temporary.path() / "added";
+  const auto changed = writeChart(existing, "song", "Original");
+
+  TestChartRepository repository(temporary.path() / "chart.db");
+  auto writer = repository.OpenSession();
+  auto reader = repository.OpenSession();
+  assert(writer && reader);
+  ChartLibraryScanner scanner;
+  assert(scanner.Scan(*writer, {existing}) == 1);
+  const auto revision = repository.GetLibraryRevision();
+  writeChart(existing, "song", "Revised");
+  std::ofstream(existing / "preview.ogg") << "preview";
+  std::ofstream(existing / "README.TXT") << "documentation";
+
+  // With at most 512 ordinary charts pending, the scanner must stage the
+  // revised chart and at least one new chart before reaching the third root.
+  constexpr int kAddedCharts = 513;
+  std::filesystem::create_directory(added);
+  for (int index = 0; index < kAddedCharts; ++index) {
+    const auto name = std::to_string(index);
+    std::ofstream(added / (name + ".bms")) << chartText(name);
+  }
+  const std::vector<std::filesystem::path> roots{changed, added, existing / "."};
+  const auto song = [&](ChartRepository::Session &session) {
+    const auto rows = session.SelectChartMetaByPaths(std::array{changed});
+    assert(rows.status == ChartMetaPathBatchReadStatus::Loaded);
+    assert(rows.records.size() == 1);
+    return rows.records.front();
+  };
+
+  std::stop_source stop;
+  const auto token = stop.get_token();
+  const auto interrupted = scanner.ScanScopedWithResult(
+      *writer, roots, &token, [&](const ChartScanProgress &progress) {
+        if (progress.stage == ChartScanProgressStage::ScanningRoots &&
+            progress.current == 2) {
+          // Read in the scanner's transaction. The batch path lookup opens
+          // a transaction of its own, so use the ordinary SELECT here.
+          std::vector<bms_parser::ChartMeta> staged;
+          writer->SelectAllChartMeta(staged);
+          assert(staged.size() > 1);
+          assert(std::ranges::any_of(staged, [&](const auto &row) {
+            return row.BmsPath == changed && row.Title == "Revised";
+          }));
+          assert(reader->CountAllChartMeta() == 1);
+          assert(song(*reader).meta.Title == "Original");
+          stop.request_stop();
+        }
+      });
+  assert(stop.stop_requested());
+  assert(!interrupted.completed && !interrupted.committed);
+  assert(interrupted.changedCount == 0);
+  assert(writer->CountAllChartMeta() == 1);
+  assert(song(*writer).meta.Title == "Original");
+  assert(repository.GetLibraryRevision() == revision);
+
+  const auto retry = scanner.ScanScopedWithResult(*writer, roots);
+  assert(retry.completed && retry.committed);
+  // The direct-file root also occurs inside the third. Apply the refresh once.
+  assert(retry.changedCount == kAddedCharts + 1);
+  assert(reader->CountAllChartMeta() == kAddedCharts + 1);
+  const auto revised = song(*reader);
+  assert(revised.meta.Title == "Revised");
+  assert(revised.meta.Preview == "preview.ogg");
+  assert(revised.hasDocument);
 }
 
 void testUpgradedSolidSevenZipReplacesPlayableCachedChart() {
@@ -1490,12 +1577,15 @@ void testScopedSamePathRefreshStorageFailureRollsBack() {
   TempDirectory temporary;
   const auto root = temporary.path() / "target";
   const auto chartPath = writeChart(root, "chart", "Before Failure");
+  const auto missing = writeChart(root, "missing", "Removed Before Refresh");
   ScopedInsertDenial denial;
   TestChartRepository repository(temporary.path() / "chart.db");
   assert(repository.EnsureReady());
   auto session = repository.OpenSession();
   ChartLibraryScanner scanner;
-  assert(scanner.Scan(*session, {root}) == 1);
+  assert(scanner.Scan(*session, {root}) == 2);
+  assert(std::filesystem::remove(missing));
+  const auto revision = repository.GetLibraryRevision();
   const std::array paths{chartPath};
   const auto before = session->SelectChartMetaByPaths(paths);
   writeChart(root, "chart", "After Failure");
@@ -1507,10 +1597,14 @@ void testScopedSamePathRefreshStorageFailureRollsBack() {
   denyChartInsert.store(false);
   assert(!failed.completed && !failed.committed);
   assert(acknowledged == 0);
+  // The failed replacement must roll back the deletion staged alongside it.
+  assert(session->CountAllChartMeta() == 2);
+  assert(repository.GetLibraryRevision() == revision);
   const auto unchanged = session->SelectChartMetaByPaths(paths);
   assert(unchanged.records[0].meta.SHA256 == before.records[0].meta.SHA256);
   assert(unchanged.records[0].meta.Title == "Before Failure");
   assert(scanner.ScanScopedWithResult(*session, {root}).completed);
+  assert(session->CountAllChartMeta() == 1);
   assert(session->SelectChartMetaByPaths(paths).records[0].meta.Title == "After Failure");
 }
 
@@ -1546,27 +1640,38 @@ void testMissingFullScanRootPreservesMetadataRebuildState() {
   assert(repository.EnsureReady());
   auto session = repository.OpenSession();
   assert(session.has_value());
-  setMetadataRebuildRequired(databasePath, true);
-
-  // A scan over an unavailable root must not report a flush completion: the
-  // traversal is unhealthy, so nothing was durably refreshed.
-  std::uint64_t flushCompleted = 0;
   ChartLibraryScanner scanner;
-  const ChartScanResult result = scanner.ScanWithResult(
-      *session, {root}, nullptr, nullptr, nullptr,
-      []() -> std::uint64_t { return 5; },
-      [&](std::uint64_t request) {
-        if (request > flushCompleted) {
-          flushCompleted = request;
-        }
-      });
-  assert(result.changedCount == 0);
-  assert(!result.completed);
-  assert(!result.committed);
-  assert(flushCompleted == 0);
-  assert(metadataRebuildRequired(databasePath));
+  const auto checkUnavailable = [&](const std::vector<std::filesystem::path> &roots) {
+    setMetadataRebuildRequired(databasePath, true);
+    const auto revision = repository.GetLibraryRevision();
+    std::uint64_t flushCompleted = 0;
+    const auto result = scanner.ScanWithResult(
+        *session, roots, nullptr, nullptr, nullptr,
+        []() -> std::uint64_t { return 5; },
+        [&](std::uint64_t request) { flushCompleted = request; });
+    assert(!result.completed && !result.committed);
+    assert(result.changedCount == 0);
+    assert(flushCompleted == 0);
+    assert(repository.GetLibraryRevision() == revision);
+    assert(metadataRebuildRequired(databasePath));
+  };
+  checkUnavailable({root});
   assert(hasArchiveLog(archive_file::debugLogLines(), root,
                        "Configured chart folder is unavailable"));
+
+  // An archive makes a pending flush eligible for a checkpoint. It must
+  // never make deletions from a disconnected library durable.
+  const auto retained = writeChart(root, "known", "Disconnected");
+  assert(scanner.Scan(*session, {root}) == 1);
+  std::filesystem::rename(root, temporary.path() / "offline");
+  const auto archive = writeZip(temporary.path() / "online.zip",
+                                {{"new.bms", chartText("Online")}});
+  checkUnavailable({archive, root});
+  const auto snapshot = session->LoadScanSnapshot();
+  assert(snapshot.charts.size() == 1);
+  assert(snapshot.charts.front().BmsPath == retained);
+  assert(!snapshot.checkpoint.has_value());
+  assert(snapshot.archiveCache.empty() && snapshot.completedArchives.empty());
 }
 
 void assertPmsMapping(const bms_parser::Chart &chart, bool pms) {
@@ -3614,6 +3719,7 @@ int main(int argc, char **argv) {
   testUnavailableMarkerJournalDoesNotDeleteExistingCharts();
   testReferencedArchiveSurvivesUnavailableRefresh();
   testBasicNoOpAndDeleteScan();
+  testOrdinaryChartsAreStagedDuringTraversal();
   testUpgradedSolidSevenZipReplacesPlayableCachedChart();
   testSequenceFeaturesMatchBeatorajaSongData();
   testScanMetadataMatchesFullParsingForFilesAndArchives();

@@ -233,9 +233,11 @@ public final class PlatformBoundaryInstrumentation extends Instrumentation {
                 .stream().anyMatch(permission -> permission.isReadPermission()
                         && tree.equals(permission.getUri().toString()));
         require(persisted, "The actual folder picker did not persist its read grant");
-        String listed = activity.get().listChartFiles(tree, "@androidtree@/task5");
-        require("@androidtree@/task5/smoke.bms\t0\n".equals(listed),
-                "Actual tree indexing failed: " + listed);
+        AtomicReference<String> listed = new AtomicReference<>();
+        String status = activity.get().visitChartTree(tree,
+                (path, document) -> !document && listed.compareAndSet(null, path), () -> false);
+        require("__OK__".equals(status) && "smoke.bms".equals(listed.get()),
+                "Actual tree indexing failed: " + status + " " + listed.get());
         int descriptor = activity.get().openTreeFileDescriptor(tree, "smoke.bms");
         require(descriptor >= 0, "Actual tree file open failed");
         try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(

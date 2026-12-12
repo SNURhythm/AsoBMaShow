@@ -1907,11 +1907,75 @@ bool ExistsAndroidTreeFile(const std::filesystem::path &path,
   return value == "1";
 }
 
-bool ListAndroidTreeChartFiles(const std::filesystem::path &rootPath,
-                               std::vector<AndroidTreeChartFile> &chartFiles,
-                               std::string &errorMessage,
-                               const std::stop_token *stopToken) {
-  chartFiles.clear();
+namespace {
+
+// Java calls back synchronously on the scanner thread. Never hand a native
+// pointer to Java or hold a registry lock while the visitor queues work.
+struct ChartTreeVisit;
+thread_local ChartTreeVisit *activeChartTreeVisit = nullptr;
+
+struct ChartTreeVisit {
+  const std::string prefix;
+  const std::function<bool(const AndroidTreeChartFile &)> &visit;
+  const std::stop_token *stopToken;
+  const char *error = nullptr;
+
+  ChartTreeVisit(std::string prefix,
+                 const std::function<bool(const AndroidTreeChartFile &)> &visit,
+                 const std::stop_token *stopToken)
+      : prefix(std::move(prefix)), visit(visit), stopToken(stopToken) {
+    activeChartTreeVisit = this;
+  }
+
+  ChartTreeVisit(const ChartTreeVisit &) = delete;
+  ChartTreeVisit &operator=(const ChartTreeVisit &) = delete;
+  ~ChartTreeVisit() { activeChartTreeVisit = previous; }
+
+  bool stopped() const {
+    return error || (stopToken && stopToken->stop_requested());
+  }
+
+private:
+  ChartTreeVisit *previous = activeChartTreeVisit;
+};
+
+} // namespace
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeChartScanCancelled(
+    JNIEnv *, jclass) {
+  return !activeChartTreeVisit || activeChartTreeVisit->stopped();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeVisitChartFile(
+    JNIEnv *env, jclass, jstring relativePath, jboolean hasDocument) {
+  auto *scan = activeChartTreeVisit;
+  if (!scan || scan->stopped()) return JNI_FALSE;
+  try {
+    // Only native code supplies the authorized prefix. Compare the full path
+    // so even a leading "../" in the relative part fails validation.
+    const std::string name = scan->prefix + jstringToUtf8(env, relativePath);
+    std::filesystem::path path(name);
+    if (name.find('\0') != std::string::npos ||
+        name.find_first_of("\\\n") != std::string::npos ||
+        !path.has_filename() || path.lexically_normal().native() != name) {
+      scan->error = "Invalid Android chart listing.";
+    } else if (!scan->visit({.path = std::move(path),
+                             .hasDocument = hasDocument == JNI_TRUE})) {
+      scan->error = "Scan cancelled.";
+    }
+  } catch (...) {
+    // No C++ exception may cross the JNI boundary.
+    scan->error = "Android chart visitor failed.";
+  }
+  return !scan->stopped();
+}
+
+bool VisitAndroidTreeChartFiles(
+    const std::filesystem::path &rootPath,
+    const std::function<bool(const AndroidTreeChartFile &)> &visit,
+    std::string &errorMessage, const std::stop_token *stopToken) {
   std::string treeId;
   std::filesystem::path relativePath;
   if (!splitAndroidTreePath(rootPath, treeId, relativePath) ||
@@ -1924,53 +1988,26 @@ bool ListAndroidTreeChartFiles(const std::filesystem::path &rootPath,
     errorMessage = "Android chart folder permission is not registered.";
     return false;
   }
-  if (stopToken != nullptr && stopToken->stop_requested()) {
+  if (stopToken && stopToken->stop_requested()) {
     errorMessage = "Scan cancelled.";
     return false;
   }
-
-  std::string callError;
-  auto syntheticRoot = rootPath.generic_string();
-  if (syntheticRoot.ends_with('/')) syntheticRoot.pop_back();
-  const std::string result = callActivityStringMethod2(
-      "listChartFiles", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-      treeUri->c_str(), syntheticRoot.c_str(), callError);
-  if (!callError.empty()) {
-    errorMessage = callError;
+  auto prefix = rootPath.generic_string();
+  if (!prefix.ends_with('/')) prefix.push_back('/');
+  ChartTreeVisit scan(std::move(prefix), visit, stopToken);
+  const auto result = callActivityStringMethod(
+      "visitChartFiles", "(Ljava/lang/String;)Ljava/lang/String;",
+      treeUri->c_str(), errorMessage);
+  if (!errorMessage.empty()) return false;
+  if (scan.stopped()) {
+    errorMessage = scan.error ? scan.error : "Scan cancelled.";
     return false;
   }
-  std::string value;
-  if (!parseBridgeResult(result, value, errorMessage)) {
-    return false;
-  }
-  const auto prefix = syntheticRoot + "/";
-  std::string_view remaining = value;
-  while (!remaining.empty()) {
-    if (stopToken != nullptr && stopToken->stop_requested()) {
-      errorMessage = "Scan cancelled.";
-      return false;
-    }
-    const auto end = remaining.find('\n');
-    const auto line = remaining.substr(0, end);
-    remaining.remove_prefix(end == std::string_view::npos ? remaining.size() : end + 1);
-    if (line.empty()) continue;
-    // Every row is a complete synthetic path followed by a tab and a readme
-    // flag. A malformed row must never become a path outside the selected tree.
-    if (line.starts_with(prefix) && (line.ends_with("\t0") || line.ends_with("\t1"))) {
-      const auto name = line.substr(0, line.size() - 2);
-      std::filesystem::path path(name);
-      if (name.find('\0') == std::string_view::npos &&
-          name.find('\\') == std::string_view::npos && path.has_filename() &&
-          path.lexically_normal().native() == name) {
-        chartFiles.push_back({.path = std::move(path), .hasDocument = line.back() == '1'});
-        continue;
-      }
-    }
-    chartFiles.clear();
-    errorMessage = "Invalid Android chart listing.";
-    return false;
-  }
-  return true;
+  if (result == kSuccessResult) return true;
+  errorMessage = result.starts_with(kErrorPrefix)
+                     ? result.substr(std::char_traits<char>::length(kErrorPrefix))
+                     : "Invalid Android chart scan result.";
+  return false;
 }
 
 bool ListAndroidTreeTextFiles(const std::filesystem::path &directoryPath,
