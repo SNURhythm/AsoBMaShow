@@ -61,12 +61,13 @@
 #include "../view/ContextMenuView.h"
 #include "ChartPreloadWorker.h"
 #include "DecideLoadingOverlay.h"
+#include "DecideScene.h"
 #include "../view/ResultRecordListView.h"
 #include "../view/ScrollView.h"
 #include "../view/TextInputBox.h"
 #include "../view/TextView.h"
 #include "../view/AppTheme.h"
-#include "play/GamePlayScene.h"
+#include "play/GamePlayStartOptions.h"
 #include "MainMenuProfileSelections.h"
 
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
@@ -139,12 +140,6 @@ private:
   AudioWrapper *audio_;
   std::unordered_map<path_t, std::uint64_t> handles_;
 };
-
-skin::SkinSystemSoundService::Playback
-musicSelectSkinSoundPlayback(AudioWrapper &audio) {
-  auto player = std::make_shared<MusicSelectSkinSoundPlayer>(&audio);
-  return [player](const std::filesystem::path &path) { (*player)(path); };
-}
 
 // User-configured music-select sound-set directory, trimmed. Empty when unset
 // or blank so the search-roots span never carries an empty entry; callers then
@@ -350,6 +345,12 @@ std::optional<MusicSelectCommandKey> commandKey(const SDL_KeyboardEvent &key) {
 
 } // namespace
 
+skin::SkinSystemSoundService::Playback
+musicSelectSkinSoundPlayback(AudioWrapper &audio) {
+  auto player = std::make_shared<MusicSelectSkinSoundPlayer>(&audio);
+  return [player](const std::filesystem::path &path) { (*player)(path); };
+}
+
 MusicSelectScene::MusicSelectScene(
     ApplicationContext &context,
     skin::GameplaySkinActivationRequest activationRequest)
@@ -367,6 +368,35 @@ MusicSelectScene::~MusicSelectScene() {
   cleanup();
 }
 
+MusicSelectSoundRoots openMusicSelectSoundRoots(
+    const std::string &configured, const std::string &bookmark) {
+  MusicSelectSoundRoots roots;
+  auto path = musicSelectSoundSetRoot(configured);
+  // Reopen the user-picked folder after relaunch, including moved iOS
+  // bookmarks and Android SAF trees, for both Select and Decide.
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  if (!path.empty() && !bookmark.empty()) {
+    std::string resolved, error;
+    if (auto *handle = StartIOSSecurityScopedResource(
+            fspath_to_utf8(path), bookmark, resolved, error)) {
+      roots.access.reset(handle, StopIOSSecurityScopedResource);
+    }
+    if (!error.empty()) {
+      SDL_Log("Failed to re-open the sound-set folder for %s: %s",
+              fspath_to_utf8(path).c_str(), error.c_str());
+    }
+    if (!resolved.empty()) path = std::filesystem::path(resolved);
+  }
+#elif TARGET_OS_ANDROID
+  if (!path.empty() && !bookmark.empty() && IsAndroidTreePath(path)) {
+    RegisterAndroidChartFolder(path, bookmark);
+  }
+#endif
+  if (!path.empty()) roots.paths.push_back(std::move(path));
+  roots.paths.emplace_back(kSkinSoundAssetRoot);
+  return roots;
+}
+
 void MusicSelectScene::configureSoundServices() {
   if (context.storageMaintenanceActive) return;
   if (previewAudio_ && systemSound_ &&
@@ -377,56 +407,13 @@ void MusicSelectScene::configureSoundServices() {
   previewController_.reset();
   previewAudio_.reset();
   systemSound_.reset();
-#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  if (soundSetFolderAccessHandle_ != nullptr) {
-    StopIOSSecurityScopedResource(soundSetFolderAccessHandle_);
-    soundSetFolderAccessHandle_ = nullptr;
-  }
-#endif
-  // Search the user-configured sound-set folder (when set) before the bundled
-  // `assets/` root, resolving each sound across Beatoraja's extension order.
-  std::vector<std::filesystem::path> selectSoundRoots;
-  const auto configuredSet =
-      musicSelectSoundSetRoot(context.settings.skinSelectSoundSetPath);
-  // Re-access a user-picked sound-set folder after relaunch before building
-  // the search roots: iOS security-scoped bookmarks must be started (and kept
-  // for the scene's lifetime), and Android SAF tree roots must be re-registered
-  // so their files can be read again.
-  std::filesystem::path selectSoundSetRootPath = configuredSet;
-#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  if (!configuredSet.empty() &&
-      !context.settings.skinSelectSoundSetBookmark.empty()) {
-    std::string resolvedPath;
-    std::string errorMessage;
-    soundSetFolderAccessHandle_ = StartIOSSecurityScopedResource(
-        fspath_to_utf8(configuredSet),
-        context.settings.skinSelectSoundSetBookmark, resolvedPath,
-        errorMessage);
-    if (!errorMessage.empty()) {
-      SDL_Log("Failed to re-open the sound-set folder for %s: %s",
-              fspath_to_utf8(configuredSet).c_str(), errorMessage.c_str());
-    }
-    if (!resolvedPath.empty()) {
-      selectSoundSetRootPath = std::filesystem::path(resolvedPath);
-    }
-  }
-#elif TARGET_OS_ANDROID
-  if (!configuredSet.empty() &&
-      !context.settings.skinSelectSoundSetBookmark.empty() &&
-      IsAndroidTreePath(configuredSet)) {
-    RegisterAndroidChartFolder(configuredSet,
-                               context.settings.skinSelectSoundSetBookmark);
-  }
-#endif
-  if (!selectSoundSetRootPath.empty()) {
-    selectSoundRoots.push_back(selectSoundSetRootPath);
-  }
-  selectSoundRoots.emplace_back(kSkinSoundAssetRoot);
+  soundRoots_ = openMusicSelectSoundRoots(context.settings.skinSelectSoundSetPath,
+                                         context.settings.skinSelectSoundSetBookmark);
   // The looping SELECT system sound doubles as the preview fallback
   // (MusicSelector.java:173-174 setDefault(getSound(SELECT))).
   const auto selectBgm =
       skin::musicSelectSystemSoundPath(
-          selectSoundRoots, skin::MusicSelectSystemSound::Select)
+          soundRoots_.paths, skin::MusicSelectSystemSound::Select)
           .value_or(std::filesystem::path{kSkinSoundAssetRoot} / "select.wav");
   previewAudio_ = std::make_unique<MusicSelectPreviewAudioService>(
       musicSelectPreviewAudioPort(context.systemAudio(), selectBgm,
@@ -438,7 +425,7 @@ void MusicSelectScene::configureSoundServices() {
     onApplicationBackgroundChanged(true);
   }
   systemSound_ = std::make_unique<skin::SkinSystemSoundService>(
-      selectSoundRoots,
+      soundRoots_.paths,
       musicSelectSkinSoundPlayback(context.systemAudio()));
   soundSetPath_ = context.settings.skinSelectSoundSetPath;
   soundSetBookmark_ = context.settings.skinSelectSoundSetBookmark;
@@ -2311,8 +2298,8 @@ void MusicSelectScene::tryCompletePendingPreloadLaunch() {
       .returnScene = this,
       .ruleset = selections.ruleset};
   context.sceneManager->changeScene(
-      std::make_unique<GamePlayScene>(
-          context, std::move(preparedChart), std::move(options)),
+      makeSelectedGameplayScene(context, std::move(preparedChart),
+                                std::move(options)),
       true);
   launching_ = false;
 }
@@ -2445,7 +2432,15 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
       record.meta.BmsPath.empty()) {
     return;
   }
-  if (systemSound_) systemSound_->playDecide();
+  // With a Decide skin the sound starts alongside its first frame. Keep the
+  // immediate feedback for built-in loading, once even if a preload fails
+  // and launchSelected falls back to the launch worker.
+  if (!decideOverlay_ || !decideOverlay_->getVisible()) {
+    if (systemSound_ &&
+        !context.settings.presentation().skin.selectedSkinEntries.contains(6)) {
+      systemSound_->playDecide();
+    }
+  }
   showDecideOverlay(record);
   // Stop the select BGM the moment Start is pressed so it does not play over
   // the decide overlay or bleed into gameplay. The preview worker stays
@@ -2497,8 +2492,8 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
           .returnScene = this,
           .ruleset = selections.ruleset};
       context.sceneManager->changeScene(
-          std::make_unique<GamePlayScene>(
-              context, std::move(preparedChart), std::move(options)),
+          makeSelectedGameplayScene(context, std::move(preparedChart),
+                                    std::move(options)),
           true);
       launching_ = false;
     }
@@ -2615,8 +2610,8 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
                   .returnScene = this,
                   .ruleset = selections.ruleset};
               context.sceneManager->changeScene(
-                  std::make_unique<GamePlayScene>(context, std::move(*preparedChart),
-                                                  std::move(options)),
+                  makeSelectedGameplayScene(context, std::move(*preparedChart),
+                                            std::move(options)),
                   true);
               launching_ = false;
               return true;
@@ -2655,6 +2650,7 @@ void MusicSelectScene::launchCourse(const MusicSelectBar &bar,
        .doublePlayFlip = context.settings.skinDoublePlayOption == 1,
        .inputKeysoundEnabled = context.settings.inputKeysoundEnabled});
   session->autoPlay = autoplay;
+  session->directoryAutoplay = bar.kind == skin::MusicSelectBarKind::Folder;
   const auto *firstMeta = session->currentMeta();
   if (firstMeta == nullptr || firstMeta->BmsPath.empty()) return;
 
@@ -2741,8 +2737,8 @@ void MusicSelectScene::launchCourse(const MusicSelectBar &bar,
                   .requiredRulesetDescriptor = session->rulesetDescriptor,
               };
               context.sceneManager->changeScene(
-                  std::make_unique<GamePlayScene>(context, std::move(*preparedChart),
-                                                  std::move(options)),
+                  makeSelectedGameplayScene(context, std::move(*preparedChart),
+                                            std::move(options)),
                   true);
               return true;
             });
@@ -2774,6 +2770,7 @@ void MusicSelectScene::launchSelectedDirectoryAutoplay() {
 void MusicSelectScene::launchDirectoryAutoplay(const MusicSelectBar &directory) {
   if (context.storageMaintenanceActive) return;
   MusicSelectBar playlist;
+  playlist.kind = skin::MusicSelectBarKind::Folder;
   playlist.title = directory.title;
   for (const auto &child : bars_.childrenOf(directory.id)) {
     if (child.kind == skin::MusicSelectBarKind::Song && child.chart &&
@@ -4884,12 +4881,7 @@ void MusicSelectScene::cleanupScene() {
   previewController_.reset();
   previewAudio_.reset();
   systemSound_.reset();
-#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  if (soundSetFolderAccessHandle_ != nullptr) {
-    StopIOSSecurityScopedResource(soundSetFolderAccessHandle_);
-    soundSetFolderAccessHandle_ = nullptr;
-  }
-#endif
+  soundRoots_ = {};
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
   skinSession_.reset();
   skinLoadingView_ = nullptr;

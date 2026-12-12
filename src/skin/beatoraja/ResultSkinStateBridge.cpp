@@ -428,6 +428,20 @@ SkinPropertyLookup<bool> ResultSkinStateBridge::booleanProperty(
     const auto positive = booleanProperty({-*id});
     return positive.supported ? supported(!positive.value) : unsupported<bool>();
   }
+  if (data_.decide) {
+    if (*id == 40 || *id == 41) {
+      return supported(data_.configuration &&
+                       data_.configuration->bgaEnabled == (*id == 41));
+    }
+    if (*id == 400) {
+      return supported(data_.configuration && data_.configuration->constantScroll);
+    }
+    // Gauge options require a live or completed play. The configured gauge
+    // is still available as image index 40. Neither clear nor fail applies.
+    if (*id == 42 || *id == 43 || *id == 1046 || *id == 90 || *id == 91) {
+      return supported(false);
+    }
+  }
   const auto currentScore = score();
   const auto maximum = maxScore();
   const auto previousScore = data_.previousBest
@@ -621,17 +635,13 @@ SkinPropertyLookup<bool> ResultSkinStateBridge::booleanProperty(
                                 : *id == 353 ? *currentScore < *targetScore
                                              : *currentScore == *targetScore);
   }
-  if (*id == 190 || *id == 191) {
-    return supported(*id == 191 ? data_.stageFileAvailable
-                                : !data_.stageFileAvailable);
-  }
-  if (*id == 192 || *id == 193) {
-    return supported(*id == 193 ? data_.bannerAvailable
-                                : !data_.bannerAvailable);
-  }
-  if (*id == 194 || *id == 195) {
-    return supported(*id == 195 ? data_.backBmpAvailable
-                                : !data_.backBmpAvailable);
+  if (*id >= 190 && *id <= 195) {
+    const int reference = *id <= 191 ? 100 : *id <= 193 ? 102 : 101;
+    const bool available = artworkProbe_ ? artworkProbe_(reference)
+                         : reference == 100 ? data_.stageFileAvailable
+                         : reference == 102 ? data_.bannerAvailable
+                                            : data_.backBmpAvailable;
+    return supported((*id % 2 == 1) == available);
   }
   if (*id == 90 || *id == 91) {
     const auto lamp = currentClearRank();
@@ -708,6 +718,10 @@ SkinPropertyLookup<std::int64_t> ResultSkinStateBridge::integerProperty(
     return id;
   }();
   if (!imageId) return unsupported<std::int64_t>();
+  if (data_.decide && (*imageId == 370 || *imageId == 371)) {
+    // Both number and image clear-type selectors require a result score.
+    return supported<std::int64_t>(std::numeric_limits<int>::min());
+  }
   if (domain == SkinIntegerPropertyDomain::ImageIndex) {
     const bool namedImageSelector =
         std::holds_alternative<std::string>(selector.value);
@@ -943,8 +957,9 @@ SkinPropertyLookup<std::int64_t> ResultSkinStateBridge::integerProperty(
                  : supported<std::int64_t>(std::numeric_limits<int>::min());
     }
     case 400:
-      // IndexType.constant intentionally has no AbstractResult branch; its
-      // source fallback is -1, not the generic image-cache frame zero.
+      if (data_.decide && configuration) {
+        return supported<std::int64_t>(configuration->constantScroll ? 1 : 0);
+      }
       return supported<std::int64_t>(-1);
     default:
       // SkinImage stores a null ref when getImageIndexProperty(int) has no
@@ -956,6 +971,21 @@ SkinPropertyLookup<std::int64_t> ResultSkinStateBridge::integerProperty(
       return numericInFactoryRange
                  ? supported<std::int64_t>(0)
                  : unsupported<std::int64_t>();
+    }
+  }
+  if (data_.decide) {
+    // MainState.getJudgeCount and the empty ScoreDataProperty counters
+    // return zero. Properties requiring a ScoreData hide the number instead.
+    if ((*id >= 110 && *id <= 114) || (*id >= 410 && *id <= 427) ||
+        *id == 72 || *id == 100 || *id == 150 || *id == 152 || *id == 154 ||
+        *id == 170 || *id == 172 || *id == 183 || *id == 184) {
+      return supported<std::int64_t>(0);
+    }
+    if ((*id >= 80 && *id <= 89) || (*id >= 101 && *id <= 105) ||
+        *id == 71 || *id == 75 || *id == 76 || *id == 107 || *id == 115 ||
+        *id == 116 || *id == 155 || *id == 156 || *id == 171 || *id == 174 ||
+        *id == 177 || *id == 407) {
+      return supported<std::int64_t>(std::numeric_limits<int>::min());
     }
   }
   const auto currentScore = score();
@@ -1516,6 +1546,16 @@ SkinPropertyLookup<double> ResultSkinStateBridge::floatProperty(
   }
   const auto id = resultFloatSelector(selector);
   if (!id) return unsupported<double>();
+  if (data_.decide) {
+    if ((*id >= 110 && *id <= 115) || (*id >= 140 && *id <= 145) ||
+        *id == 122 || *id == 135 || *id == 157 || *id == 183) {
+      return supported(0.0);
+    }
+    if ((*id >= 85 && *id <= 89) || *id == 155 || *id == 372 ||
+        *id == 374 || *id == 376 || *id == 1102 || *id == 1107 || *id == 1115) {
+      return supported(static_cast<double>(std::numeric_limits<float>::min()));
+    }
+  }
   const auto currentScore = score();
   const auto maximum = maxScore();
   const auto rate = [currentScore, maximum]() -> std::optional<double> {
@@ -1851,6 +1891,11 @@ std::int64_t ResultSkinStateBridge::timerProperty(
                            ? *persistentCustomTimers_ : customTimerValues_;
   if (const auto custom = timers.find(*id); custom != timers.end()) {
     return custom->second;
+  }
+  if (data_.decide) {
+    if (*id == 1) return data_.decideStartInputMicros.value_or(kTimerOff);
+    if (*id == 2) return data_.decideFadeoutMicros.value_or(kTimerOff);
+    return kTimerOff;
   }
   if (*id >= 172 && *id <= 174) {
     return data_.irSubmissionTimerMicros[static_cast<std::size_t>(*id - 172)]

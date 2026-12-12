@@ -13,8 +13,8 @@
 // It is a blocking overlay: it consumes every input event, so the underlying
 // MusicSelect/MainMenu scene cannot scroll or change selection while loading.
 // The built-in view shows the chart title, artist, difficulty, and the stage
-// image. It is intentionally a plain View so a future Lua decide skin can
-// replace its content without changing the scene plumbing.
+// image. Once preparation succeeds, an optional Decide skin can use the
+// prepared chart and run its own input, scene and fadeout timers.
 class DecideLoadingOverlay : public BlockingOverlayView {
 public:
   DecideLoadingOverlay(int x, int y, int width, int height,

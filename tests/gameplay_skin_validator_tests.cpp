@@ -1,6 +1,7 @@
 #include "skin/beatoraja/GameplaySkinValidator.h"
 #include "skin/beatoraja/BeatorajaSkinConfiguration.h"
 #include "skin/beatoraja/GameplaySkinBuiltinCatalog.h"
+#include "skin/beatoraja/GameplaySkinDocumentLoader.h"
 #include "skin/beatoraja/SkinResourceCatalog.h"
 #include "skin/package/SkinAliasDetector.h"
 #include "skin/package/SkinPathPolicy.h"
@@ -255,6 +256,86 @@ void testLr2CallerBytePolicyIsSharedAcrossRootAndIncludes() {
              hasDiagnostic(validation, "skin_lr2_byte_limit"),
          "a caller-restricted byte policy caps LR2 root and includes as one "
          "aggregate");
+}
+
+void testDecideFormatsAndLr2SceneConditions() {
+  for (const auto &result : {
+           validateScript("return {type=6,w=1280,h=720,name='Decide'}"),
+           validateDocument("decide.json", R"({"type":6,"name":"Decide"})")}) {
+    expect(result.disposition == SkinValidationDisposition::SelectableGameplay &&
+               result.metadata && result.metadata->skinType == 6 &&
+               result.metadata->offsets.empty() && result.reconciledSettings,
+           "Lua and JSON Decide headers are selectable without play offsets");
+  }
+
+  TempDirectory temp;
+  const auto package = *normalizePackageId("Decide").package;
+  const auto entry = *normalizeEntryPath(package, "decide.lr2skin").entry;
+  const auto source = temp.root() / "source";
+  writeText(source / "decide.lr2skin",
+            "#INFORMATION,6,Decide,fixture\n#CUSTOMOPTION,Stage,920,Off,On\n"
+            "#ENDOFHEADER\n#STARTINPUT,500\n#IGNOREINPUT,9999\n"
+            "#IF,151\n#SCENETIME,100\n#ELSEIF,153,!290\n"
+            "#INCLUDE,hyper.csv\n#ENDIF\n"
+            "#SETOPTION,153,0\n#IF,153\n#SCENETIME,200\n#ENDIF\n"
+            "#IF,921\n#FADEOUT,999\n#ENDIF\n");
+  writeText(source / "hyper.csv", "#SCENETIME,2600\n#FADEOUT,400\n");
+  NoAliases aliases;
+  SkinTreeSnapshotter snapshotter(rootsBelow(temp.root()), aliases);
+  const auto snapshot = snapshotter.snapshot(source, package, {}, {});
+  expect(snapshot.prepared.has_value(), "Decide fixture snapshots");
+  if (!snapshot.prepared) return;
+  auto files = LuaSkinFileSystem::create(
+      {.revision = snapshot.prepared->readView(), .entry = entry});
+  expect(files.fileSystem != nullptr, "Decide fixture filesystem opens");
+  if (!files.fileSystem) return;
+  bool readScene = false;
+  const auto request = [&] {
+    return GameplaySkinDocumentRequest{
+        .sourceFormat = GameplaySkinSourceFormat::Lr2,
+        .entry = entry,
+        .documentFileSystem = *files.fileSystem,
+        .lr2BooleanProperty = [&](int id) {
+          readScene = true;
+          return id == 153 || id == -290 || id == 921;
+        }};
+  };
+  const auto catalog = GameplaySkinDocumentLoader{}.inspect(request());
+  expect(!readScene && catalog.header && catalog.header->type == 6 &&
+             catalog.configuration,
+         "LR2 Decide catalog inspection never consults an active scene");
+  auto noMatch = request();
+  noMatch.lr2BooleanProperty = [](int) { return false; };
+  const auto defaults = GameplaySkinDocumentLoader{}.load(std::move(noMatch));
+  expect(defaults.document && defaults.document->model.model.timing.sceneMillis == 86'400'000,
+         "LR2 Decide inherits Skin.scene when no SCENETIME branch is active");
+  const auto result = GameplaySkinDocumentLoader{}.load(request());
+  expect(readScene && result.document && catalog.configuration &&
+             result.configurationDigest == catalog.configuration->lowercaseSha256,
+         "LR2 Decide chart conditions do not change the configuration identity");
+  if (!result.document) return;
+  const auto &timing = result.document->model.model.timing;
+  expect(timing.inputMillis == 500 && timing.sceneMillis == 2600 &&
+             timing.fadeoutMillis == 400,
+         "LR2 includes and commands share chart conditions, with custom "
+         "options and SETOPTION taking precedence over MainState");
+}
+
+void testLr2DecideUsesHeaderResolution() {
+  // SkinHeader defaults to Resolution.SD. LR2DecideSkinLoader uses the
+  // header even when destinations extend past the edge of that canvas.
+  const auto check = [](std::string resolution, int width, int height) {
+    const auto result = validateDocument(
+        "decide.lr2skin", "#INFORMATION,6,Decide,fixture\n" + resolution +
+        "#ENDOFHEADER\n#SRC_TEXT,0,0,10,1,0\n#DST_TEXT,0,0,640,300,1000,84\n"
+        "#SRC_IMAGE,0,110,0,0,1,1,1,1,0,0\n"
+        "#DST_IMAGE,0,0,0,0,1280,720,0,0,255,255,255,1,0,0,5,400,2\n");
+    expect(result.metadata && result.metadata->authoredWidth == width &&
+               result.metadata->authoredHeight == height,
+           "Decide shares Beatoraja's LR2 header resolution and SD default");
+  };
+  check("", 640, 480);
+  check("#RESOLUTION,1\n", 1280, 720);
 }
 
 void testAuthoritativeCatalogAdmitsCompatibilityIntegerFactoryDomain() {
@@ -742,6 +823,8 @@ int main() {
   testCatalogKeepsBeatorajaEmptyOptionDeclarationsSelectable();
   testCatalogAcceptsMusicSelectBeatorajaSkinType();
   testCatalogAdmitsSupportedTargetHeadersAcrossStaticFormats();
+  testDecideFormatsAndLr2SceneConditions();
+  testLr2DecideUsesHeaderResolution();
   testLr2CallerBytePolicyIsSharedAcrossRootAndIncludes();
   testCatalogDefersGameplayBindingFailureToGameplayLoading();
   testCatalogDefersGameplayResourceFailureToGameplayLoading();

@@ -84,6 +84,10 @@ struct StartOptions {
 struct GamePlayScene {
   GamePlayScene(auto &, std::unique_ptr<bms_parser::Chart>, StartOptions) {}
 };
+auto makeSelectedGameplayScene(auto &context, std::unique_ptr<bms_parser::Chart> chart,
+                               StartOptions options) {
+  return std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options));
+}
 struct SceneManager {
   std::thread::id uiThread = std::this_thread::get_id();
   int launches = 0;

@@ -22,6 +22,22 @@ and animation still apply (for LR2, enable Judge Detail → +-ms). These control
 do not add a timing display to skins that do not draw one; custom Lua displays
 that compute timing without those properties are outside this filtering.
 
+## Decide screen
+
+In **Settings → Appearance & skins → Selected skin**, choose **Decide** to
+pick a Beatoraja type 6 Lua, JSON or LR2 skin. For packages imported before
+Decide support, run **Rescan** under **Packages & troubleshooting** first.
+The built-in choice keeps the usual loading screen and starts play as soon
+as the chart is ready.
+
+Both selectors keep the loading screen during preparation. A selected Decide
+skin then shows the prepared song before play or replay. Courses show the
+course title once, while folder autoplay shows each song separately.
+Once the skin accepts input, press Enter or tap an empty area to skip.
+Press Escape or hold Start and Select together to return to the selector.
+Both actions honor the skin's fadeout. If a skin fails to load or render,
+the app records a diagnostic and continues without changing the selection.
+
 ## Code map
 
 - `src/skin/` owns feature gating, selection, lifecycle, settings, package
@@ -32,6 +48,8 @@ that compute timing without those properties are outside this filtering.
   code create chart-lifetime sessions without giving the scene direct renderer
   ownership.
 - `src/scene/GameplaySkinSettings*` presents package and configuration work.
+- `src/scene/DecideScene.cpp` retains the prepared launch while
+  `DecideTimeline.h` advances the input, scene and fadeout timers.
 
 ## Boundaries and invariants
 
@@ -47,6 +65,9 @@ the authority for judging or result persistence.
 Use the `lua_skin_*`, `play_skin_*`, `skin_*`,
 `gameplay_skin_*`, and `beatoraja_skin_*` test targets. External compatibility
 and acceptance evidence remains in [the skin references](../skin-compat/).
+To check an extracted Decide skin with a sample chart and a headless render
+backend, run
+`cmake-build-debug/play_skin_session_tests --decide /path/to/package relative/decide.luaskin`.
 
 ## Related pages
 

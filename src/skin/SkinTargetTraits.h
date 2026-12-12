@@ -8,7 +8,7 @@
 
 namespace skin {
 
-enum class SkinTargetKind { Gameplay, MusicSelect, Result, CourseResult };
+enum class SkinTargetKind { Gameplay, MusicSelect, Decide, Result, CourseResult };
 
 struct SkinTargetTrait {
   int skinType = -1;
@@ -17,13 +17,14 @@ struct SkinTargetTrait {
   std::string_view label;
 };
 
-inline constexpr std::array<SkinTargetTrait, 10> kSkinTargetTraits = {{
+inline constexpr std::array<SkinTargetTrait, 11> kSkinTargetTraits = {{
     {0, SkinTargetKind::Gameplay, 7, "7K1S"},
     {1, SkinTargetKind::Gameplay, 5, "5K1S"},
     {2, SkinTargetKind::Gameplay, 14, "7K DP"},
     {3, SkinTargetKind::Gameplay, 10, "5K DP"},
     {4, SkinTargetKind::Gameplay, 9, "9K"},
     {5, SkinTargetKind::MusicSelect, 0, "Music Select"},
+    {6, SkinTargetKind::Decide, 0, "Decide"},
     {7, SkinTargetKind::Result, 0, "Result"},
     {15, SkinTargetKind::CourseResult, 0, "Course Result"},
     {16, SkinTargetKind::Gameplay, 24, "24K"},

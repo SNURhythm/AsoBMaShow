@@ -58,6 +58,7 @@
 #include "../view/OverlayPortal.h"
 #include "MainMenuPreviewController.h"
 #include "DecideLoadingOverlay.h"
+#include "DecideScene.h"
 #include "../view/PlayOptionsPanelView.h"
 #include "../view/TextView.h"
 #include "../view/TextInputBox.h"
@@ -84,7 +85,7 @@
 #include "MusicSelectSkinErrorScene.h"
 #include "../music_select/MusicSelectLaunchPolicy.h"
 #include "../skin/GameplaySkinLifecycle.h"
-#include "play/GamePlayScene.h"
+#include "play/GamePlayStartOptions.h"
 #include "play/GameplayGaugeRules.h"
 #include "play/Pacemaker.h"
 #include "../view/ClearLampColors.h"
@@ -5531,8 +5532,8 @@ void MainMenuScene::startCourseDirect(
         options.ownsChart = true;
 
         context.sceneManager->changeScene(
-            std::make_unique<GamePlayScene>(context, std::move(preparedChart),
-                                            std::move(options)),
+            makeSelectedGameplayScene(context, std::move(preparedChart),
+                                      std::move(options)),
             true);
         return finishStart();
       },
@@ -8440,7 +8441,7 @@ void MainMenuScene::startModernCourseReplayPlayback(
               [this, preparedChart, options = std::move(options), warning]() mutable {
                 if (!warning.empty()) publishReplayLoadDiagnostic(i18n::tr("menu.course_watch_warning.label"), warning);
                 if (recordsModal_) recordsModal_->hide();
-                context.sceneManager->changeScene(std::make_unique<GamePlayScene>(
+                context.sceneManager->changeScene(makeSelectedGameplayScene(
                     context, std::move(*preparedChart), std::move(options)), true);
                 willStart.store(false);
               });
@@ -8624,7 +8625,7 @@ void MainMenuScene::changeToGameplayScene(bms_parser::Chart *chart,
   if (options.replayData == nullptr) {
     options.clubMode = context.settings.gameplayClubModeEnabled;
   }
-  auto gameplay = std::make_unique<GamePlayScene>(context, chart, std::move(options));
+  auto gameplay = makeSelectedGameplayScene(context, chart, std::move(options));
   context.sceneManager->changeScene(std::move(gameplay), true);
 }
 

@@ -44,6 +44,8 @@ struct GameplaySkinDocumentRequest {
   // Catalog inspection deliberately ignores this callback.
   std::function<LuaValueResult(LuaSkinRuntime &)> loadHeaderLua;
   LuaConfiguredGameplayDocumentLoad loadConfiguredLua;
+  // Session-only fallback for signed #IF selectors against the initial scene.
+  std::function<bool(int)> lr2BooleanProperty;
   SkinSafetyPolicy safetyPolicy{};
   std::stop_token stop;
   bool externalActionsEnabled = true;
@@ -87,7 +89,7 @@ public:
 
   // Full session preparation. Callbacks bind the caller's initial authority
   // during header/configured execution and callback factory decoding, including
-  // script-bearing JSON. Static documents ignore them.
+  // script-bearing JSON. LR2 optionally queries initial scene conditions.
   [[nodiscard]] GameplaySkinDocumentLoadResult
   load(GameplaySkinDocumentRequest) const;
 };

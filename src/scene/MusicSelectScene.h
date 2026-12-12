@@ -2,6 +2,7 @@
 #include "../goals/GoalPacemaker.h"
 
 #include "MusicSelectToolbarView.h"
+#include "MusicSelectSoundRoots.h"
 #include "MainMenuPlayOptionsModal.h"
 #include "MainMenuProfileSelections.h"
 #include "ReplayRecordsModal.h"
@@ -274,11 +275,11 @@ private:
   bool playChartPreview(const std::filesystem::path &path, bool highlight,
                         const std::shared_ptr<std::atomic_bool> &cancelled,
                         std::stop_token stop);
+  MusicSelectSoundRoots soundRoots_;
   std::unique_ptr<MusicSelectPreviewAudioService> previewAudio_;
   std::unique_ptr<skin::SkinSystemSoundService> systemSound_;
   std::string soundSetPath_;
   std::string soundSetBookmark_;
-  void *soundSetFolderAccessHandle_ = nullptr;
   // The launch parse runs off the UI thread so a large archive chart does not
   // freeze the selector between Start and the gameplay scene. Completion is
   // published on the next deferred pass.

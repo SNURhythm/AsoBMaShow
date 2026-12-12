@@ -456,7 +456,7 @@ int main() {
         moved = function_body(source, "void MusicSelectScene::selectedBarMoved()")
         launch = function_body(source, "void MusicSelectScene::launchSelected(")
         methods.append("void MusicSelectScene::launchSelected(bool autoplay, bool practice)" +
-                       launch[:launch.index("if (systemSound_) systemSound_->playDecide();")] + "}")
+                       launch[:launch.index("if (!decideOverlay_ || !decideOverlay_->getVisible())")] + "}")
         guard_start = moved.index("if (directoryRequest_ &&")
         guard_end = moved.index("requestFolderStatus(snapshot);", guard_start)
         reload = function_body(source, "void MusicSelectScene::reloadLibrary(")
@@ -558,14 +558,16 @@ int main() {
         source = read_music_select_scene()
         signatures = [
             "std::filesystem::path musicSelectSoundSetRoot(const std::string &configured)",
+            "MusicSelectSoundRoots openMusicSelectSoundRoots(const std::string &configured, const std::string &bookmark)",
             "void MusicSelectScene::configureSoundServices()",
         ]
-        methods = "\n".join(signature + function_body(source, signature)
+        methods = "\n".join(signature + function_body(source, signature.split("(")[0] + "(")
                             for signature in signatures)
         fixture = (ROOT / "tests/music_select_scene_sound_settings_fixture.cpp").read_text()
-        for ios in (0, 1):
-            self.compile_and_run(f"#define TARGET_OS_IOS {ios}\n" +
-                                 fixture.replace("SCENE_METHODS", methods))
+        fixture = fixture.replace("REPOSITORY_ROOT", ROOT.as_posix()).replace("SCENE_METHODS", methods)
+        for ios, android in ((0, 0), (1, 0), (0, 1)):
+            self.compile_and_run(f"#define TARGET_OS_IOS {ios}\n#define TARGET_OS_ANDROID {android}\n" +
+                                 fixture)
 
     def test_scene_ranking_cache_evicts_oldest_updates_at_capacity(self):
         self.run_scene_fixture("music_select_scene_ranking_cache_fixture.cpp", [

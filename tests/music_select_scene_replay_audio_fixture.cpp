@@ -193,6 +193,10 @@ struct GamePlayScene {
   GamePlayScene(auto &, std::unique_ptr<bms_parser::Chart> value, StartOptions start)
       : chart(std::move(value)), options(std::move(start)) {}
 };
+auto makeSelectedGameplayScene(auto &context, std::unique_ptr<bms_parser::Chart> chart,
+                               StartOptions options) {
+  return std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options));
+}
 struct SceneManager {
   int transitions = 0;
   std::function<void()> pause;

@@ -9,6 +9,7 @@
 
 #include "rendering/SkinQuadBatchRenderer.h"
 #include "scene/play/PlayfieldPresentation.h"
+#include "scene/DecideTimeline.h"
 #include "scene/SettingsScenePreviewAuthority.h"
 #include "skin/SkinStoragePaths.h"
 #include "skin/ResultSkinConfiguration.h"
@@ -3096,24 +3097,13 @@ void testPomyuPreparationSelectsSecondPlayerTexturesAndStaticFallbacks() {
   }
 }
 
-void testRequestedExternalGameplaySkinCreatesARealSession() {
-  const char *configuredRoot =
-      std::getenv("ASOBMASHOW_EXTERNAL_GAMEPLAY_SKIN_ROOT");
-  if (configuredRoot == nullptr || *configuredRoot == '\0') {
-    return;
-  }
-  const fs::path source(configuredRoot);
+void testExternalSkinSession(const fs::path &source, std::string_view entryPath,
+                             bool decide) {
   expect(fs::is_directory(source),
-         "requested external gameplay skin root is a readable directory");
+         "requested external skin root is a readable directory");
   if (!fs::is_directory(source)) {
     return;
   }
-  const char *configuredEntry =
-      std::getenv("ASOBMASHOW_EXTERNAL_GAMEPLAY_SKIN_ENTRY");
-  const std::string entryPath =
-      configuredEntry != nullptr && *configuredEntry != '\0'
-          ? configuredEntry
-          : "play7.luaskin";
 
   TempDirectory temp;
   const SkinStorageRoots roots{
@@ -3128,7 +3118,7 @@ void testRequestedExternalGameplaySkinCreatesARealSession() {
   const auto profile =
       makeSkinProfileId("77777777-7777-4777-8777-777777777777");
   expect(package && entry && profile,
-         "requested external gameplay source has portable activation IDs");
+         "requested external source has portable activation IDs");
   if (!package || !entry || !profile) {
     return;
   }
@@ -3140,21 +3130,21 @@ void testRequestedExternalGameplaySkinCreatesARealSession() {
   if (!copyError)
     fs::copy(source, roots.visiblePackages / package->directoryName,
              fs::copy_options::recursive, copyError);
-  expect(!copyError, "external gameplay package stages a writable test copy");
+  expect(!copyError, "external package stages a writable test copy");
   if (copyError) return;
 
   AcceptFiles aliases;
   SkinTreeSnapshotter snapshotter(roots, aliases);
   auto snapshot = snapshotter.snapshot(source, *package, {}, {});
   expect(snapshot.prepared.has_value(),
-         "requested external gameplay package snapshots for a real session");
+         "requested external package snapshots for a real session");
   if (!snapshot.prepared) {
     return;
   }
   std::string publishError;
   auto lease = std::move(*snapshot.prepared).publish(publishError);
   expect(lease.has_value() && publishError.empty(),
-         "requested external gameplay revision publishes for a real session");
+         "requested external revision publishes for a real session");
   if (!lease) {
     return;
   }
@@ -3162,16 +3152,57 @@ void testRequestedExternalGameplaySkinCreatesARealSession() {
   SkinResourcePreparationService resources;
   GameplaySkinValidator validator(resources);
   const auto validation = validator.validate(lease->readView(), *entry, nullptr, {});
-  expect(validation.disposition == SkinValidationDisposition::Selectable7Key &&
-             validation.reconciledSettings.has_value() &&
-             !validation.configurationDigest.empty(),
-         "requested external gameplay skin is selectable before session creation");
-  if (validation.disposition != SkinValidationDisposition::Selectable7Key ||
+  const auto report = [](const std::vector<SkinDiagnostic> &diagnostics) {
+    for (const auto &diagnostic : diagnostics) {
+      std::cerr << diagnostic.code << ": " << diagnostic.message << " • "
+                << diagnostic.virtualPath << '\n';
+    }
+  };
+  if (validation.disposition != SkinValidationDisposition::SelectableGameplay ||
       !validation.reconciledSettings || validation.configurationDigest.empty()) {
+    report(validation.diagnostics);
+    expect(false, "requested external skin is selectable before session creation");
     return;
   }
 
   const auto sampleChart = settings_scene::makePreviewChart(7);
+  if (decide) {
+    SessionQuadBackend backend;
+    ResultSkinData data{.meta = &sampleChart->Meta, .playerName = "Player",
+                        .decide = true};
+    auto created = ResultSkinSession::create(
+        {.revision = std::move(*lease), .entry = *entry,
+         .reconciledSettings = *validation.reconciledSettings,
+         .configurationDigest = validation.configurationDigest},
+        {.expectedSkinType = 6, .profileId = *profile, .storageRoots = roots,
+         .resourcePreparation = resources, .initialData = data,
+         .textureDevice = std::make_shared<SessionTextureDevice>(),
+         .movieDevice = std::make_shared<SessionMovieDevice>(),
+         .liveResourceCounters = std::make_shared<SkinLiveResourceCounters>(),
+         .quadBackend = &backend});
+    report(created.diagnostics);
+    expect(created.session != nullptr, "requested Decide skin creates a session");
+    if (!created.session) return;
+    const auto &session = *created.session;
+    const std::int64_t scene = session.sceneMillis();
+    std::cout << source.filename() << '/' << entryPath << " input="
+              << session.inputMillis() << " scene=" << scene
+              << " fadeout=" << session.fadeoutMillis() << '\n';
+    RenderContext context;
+    std::uint64_t serial = 0;
+    DecideTimeline timeline(session.inputMillis(), session.sceneMillis(),
+                            session.fadeoutMillis());
+    for (const auto elapsed : {scene / 2, scene + 1, scene + 1 + session.fadeoutMillis() / 2}) {
+      (void)timeline.advance(elapsed, false, false);
+      data.decideStartInputMicros = timeline.inputStartMicros();
+      data.decideFadeoutMicros = timeline.fadeStartMicros();
+      expect(created.session->render(context, data, ++serial, elapsed),
+             "requested Decide skin renders its scene and fadeout");
+      report(created.session->takeLastDiagnostics());
+    }
+    expect(backend.submitCalls > 0, "requested Decide skin submits visible geometry");
+    return;
+  }
   const auto chart = buildPlayfieldChartVisualModel(*sampleChart, 0);
   PlayfieldVisualStateStore sampleStore(chart);
   sampleStore.setSceneStartMicros(0);
@@ -3204,13 +3235,7 @@ void testRequestedExternalGameplaySkinCreatesARealSession() {
        .movieDevice = std::make_shared<SessionMovieDevice>(),
        .liveResourceCounters = std::move(counters),
        .configurationWrites = configurationWrites});
-  if (!created.session) {
-    for (const auto &diagnostic : created.diagnostics) {
-      std::cerr << "external gameplay session diagnostic: " << diagnostic.code
-                << ": " << diagnostic.message << " • "
-                << diagnostic.virtualPath << '\n';
-    }
-  }
+  if (!created.session) report(created.diagnostics);
   const bool hasError = std::ranges::any_of(
       created.diagnostics, [](const SkinDiagnostic &diagnostic) {
         return diagnostic.severity == DiagnosticSeverity::Error;
@@ -3244,6 +3269,13 @@ void testRequestedExternalGameplaySkinCreatesARealSession() {
              "external gameplay skin emits its gauge bar, not only its percentage");
     }
   }
+}
+
+void testRequestedExternalGameplaySkinCreatesARealSession() {
+  const char *root = std::getenv("ASOBMASHOW_EXTERNAL_GAMEPLAY_SKIN_ROOT");
+  if (!root || !*root) return;
+  const char *entry = std::getenv("ASOBMASHOW_EXTERNAL_GAMEPLAY_SKIN_ENTRY");
+  testExternalSkinSession(root, entry && *entry ? entry : "play7.luaskin", false);
 }
 
 void testMusicSelectSourceResolutionMatchesPinnedEnumLookup() {
@@ -8506,6 +8538,98 @@ void testLegacyRendererAdapterBeginsInternallyAndRejectsDoubleBegin() {
          "legacy double begin is rejected deterministically");
 }
 
+void testDecideSessionUsesChartArtworkAndSceneTimers() {
+  for (const bool readable : {false, true}) {
+    ActivationFixture fixture({
+        .skinType = 6,
+        .customObjectCallbacks = R"lua(
+          scene = 3000, input = 500, fadeout = 400,
+          image = {{id = "frame", src = "optional", w = 40, h = 20}},
+          destination = {
+            {id = "frame", dst = {{x = 0, y = 0, w = 40, h = 20}}},
+            {id = -111, op = {190, 193}, dst = {{x = 0, y = 0, w = 100, h = 50}}},
+            {id = -100, op = {191, 193}, dst = {{x = 0, y = 0, w = 1280, h = 720}}},
+            {id = -100, op = {191}, dst = {{x = 0, y = 0, w = 640, h = 360}}},
+            {id = -111, timer = 1, dst = {{x = 0, y = 0, w = 50, h = 50}}},
+            {id = -110, timer = 2, dst = {{x = 0, y = 0, w = 1280, h = 720}}}
+          })lua",
+        .configuredCode = R"lua(
+          assert(main_state.text(12) == "Chart Mix")
+          assert(main_state.option(153))
+          assert(main_state.option(191) == (main_state.text(13) == "with stage"))
+          assert(main_state.option(190) ~= main_state.option(191))
+          assert(main_state.option(193) and not main_state.option(192))
+          assert(main_state.timer(1) == main_state.timer_off_value)
+          assert(main_state.timer(2) == main_state.timer_off_value)
+        )lua"});
+    if (!fixture.ready()) return;
+    bms_parser::ChartMeta meta{.BmsPath = "song/chart.bms",
+                               .Genre = readable ? "with stage" : "no stage",
+                               .Title = "Chart", .SubTitle = "Mix",
+                               .Banner = "banner.ppm", .StageFile = "stage.ppm",
+                               .BackBmp = "unused.ppm",
+                               .Difficulty = 3};
+    ResultSkinData data{.meta = &meta, .decide = true};
+    SessionQuadBackend backend;
+    backend.captureVertices = true;
+    auto context = fixture.resultContext(data);
+    context.expectedSkinType = 6;
+    context.quadBackend = &backend;
+    image_decode::DecodedImageCache cache(128);
+    cache.put("song/banner.ppm", {.width = 1, .height = 1,
+        .rgba = std::make_shared<std::vector<unsigned char>>(4, 255)});
+    context.builtinImageCache = &cache;
+    context.builtinImageCacheKey = [](const fs::path &path) { return path.generic_string(); };
+    int reads = 0;
+    context.builtinImageReader =
+        [readable, &reads](const fs::path &path, std::vector<unsigned char> &bytes,
+                   std::size_t, std::string *, std::stop_token) {
+          ++reads;
+          if (path != "song/stage.ppm") return false;
+          const std::string_view image = readable ? "P6\n1 1\n255\nabc" : "bad image";
+          bytes.assign(image.begin(), image.end());
+          return true;
+        };
+    auto created = ResultSkinSession::create(fixture.takeActivation(), std::move(context));
+    expect(created.session && created.session->inputMillis() == 500 &&
+               created.session->sceneMillis() == 3000 &&
+               created.session->fadeoutMillis() == 400,
+           "Decide Lua configures with the selected song and retains its timing");
+    if (!created.session) return;
+    RenderContext frame;
+    DecideTimeline timeline(created.session->inputMillis(), created.session->sceneMillis(),
+                            created.session->fadeoutMillis());
+    using Action = DecideTimeline::Action;
+    const auto renders = [&](std::uint64_t serial, int millis, std::size_t quads,
+                             bool skip, bool cancel) {
+      if (timeline.advance(millis, skip, cancel) != Action::Wait) return false;
+      data.decideStartInputMicros = timeline.inputStartMicros();
+      data.decideFadeoutMicros = timeline.fadeStartMicros();
+      backend.submittedVertices.clear();
+      return created.session->render(frame, data, serial, millis) &&
+             created.session->takeLastDiagnostics().empty() &&
+             backend.submittedVertices.size() == quads * 4;
+    };
+    const std::size_t artwork = readable ? 2 : 1;
+    expect(renders(1, 500, artwork, true, true),
+           "Decide gates input and shows only decoded stage artwork or its fallback");
+    expect(renders(2, 501, artwork + 1, false, false), "Decide displays input cues on timer 1");
+    expect(renders(3, 750, artwork + 2, true, readable), "Decide displays early fadeout on timer 2");
+    expect(reads == 1, "Decide reuses successful and failed probes, skips cached and unused artwork");
+    expect(timeline.advance(1150, false, !readable) == Action::Wait &&
+               timeline.advance(1151, false, false) == (readable ? Action::Cancel : Action::Play),
+           "cancel takes precedence over skip and the fade locks the chosen transition");
+  }
+  DecideTimeline automatic(1000, 1000, 0);
+  using Action = DecideTimeline::Action;
+  expect(automatic.advance(1000, true, true) == Action::Wait &&
+             !automatic.inputStartMicros() && !automatic.fadeStartMicros() &&
+             automatic.advance(1001, false, true) == Action::Wait &&
+             automatic.fadeStartMicros() == 1'001'000 &&
+             automatic.advance(1002, false, true) == Action::Play,
+         "a skin locking input for the full scene still advances after its zero-length fade");
+}
+
 void testCourseResultLuaLogsAchievementAndGaugeDuringLoad() {
   for (const int skinType : {7, 15}) {
     ActivationFixture fixture({.skinType = skinType, .courseResultLog = true});
@@ -9612,17 +9736,18 @@ void testResultSessionRefreshesForAllStringSelectors() {
 }
 
 void testResultSessionRejectsConfiguredModelForAnotherResultTarget() {
-  ActivationFixture fixture({.skinType = 7, .configuredSkinType = 15});
-  if (!fixture.ready()) {
-    return;
+  for (const auto [target, configured] :
+       {std::pair{7, 15}, std::pair{7, 6}, std::pair{6, 7}}) {
+    ActivationFixture fixture({.skinType = target, .configuredSkinType = configured});
+    if (!fixture.ready()) return;
+    auto context = fixture.resultContext({.decide = target == 6});
+    context.expectedSkinType = target;
+    auto created = ResultSkinSession::create(fixture.takeActivation(),
+                                             std::move(context));
+    expect(!created.session && hasDiagnostic(created.diagnostics,
+                                              "skin.result_session.type_mismatch"),
+           "Decide and result sessions reject configured models for another target");
   }
-  auto context = fixture.resultContext();
-  context.expectedSkinType = 7;
-  auto created = ResultSkinSession::create(fixture.takeActivation(),
-                                           std::move(context));
-  expect(!created.session && hasDiagnostic(created.diagnostics,
-                                            "skin.result_session.type_mismatch"),
-         "result session rejects a configured model for another result target");
 }
 
 void testResultBridgeSupportsBeatorajaIrAvailabilityProperties() {
@@ -9775,6 +9900,65 @@ void testResultBridgeUsesPreparedArtworkAvailability() {
              prepared.booleanProperty({195}).value,
          "result artwork selectors follow successfully prepared resources, not "
          "unreadable chart declarations");
+}
+
+void testDecideBridgeUsesPreparedSongAndSceneTimers() {
+  bms_parser::ChartMeta meta{.Artist = "Artist", .SubArtist = "Guest",
+                             .Title = "Song", .SubTitle = "Mix",
+                             .Difficulty = 4, .PlayLevelText = "12"};
+  AppSettings settings;
+  settings.constantScroll = true;
+  settings.bgaEnabled = false;
+  ResultSkinData data{.meta = &meta,
+                      .configuration = makeResultSkinConfiguration(settings),
+                      .stageFileAvailable = true,
+                      .gaugeTypeOverride = GaugeType::Hard,
+                      .replayRandomOption1P = 2,
+                      .decide = true};
+  ResultSkinStateBridge before(data, 1, 0);
+  expect(before.timerProperty({1}) == INT64_MIN &&
+             before.timerProperty({2}) == INT64_MIN &&
+             before.timerProperty({150}) == INT64_MIN &&
+             before.timerProperty({152}) == INT64_MIN,
+         "Decide starts with input, fade and result timers off");
+  expect(before.booleanProperty({191}).value &&
+             !before.booleanProperty({190}).value &&
+             before.booleanProperty({154}).value &&
+             before.integerProperty({96}, {}).value == 12 &&
+             before.stringProperty({12}).value == "Song Mix" &&
+             before.stringProperty({16}).value == "Artist Guest",
+         "Decide projects the chart information used by authored skins");
+  constexpr auto image = SkinIntegerPropertyDomain::ImageIndex;
+  expect(before.booleanProperty({40}).value &&
+             before.booleanProperty({400}).value &&
+             before.integerProperty({400}, image).value == 1 &&
+             before.integerProperty({42}, image).value == 2 &&
+             before.integerProperty({40}, image).value == gaugeTypeIndex(GaugeType::Hard) &&
+             !before.booleanProperty({43}).value &&
+             !before.booleanProperty({90}).value &&
+             !before.booleanProperty({91}).value,
+         "Decide exposes configured options without a live gauge or outcome");
+  const auto earlyPerfect = before.integerProperty({410}, {});
+  const auto score = before.integerProperty({71}, {});
+  expect(earlyPerfect.supported && earlyPerfect.value == 0 &&
+             score.supported && score.value == std::numeric_limits<int>::min(),
+         "Decide exposes zero judgement counters and hides absent scores");
+
+  data.courseTitle = "Course";
+  data.courseMode = true;
+  data.courseStageCount = 2;
+  data.decideStartInputMicros = 503'000;
+  data.decideFadeoutMicros = 812'000;
+  ResultSkinStateBridge fading(data, 2, 920);
+  fading.setCustomTimer(10'000, 617'000);
+  expect(fading.timerProperty({1}) == 503'000 &&
+             fading.timerProperty({2}) == 812'000 &&
+             fading.timerProperty({10'000}) == 617'000 &&
+             fading.booleanProperty({280}).value &&
+             fading.stringProperty({10}).value == "Course" &&
+             fading.stringProperty({12}).value == "Course" &&
+             fading.stringProperty({11}).value == "Mix",
+         "Decide retains timer start stamps and substitutes only course titles");
 }
 
 void testResultBridgeKeepsAutoplayOptionsOffOnResultScreens() {
@@ -11527,6 +11711,10 @@ int main(int argc, char **argv) {
   // These tests verify session state and instruction limits, not host scheduling.
   // Real callback/frame deadlines remain covered by lua_skin_runtime_tests.
   LuaRuntimeTestHooks::setWallTime(std::chrono::steady_clock::time_point{});
+  if (argc == 4 && std::string_view(argv[1]) == "--decide") {
+    testExternalSkinSession(argv[2], argv[3], true);
+    return failures == 0 ? 0 : 1;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--music-select-text-preparation") {
     testMusicSelectSuccessfulResidencyCacheBoundsAndInvalidation();
     testMusicSelectRuntimeGlyphPatchesPreserveKerning();
@@ -11702,6 +11890,7 @@ int main(int argc, char **argv) {
   testSuccessfulGeometryChangesOnlyHitRevisionAndTeardownDiscardsState();
   testLegacyRendererAdapterBeginsInternallyAndRejectsDoubleBegin();
   testPassivePointerPositionControlsMouseRectAcrossFrames();
+  testDecideSessionUsesChartArtworkAndSceneTimers();
   testCourseResultLuaLogsAchievementAndGaugeDuringLoad();
   testResultLuaSessionBindsMainStateDuringConfiguredLoad();
   testConfiguredPlayVolumeWritesPublishOnceAfterSubmission();
@@ -11738,6 +11927,7 @@ int main(int argc, char **argv) {
   testResultBridgeRecognizesBeatorajaNamedIrIntegerProperties();
   testResultBridgeKeepsMainStateGaugeHelpersGameplayOnly();
   testResultBridgeUsesPreparedArtworkAvailability();
+  testDecideBridgeUsesPreparedSongAndSceneTimers();
   testResultBridgeKeepsAutoplayOptionsOffOnResultScreens();
   testResultBridgeRecognizesScratchLongNotes();
   testResultBridgeCountsUnplayedPmsNotesInBadPoints();

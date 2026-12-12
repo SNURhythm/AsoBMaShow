@@ -82,6 +82,7 @@ struct CoursePlaySession {
   std::string courseKey, courseName, courseGroupName, constraintJson;
   std::vector<ChartMetaRecord> records;
   bool autoPlay = false, autoKeySound = false, doublePlayFlip = false;
+  bool directoryAutoplay = false;
   int constraints = 0, longNoteMode = 0;
   int gaugeType = 0, gaugeProfile = 0, gaugeAutoShift = 0, gaugeAutoShiftLowerBound = 0;
   int ruleset = 0, rulesetDescriptor = 0;
@@ -163,6 +164,10 @@ struct GamePlayScene {
   GamePlayScene(auto &, std::unique_ptr<bms_parser::Chart> value, StartOptions start)
       : chart(std::move(value)), options(std::move(start)) {}
 };
+auto makeSelectedGameplayScene(auto &context, std::unique_ptr<bms_parser::Chart> chart,
+                               StartOptions options) {
+  return std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options));
+}
 struct SceneManager {
   int transitions = 0;
   std::unique_ptr<GamePlayScene> gameplay;
@@ -326,6 +331,7 @@ void testCourseAudioFailure(bool folderAutoplay) {
   assert(scene.manager.gameplay->chart->Meta.BmsPath == "first.bms");
   assert(scene.manager.gameplay->options.autoPlay == folderAutoplay);
   assert(scene.manager.gameplay->options.courseSession->autoPlay == folderAutoplay);
+  assert(scene.manager.gameplay->options.courseSession->directoryAutoplay == folderAutoplay);
   assert(scene.manager.gameplay->options.courseSession->records.size() == 2);
   assert(scene.manager.gameplay->options.courseSession->courseName ==
          (folderAutoplay ? "Folder" : "Course"));

@@ -68,6 +68,7 @@ struct ResultSkinConfigurationData {
   bool liftEnabled = false;
   bool hiddenEnabled = false;
   bool hispeedAutoAdjust = false;
+  bool constantScroll = false;
   int judgeAlgorithmImageIndex = std::numeric_limits<int>::min();
   // These use PlayerConfig's numeric domain, which differs from Aso's
   // GameplayGaugeTypes enum ordering for auto-shift modes.
@@ -120,8 +121,8 @@ struct ResultSkinData {
   std::optional<int> keyModeOverride;
   std::optional<GaugeType> gaugeTypeOverride;
   std::optional<int> difficultyOverride;
-  // Result image-index properties expose the choices captured with the
-  // completed replay, rather than the currently editable player settings.
+  // Image-index properties expose the options selected for Decide or
+  // captured with the completed replay for Result.
   std::optional<int> replayRandomOption1P;
   std::optional<int> replayRandomOption2P;
   std::optional<int> replayDoublePlayOption;
@@ -167,4 +168,9 @@ struct ResultSkinData {
   // snapshots keep every graph-capable Beatoraja result object on the same
   // authoritative data that gameplay rendered on its final frame.
   SkinGameplayGraphState gameplayGraph;
+  // MusicDecide shares the prepared song and configuration, without a
+  // completed score. Timer starts are relative to its own scene clock.
+  bool decide = false;
+  std::optional<std::int64_t> decideStartInputMicros;
+  std::optional<std::int64_t> decideFadeoutMicros;
 };

@@ -9,6 +9,7 @@
 #include "../view/ActionButtonStyle.h"
 #include "../i18n/Localization.h"
 #include "ResultScene.h"
+#include "DecideScene.h"
 #include "../ir/IrSkinProvider.h"
 #include "../BeatorajaScoreMetrics.h"
 #include "../CourseConstraintUtils.h"
@@ -3494,8 +3495,11 @@ void ResultScene::continueCourse() {
   nextOptions.guidedAccessReminderSkipped = local->guidedAccessReminderSkipped;
 
   context.sceneManager->changeScene(
-      std::make_unique<GamePlayScene>(context, std::move(nextChart),
-                                      std::move(nextOptions)),
+      session->directoryAutoplay
+          ? makeSelectedGameplayScene(context, std::move(nextChart),
+                                       std::move(nextOptions))
+          : std::make_unique<GamePlayScene>(context, std::move(nextChart),
+                                            std::move(nextOptions)),
       false);
 }
 

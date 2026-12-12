@@ -1,3 +1,4 @@
+#include "REPOSITORY_ROOT/src/scene/MusicSelectSoundRoots.h"
 #include <memory>
 // Complete production destruction/cleanup methods with controlled resources.
 #include "REPOSITORY_ROOT/src/scene/ReplayRecordTask.h"
@@ -132,7 +133,7 @@ public:
   std::unique_ptr<Resource> irExternalUrlService_;
   std::uint64_t irExternalUrlGeneration_ = 0;
   std::unique_ptr<Resource> previewAudio_, systemSound_, skinSession_, selectedChartInformation_;
-  void *soundSetFolderAccessHandle_ = nullptr;
+  MusicSelectSoundRoots soundRoots_;
   View *skinLoadingView_ = nullptr;
   std::optional<int> activeSkinStringWriter_, chartSession_;
   std::map<int, View *> skinTextInputs_;
@@ -182,7 +183,7 @@ static void activeDestruction(bool cleanupFirst, bool initializationFails = fals
   s.inputSubscription_ = 17;
   s.inputDeviceSubscription_ = 18;
   s.rankingGeneration_ = 19;
-  s.soundSetFolderAccessHandle_ = &e;
+  s.soundRoots_.access.reset(&e, StopIOSSecurityScopedResource);
   s.preloadedChart_ = std::make_unique<Chart>(e, "chart");
   s.preloadedPath_ = "selected.bms";
   s.diagnostics_ = {"alive"};

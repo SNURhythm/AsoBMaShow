@@ -178,7 +178,8 @@ void runVolumeCases() {
   }
 }
 
-void runRandomSelectCase(bool autoplay, bool practice, const char *randomId) {
+void runRandomSelectCase(bool autoplay, bool practice, const char *randomId,
+                         bool customDecide = false) {
   MusicSelectScene scene;
   SceneManager manager;
   scene.context.sceneManager = &manager;
@@ -189,12 +190,17 @@ void runRandomSelectCase(bool autoplay, bool practice, const char *randomId) {
   expect(manager.launches == 0 && scene.bars_.randomResolutions == 1,
          "unavailable random candidate does not launch");
   scene.bars_.randomSong = Bar{};
+  Preview sounds;
+  scene.systemSound_ = &sounds;
+  if (customDecide) scene.context.settings.skin.selectedSkinEntries.emplace(6, 1);
   scene.preloadedChart_ = std::make_unique<bms_parser::Chart>();
   scene.preloadedPath_ = scene.preloadedChart_->Meta.BmsPath;
   scene.launchSelected(autoplay, practice);
   expect(manager.launches == 1 && scene.bars_.randomResolutions == 2 &&
          !scene.launchThread_.joinable(),
          "random select resolves once and launches the chosen ready chart");
+  expect(sounds.decideSounds == (customDecide ? 0 : 1),
+         "only built-in Decide plays the selection sound before handoff");
   expect(scene.bars_.rows[0].id.value == randomId &&
          !scene.bars_.rows[0].chart,
          "random launch leaves the selector on its executable row");
@@ -207,6 +213,7 @@ int main() {
     runRandomSelectCase(true, false, id);
     runRandomSelectCase(false, true, id);
   }
+  runRandomSelectCase(false, false, "action:random-select", true);
   runVolumeCases();
   MusicSelectScene scene;
   SceneManager manager;

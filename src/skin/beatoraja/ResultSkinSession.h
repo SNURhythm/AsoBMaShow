@@ -31,8 +31,8 @@ namespace skin {
                                             long long eventMicros) noexcept;
 
 struct ResultSkinSessionContext {
-  // Exact Beatoraja SkinType selected for this result surface (7 or 15).
-  // Zero is retained only for older test callers that do not select a target.
+  // Decide (6), Result (7) and Course Result (15) share the non-play
+  // renderer. Zero is retained for older result callers only.
   int expectedSkinType = 0;
   SkinProfileId profileId;
   SkinStorageRoots storageRoots;
@@ -43,6 +43,8 @@ struct ResultSkinSessionContext {
   std::shared_ptr<SkinTextureDevice> textureDevice;
   std::shared_ptr<SkinMovieDevice> movieDevice;
   SkinBuiltinImageReader builtinImageReader;
+  image_decode::DecodedImageCache *builtinImageCache = nullptr;
+  std::function<std::string(const std::filesystem::path &)> builtinImageCacheKey;
   std::shared_ptr<LuaSkinAudioBackend> audioBackend;
   std::shared_ptr<SkinLiveResourceCounters> liveResourceCounters;
   std::function<LuaSkinLegacyInputGeneration()> captureLegacyInputGeneration;
@@ -98,6 +100,7 @@ public:
                                       PresentationUiHit *capturedHit = nullptr);
   [[nodiscard]] bool queuePointerMove(const PresentationUiHit &, UiLogicalPoint,
                                       long long eventMicros);
+  [[nodiscard]] int inputMillis() const noexcept;
   [[nodiscard]] int sceneMillis() const noexcept;
   [[nodiscard]] int fadeoutMillis() const noexcept;
   [[nodiscard]] const SkinEntryId &entry() const noexcept;
@@ -150,6 +153,8 @@ private:
   SkinResourcePreparationService *resourcePreparation_ = nullptr;
   std::shared_ptr<SkinTextureDevice> textureDevice_;
   SkinBuiltinImageReader builtinImageReader_;
+  // A Decide skin can inspect a chart image without drawing it.
+  std::array<bool, 3> decideArtworkAvailable_{};
   std::shared_ptr<SkinLiveResourceCounters> liveResourceCounters_;
   std::unique_ptr<ISkinGaugeRandomSource> gaugeRandom_;
   SkinSafetyPolicy safetyPolicy_{};

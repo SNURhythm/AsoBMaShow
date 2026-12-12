@@ -8,6 +8,7 @@
 //
 
 #include "GamePlayScene.h"
+#include "../DecideScene.h"
 #include "QuickRetrySummary.h"
 #include "../../input/SDLPointerEvent.h"
 #include "BestReplayLoad.h"
@@ -6133,8 +6134,11 @@ bool GamePlayScene::startCourseChartAtCurrentIndex() {
   nextOptions.guidedAccessReminderSkipped = options.guidedAccessReminderSkipped;
 
   context.sceneManager->changeScene(
-      std::make_unique<GamePlayScene>(context, std::move(nextChart),
-                                      std::move(nextOptions)),
+      session->directoryAutoplay && session->currentIndex > 0
+          ? makeSelectedGameplayScene(context, std::move(nextChart),
+                                       std::move(nextOptions))
+          : std::make_unique<GamePlayScene>(context, std::move(nextChart),
+                                            std::move(nextOptions)),
       false);
   return true;
 }

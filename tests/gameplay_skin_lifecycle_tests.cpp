@@ -1078,8 +1078,22 @@ void testAdditionalModeWriterAndViewportStayScoped() {
   fake.setSelectedSkinEntries({{0, fake.entry}, {-6, fake.entry}});
   GameplaySkinLifecycle lifecycle(fake.dependencies());
   lifecycle.startAfterProfileInitialization(fake.profile);
+  require(lifecycle.acquireForSkinType(6, false).disposition ==
+              GameplaySkinAcquisitionDisposition::BuiltIn,
+          "a 6K skin alone leaves Decide on the built-in overlay");
+  fake.owner.settings.entries[fake.secondEntry].options["wait"] = 931;
+  fake.activeEntrySettings.emplace(
+      fake.secondEntry, fake.owner.settings.entries.at(fake.secondEntry));
+  fake.activatedEntries.push_back(fake.secondEntry);
+  fake.selectSkinEntry(6, fake.secondEntry);
+  const auto decide = lifecycle.acquireForSkinType(6, false);
+  require(decide && decide->activation.entry == fake.secondEntry &&
+              decide->activation.reconciledSettings.options.at("wait") == 931 &&
+              !fake.owner.settings.selectedGameplayEntries.contains(6),
+          "Decide acquires its configuration independently of gameplay");
   auto chart = lifecycle.acquireForNextChart(6);
-  require(chart.has_value(), "6K acquires its own selection");
+  require(chart && chart->activation.entry == fake.entry,
+          "6K acquires its own selection");
   fake.writes.push_back(fake.request(*chart, 10, {SetSkinOption{.key = "choice", .value = 6}}));
   lifecycle.poll();
   require(fake.prepares.size() == 1 && fake.prepares.front().targetSkinType == -6 &&

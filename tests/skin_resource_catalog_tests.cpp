@@ -1200,7 +1200,8 @@ skin::ValidatedBeatorajaSkinModel singleFontModel(std::string virtualPath,
   skin::SkinFontResource font{
       .id = 1, .authoredName = "font", .virtualPath = std::move(virtualPath),
       .type = 0};
-  if (font.virtualPath.ends_with(".fnt")) {
+  if (font.virtualPath.ends_with(".fnt") ||
+      font.virtualPath.ends_with(".lr2font")) {
     font.bitmap = skin::SkinBitmapFontResource{
         .id = font.id, .virtualPath = font.virtualPath, .type = font.type};
   }
@@ -3482,6 +3483,12 @@ void testBitmapFontPagesAreCachedAcrossDecodeRuns() {
       fs::path(ASOBMASHOW_SOURCE_DIR) /
           "tests/fixtures/beatoraja_skin/resources/bitmap-font/page.png",
       resources / "page.png");
+  fs::copy_file(resources / "page.png", resources / "other.png");
+  fs::copy_file(resources / "page.png", resources / "fallback.png");
+  std::ofstream(resources / "title.lr2font")
+      << "#S,10\n#M,-1\n#T,0,other.png\n#T,1,page.png\n#T,2,fallback.png\n"
+         "#R,66,0,1,2,7,8\n#R,65,1,1,2,6,8\n#R,288,1,9,2,7,8\n"
+         "#R,63,2,4,0,5,8\n";
 
   const auto package =
       *skin::normalizePackageId("CachedFontPagesFixture").package;
@@ -3572,6 +3579,37 @@ void testBitmapFontPagesAreCachedAcrossDecodeRuns() {
                  firstPlan.plan->atlases.front().key,
          "the second decode run reuses the cached font pages without "
          "re-decoding and produces the identical font atlas");
+
+  auto decide = singleFontModel("resources/title.lr2font", true, "");
+  decide.model.header.type = 6;
+  auto &title = std::get<skin::SkinTextObject>(decide.model.objects[0].payload);
+  title.value = skin::SkinStringPropertyId{1};
+  title.pointSize = 0;
+  const std::array<std::string, 1> song{"A\u301c\uff5e"};
+  const auto planned = service.decodeAndPlan(
+      {.revision = lease->clone(),
+       .entry = entry,
+       .fileSystem = *leasedFs.fileSystem,
+       .model = decide,
+       .configuration = configuration,
+       .requiredRuntimeStrings = song});
+  expect(planned.plan && planned.plan->atlases.size() == 1,
+         "a Decide LR2 title prepares a bitmap atlas");
+  if (!planned.plan || planned.plan->atlases.size() != 1) return;
+  const auto &atlas = planned.plan->atlases.front();
+  expect(atlas.pages.size() == 3 && !atlas.pages[0].pixels &&
+             atlas.pages[1].pixels && atlas.pages[2].pixels &&
+             fontDecodes.load() == decodesAfterFirst + 1,
+         "Decide reuses the cached title page, loads the fallback and "
+         "skips unrelated LR2 pages");
+  expect(atlas.layoutKind == skin::SkinTextLayoutKind::Lr2Image &&
+             atlas.originalSize == 10 && atlas.margin == -1 &&
+             atlas.pageWidth == 40 && atlas.pageHeight == 20 &&
+             atlas.glyphs.contains(U'A') && atlas.glyphs.at(U'A').page == 1 &&
+             atlas.glyphs.contains(U'\u301c') && atlas.glyphs.contains(U'\uff5e') &&
+             atlas.glyphs.at(U'\u301c').page == 1 &&
+             atlas.glyphs.at(U'\uff5e').page == 1,
+         "LR2 layout metrics and both wave dashes survive skipping page zero");
 }
 
 void testBitmapFontCachedPagesChargeEncodedBudgetConsistently() {

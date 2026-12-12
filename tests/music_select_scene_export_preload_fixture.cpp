@@ -54,6 +54,8 @@ WORKER_DECLARATION
 WORKER_METHODS
 
 struct Settings {
+  struct { std::map<int, int> selectedSkinEntries; } skin;
+  const Settings &presentation() const { return *this; }
   struct { struct { double masterVolume = 1, keysoundVolume = 1, bgmVolume = 1; } audio; } audioVideo;
   int skinPlayer2RandomOption = 0;
   int selectedPlaybackRatePercent = 100;
@@ -305,6 +307,10 @@ struct GamePlayScene {
   GamePlayScene(Context &, std::unique_ptr<bms_parser::Chart> value, StartOptions)
       : chart(std::move(value)) {}
 };
+auto makeSelectedGameplayScene(auto &context, std::unique_ptr<bms_parser::Chart> chart,
+                               StartOptions options) {
+  return std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options));
+}
 struct SceneManager {
   int launches = 0;
   std::function<void()> pause;
@@ -351,7 +357,8 @@ struct Preview {
   void silence() { suppressed = true; }
   void silenceAndWait() { silence(); }
   void resumeDefaultBgm() { suppressed = false; }
-  void playDecide() {}
+  int decideSounds = 0;
+  void playDecide() { ++decideSounds; }
 };
 int previewSelection(const Bars &, const Settings &) { return 0; }
 namespace kombo { inline int day=0; int today() { return day; } }

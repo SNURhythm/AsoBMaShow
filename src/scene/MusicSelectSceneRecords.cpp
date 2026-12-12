@@ -10,7 +10,8 @@
 #include "ResultScene.h"
 #include "SceneManager.h"
 #include "ChartPreloadWorker.h"
-#include "play/GamePlayScene.h"
+#include "DecideScene.h"
+#include "play/GamePlayStartOptions.h"
 #include "../ArchiveFile.h"
 #include "../LongNoteModeUtils.h"
 #include "../PlayOptionUtils.h"
@@ -206,7 +207,7 @@ void MusicSelectScene::launchChartReplay(
         recordsTask_.publish([this, prepared, options = std::move(options)]() mutable {
           finishRecordsLoading();
           if (recordsModal_) recordsModal_->hide();
-          context.sceneManager->changeScene(std::make_unique<GamePlayScene>(
+          context.sceneManager->changeScene(makeSelectedGameplayScene(
               context, std::move(prepared->chart), std::move(options)), true);
         });
       }, i18n::tr("music_select.records.replay_playback_failed_prepared.message"));
@@ -313,7 +314,7 @@ void MusicSelectScene::launchCourseReplay(
         recordsTask_.publish([this, preparedChart, options = std::move(options)]() mutable {
           finishRecordsLoading();
           if (recordsModal_) recordsModal_->hide();
-          context.sceneManager->changeScene(std::make_unique<GamePlayScene>(
+          context.sceneManager->changeScene(makeSelectedGameplayScene(
               context, std::move(*preparedChart), std::move(options)), true);
         });
       }, i18n::tr("music_select.records.course_replay_playback_failed_prepared.message"));
@@ -418,7 +419,8 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
     };
     auto preparedChart = std::make_shared<std::unique_ptr<bms_parser::Chart>>(std::move(chart));
     recordsTask_.publish([this, preparedChart, options = std::move(options)]() mutable {
-      auto scene = std::make_unique<GamePlayScene>(context, std::move(*preparedChart), std::move(options));
+      auto scene = makeSelectedGameplayScene(
+          context, std::move(*preparedChart), std::move(options));
       finishRecordsLoading();
       if (recordsModal_) recordsModal_->hide();
       context.sceneManager->changeScene(std::move(scene), true);

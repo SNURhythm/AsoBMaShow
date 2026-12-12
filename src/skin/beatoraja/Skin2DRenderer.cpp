@@ -4790,6 +4790,12 @@ SkinFrameEvaluationResult Skin2DRenderer::evaluateFrameImpl(
             stateIndex = 0;
           }
         }
+        // JsonSkinObjectLoader omits images with undeclared sources. Keep
+        // their authored object IDs stable and skip optional decorations
+        // here, before evaluating their draw conditions or click regions.
+        if (!object->critical && image->orderedStates[stateIndex].resource == 0) {
+          continue;
+        }
         if (inputs.movies != nullptr) {
           preparedMovie = inputs.movies->findMovie(
               image->orderedStates[stateIndex].resource);

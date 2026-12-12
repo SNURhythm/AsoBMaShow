@@ -508,7 +508,7 @@ public:
                 SkinBuiltinBindingCatalogView builtins,
                 SkinSafetyPolicy safetyPolicy, std::stop_token stop,
                 StaticSkinDecodeCheckpoint checkpoint,
-                const std::map<int, int> *initialOptionStates,
+                const Lr2SkinParseOptions *initialOptions,
                 Lr2GameplaySkinDecodeResult &result)
       : header_(header), bindings_(builtins), result_(result),
         stop_(stop), checkpoint_(checkpoint),
@@ -518,8 +518,14 @@ public:
         maximumFrames_(static_cast<std::size_t>(safetyPolicy.limit(
             SkinSafetyGuard::LuaDecoderLimit, kMaximumFrames))) {
     model_.header = header;
-    options_ = initialOptionStates != nullptr ? *initialOptionStates
-                                              : configuration.optionStates;
+    // LR2DecideSkinLoader leaves Skin.scene at its 24-hour default unless
+    // an active #SCENETIME overrides it. JSON and Lua assign their own value.
+    if (header.type == 6) model_.timing.sceneMillis = 24 * 60 * 60 * 1000;
+    if (initialOptions) {
+      options_ = *initialOptions;
+    } else {
+      options_.optionStates = configuration.optionStates;
+    }
     if (mode_) {
       const auto size = static_cast<std::size_t>(mode_->lanes);
       note_.resize(size);
@@ -600,7 +606,7 @@ private:
     if (command.name == "SETOPTION") {
       if (!skip_) {
         const int id = requiredStrictInteger(command, 1);
-        options_.insert_or_assign(
+        options_.optionStates.insert_or_assign(
             id, requiredStrictInteger(command, 2) >= 1 ? 1 : 0);
       }
       return true;
@@ -618,15 +624,7 @@ private:
           numeric.push_back(character);
         }
       }
-      const int condition = parseStrictInteger(numeric);
-      const auto found = options_.find(std::abs(condition));
-      const bool enabled =
-          found != options_.end() &&
-          (condition >= 0 ? found->second == 1 : found->second == 0);
-      // LR2SkinLoader falls back to the current MainState for official
-      // BooleanPropertyFactory IDs. Static document decoding has no mutable
-      // MainState, so only configured/load-time options are decidable here.
-      if (!enabled) return false;
+      if (!options_.conditionEnabled(parseStrictInteger(numeric))) return false;
     }
     return true;
   }
@@ -2268,7 +2266,7 @@ private:
   std::size_t workItem_ = 0;
   BeatorajaSkinModel model_;
   std::optional<ModeInfo> mode_;
-  std::map<int, int> options_;
+  Lr2SkinParseOptions options_;
   bool skip_ = false;
   bool ifs_ = false;
   std::uint32_t ordinal_ = 0;
@@ -2351,7 +2349,7 @@ Lr2GameplaySkinDecodeResult Lr2GameplaySkinDecoder::decode(
     SkinBuiltinBindingCatalogView builtins,
     SkinSafetyPolicy safetyPolicy, std::stop_token stop,
     StaticSkinDecodeCheckpoint checkpoint,
-    const std::map<int, int> *initialOptionStates) const {
+    const Lr2SkinParseOptions *initialOptions) const {
   Lr2GameplaySkinDecodeResult result;
   if (stop.stop_requested()) {
     result.cancelled = true;
@@ -2379,7 +2377,7 @@ Lr2GameplaySkinDecodeResult Lr2GameplaySkinDecoder::decode(
       return result;
     }
     DecodeSession session(header, *result.configuration, builtins,
-                          safetyPolicy, stop, checkpoint, initialOptionStates,
+                          safetyPolicy, stop, checkpoint, initialOptions,
                           result);
     session.execute(commands);
     if (result.cancelled) return result;
