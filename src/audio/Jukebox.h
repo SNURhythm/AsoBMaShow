@@ -6,6 +6,7 @@
 #include "GameplayBgaFrame.h"
 #include "../rendering/ContentIdentity.h"
 #include "JukeboxSchedulerWake.h"
+#include "ScheduledAudioEvent.h"
 #include <algorithm>
 #include <array>
 #include <thread>
@@ -96,15 +97,6 @@ SelectBgaPoorSequenceIndexAt(const BgaPoorSequenceSchedule &schedule,
 [[nodiscard]] std::optional<long long>
 NextBgaPoorSequenceStartAfter(const BgaPoorSequenceSchedule &schedule,
                               long long timelineMicros) noexcept;
-
-struct ScheduledAudioEvent {
-  long long timeMicros = 0;
-  int wav = bms_parser::Parser::NoWav;
-  audio::Bus bus = audio::Bus::Bgm;
-  std::uint64_t voiceId = 0;
-  bool setVoiceGain = false;
-  float gain = 1.0F;
-};
 
 enum class JukeboxAudioSource : std::uint8_t {
   BackgroundNote,

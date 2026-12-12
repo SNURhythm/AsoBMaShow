@@ -274,6 +274,7 @@ struct FactoryControl {
   bool rejectConcurrentStreams = false;
   int liveStreams = 0;
   unsigned stalledOutputChecks = 0;
+  std::atomic<int> observeCalls{0};
   std::optional<audio::playback::BackendRunState> authoritativeState;
   std::optional<std::uint32_t> authoritativeSampleRate;
   audio::RenderTimingCallback timingCallback = nullptr;
@@ -333,6 +334,7 @@ public:
   [[nodiscard]] bool isStarted() const override { return started_; }
   [[nodiscard]] audio::playback::BackendStateObservation
   observeState() const override {
+    ++control_->observeCalls;
     return {.state = control_->authoritativeState.value_or(
                 started_ ? audio::playback::BackendRunState::Running
                          : audio::playback::BackendRunState::Stopped)};
@@ -3120,23 +3122,46 @@ void testLongChartScheduleStartsAndAcceptsRealtimeKeysounds() {
   constexpr std::size_t events = 65'540;
   constexpr long long intervalMicros = 60'000;
   auto &state = *static_cast<UserData *>(control->renderUserData)->callbackState;
+  const std::unordered_map<int, path_t> paths{{1, path}, {2, PATH("unloaded")}};
+  const std::array missing{ScheduledAudioEvent{.wav = 1}, ScheduledAudioEvent{.wav = 2}};
+  require(!wrapper.stageScheduledSounds(missing, paths) && state.scheduledSoundCount == 0,
+          "an unloaded mapped owner rejects the whole batch before staging");
+
+  std::vector<ScheduledAudioEvent> schedule;
+  schedule.reserve(events + 1);
+  schedule.push_back({.wav = 99}); // Unmapped replay WAVs remain silent.
   for (std::size_t index = 0; index < events; ++index) {
-    if (index == 65'536) {
-      const auto *storage = state.scheduledSounds.get();
-      resampling_test::failAllocationBytes = 131'072 * sizeof(ScheduledSound);
-      const bool staged = wrapper.stageScheduledSound(
-          path, audio::Bus::Bgm, index * intervalMicros);
-      const bool injected = resampling_test::failAllocationBytes == 0;
-      resampling_test::failAllocationBytes = 0;
-      require(injected && !staged && state.scheduledSoundCount == index &&
-                  state.scheduledSounds.get() == storage &&
-                  state.scheduledSounds[0].startMicros == 0,
-              "failed schedule growth retains all staged events for retry");
-    }
-    require(wrapper.stageScheduledSound(path, audio::Bus::Bgm,
-                                        index * intervalMicros),
-            "a chart over one hour stages every event beyond 65,536 entries");
+    schedule.push_back({.timeMicros = static_cast<long long>(index) * intervalMicros,
+                        .wav = 1});
   }
+  schedule[2] = {.timeMicros = intervalMicros, .wav = 1,
+                 .bus = audio::Bus::Keysound, .voiceId = 7};
+  schedule[3] = {.timeMicros = intervalMicros, .wav = 1,
+                 .bus = audio::Bus::Keysound, .voiceId = 7,
+                 .setVoiceGain = true, .gain = 0.25F};
+  const auto all = std::span(schedule);
+  const auto *storage = state.scheduledSounds.get();
+  constexpr std::size_t prefix = 65'534;
+  const int before = control->observeCalls.load();
+  require(wrapper.stageScheduledSounds(all.first(prefix + 1), paths) &&
+              control->observeCalls == before + 1 && state.scheduledSoundCount == prefix,
+          "one stopped-backend observation stages every mapped event in a chart batch");
+  require(state.scheduledSounds[1].voiceId == 7 && !state.scheduledSounds[1].setVoiceGain &&
+              state.scheduledSounds[2].bus == audio::Bus::Keysound &&
+              state.scheduledSounds[2].voiceId == 7 && state.scheduledSounds[2].setVoiceGain &&
+              state.scheduledSounds[2].gain == 0.25F,
+          "same-time replay voice controls follow their keysound in authored order");
+  const auto tail = all.subspan(prefix + 1);
+  resampling_test::failAllocationBytes = 131'072 * sizeof(ScheduledSound);
+  const bool staged = wrapper.stageScheduledSounds(tail, paths);
+  const bool injected = resampling_test::failAllocationBytes == 0;
+  resampling_test::failAllocationBytes = 0;
+  require(injected && !staged && state.scheduledSoundCount == prefix &&
+              state.scheduledSounds.get() == storage &&
+              state.scheduledSounds[0].startMicros == 0,
+          "failed growth preserves the old schedule without appending a partial tail");
+  require(wrapper.stageScheduledSounds(tail, paths),
+          "a chart over one hour stages every event beyond 65,536 entries");
   require(state.scheduledSoundCount == events &&
               state.scheduledSounds[events - 1].startMicros > 3'600'000'000LL,
           "complete long chart timing survives staging growth");

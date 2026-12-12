@@ -3710,7 +3710,6 @@ void Jukebox::schedule(bms_parser::Chart &chart, bool scheduleNotes,
     for (auto &timeline : measure->TimeLines) {
       if (isCancelled)
         return;
-      std::vector<ScheduledAudioEvent> notes;
       const bool includeTimelineNotes =
           scheduleNotes ||
           (noteScheduleCutoffMicros.has_value() &&
@@ -3725,7 +3724,7 @@ void Jukebox::schedule(bms_parser::Chart &chart, bool scheduleNotes,
             continue;
           if (!wavTableAbs.contains(note->Wav))
             continue;
-          notes.push_back(makeScheduledAudioEvent(
+          audioList.push_back(makeScheduledAudioEvent(
               timeline->Timing, note->Wav, JukeboxAudioSource::ChartNote));
         }
       }
@@ -3736,13 +3735,8 @@ void Jukebox::schedule(bms_parser::Chart &chart, bool scheduleNotes,
           continue;
         if (!wavTableAbs.contains(bgNote->Wav))
           continue;
-        notes.push_back(makeScheduledAudioEvent(
+        audioList.push_back(makeScheduledAudioEvent(
             timeline->Timing, bgNote->Wav, JukeboxAudioSource::BackgroundNote));
-      }
-      for (auto &note : notes) {
-        if (isCancelled)
-          return;
-        audioList.push_back(note);
       }
     }
   }
@@ -3772,7 +3766,9 @@ void Jukebox::schedule(bms_parser::Chart &chart, bool scheduleNotes,
       }
     }
   }
-  std::stable_sort(audioList.begin(), audioList.end(), scheduledAudioEventLess);
+  if (!std::is_sorted(audioList.begin(), audioList.end(), scheduledAudioEventLess)) {
+    std::stable_sort(audioList.begin(), audioList.end(), scheduledAudioEventLess);
+  }
 }
 
 void Jukebox::appendScheduledAudioEvents(
@@ -3807,18 +3803,7 @@ Jukebox::resolveRealtimeKeySound(int wav) const {
 }
 
 bool Jukebox::scheduleAudioFromCursor(size_t cursor) {
-  while (cursor < audioList.size()) {
-    const auto &target = audioList[cursor];
-    if (const auto it = wavTableAbs.find(target.wav); it != wavTableAbs.end()) {
-      if (!audio.stageScheduledSound(it->second, target.bus,
-                                     target.timeMicros, target.voiceId,
-                                     target.setVoiceGain, target.gain)) {
-        return false;
-      }
-    }
-    ++cursor;
-  }
-  return true;
+  return audio.stageScheduledSounds(std::span(audioList).subspan(cursor), wavTableAbs);
 }
 
 void Jukebox::playOverlappingAudioAt(long long micro) {

@@ -2,6 +2,7 @@
 #define MINIAUDIO_IMPLEMENTATION
 #include "AudioWrapper.h"
 #include "AudioFrameTiming.h"
+#include "ScheduledAudioEvent.h"
 #include <stdexcept>
 #include <SDL3/SDL.h>
 #include "decoder.h"
@@ -1896,60 +1897,86 @@ void AudioWrapper::releaseRealtimeSoundReservation() const noexcept {
 bool AudioWrapper::stageScheduledSound(const path_t &path, audio::Bus bus,
                                        long long startMicros, std::uint64_t voiceId,
                                        bool setVoiceGain, float gain) {
-  std::lock_guard<std::mutex> lifecycleLock(deviceLifecycleMutex);
-  std::lock_guard<std::mutex> soundDataLock(soundDataListMutex);
+  const ScheduledAudioEvent event{.timeMicros = startMicros, .wav = 0, .bus = bus,
+                                  .voiceId = voiceId, .setVoiceGain = setVoiceGain,
+                                  .gain = gain};
+  return stageScheduledSoundsImpl({&event, 1}, [&](int) { return &path; });
+}
 
-  const auto indexIt = soundDataIndexMap.find(path);
-  if (indexIt == soundDataIndexMap.end()) {
-    SDL_Log("Sound not found: %s", path_t_to_utf8(path).c_str());
-    return false;
+bool AudioWrapper::stageScheduledSounds(
+    std::span<const ScheduledAudioEvent> events,
+    const std::unordered_map<int, path_t> &paths) {
+  return stageScheduledSoundsImpl(events, [&](int wav) -> const path_t * {
+    const auto found = paths.find(wav);
+    return found == paths.end() ? nullptr : &found->second;
+  });
+}
+
+template <typename FindPath>
+bool AudioWrapper::stageScheduledSoundsImpl(
+    std::span<const ScheduledAudioEvent> events, FindPath findPath) {
+  if (events.empty()) return true;
+  std::lock_guard lifecycleLock(deviceLifecycleMutex);
+  std::lock_guard soundDataLock(soundDataListMutex);
+
+  // Validate under the same locks used to publish. A missing owner or failed
+  // growth must leave the previous schedule intact, including on a seek.
+  size_t count = 0;
+  for (const auto &event : events) {
+    const auto *path = findPath(event.wav);
+    if (!path) continue;
+    const auto owner = soundDataIndexMap.find(*path);
+    if (owner == soundDataIndexMap.end() ||
+        owner->second >= soundDataList.size() || !soundDataList[owner->second]) {
+      SDL_Log("Sound not found: %s", path_t_to_utf8(*path).c_str());
+      return false;
+    }
+    ++count;
   }
+  if (count == 0) return true;
 
   if (!backend) {
     closeRealtimeSoundGateAndWait();
     backendState.store(audio::playback::BackendRunState::Unknown,
                        std::memory_order_release);
     SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
-                 "Audio backend is unavailable for scheduled %s",
-                 path_t_to_utf8(path).c_str());
+                 "Audio backend is unavailable for chart scheduling");
     return false;
   }
   const auto observed = backend->observeState();
   backendState.store(observed.state, std::memory_order_release);
   if (!audio::playback::CanMutateCallbackStateDirectly(observed.state)) {
     SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
-                 "Audio backend is not stopped for staged %s: %s",
-                 path_t_to_utf8(path).c_str(), observed.diagnostic.c_str());
+                 "Audio backend is not stopped for chart scheduling: %s",
+                 observed.diagnostic.c_str());
     return false;
   }
   closeRealtimeSoundGateAndWait();
 
-  auto &soundData = soundDataList[indexIt->second];
-  const uint64_t sequence =
-      scheduledSoundSequence.fetch_add(1, std::memory_order_acq_rel);
-
-  {
-    std::lock_guard<std::mutex> commandLock(audioCommandMutex);
-    if (!audio::playback::PrepareScheduledSoundCapacity(
-            callbackState, callbackState.scheduledSoundCount + 1)) {
-      SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
-                   "Unable to allocate the complete chart audio schedule");
-      return false;
-    }
+  std::lock_guard commandLock(audioCommandMutex);
+  if (count > std::numeric_limits<size_t>::max() - callbackState.scheduledSoundCount ||
+      !audio::playback::PrepareScheduledSoundCapacity(
+          callbackState, callbackState.scheduledSoundCount + count)) {
+    SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
+                 "Unable to allocate the complete chart audio schedule");
+    return false;
+  }
+  auto sequence = scheduledSoundSequence.fetch_add(count, std::memory_order_acq_rel);
+  for (const auto &event : events) {
+    const auto *path = findPath(event.wav);
+    if (!path) continue;
+    const auto &sound = soundDataList[soundDataIndexMap.at(*path)];
     if (!audio::playback::InsertScheduledSound(
-            callbackState, {.soundData = soundData.get(),
-                            .bus = bus,
-                            .startMicros = startMicros,
-                            .sequence = sequence,
-                            .gain = gain,
-                            .voiceId = voiceId,
-                            .setVoiceGain = setVoiceGain})) {
-      SDL_Log("Audio scheduling capacity exhausted; dropping scheduled %s",
-              path_t_to_utf8(path).c_str());
+            callbackState, {.soundData = sound.get(),
+                            .bus = event.bus,
+                            .startMicros = event.timeMicros,
+                            .sequence = sequence++,
+                            .gain = event.gain,
+                            .voiceId = event.voiceId,
+                            .setVoiceGain = event.setVoiceGain})) {
       return false;
     }
   }
-
   return true;
 }
 
