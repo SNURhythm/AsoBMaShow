@@ -19,6 +19,7 @@ namespace rendering { int window_width=1920,window_height=1080; bool compactMenu
 struct Safe { int top=0,left=0,bottom=0,right=0; };
 Safe getSafeAreaInsetsUi(){return {};}
 constexpr int kRootPadding=0,kMenuHeaderHeight=80;
+bool menuHeaderStacks() { return rendering::window_width<1000; }
 namespace i18n { using Text=std::string; }
 namespace kombo { inline int day=1; int today(){return day;} }
 struct ChartMetaRecord { struct {std::filesystem::path BmsPath;} meta; };
@@ -67,6 +68,7 @@ struct MainMenuScene {
  // Reset-only stand-in; cache matching is covered by the chart-reload fixture.
  int randomAvailabilityCache=0;
  std::string musicStatusMessage;
+ void updateSearchFocus() {}
  void update(float);void applyPendingUiUpdates();void refreshScoreClearRanksIfNeeded();
  void selectTab(Tab tab){activeTab_=tab;}
  bool applyPendingTabSwitch(){return true;}bool selectorTabActive(){return activeTab_==Tab::Play||activeTab_==Tab::Course;}

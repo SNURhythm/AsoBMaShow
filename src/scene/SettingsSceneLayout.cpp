@@ -267,6 +267,7 @@ void SettingsScene::ensureLayoutUpToDate() {
   lastSafeBottom = safe.bottom;
   lastSafeRight = safe.right;
   initView();
+  revealSettingsSearchResult();
   lastLaidOutTab = activeTab;
   lastLaidOutPreviewActive = previewActive;
   lastLaidOutPreviewPanelPage = previewPanelPage;

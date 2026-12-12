@@ -127,6 +127,7 @@ private:
   AppearancePage appearancePage = AppearancePage::Skin;
   bool skinDetailsVisible = false;
   std::string settingsSearchQuery;
+  std::string_view pendingSettingsSearchLabel;
   bool settingsSearchOpen = false;
   bool settingsScrollResetRequested = false;
   std::string pendingSectionAction;
@@ -169,7 +170,8 @@ private:
   };
 
   bool selectSettingsTab(SettingsTab tab);
-  void openSettingsSearchResult(settings_search::Destination destination);
+  void openSettingsSearchResult(settings_search::Result result);
+  void revealSettingsSearchResult();
   void appendSettingsSearch(View *body, const settings_scene::LayoutMetrics &metrics);
   void appendAppearanceNavigation(View *body, const settings_scene::LayoutMetrics &metrics);
   void appendAppearanceShortcut(View *body, const settings_scene::LayoutMetrics &metrics, AppearancePage page);

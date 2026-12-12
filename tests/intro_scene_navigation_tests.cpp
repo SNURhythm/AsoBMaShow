@@ -51,6 +51,38 @@ void testKeyboardNavigationAndEnterActivateSettings() {
           "Enter activates the keyboard-selected Settings button");
 }
 
+void testFirstVisitHasOneTourEntryAndKeepsNoticeReachable() {
+  constexpr auto layout = MusicSelectKeyLayout::Beat7K;
+  IntroSceneNavigation navigation(layout);
+  navigation.reset(layout, false);
+  int time = 0;
+  auto press = [&](MusicSelectControlKey key) {
+    auto input = logicalInput(layout);
+    input.controlHeld.insert(key);
+    input.controlPressed.insert(key);
+    const auto result = navigation.process(input, ++time);
+    time += 1000;
+    (void)navigation.process(logicalInput(layout), time);
+    return result;
+  };
+  require(!navigation.showsTutorialReplay() &&
+              press(MusicSelectControlKey::Enter).activated == IntroSceneChoice::Start,
+          "Get started is the sole entry to the initial tour");
+  press(MusicSelectControlKey::Down);
+  press(MusicSelectControlKey::Down);
+  require(press(MusicSelectControlKey::Enter).activated == IntroSceneChoice::PublicApology,
+          "the notice follows Settings on first visit");
+  navigation.cancelInput(layout);
+  press(MusicSelectControlKey::Up);
+  require(navigation.choice() == IntroSceneChoice::Settings,
+          "returning from the notice must also skip the hidden replay action");
+  navigation.reset(layout, true);
+  press(MusicSelectControlKey::Down);
+  press(MusicSelectControlKey::Down);
+  require(navigation.showsTutorialReplay() && navigation.choice() == IntroSceneChoice::Tutorial,
+          "returning players can replay the tour");
+}
+
 void testConfiguredNavigationAndStartArePointerIndependent() {
   constexpr auto layout = MusicSelectKeyLayout::Beat7K;
   IntroSceneNavigation navigation(layout);
@@ -99,6 +131,7 @@ int main() {
             "navigation must stop at the last start-screen action");
   }
   testKeyboardNavigationAndEnterActivateSettings();
+  testFirstVisitHasOneTourEntryAndKeepsNoticeReachable();
   testConfiguredNavigationAndStartArePointerIndependent();
   return 0;
 }

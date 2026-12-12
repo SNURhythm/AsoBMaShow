@@ -145,7 +145,15 @@ private:
   void refreshTabPresentation();
   bool renderViewBeforeScene(const View *view) const override;
   bool showTutorial_ = false;
-  bool findBmsAvailableWithoutTutorial_ = false;
+  bool libraryDrawerOpen_ = false;
+  bool moreActionsOpen_ = false;
+  bool searchFocused_ = false;
+  bool searchPointerDown_ = false;
+  double searchScrollBeforeFocus_ = 0;
+  double searchScrollAfterFocus_ = 0;
+#if TARGET_OS_ANDROID
+  Uint64 nextKeyboardCheck_ = 0;
+#endif
   NewcomerTutorialView *tutorial_ = nullptr;
   Button *addFolderButton_ = nullptr;
   ScrollView *tutorialRightScroll_ = nullptr;
@@ -259,9 +267,10 @@ private:
     int totalCount = 0;
     BoundedPageCache<ChartMetaRecord> pageCache;
     std::optional<ChartMetaRecord> leadingRecord;
+    // Shuffle choices belong to the current query but never occupy list indices.
     std::vector<ChartMetaRecord> randomRecords;
     [[nodiscard]] int leadingCount() const {
-      return static_cast<int>(randomRecords.size()) + (leadingRecord ? 1 : 0);
+      return leadingRecord ? 1 : 0;
     }
     [[nodiscard]] int randomRecordIndex(const ChartMetaRecord &record) const {
       for (std::size_t i = 0; i < randomRecords.size(); ++i) {
@@ -282,7 +291,7 @@ private:
   OverlayPortal *overlayPortal = nullptr;
   DecideLoadingOverlay *decideOverlay_ = nullptr;
   std::unique_ptr<ContextMenuView> revealContextMenu;
-  std::unique_ptr<ContextMenuView> addBmsContextMenu_;
+  std::unique_ptr<ContextMenuView> selectorContextMenu_;
   std::unique_ptr<ReplayRecordsModal> recordsModal_;
   ImageView *jacketView = nullptr;
   ChartDetailsView *chartDetailsView_ = nullptr;
@@ -455,6 +464,13 @@ private:
   void resetSelectionState();
   void initView(ApplicationContext &context);
   void updatePanelLayout();
+  void updateSelectorVisibility();
+  void trackSearchPointer(const SDL_Event &event);
+  void updateSearchFocus();
+  void setLibraryDrawerOpen(bool open);
+  void buildEmptyLibraryView(View *parent);
+  void refreshChartListActions(int count);
+  bool hasChartFilters() const;
   void updatePhonePanelLayout();
   float portraitDetailsHeight(float availableHeight) const;
   void updateMenuPresentation(bool portrait);
@@ -624,11 +640,14 @@ private:
 #if TARGET_OS_ANDROID
   void buildFileActionsModal();
   void resizeFileActionsModal();
-  void showFileActionsModal();
+  void showFileActionsModal(bool folder = false);
 #endif
   void resizeTasksModal();
   void resizeParseLogModal();
   void toggleAddBmsMenu();
+  void toggleShuffleMenu();
+  void showSelectorMenu(View *anchor, std::vector<ContextMenuView::Action> actions);
+  void handleSelectorAction(const std::string &action);
   void buildTasksModal();
   void showTasksModal(bool downloads = false);
   void hideTasksModal();
@@ -644,7 +663,7 @@ private:
   void refreshReplayAvailability(const ChartMetaRecord *record);
   void setReplayButtonVisible(bool visible);
   void buildPlayOptionsModal();
-  void showPlayOptionsModal();
+  void showPlayOptionsModal(PlayOptionsSection section = PlayOptionsSection::Default);
   void hidePlayOptionsModal();
   void openReplayRecordsForSelection();
   void shareReplayFile(const replay::ReplayFileActionRequest &request);

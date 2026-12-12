@@ -24,9 +24,10 @@ public:
   explicit IntroSceneNavigation(MusicSelectKeyLayout layout)
       : processor_({.layout = layout}) {}
 
-  void reset(MusicSelectKeyLayout layout) {
+  void reset(MusicSelectKeyLayout layout, bool showTutorialReplay) {
     processor_ = MusicSelectInputProcessor({.layout = layout});
     choice_ = IntroSceneChoice::Start;
+    showTutorialReplay_ = showTutorialReplay;
     startHeld_ = false;
   }
 
@@ -57,6 +58,10 @@ public:
       default:
         break;
       }
+      if (!showTutorialReplay_ && next == IntroSceneChoice::Tutorial) {
+        next = choice_ == IntroSceneChoice::Settings
+            ? IntroSceneChoice::PublicApology : IntroSceneChoice::Settings;
+      }
       if (next != choice_) {
         choice_ = next;
         result.selectionChanged = true;
@@ -67,9 +72,11 @@ public:
   }
 
   [[nodiscard]] IntroSceneChoice choice() const noexcept { return choice_; }
+  [[nodiscard]] bool showsTutorialReplay() const noexcept { return showTutorialReplay_; }
 
 private:
   MusicSelectInputProcessor processor_;
   IntroSceneChoice choice_ = IntroSceneChoice::Start;
+  bool showTutorialReplay_ = true;
   bool startHeld_ = false;
 };

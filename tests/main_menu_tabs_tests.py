@@ -98,6 +98,7 @@ ChartMetaQuery chartQueryForSameFolder(const std::filesystem::path &folder,
 }
 }
 namespace rendering { int window_width=1920; }
+bool menuHeaderStacks() { return rendering::window_width<1000; }
 struct Insets { int top=0; };
 Insets getSafeAreaInsetsUi() { return {}; }
 using EventHandleResult = int;
@@ -238,7 +239,7 @@ struct MainMenuScene : Scene {
   void requestLibraryReload(bool includeFolders);
   View root;
   TextInputBox search;
-  View *rootLayout=&root, *searchBox=&search, *revealContextMenu=nullptr, *addBmsContextMenu_=nullptr, *readmeModal_=nullptr, *tasksDialog_=nullptr;
+  View *rootLayout=&root, *searchBox=&search, *revealContextMenu=nullptr, *selectorContextMenu_=nullptr, *readmeModal_=nullptr, *tasksDialog_=nullptr;
   std::vector<View*> views;
   Preview *previewWorker_=nullptr;
   Recycler<ChartMetaRecord> songs;
@@ -275,6 +276,7 @@ struct MainMenuScene : Scene {
     chartFilterPanelVisible=visible;
     if (!visible) chartKeyModeDropdownOpen=false;
   }
+  void trackSearchPointer(const SDL_Event &) {}
   void updatePanelLayout() {} void refreshTabPresentation() {}
   // Production stops playback and clears the parsed chart, retaining metadata.
   void stopAndClearSelectedChart() {}
@@ -873,7 +875,7 @@ struct MainMenuScene {
        *findBmsModal_=&finder, *archiveUnzipModal_=&archive, *tasksDialog_=nullptr;
   View *tabLoadingOverlay_=nullptr, *playOptionsModal=nullptr,
        *overlayPortal=nullptr, *decideOverlay_=nullptr,
-       *revealContextMenu=nullptr, *addBmsContextMenu_=nullptr, *parseLogModalRoot=nullptr,
+       *revealContextMenu=nullptr, *selectorContextMenu_=nullptr, *parseLogModalRoot=nullptr,
        *musicModalRoot=nullptr, *tasksModalRoot=nullptr, *tutorial_=nullptr;
   int lastLayoutWidth=-1,lastLayoutHeight=-1,lastSafeTop=-1,lastSafeLeft=-1,
       lastSafeBottom=-1,lastSafeRight=-1;

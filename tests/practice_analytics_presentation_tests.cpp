@@ -50,6 +50,14 @@ void testExactSectionHitMappingIgnoresVisualGrouping() {
           "hit mapping retains every original section boundary");
 }
 
+void testSectionRangeKeepsViewerPrecision() {
+  using practice_analytics_presentation::formatSectionRange;
+  require(formatSectionRange(8'000'000, 10'000'000) == "0:08–0:10",
+          "whole-second ranges keep the action label compact");
+  require(formatSectionRange(59'999'980, 60'007'556) == "0:59.999–1:00.007",
+          "fractional ranges match viewer boundaries across a minute");
+}
+
 void testPointerCaptureSeparatesMouseTouchAndCancelsReliably() {
   using namespace practice_analytics_presentation;
   PointerCaptureState state;
@@ -143,6 +151,7 @@ void testResultVideoSlidesAnalyticsInEqualThirds() {
 int main() {
   testVisualGroupsPoolSectionAccuracy();
   testExactSectionHitMappingIgnoresVisualGrouping();
+  testSectionRangeKeepsViewerPrecision();
   testPointerCaptureSeparatesMouseTouchAndCancelsReliably();
   testBaselineLayoutHasShrinkRoomWithoutClippingControls();
   testResultPhotoExportsEveryAnalyticsModeInDisplayOrder();

@@ -14,6 +14,7 @@
 #include "DropdownView.h"
 #include "OverlayPortal.h"
 #include "PlayOptionSectionView.h"
+#include "ScrollView.h"
 #include "SnappedSlider.h"
 #include "TextView.h"
 #include "AppTheme.h"
@@ -121,6 +122,11 @@ PlayOptionsPanelView::PlayOptionsPanelView(
   setAlignItems(YGAlignStretch);
   setGap(8);
 
+  const auto addSection = [this](PlayOptionsSection section, View *header) {
+    sectionHeaders[static_cast<std::size_t>(section)] = header;
+    addView(header);
+  };
+
   auto *rulesetSectionLabel = makeLabel(i18n::message("play_options.ruleset.label"));
   rulesetSectionLabel->setName("ruleset-section-label");
   addView(makeSectionHeader(rulesetSectionLabel, ui_icons::kRuleset, false));
@@ -136,7 +142,7 @@ PlayOptionsPanelView::PlayOptionsPanelView(
   if (layout.showGauge) {
     gaugeSectionLabel = makeLabel(i18n::message("play_options.gauge.label"));
     gaugeSectionLabel->setName("gauge-section-label");
-    addView(makeSectionHeader(gaugeSectionLabel, ui_icons::kHeart));
+    addSection(PlayOptionsSection::Gauge, makeSectionHeader(gaugeSectionLabel, ui_icons::kHeart));
     gaugeChoice = new ChoiceControlView([this](const std::string &id) {
       for (const auto type : kGaugeTypes) {
         if (id != gaugeLabel(type, GaugeAutoShiftMode::None)) continue;
@@ -181,7 +187,8 @@ PlayOptionsPanelView::PlayOptionsPanelView(
     addView(gaugeAutoShiftBoundsSection);
   }
 
-  addView(makeSectionHeader(makeLabel(i18n::message("play_options.section.play_option.label")), ui_icons::kShuffle));
+  addSection(PlayOptionsSection::Random, makeSectionHeader(
+      makeLabel(i18n::message("play_options.section.play_option.label")), ui_icons::kShuffle));
   playOptionSection = new PlayOptionSectionView(
       {.onOptionSelected =
            [this](const std::string &option) {
@@ -219,7 +226,7 @@ PlayOptionsPanelView::PlayOptionsPanelView(
   addView(longNoteModeChoice);
 
   assistOptionLabel = makeLabel(i18n::message("play_options.assist_option.label"));
-  addView(makeSectionHeader(assistOptionLabel, ui_icons::kLifeRing));
+  addSection(PlayOptionsSection::Assist, makeSectionHeader(assistOptionLabel, ui_icons::kLifeRing));
   assistOptionChoice = new ChoiceControlView([this](const std::string &id) {
     if (state.assistOptionLocked) return false;
     if (callbacks.onAssistOptionSelected) callbacks.onAssistOptionSelected(id);
@@ -246,6 +253,7 @@ PlayOptionsPanelView::PlayOptionsPanelView(
       callbacks.onPlaybackRateSelected(percent);
     }
   });
+  playbackRateSlider->setName("playback-rate-slider");
   playbackRateSlider->setFlex(1.0F)->setMinWidth(180);
   playbackRateRow->addView(playbackRateSlider);
   playbackRateText = new TextView(kFont, 22);
@@ -272,7 +280,7 @@ PlayOptionsPanelView::PlayOptionsPanelView(
   playbackModeDropdown->setName("playback-mode-dropdown");
   playbackModeDropdown->setWidthPercent(100.0f);
   playbackGroup->addView(playbackModeDropdown);
-  addView(playbackGroup);
+  addSection(PlayOptionsSection::Speed, playbackGroup);
 
   addView(makeSectionHeader(makeLabel(i18n::message("play_options.club_mode.label")), ui_icons::kPlay));
   clubModeButtonContent = new ToggleButtonContent("", 18, 17);
@@ -357,7 +365,8 @@ PlayOptionsPanelView::PlayOptionsPanelView(
     children->addView(retryPatternChoice);
     addView(children);
 
-    addView(makeSectionHeader(makeLabel(i18n::message("play_options.pacemaker.label")), ui_icons::kFlagCheckered));
+    addSection(PlayOptionsSection::Target, makeSectionHeader(
+        makeLabel(i18n::message("play_options.pacemaker.label")), ui_icons::kFlagCheckered));
     pacemakerChoice = new ChoiceControlView([this](const std::string &id) {
       if (callbacks.onPacemakerSelected) callbacks.onPacemakerSelected(id);
       return true;
@@ -375,6 +384,17 @@ PlayOptionsPanelView::PlayOptionsPanelView(
     pacemakerDisplayChoice->setName("pacemaker-display-choice");
     addView(pacemakerDisplayChoice);
   }
+}
+
+void PlayOptionsPanelView::scrollToSection(ScrollView &scroll,
+                                           PlayOptionsSection section) const {
+  const auto index = static_cast<std::size_t>(section);
+  const auto *content = scroll.getContentView();
+  if (!content || index >= sectionHeaders.size() || !sectionHeaders[index]) return;
+  // Both positions include the old scroll offset. Their difference is stable
+  // across repeated jumps, width changes and conditional gauge controls.
+  scroll.cancelPointerInput();
+  scroll.setScrollOffset(sectionHeaders[index]->getY() - content->getY());
 }
 
 void PlayOptionsPanelView::refresh(const PlayOptionsPanelState &newState) {

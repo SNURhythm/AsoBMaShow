@@ -435,11 +435,18 @@ void ChartDetailsView::setCompact(bool compact) {
   visible(scoreSlot_, !compact);
   visible(rate_, compact);
   personalBest_->setPadding(Edge::All, compact ? 14 : 0);
+  // On short landscape screens the summary is hidden. Keep its level row
+  // above the score, and restore level-before-tempo order when widening.
+  const bool compactLandscape = !compact && rendering::compactMenuCanvasActive;
+  const int levelHeight = compactLandscape ? 40 : 46;
+  levelLine_->moveTo(compactLandscape ? *this : *levelGroup_);
+  levelLine_->setHeight(levelHeight);
+  tempo_->moveTo(compactLandscape ? *summary_ : *levelGroup_);
   difficulty_->moveTo(*levelLine_);
   chartLevel_->moveTo(*levelLine_);
   difficulty_->moveTo(compact ? *this : *levelLine_);
   chartLevel_->moveTo(compact ? *this : *levelLine_);
-  difficulty_->setWidth(YGUndefined)->setHeight(compact ? kDifficultyHeight : 46);
+  difficulty_->setWidth(YGUndefined)->setHeight(compact ? kDifficultyHeight : levelHeight);
   difficulty_->setFlexShrink(compact ? 0 : 1);
   difficulty_->setPadding(Edge::Left, compact ? 0 : 12)->setPadding(Edge::Right, compact ? 0 : 12);
   chartLevel_->setFlex(compact ? 0 : 1)->setMinWidth(compact ? 0 : 96)->setHeight(compact ? 28 : 36);

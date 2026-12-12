@@ -7,6 +7,15 @@
 using namespace settings_scene;
 
 namespace {
+TextView *findSettingLabel(View *view, const std::string &label) {
+  if (!view || !view->getVisible() || view->getHeight() <= 0) return nullptr;
+  if (auto *text = dynamic_cast<TextView *>(view); text && text->getText() == label) return text;
+  for (auto *child : view->getChildren()) {
+    if (auto *found = findSettingLabel(child, label)) return found;
+  }
+  return nullptr;
+}
+
 Button *sectionButton(const LayoutMetrics &metrics, const i18n::Text &label,
                       std::function<void()> action, bool enabled = true) {
   auto *text = makeText(label, metrics.smallTextSize, app_theme::textPrimary(),
@@ -180,7 +189,8 @@ void SettingsScene::appendAppearanceNavigation(View *body, const LayoutMetrics &
   body->addView(tabs);
 }
 
-void SettingsScene::openSettingsSearchResult(settings_search::Destination destination) {
+void SettingsScene::openSettingsSearchResult(settings_search::Result result) {
+  const auto destination = result.destination;
   using Destination = settings_search::Destination;
   SettingsTab tab = SettingsTab::GameplaySkins;
   switch (destination) {
@@ -199,6 +209,8 @@ void SettingsScene::openSettingsSearchResult(settings_search::Destination destin
   default: break;
   }
   if (!selectSettingsTab(tab)) return;
+  pendingSettingsSearchLabel = result.title == settings_search::sectionTitle(destination)
+      ? std::string_view{} : result.title;
   settingsSearchQuery.clear();
   settingsSearchOpen = false;
   settingsScrollResetRequested = true;
@@ -216,6 +228,26 @@ void SettingsScene::openSettingsSearchResult(settings_search::Destination destin
   default: break;
   }
   lastLayoutWidth = -1;
+}
+
+void SettingsScene::revealSettingsSearchResult() {
+  const auto key = pendingSettingsSearchLabel;
+  pendingSettingsSearchLabel = {};
+  if (key.empty() || !scrollView) return;
+  auto *content = scrollView->getContentView();
+  const auto label = i18n::message(key.data()).resolve();
+  auto *match = findSettingLabel(content, label);
+  if (!match) return; // Some controls are conditional on the device or selected skin.
+  scrollView->setScrollOffset(match->getY() - content->getY() - 16);
+  match->setBackgroundColor(app_theme::withAlpha(app_theme::cyan(), 52));
+  // The view may be rebuilt or closed before the highlight expires.
+  defer([this, label, tab = activeTab] {
+    if (scrollView && activeTab == tab) {
+      if (auto *match = findSettingLabel(scrollView->getContentView(), label))
+        match->clearBackgroundColor();
+    }
+    return true;
+  }, 1600);
 }
 
 void SettingsScene::appendSettingsSearch(View *body, const LayoutMetrics &metrics) {
@@ -257,9 +289,11 @@ void SettingsScene::appendSettingsSearch(View *body, const LayoutMetrics &metric
   results->setGap(4);
   std::vector<std::pair<std::string_view, Button *>> buttons;
   for (const auto &entry : settings_search::entries) {
-    auto *button = sectionButton(metrics, i18n::message(entry.title.data()), [this, destination = entry.destination] {
-      openSettingsSearchResult(destination);
-    });
+    const auto section = settings_search::sectionTitle(entry.destination);
+    const auto title = i18n::message(entry.title.data());
+    const auto label = section == entry.title ? title : i18n::message("settings.clarity.search_result",
+        {{"section", i18n::message(section.data())}, {"setting", title}});
+    auto *button = sectionButton(metrics, label, [this, entry] { openSettingsSearchResult(entry); });
     button->setWidthPercent(100);
     button->setFlexShrink(0);
     results->addView(button);

@@ -1,6 +1,7 @@
 #include "../src/AppSettingsStore.h"
 #include "../src/settings/AppearanceSections.h"
 #include "../src/scene/SettingsSearch.h"
+#include "../src/i18n/Localization.h"
 #include "../src/ScratchlessGameplayPolicy.h"
 #include "../src/AtomicFile.h"
 #include "../src/VersionedJson.h"
@@ -3286,9 +3287,28 @@ void testAppearanceSections() {
 
 void testSettingsSearch() {
   using namespace settings_search;
-  const auto resolve = [](std::string_view id) {
-    return id == "settings.clarity.overlays" ? std::string("공유 오버레이") : std::string(id);
-  };
+  const auto resolve = [](std::string_view id) { return i18n::tr(id.data()); };
+  const auto previousLanguage = i18n::language();
+  for (const auto language : {i18n::Language::English, i18n::Language::Korean, i18n::Language::Japanese,
+                              i18n::Language::SimplifiedChinese, i18n::Language::TraditionalChinese}) {
+    i18n::setLanguage(language);
+    const auto sfx = search("SFX", resolve);
+    expect(sfx.size() == 2 && sfx[0].title == "settings.audio.volume.gameplay_sfx.label" &&
+               sfx[1].title == "settings.audio.volume.menu_sfx.label",
+           "SFX finds both volume controls in every locale");
+    for (const auto key : {"settings.audio.volume.gameplay_sfx.label", "settings.audio.volume.menu_sfx.label",
+                           "settings.audio.count_in.label"}) {
+      const auto query = std::string(i18n::tr("settings.navigation.audio.label")) + " " + i18n::tr(key);
+      const auto matches = search(query, resolve);
+      expect(std::ranges::any_of(matches, [key](const Result &entry) {
+        return entry.destination == Destination::Audio && entry.title == key;
+      }), "a localized Audio breadcrumb reaches the named control");
+    }
+    const auto countIn = search("Count-in", resolve);
+    expect(countIn.size() == 1 && countIn[0].title == "settings.audio.count_in.label",
+           "the hyphenated Count-in alias resolves directly to the setting");
+  }
+  i18n::setLanguage(i18n::Language::Korean);
   const auto timing = search("  +/- MS  ", resolve);
   expect(!timing.empty() && timing.front().destination == Destination::Skin,
          "search accepts aliases and routes custom timing to selected skin");
@@ -3299,6 +3319,7 @@ void testSettingsSearch() {
          "search uses localized section titles");
   expect(search("not-a-setting-xyz", resolve).empty(), "unknown search has no matches");
   expect(search("   ", resolve).empty(), "empty query does not cover the settings page");
+  i18n::setLanguage(previousLanguage);
 }
 
 int main() {

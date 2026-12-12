@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <sstream>
 
 namespace practice_analytics_presentation {
 namespace {
@@ -36,6 +38,21 @@ makeVisualGroup(std::span<const practice::SectionAnalysis> sections,
 }
 
 } // namespace
+
+std::string formatSectionRange(long long startMicros, long long endMicros) {
+  // Match the chart viewer's millisecond precision, omitting zero fractions.
+  std::ostringstream text;
+  const auto appendTime = [&](long long micros) {
+    const auto millis = std::max(0LL, micros) / 1'000;
+    text << millis / 60'000 << ':' << std::setfill('0') << std::setw(2)
+         << (millis / 1'000) % 60;
+    if (millis % 1'000 != 0) text << '.' << std::setw(3) << millis % 1'000;
+  };
+  appendTime(startMicros);
+  text << "–";
+  appendTime(endMicros);
+  return text.str();
+}
 
 std::vector<VisualSectionGroup>
 visualSectionGroups(std::span<const practice::SectionAnalysis> sections,

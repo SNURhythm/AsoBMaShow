@@ -53,6 +53,7 @@
 #include "../view/IconText.h"
 #include "../view/IconButtonContent.h"
 #include "../view/SelectorButtonContent.h"
+#include "../view/ViewVisibility.h"
 #include "../view/LibraryFolderItemView.h"
 #include "../view/OverlayPortal.h"
 #include "MainMenuPreviewController.h"
@@ -212,6 +213,14 @@ Button *makePrimarySelectorButton(const i18n::Text &label, uint32_t glyph,
 
 constexpr int kRootPadding = 0;
 constexpr int kMenuHeaderHeight = 80;
+
+bool menuHeaderStacks() {
+  return rendering::window_width < 1000 &&
+      !(rendering::compactMenuCanvasActive && rendering::window_width >= rendering::window_height);
+}
+
+using view_visibility::setLayoutVisible;
+
 constexpr int kPlayDockHeight = 120;
 constexpr int kLibraryPanelWidth = 350;
 constexpr int kDetailsPanelWidth = 540;
@@ -695,8 +704,6 @@ const ChartMetaRecord &MainMenuScene::ChartListPageCache::get(int index) const {
   if (index < 0 || index >= totalCount) {
     return pageCache.get(pageCache.size());
   }
-  if (index < static_cast<int>(randomRecords.size())) return randomRecords[index];
-  index -= static_cast<int>(randomRecords.size());
   if (leadingRecord.has_value()) {
     if (index == 0) {
       return *leadingRecord;
@@ -707,6 +714,7 @@ const ChartMetaRecord &MainMenuScene::ChartListPageCache::get(int index) const {
 }
 
 EventHandleResult MainMenuScene::handleEvents(SDL_Event &event) {
+  trackSearchPointer(event);
   if (pendingTab_) return {};
   if (tutorial_ != nullptr && tutorial_->getVisible()) {
     (void)tutorial_->handleEvents(event);
@@ -850,11 +858,11 @@ void MainMenuScene::completeTabSwitch(Tab tab) {
     scene->onPause();
   }
   for (auto *view : views) view->cancelPointerInput();
-  if (addBmsContextMenu_) addBmsContextMenu_->dismiss();
+  if (selectorContextMenu_) selectorContextMenu_->dismiss();
   if (revealContextMenu) revealContextMenu->dismiss();
   activeTab_ = tab;
   const float inset = getSafeAreaInsetsUi().top +
-      kMenuHeaderHeight * (rendering::window_width < 1000 ? 2 : 1);
+      kMenuHeaderHeight * (menuHeaderStacks() ? 2 : 1);
   const auto returnToPlay = [this] { selectTab(Tab::Play); };
   bool initializedUtilityTab = false;
   if (tab == Tab::Music && !musicTab_) {
@@ -897,7 +905,8 @@ void MainMenuScene::completeTabSwitch(Tab tab) {
     if (state.selected) {
       int index = -1;
       if (state.selected->randomSelect) {
-        index = chartListCache.randomRecordIndex(*state.selected);
+        if (chartListCache.randomRecordIndex(*state.selected) >= 0)
+          recyclerView->onSelected(*state.selected, -1);
       } else if (chartListCache.leadingRecord &&
           ((state.selected->courseStart && chartListCache.leadingRecord->courseStart) ||
            (state.selected->unzipAll && chartListCache.leadingRecord->unzipAll))) {
@@ -981,7 +990,7 @@ void MainMenuScene::refreshTabPresentation() {
   body->setDisplay(selector ? YGDisplayFlex : YGDisplayNone);
   body->setVisible(selector);
   auto *dock = rootLayout->findViewByName("mainMenuPlayDock");
-  const bool showDock = selector && rendering::window_width >= rendering::window_height;
+  const bool showDock = selector && !searchFocused_ && rendering::window_width >= rendering::window_height;
   dock->setDisplay(showDock ? YGDisplayFlex : YGDisplayNone);
   dock->setVisible(showDock);
   const std::array<const char *, 5> labels{"PLAY", "COURSE", "MUSIC", "IR", "KOMBO"};
@@ -990,7 +999,7 @@ void MainMenuScene::refreshTabPresentation() {
     tab_button::style(button, index == static_cast<size_t>(activeTab_));
   }
   const float inset = getSafeAreaInsetsUi().top +
-      kMenuHeaderHeight * (rendering::window_width < 1000 ? 2 : 1);
+      kMenuHeaderHeight * (menuHeaderStacks() ? 2 : 1);
   if (musicTab_) musicTab_->setTabTopInset(inset);
   if (irTab_) irTab_->setTabTopInset(inset);
   if (komboTab_) komboTab_->setTabTopInset(inset);
@@ -1066,6 +1075,7 @@ void MainMenuScene::init() {
 
 void MainMenuScene::onInputQueueOverflow() {
   Scene::onInputQueueOverflow();
+  searchPointerDown_ = false;
   if (auto *scene = activeUtilityTab()) scene->onInputQueueOverflow();
 }
 
@@ -1101,7 +1111,7 @@ void MainMenuScene::onPause() {
     willStart.store(false);
   }
   onApplicationBackgroundChanged(true);
-  if (addBmsContextMenu_) addBmsContextMenu_->dismiss();
+  if (selectorContextMenu_) selectorContextMenu_->dismiss();
   if (revealContextMenu != nullptr) {
     revealContextMenu->dismiss();
   }
@@ -1256,7 +1266,7 @@ void MainMenuScene::applyThemeChange() {
       view->propagateThemeChange();
     }
   }
-  if (addBmsContextMenu_) addBmsContextMenu_->propagateThemeChange();
+  if (selectorContextMenu_) selectorContextMenu_->propagateThemeChange();
   if (revealContextMenu != nullptr && !revealContextMenu->isOpen()) {
     revealContextMenu->propagateThemeChange();
   }
@@ -1345,7 +1355,11 @@ void MainMenuScene::resetViewBindings() {
   detailsContent_ = nullptr;
   detailsControlsContent_ = nullptr;
   detailsControlsScroll_ = nullptr;
-  findBmsAvailableWithoutTutorial_ = false;
+  libraryDrawerOpen_ = false;
+  moreActionsOpen_ = false;
+  searchFocused_ = false;
+  searchPointerDown_ = false;
+  searchScrollBeforeFocus_ = 0;
   recyclerView = nullptr;
   folderRecyclerView = nullptr;
   rootLayout = nullptr;
@@ -1460,7 +1474,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
   readmeModal_.reset();
   tasksDialog_.reset();
   findBmsModal_.reset();
-  addBmsContextMenu_.reset();
+  selectorContextMenu_.reset();
   revealContextMenu.reset();
   recordsModal_.reset();
   playOptionsModal.reset();
@@ -1682,6 +1696,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
       return;
     }
     selectChart(record, idx, true);
+    setLibraryDrawerOpen(false);
   };
   recyclerView->onUnselected = [this](const ChartMetaRecord &item, int idx) {
     auto unselectedView = recyclerView->getViewByIndex(idx);
@@ -1770,7 +1785,9 @@ void MainMenuScene::initView(ApplicationContext &context) {
     if (selectedView) {
       selectedView->onSelected();
     }
+    const bool closeDrawer = !item.expandable;
     selectFolder(item);
+    if (closeDrawer) setLibraryDrawerOpen(false);
   };
   folderRecyclerView->onUnselected = [this](const LibraryFolderItem &item,
                                             int idx) {
@@ -2185,6 +2202,13 @@ void MainMenuScene::initView(ApplicationContext &context) {
   filterRow->setAlignItems(YGAlignStretch);
   filterRow->setGap(10);
 
+  auto *libraryToggle = makeModalIconButton(0xf07c, 24);
+  styleMenuButton(libraryToggle, static_cast<TextView *>(libraryToggle->getContentView()));
+  libraryToggle->setName("mainMenuLibraryToggle");
+  libraryToggle->setWidth(rendering::compactTouchTarget);
+  libraryToggle->setOnClickListener([this] { setLibraryDrawerOpen(!libraryDrawerOpen_); });
+  filterRow->addView(libraryToggle);
+
   searchBox = new TextInputBox(main_menu_theme::font, 22);
   searchBox->setEditingText(searchText);
   searchBox->setClearable(true);
@@ -2219,12 +2243,28 @@ void MainMenuScene::initView(ApplicationContext &context) {
   searchField->addView(searchIcon);
   auto onSearchChanged = [this, searchHint](const std::string &text) {
     searchHint->setVisible(text.empty());
+    if (text == searchText) return;
     searchText = text;
     reloadChartList();
   };
   searchBox->onTextChanged(onSearchChanged);
   searchBox->onSubmit(onSearchChanged);
   filterRow->addView(searchField);
+
+  auto *done = makeModalIconButton(0xf00c, 24);
+  styleMenuButton(done, static_cast<TextView *>(done->getContentView()), true);
+  done->setName("mainMenuSearchDone");
+  done->setWidth(rendering::compactTouchTarget);
+  done->setOnClickListener([this] { searchBox->endEditing(); });
+  filterRow->addView(done);
+
+  TextView *shuffleText = nullptr;
+  auto *shuffle = makeSelectorButton(i18n::message("menu.selector.shuffle"), 20, &shuffleText, 0xf074);
+  shuffle->setName("mainMenuShuffle");
+  shuffle->setHeight(kMenuActionHeight);
+  styleMenuButton(shuffle, shuffleText);
+  shuffle->setOnClickListener([this] { toggleShuffleMenu(); });
+  filterRow->addView(shuffle);
 
   chartFilterButton =
       makeModalIconButton(kIconFilter, 20, &chartFilterButtonText);
@@ -2297,6 +2337,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
   recyclerView->setBorderWidth(0);
   recyclerView->setCornerRadius(app_theme::controlRadius());
   left->addView(recyclerView);
+  buildEmptyLibraryView(left);
   browser->addView(left);
 
   auto right = new View();
@@ -2343,19 +2384,24 @@ void MainMenuScene::initView(ApplicationContext &context) {
 
   auto *readySettings = new View();
   readySettings->setFlexDirection(FlexDirection::Row)->setAlignItems(YGAlignCenter);
-  readySettings->setPadding(Edge::Left, 28)->setPadding(Edge::Right, 20)->setGap(0);
-  auto statusCell = [readySettings](const char *key, const char *name, uint32_t glyph) {
-    auto *cell = new View();
+  readySettings->setPadding(Edge::Left, 8)->setPadding(Edge::Right, 8)->setGap(0);
+  auto statusCell = [this, readySettings](const char *key, const char *name,
+                                          uint32_t glyph, PlayOptionsSection section) {
+    auto *cell = new Button();
     cell->setName(name);
     cell->setFlex(1)->setMinWidth(0)->setHeight(72)->setGap(6);
     cell->setPadding(Edge::Left, 24)->setPadding(Edge::Right, 16);
-    const bool heading = std::string(name) == "readyOptionsCell";
-    auto *caption = new TextView(main_menu_theme::font, heading ? 24 : 15,
+    cell->setJustifyContent(YGJustifyCenter);
+    cell->setThemedBackgroundColors(
+        [] { return Color(0, 0, 0, 0); }, main_menu_theme::dockHover, main_menu_theme::dockPressed);
+    cell->setOnClickListener([this, section]() { showPlayOptionsModal(section); });
+    const bool heading = section == PlayOptionsSection::Default;
+    auto *caption = new TextView(main_menu_theme::font, heading ? 24 : 17,
                                 heading ? TextView::FontWeight::Bold : TextView::FontWeight::Regular);
     caption->setName(std::string(name) + "Caption");
     caption->setHeight(23)->setMinWidth(0);
     caption->setLocalizedText(i18n::message(key));
-    caption->setThemedColor(main_menu_theme::dockSecondary);
+    caption->setThemedColor(heading ? main_menu_theme::dockText : main_menu_theme::dockSecondary);
     cell->addView(caption);
     auto *value = new TextView(main_menu_theme::font, 24, TextView::FontWeight::Bold);
     value->setHeight(34)->setMinWidth(0);
@@ -2363,39 +2409,44 @@ void MainMenuScene::initView(ApplicationContext &context) {
     value->setThemedColor(main_menu_theme::dockText);
     auto *valueRow = new View();
     valueRow->setName(std::string(name) + "ValueRow");
-    valueRow->setFlexDirection(FlexDirection::Row)->setAlignItems(YGAlignCenter)->setGap(12)->setHeight(34);
-    auto *icon = new TextView(ui_icons::kFontAwesomeSolidPath, 25);
+    valueRow->setFlexDirection(FlexDirection::Row)->setAlignItems(YGAlignCenter)->setGap(7)->setHeight(34);
+    auto *icon = new TextView(ui_icons::kFontAwesomeSolidPath, 21);
     icon->setText(ui_icons::textForCodepoint(glyph));
-    icon->setWidth(28)->setHeight(32);
+    icon->setWidth(24)->setHeight(32);
     icon->setVAlign(TextView::MIDDLE);
     icon->setThemedColor(main_menu_theme::dockText);
     valueRow->addView(icon);
     value->setFlex(1);
     valueRow->addView(value);
     auto *caret = new TextView(ui_icons::kFontAwesomeSolidPath, 13);
-    caret->setText(ui_icons::textForCodepoint(0xf0d7));
+    caret->setText(ui_icons::textForCodepoint(ui_icons::kExpand));
     caret->setWidth(14)->setHeight(30);
     caret->setVAlign(TextView::MIDDLE);
     caret->setThemedColor(main_menu_theme::dockSecondary);
     valueRow->addView(caret);
     cell->addView(valueRow);
-    if (std::string(name) == "readyOptionsCell") {
-      caption->setLocalizedText(i18n::message("menu.selector.play_options.label"));
+    if (heading) {
       caption->setHeight(64);
       caption->setWrap(true);
+      caption->setVAlign(TextView::MIDDLE);
       valueRow->setVisible(false);
       valueRow->setDisplay(YGDisplayNone);
-      cell->setJustifyContent(YGJustifyCenter);
     }
     readySettings->addView(cell);
     return value;
   };
-  statusCell("menu.selector.play_options.label", "readyOptionsCell", ui_icons::kPlayOptions);
-  readyAssistOptionText = statusCell("menu.selector.assist.label", "readyAssistCell", ui_icons::kPlayOptions);
-  readyGaugeText = statusCell("menu.selector.gauge.label", "readyGaugeCell", 0xf2d0);
-  readyPlayOptionText = statusCell("menu.selector.random.label", "readyRandomCell", 0xf074);
-  readySpeedText = statusCell("menu.selector.speed.label", "readySpeedCell", 0xf062);
-  readyPacemakerText = statusCell("menu.selector.target.label", "readyTargetCell", 0xf140);
+  statusCell("menu.selector.play_options.label", "readyOptionsCell",
+             ui_icons::kPlayOptions, PlayOptionsSection::Default);
+  readyAssistOptionText = statusCell("menu.selector.assist.label", "readyAssistCell",
+                                     ui_icons::kLifeRing, PlayOptionsSection::Assist);
+  readyGaugeText = statusCell("menu.selector.gauge.label", "readyGaugeCell",
+                              ui_icons::kHeart, PlayOptionsSection::Gauge);
+  readyPlayOptionText = statusCell("menu.selector.random.label", "readyRandomCell",
+                                   ui_icons::kShuffle, PlayOptionsSection::Random);
+  readySpeedText = statusCell("menu.selector.speed.label", "readySpeedCell",
+                              ui_icons::kGauge, PlayOptionsSection::Speed);
+  readyPacemakerText = statusCell("menu.selector.target.label", "readyTargetCell",
+                                  ui_icons::kFlagCheckered, PlayOptionsSection::Target);
 
   readyPlayOptionsButton = new Button(0, 0, kDetailsContentWidth, 122);
   readyPlayOptionsButton->setName("mainMenuPlayOptions");
@@ -2405,7 +2456,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
   readyPlayOptionsButton->setCornerRadius(0);
   readyPlayOptionsButton->setStyledBorderWidth(0);
   readyPlayOptionsButton->setThemedBackgroundColors(
-      main_menu_theme::dock, main_menu_theme::dockHover, main_menu_theme::dockPressed);
+      main_menu_theme::dock, main_menu_theme::dock, main_menu_theme::dockPressed);
   readyPlayOptionsButton->setThemedBorderColors(
       app_theme::hairlineStrong, app_theme::accentBorderStrong,
       app_theme::accentBorderStrong);
@@ -2597,6 +2648,18 @@ void MainMenuScene::initView(ApplicationContext &context) {
   primaryActions->addView(primaryActionSlot_);
   primaryActions->addView(recordActions);
   primaryActions->addView(chartActionsRow);
+  TextView *moreText = nullptr;
+  auto *more = makeSelectorButton(i18n::message("menu.selector.more"), 20, &moreText, 0xf141);
+  more->setName("mainMenuMore");
+  more->setWidthPercent(100)->setHeight(rendering::compactTouchTarget);
+  styleMenuButton(more, moreText);
+  more->setOnClickListener([this, moreText] {
+    moreActionsOpen_ = !moreActionsOpen_;
+    moreText->setLocalizedText(i18n::message(moreActionsOpen_ ? "menu.selector.less" : "menu.selector.more"));
+    updateSelectorVisibility();
+    rootLayout->applyYogaLayout();
+  });
+  primaryActions->addView(more);
   primaryActions->addView(settingsButton);
   right->addView(primaryActions);
   auto *controls = new View();
@@ -2628,7 +2691,8 @@ void MainMenuScene::initView(ApplicationContext &context) {
         ? dynamic_cast<ChartListItemView *>(recyclerView->getViewByIndex(recyclerView->selectedIndex)) : nullptr;
   }));
   rootLayout->addView(new SelectedGoalOverlay<LibraryFolderItemView>([this]() -> LibraryFolderItemView * {
-    return activeTab_ == Tab::Play && !pendingTab_ && folderRecyclerView && folderRecyclerView->getVisible()
+    return activeTab_ == Tab::Play && !pendingTab_ && folderRecyclerView && folderRecyclerView->getVisible() &&
+        rootLayout->findViewByName("mainMenuLibrary")->getVisible()
         ? dynamic_cast<LibraryFolderItemView *>(folderRecyclerView->getViewByIndex(folderRecyclerView->selectedIndex)) : nullptr;
   }));
   rootLayout->addView(overlayPortal);
@@ -2639,6 +2703,118 @@ void MainMenuScene::initView(ApplicationContext &context) {
   libraryRevision = context.chartRepository.GetLibraryRevision();
   updatePanelLayout();
   rootLayout->applyYogaLayout();
+}
+
+void MainMenuScene::buildEmptyLibraryView(View *parent) {
+  auto *empty = new ScrollView();
+  empty->setName("mainMenuEmpty");
+  empty->setFlex(1)->setMinHeight(0);
+  empty->clearBackgroundColor();
+  auto *content = new View();
+  content->setGap(12)->setPadding(Edge::Top, 12)->setPadding(Edge::Bottom, 8);
+  auto *title = new TextView(main_menu_theme::font, 28, TextView::FontWeight::Bold);
+  title->setName("emptyTitle");
+  title->setHeight(42)->setAutoFitText(true);
+  title->setAlign(TextView::CENTER);
+  title->setVAlign(TextView::MIDDLE);
+  title->setThemedColor(main_menu_theme::ink);
+  content->addView(title);
+  auto *hint = new TextView(main_menu_theme::font, 20);
+  hint->setName("emptyHint");
+#if TARGET_OS_ANDROID
+  hint->setLocalizedText(i18n::message("menu.empty.documents"));
+#else
+  hint->setLocalizedText(i18n::message("menu.empty.folder"));
+#endif
+  hint->setThemedColor(main_menu_theme::secondary);
+  hint->setAlign(TextView::CENTER);
+  hint->setVAlign(TextView::MIDDLE);
+  hint->setWrap(true);
+  hint->setHeight(54)->setAutoFitText(true);
+  content->addView(hint);
+  auto *actions = new View();
+  actions->setFlexDirection(FlexDirection::Row)->setJustifyContent(YGJustifyCenter)->setGap(12);
+  actions->setHeight(rendering::compactTouchTarget);
+  content->addView(actions);
+  auto add = [](View *row, const char *name, const char *key, uint32_t icon, bool primary) {
+    TextView *label = nullptr;
+    auto *button = makeSelectorButton(i18n::message(key), 20, &label, icon);
+    button->setName(name);
+    button->setFlexShrink(1)->setWidth(218)->setMinWidth(0)->setHeight(rendering::compactTouchTarget);
+    styleMenuButton(button, label, primary);
+    row->addView(button);
+    return button;
+  };
+#if TARGET_OS_ANDROID
+  add(actions, "emptyImport", "menu.import_folder.label", 0xf07c, true)
+      ->setOnClickListener([this] { handleSelectorAction("import-folder"); });
+  add(actions, "emptyArchive", "menu.import_archive.label", 0xf1c6, false)
+      ->setOnClickListener([this] { handleSelectorAction("import-archive"); });
+#else
+  add(actions, "emptyImport", "menu.add_folder.label", 0xf07c, true)
+      ->setOnClickListener([this] { handleSelectorAction("add-folder"); });
+#endif
+  add(actions, "emptyClear", "menu.selector.clear_search", ui_icons::kXmark, true)
+      ->setOnClickListener([this] {
+        searchText.clear();
+        searchBox->setEditingText({});
+        rootLayout->findViewByName("mainMenuSearchHint")->setVisible(true);
+        reloadChartList();
+      });
+  add(actions, "emptyReset", "menu.selector.reset_filters", kIconFilter, false)
+      ->setOnClickListener([this] {
+        const auto sort = chartRecordFilters.sort;
+        chartRecordFilters = {};
+        chartRecordFilters.sort = sort;
+        chartBpmMinText.clear();
+        chartBpmMaxText.clear();
+        chartDifficultyRangeTableId.reset();
+        setChartFilterPanelVisible(false);
+        reloadChartList();
+      });
+  auto *tables = add(content, "emptyTables", "menu.selector.difficulty_tables.label", 0, false);
+  tables->setAlignSelf(YGAlignCenter);
+  tables->setStyledBorderWidth(0);
+  tables->setOnClickListener([this] {
+    setLibraryDrawerOpen(true);
+    for (int i = 0; i < folderRecyclerView->size(); ++i) {
+      if (!folderRecyclerView->get(i).sectionHeader) continue;
+      folderRecyclerView->scrollOffset = i * folderRecyclerView->itemHeight;
+      folderRecyclerView->rebindVisibleItems();
+      break;
+    }
+  });
+  empty->setContentView(content);
+  parent->addView(empty);
+}
+
+void MainMenuScene::refreshChartListActions(int count) {
+  if (!rootLayout) return;
+  View::LayoutBatchScope batch;
+  searchScrollBeforeFocus_ = 0;
+  auto *empty = static_cast<ScrollView *>(rootLayout->findViewByName("mainMenuEmpty"));
+  const bool filtered = hasChartFilters();
+  const bool firstSong = count == 0 && !temporaryChartFolder && searchText.empty() &&
+      !filtered && activeFolder.type == LibraryFolderItem::Type::AllSongs &&
+      folderMetadataCache.allSongCount == 0;
+  const bool explain = count == 0 && (firstSong || filtered || !searchText.empty());
+  setLayoutVisible(recyclerView, !explain);
+  setLayoutVisible(empty, explain);
+  setLayoutVisible(rootLayout->findViewByName("mainMenuShuffle"),
+               !searchFocused_ && !chartListCache.randomRecords.empty());
+  if (!explain) return;
+  auto *content = empty->getContentView();
+  static_cast<TextView *>(content->findViewByName("emptyTitle"))->setLocalizedText(
+      i18n::message(firstSong ? "menu.empty.first_song" : "menu.empty.no_matches"));
+  setLayoutVisible(content->findViewByName("emptyHint"), firstSong);
+  setLayoutVisible(content->findViewByName("emptyImport"), firstSong);
+#if TARGET_OS_ANDROID
+  setLayoutVisible(content->findViewByName("emptyArchive"), firstSong);
+#endif
+  setLayoutVisible(content->findViewByName("emptyTables"), firstSong && !folderMetadataCache.tables.empty());
+  setLayoutVisible(content->findViewByName("emptyClear"), !searchText.empty());
+  setLayoutVisible(content->findViewByName("emptyReset"), filtered);
+  empty->refreshContentLayout();
 }
 
 float MainMenuScene::portraitDetailsHeight(float availableHeight) const {
@@ -2666,7 +2842,7 @@ void MainMenuScene::updatePanelLayout() {
   detailsContent_->setWidth(kDetailsContentWidth);
   chartDetailsView_->setWidth(kDetailsContentWidth);
   const float contentWidth = std::max(0, rendering::window_width - safe.left - safe.right - 2 * kRootPadding);
-  const float contentHeight = std::max(0, rendering::window_height - safe.top - 2 * kRootPadding - (rendering::window_width < 1000 ? 2 : 1) * kMenuHeaderHeight);
+  const float contentHeight = std::max(0, rendering::window_height - safe.top - 2 * kRootPadding - (menuHeaderStacks() ? 2 : 1) * kMenuHeaderHeight);
   const float detailsHeight = portraitDetailsHeight(contentHeight);
   auto *browser = rootLayout->findViewByName("mainMenuBrowser");
   auto *library = rootLayout->findViewByName("mainMenuLibrary");
@@ -2726,6 +2902,92 @@ void MainMenuScene::updatePanelLayout() {
   detailsContent_->setPadding(Edge::Bottom, 0);
   updateMenuPresentation(portrait);
   if (rendering::compactMenuCanvasActive) updatePhonePanelLayout();
+  updateSelectorVisibility();
+}
+
+void MainMenuScene::trackSearchPointer(const SDL_Event &event) {
+  // TextInputBox ends editing on pointer down. Keep the hit target in place
+  // until the song list or an empty-state action has handled the release.
+  switch (event.type) {
+  case SDL_EVENT_FINGER_DOWN:
+  case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    searchPointerDown_ = searchFocused_;
+    break;
+  case SDL_EVENT_FINGER_UP:
+  case SDL_EVENT_FINGER_CANCELED:
+  case SDL_EVENT_MOUSE_BUTTON_UP:
+  case SDL_EVENT_WINDOW_FOCUS_LOST:
+    searchPointerDown_ = false;
+    break;
+  }
+}
+
+void MainMenuScene::updateSearchFocus() {
+  if (!searchBox || !rootLayout) return;
+  const bool compact = rendering::compactMenuCanvasActive && selectorTabActive();
+#if TARGET_OS_ANDROID
+  // Android can dismiss the IME without a key event. SDL ends text input
+  // when that happens, while the field still has its own selection.
+  if (compact && searchFocused_ && searchBox->getSelected() && SDL_GetTicks() >= nextKeyboardCheck_) {
+    nextKeyboardCheck_ = SDL_GetTicks() + 250;
+    const bool editing = platform::onMain([] {
+      auto *window = SDL_GetKeyboardFocus();
+      return window && SDL_TextInputActive(window);
+    });
+    if (!editing) searchBox->endEditing();
+  }
+#endif
+  const bool focused = compact && (searchBox->getSelected() || searchPointerDown_);
+  if (searchFocused_ == focused) return;
+  searchFocused_ = focused;
+  if (focused) {
+    searchScrollBeforeFocus_ = recyclerView->scrollOffset;
+    if (chartFilterPanelVisible || chartSortPanelVisible) {
+      chartSortPanelVisible = false;
+      setChartFilterPanelVisible(false);
+    }
+  }
+  updateSelectorVisibility();
+  rootLayout->applyYogaLayout();
+  // A taller viewport may have clamped the last few rows toward the top.
+  if (focused) {
+    searchScrollAfterFocus_ = recyclerView->scrollOffset;
+  } else if (searchScrollBeforeFocus_ > searchScrollAfterFocus_ &&
+             recyclerView->scrollOffset == searchScrollAfterFocus_) {
+    recyclerView->scrollOffset = searchScrollBeforeFocus_;
+    recyclerView->rebindVisibleItems();
+  }
+}
+
+void MainMenuScene::setLibraryDrawerOpen(bool open) {
+  if (libraryDrawerOpen_ == open) return;
+  libraryDrawerOpen_ = open;
+  updateSelectorVisibility();
+  rootLayout->applyYogaLayout();
+}
+
+void MainMenuScene::updateSelectorVisibility() {
+  View::LayoutBatchScope batch;
+  const bool landscape = rendering::window_width >= rendering::window_height;
+  const bool compact = rendering::compactMenuCanvasActive && landscape;
+  const bool drawer = compact && libraryDrawerOpen_;
+  auto *libraryToggle = static_cast<Button *>(rootLayout->findViewByName("mainMenuLibraryToggle"));
+  setLayoutVisible(libraryToggle, compact && !searchFocused_);
+  libraryToggle->setSelected(drawer);
+  setLayoutVisible(rootLayout->findViewByName("mainMenuLibrary"), !searchFocused_ && (!compact || drawer));
+  setLayoutVisible(rootLayout->findViewByName("mainMenuDetails"), !searchFocused_ && !drawer);
+  setLayoutVisible(rootLayout->findViewByName("mainMenuHeader"), !searchFocused_);
+  setLayoutVisible(rootLayout->findViewByName("mainMenuPlayDock"), !searchFocused_ && landscape && selectorTabActive());
+  setLayoutVisible(rootLayout->findViewByName("mainMenuMore"), compact);
+  setLayoutVisible(rootLayout->findViewByName("mainMenuRecordActions"), !compact || moreActionsOpen_);
+  setLayoutVisible(chartActionsRow, !compact || moreActionsOpen_);
+  setLayoutVisible(rootLayout->findViewByName("mainMenuSearchDone"), searchFocused_);
+  setLayoutVisible(chartFilterButton, !searchFocused_);
+  setLayoutVisible(chartSortButton, !searchFocused_);
+  setLayoutVisible(rootLayout->findViewByName("mainMenuShuffle"),
+               !searchFocused_ && !chartListCache.randomRecords.empty());
+  auto *songs = rootLayout->findViewByName("mainMenuSongs");
+  songs->setGap(searchFocused_ ? 4 : 12)->setPadding(Edge::Top, searchFocused_ ? 0 : 16);
 }
 
 void MainMenuScene::updatePhonePanelLayout() {
@@ -2745,7 +3007,8 @@ void MainMenuScene::updatePhonePanelLayout() {
   library->setWidth(portrait ? width * 0.33f : std::clamp(width * 0.23f, 250.0f, 350.0f));
   library->setPadding(Edge::Left, 6)->setPadding(Edge::Right, 6);
   songs->setPadding(Edge::Left, 8)->setPadding(Edge::Right, 8);
-  details->setPadding(Edge::All, 8);
+  details->setPadding(Edge::Top, 8)->setPadding(Edge::Bottom, 8);
+  details->setPadding(Edge::Left, 8)->setPadding(Edge::Right, 8);
   details->setGap(8);
   browser->setFlex(1)->setHeight(YGUndefined);
   if (portrait) {
@@ -2791,8 +3054,8 @@ void MainMenuScene::updatePhonePanelLayout() {
   summary->setPadding(Edge::Bottom, 8);
   size_t cellIndex = 0;
   for (auto *cell : summary->getChildren()) {
-    // The redundant heading costs one sixth of a narrow options bar.
-    const bool visible = portrait || cellIndex != 0;
+    // Keep Options, Gauge and Speed legible beside the pinned Play action.
+    const bool visible = portrait || cellIndex == 0 || cellIndex == 2 || cellIndex == 4;
     cell->setVisible(visible);
     cell->setDisplay(visible ? YGDisplayFlex : YGDisplayNone);
     cell->setHeight(portrait ? 72 : 80);
@@ -2856,7 +3119,7 @@ void MainMenuScene::updateMenuPresentation(bool portrait) {
   unzipButton->setHeight(primaryHeight);
   unzipButtonSlot->setHeight(unzipButtonSlot->getVisible() ? primaryHeight : 0);
   for (auto *button : {chartFilterButton, chartSortButton})
-    button->setWidth(portrait ? 84 : 112)->setHeight(height);
+    button->setWidth(portrait ? 84 : rendering::window_width < 1400 ? 66 : 112)->setHeight(height);
   auto *toolbar = rootLayout->findViewByName("mainMenuToolbar");
   toolbar->setHeight(height);
   for (auto *view : toolbar->getChildren()) view->setHeight(height);
@@ -2865,22 +3128,35 @@ void MainMenuScene::updateMenuPresentation(bool portrait) {
   auto *dock = rootLayout->findViewByName("mainMenuPlayDock");
   auto *tabs = rootLayout->findViewByName("mainMenuTabs");
   auto *wordmark = rootLayout->findViewByName("mainMenuWordmark");
-  const bool narrowHeader = rendering::window_width < 1000;
+  const bool narrowHeader = menuHeaderStacks();
+  const bool compactHeader = !portrait && rendering::compactMenuCanvasActive;
+  const bool tight = compactHeader && rendering::window_width < 1150;
   auto *header = rootLayout->findViewByName("mainMenuHeader");
   header->setFlexDirection(narrowHeader ? FlexDirection::Column : FlexDirection::Row);
   header->setHeight(kMenuHeaderHeight * (narrowHeader ? 2 : 1));
   tabs->setDisplay(YGDisplayFlex);
-  tabs->setWidth(narrowHeader ? YGUndefined : 576);
+  tabs->setFlex(compactHeader ? 1 : 0);
+  tabs->setWidth(narrowHeader || compactHeader ? YGUndefined : 576);
   if (narrowHeader) tabs->setWidthPercent(100);
   for (auto *tab : tabs->getChildren()) {
-    tab->setFlex(narrowHeader ? 1 : 0)->setMinWidth(0)->setWidth(narrowHeader ? YGUndefined : 112);
+    const bool flexible = narrowHeader || compactHeader;
+    tab->setFlex(flexible ? 1 : 0)->setMinWidth(0)->setWidth(flexible ? YGUndefined : 112);
+    auto *content = static_cast<Button *>(tab)->getContentView();
+    content->setPadding(Edge::Left, tight ? 4 : 12)->setPadding(Edge::Right, tight ? 4 : 8);
+    setLayoutVisible(content->findViewByName("selectorButtonIcon"), !tight);
   }
   const bool showWordmark = !portrait && rendering::window_width >= 1500;
   wordmark->setVisible(showWordmark);
   wordmark->setDisplay(showWordmark ? YGDisplayFlex : YGDisplayNone);
   wordmark->setWidth(kLibraryPanelWidth);
   if (auto *space = rootLayout->findViewByName("mainMenuHeaderSpace"))
-    space->setDisplay(narrowHeader ? YGDisplayNone : YGDisplayFlex);
+    space->setDisplay(narrowHeader || compactHeader ? YGDisplayNone : YGDisplayFlex);
+  toolbar->setPadding(Edge::Right, tight ? 8 : 24)->setGap(tight ? 4 : 12);
+  auto *shuffle = static_cast<Button *>(rootLayout->findViewByName("mainMenuShuffle"));
+  const bool iconShuffle = (portrait && rendering::window_width < 800) ||
+      (!portrait && (rendering::window_width < 900 || (!compactHeader && rendering::window_width < 1450)));
+  shuffle->setWidth(iconShuffle ? 66 : 136)->setHeight(height);
+  setLayoutVisible(shuffle->getContentView()->findViewByName("selectorButtonLabel"), !iconShuffle);
   toolbar->setFlex(0)->setMinWidth(0);
   toolbar->setWidth(YGUndefined);
   if (narrowHeader) toolbar->setWidthPercent(100);
@@ -3563,20 +3839,23 @@ void MainMenuScene::refreshChartFilterPanel() {
 }
 
 void MainMenuScene::refreshChartFilterButtons() {
-  const bool filterActive =
-      chartFilterPanelVisible || chartRecordFilters.keyMode.has_value() ||
-      chartRecordFilters.clearMarkRank.has_value() ||
-      chartRecordFilters.scoreRank.has_value() ||
-      chartRecordFilters.bpmMin.has_value() ||
-      chartRecordFilters.bpmMax.has_value() ||
-      chartRecordFilters.difficultyMinLevel.has_value() ||
-      chartRecordFilters.difficultyMaxLevel.has_value();
+  const bool filterActive = chartFilterPanelVisible || hasChartFilters();
   styleMenuButton(chartFilterButton, chartFilterButtonText, filterActive);
 
   const bool sortActive =
       chartSortPanelVisible ||
       chartRecordFilters.sort.criterion != ChartRecordSortCriterion::Default;
   styleMenuButton(chartSortButton, chartSortButtonText, sortActive);
+}
+
+bool MainMenuScene::hasChartFilters() const {
+  return chartRecordFilters.keyMode.has_value() ||
+      chartRecordFilters.clearMarkRank.has_value() ||
+      chartRecordFilters.scoreRank.has_value() ||
+      chartRecordFilters.bpmMin.has_value() ||
+      chartRecordFilters.bpmMax.has_value() ||
+      chartRecordFilters.difficultyMinLevel.has_value() ||
+      chartRecordFilters.difficultyMaxLevel.has_value();
 }
 
 void MainMenuScene::setChartKeyModeFilter(std::optional<int> mode) {
@@ -3887,10 +4166,9 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   recommendedGoalsRow_.addRecommendedGoals = true;
   const int chartCount = databaseCount + leadingOffset;
   const int count = chartCount + (hasRecommendationsRow ? 1 : 0);
-  int randomSelectedIndex = -1;
   if (selectedChartRecord && selectedChartRecord->randomSelect) {
-    randomSelectedIndex = chartListCache.randomRecordIndex(*selectedChartRecord);
-    if (randomSelectedIndex >= 0) selectedChartRecord = chartListCache.get(randomSelectedIndex);
+    const int category = chartListCache.randomRecordIndex(*selectedChartRecord);
+    if (category >= 0) selectedChartRecord = chartListCache.randomRecords[category];
     else selectedChartRecord.reset();
   }
   recyclerView->setItemProvider(
@@ -3898,6 +4176,7 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
         if (index == chartCount) return recommendedGoalsRow_;
         return chartListCache.get(index);
       });
+  refreshChartListActions(count);
   refreshPlayOptionButtons();
   refreshLongNoteModeButtons();
   refreshAssistOptionButtons();
@@ -3911,7 +4190,6 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
     }
   }
   if (!preserveViewState) {
-    if (randomSelectedIndex >= 0) recyclerView->selectedIndex = randomSelectedIndex;
     return;
   }
 
@@ -3951,7 +4229,6 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   recyclerView->scrollOffset = restoredScrollOffset;
 
   const int restoredSelectedIndex =
-      randomSelectedIndex >= 0 ? randomSelectedIndex :
       selectedChartRecord && (selectedChartRecord->unzipAll || selectedChartRecord->courseStart) && leadingOffset > 0
           ? 0 : findPathNear(previousSelectedPath, previousSelectedIndex);
 
@@ -5673,40 +5950,79 @@ void MainMenuScene::openChartViewerDirect(const ChartMetaRecord &record) {
 }
 
 void MainMenuScene::toggleAddBmsMenu() {
-  if (!overlayPortal || !addFolderButton_) return;
-  if (!addBmsContextMenu_) {
-    addBmsContextMenu_ = std::make_unique<ContextMenuView>(overlayPortal, ContextMenuView::Callbacks{
-        .onActionSelected = [this](const std::string &actionId) {
-          addBmsContextMenu_->dismiss();
-          if (context.storageMaintenanceActive) return;
-          if (actionId == "add-folder") {
-            if (context.requestAddChartFolderFromFiles) context.requestAddChartFolderFromFiles();
-#if TARGET_OS_ANDROID
-          } else if (actionId == "manage-files") {
-            showFileActionsModal();
-#endif
-
-          }
-        }});
-  }
-  if (addBmsContextMenu_->isOpen()) { addBmsContextMenu_->dismiss(); return; }
-  if (willStart.load() || replayExportJob_.inProgress()) return;
-  const bool available = !context.storageMaintenanceActive.load();
+  if (willStart.load() || replayExportJob_.inProgress() || context.storageMaintenanceActive) return;
   std::vector<ContextMenuView::Action> actions;
 #if TARGET_OS_ANDROID
   if (AndroidBuildHasManageExternalStorage())
 #endif
     actions.push_back({.id = "add-folder", .label = i18n::message("menu.add_folder.label"),
-                       .enabled = available && bool(context.requestAddChartFolderFromFiles)});
+                       .enabled = bool(context.requestAddChartFolderFromFiles)});
 #if TARGET_OS_ANDROID
-  actions.push_back({.id = "manage-files", .label = i18n::message("menu.manage_files.label"), .enabled = available});
+  actions.push_back({.id = "manage-files", .label = i18n::message("menu.manage_files.label")});
 #endif
-  addBmsContextMenu_->setViewportSize(rendering::window_width, rendering::window_height);
-  addBmsContextMenu_->show({.x = addFolderButton_->getX(), .y = addFolderButton_->getY(),
-      .width = addFolderButton_->getWidth(), .height = addFolderButton_->getHeight()}, std::move(actions), 260);
+  if (actions.size() == 1) {
+    if (actions.front().enabled) handleSelectorAction(actions.front().id);
+    return;
+  }
+  showSelectorMenu(addFolderButton_, std::move(actions));
 }
 
+void MainMenuScene::toggleShuffleMenu() {
+  std::vector<ContextMenuView::Action> actions;
+  for (const auto &record : chartListCache.randomRecords) {
+    actions.push_back({.id = "shuffle-" + std::to_string(static_cast<int>(*record.randomSelect)),
+                       .label = record.meta.Title});
+  }
+  showSelectorMenu(rootLayout->findViewByName("mainMenuShuffle"), std::move(actions));
+}
 
+void MainMenuScene::showSelectorMenu(View *anchor, std::vector<ContextMenuView::Action> actions) {
+  if (!overlayPortal || !anchor || actions.empty()) return;
+  if (!selectorContextMenu_) {
+    selectorContextMenu_ = std::make_unique<ContextMenuView>(overlayPortal, ContextMenuView::Callbacks{
+        .onActionSelected = [this](const std::string &id) {
+          const auto action = id;
+          selectorContextMenu_->dismiss();
+          handleSelectorAction(action);
+        }});
+  }
+  if (selectorContextMenu_->isOpen()) { selectorContextMenu_->dismiss(); return; }
+  selectorContextMenu_->setViewportSize(rendering::window_width, rendering::window_height);
+  selectorContextMenu_->show({.x = anchor->getX(), .y = anchor->getY(),
+      .width = anchor->getWidth(), .height = anchor->getHeight()}, std::move(actions), 320);
+}
+
+void MainMenuScene::handleSelectorAction(const std::string &action) {
+  if (willStart.load() || replayExportJob_.inProgress() || context.storageMaintenanceActive) return;
+  if (action == "add-folder") {
+    if (context.requestAddChartFolderFromFiles) context.requestAddChartFolderFromFiles();
+    return;
+  }
+#if TARGET_OS_ANDROID
+  if (action == "manage-files" || action == "import-folder") {
+    showFileActionsModal(action == "import-folder");
+    return;
+  }
+  if (action == "import-archive") {
+    if (fileActionsModalRoot_) fileActionsModalRoot_->setVisible(false);
+    if (context.chartLibraryFolderActions) {
+      showTasksModal();
+      context.chartLibraryFolderActions->requestImportArchive();
+    }
+    return;
+  }
+#endif
+  // Revalidate the category against the current query if the library changed
+  // while the menu was open. Play still confirms the selected category.
+  for (const auto &record : chartListCache.randomRecords) {
+    if (action != "shuffle-" + std::to_string(static_cast<int>(*record.randomSelect))) continue;
+    recyclerView->selectedIndex = -1;
+    recyclerView->onSelected(record, -1);
+    recyclerView->rebindVisibleItems();
+    setLibraryDrawerOpen(false);
+    return;
+  }
+}
 
 void MainMenuScene::toggleRevealContextMenu(View *anchor) {
   if (!anchor) anchor = revealButton;
@@ -5814,7 +6130,7 @@ void MainMenuScene::openSelectedReadme() {
   const auto record = selectedRecordSnapshot();
   if (!record || record->courseStart || record->solidArchive ||
       record->unavailable || record->meta.BmsPath.empty()) return;
-  if (addBmsContextMenu_) addBmsContextMenu_->dismiss();
+  if (selectorContextMenu_) selectorContextMenu_->dismiss();
   if (revealContextMenu) revealContextMenu->dismiss();
   if (!readmeModal_) readmeModal_ = ChartReadmeModal::Create(rootLayout);
   if (readmeModal_) readmeModal_->show(record->meta.BmsPath, record->meta.Title);
@@ -5950,8 +6266,10 @@ void MainMenuScene::refreshPrimaryActionVisibility() {
   if (!startButton || !findBmsButtonSlot || !unzipButtonSlot) return;
   const bool download = findBmsButtonSlot->getVisible();
   const bool unzip = unzipButtonAvailable_ && !download;
-  const int height = rendering::window_height > rendering::window_width
-                         ? kPortraitMenuActionHeight : kPlayDockHeight;
+  const bool portrait = rendering::window_height > rendering::window_width;
+  const int height = rendering::compactMenuCanvasActive
+      ? (portrait ? rendering::compactTouchTarget : 96)
+      : (portrait ? kPortraitMenuActionHeight : kPlayDockHeight);
   unzipButtonSlot->setVisible(unzip);
   unzipButtonSlot->setDisplay(unzip ? YGDisplayFlex : YGDisplayNone);
   unzipButtonSlot->setHeight(unzip ? height : 0);
@@ -6052,9 +6370,6 @@ void MainMenuScene::startLibraryRebuild() {
 }
 
 void MainMenuScene::setFindBmsButtonVisible(bool visible) {
-  findBmsAvailableWithoutTutorial_ = visible;
-  visible = visible || (tutorial_ && tutorial_->getVisible() &&
-                       tutorial_->step() == NewcomerTutorialStep::Download);
   if (findBmsButtonSlot == nullptr) {
     return;
   }
@@ -6254,22 +6569,10 @@ void MainMenuScene::buildFileActionsModal() {
   auto *actionCards = addRow(actions);
   addAction(actionCards, ui_icons::kDownload,
             "menu.import_folder.label", "menu.manage_files.folder",
-            [this]() {
-              fileActionsPanel_->setVisible(false);
-              fileActionsPanel_->setDisplay(YGDisplayNone);
-              folderImportPanel_->setVisible(true);
-              folderImportPanel_->setDisplay(YGDisplayFlex);
-              fileActionsModalRoot_->applyYogaLayout();
-            });
+            [this]() { handleSelectorAction("import-folder"); });
   addAction(actionCards, 0xf1c6 /* file-zipper */,
             "menu.import_archive.label", "menu.manage_files.archive",
-            [this]() {
-              fileActionsModalRoot_->setVisible(false);
-              if (context.chartLibraryFolderActions) {
-                showTasksModal();
-                context.chartLibraryFolderActions->requestImportArchive();
-              }
-            });
+            [this]() { handleSelectorAction("import-archive"); });
   addAction(actionCards, ui_icons::kReveal,
             "menu.open_files.label", "menu.manage_files.open",
             [this]() {
@@ -6410,13 +6713,13 @@ void MainMenuScene::resizeFileActionsModal() {
 }
 
 
-void MainMenuScene::showFileActionsModal() {
+void MainMenuScene::showFileActionsModal(bool folder) {
   if (fileActionsModalRoot_ == nullptr) return;
   resizeFileActionsModal();
-  fileActionsPanel_->setVisible(true);
-  fileActionsPanel_->setDisplay(YGDisplayFlex);
-  folderImportPanel_->setVisible(false);
-  folderImportPanel_->setDisplay(YGDisplayNone);
+  fileActionsPanel_->setVisible(!folder);
+  fileActionsPanel_->setDisplay(folder ? YGDisplayNone : YGDisplayFlex);
+  folderImportPanel_->setVisible(folder);
+  folderImportPanel_->setDisplay(folder ? YGDisplayFlex : YGDisplayNone);
   computerImportPanel_->setVisible(false);
   computerImportPanel_->setDisplay(YGDisplayNone);
   fileActionsModalRoot_->setVisible(true);
@@ -7466,7 +7769,7 @@ void MainMenuScene::buildPlayOptionsModal() {
   refreshPacemakerTargetButtons();
 }
 
-void MainMenuScene::showPlayOptionsModal() {
+void MainMenuScene::showPlayOptionsModal(PlayOptionsSection section) {
   if (playOptionsModalRoot == nullptr) {
     return;
   }
@@ -7477,7 +7780,7 @@ void MainMenuScene::showPlayOptionsModal() {
   refreshAssistOptionButtons();
   refreshPlaybackSelectionControls();
   refreshPacemakerTargetButtons();
-  playOptionsModal->show();
+  playOptionsModal->show(section);
 }
 
 void MainMenuScene::hidePlayOptionsModal() {
@@ -8864,6 +9167,7 @@ void MainMenuScene::update(float dt) {
   refreshTasksButton();
   context.refreshAudioTimingProfile();
   if (!applyPendingTabSwitch()) return;
+  updateSearchFocus();
   if (!context.pendingKomboNotificationProfile.empty()) {
     const auto profile = std::exchange(context.pendingKomboNotificationProfile, {});
     if (profile == context.profileManager.activeProfile().id) {
@@ -8962,7 +9266,7 @@ void MainMenuScene::update(float dt) {
   }
   if (selectorTabActive() && rootLayout && !rendering::compactMenuCanvasActive && rendering::window_height > rendering::window_width) {
     const auto safe = getSafeAreaInsetsUi();
-    const float availableHeight = std::max(0, rendering::window_height - safe.top - 2 * kRootPadding - (rendering::window_width < 1000 ? 2 : 1) * kMenuHeaderHeight);
+    const float availableHeight = std::max(0, rendering::window_height - safe.top - 2 * kRootPadding - (menuHeaderStacks() ? 2 : 1) * kMenuHeaderHeight);
     const auto *details = rootLayout->findViewByName("mainMenuDetails");
     if (details && std::abs(details->getHeight() - portraitDetailsHeight(availableHeight)) > 1) {
       updatePanelLayout();
@@ -8999,7 +9303,7 @@ void MainMenuScene::renderScene() {
   if (decideOverlay_ != nullptr) {
     decideOverlay_->setSize(rendering::window_width, rendering::window_height);
   }
-  if (addBmsContextMenu_) addBmsContextMenu_->setViewportSize(rendering::window_width, rendering::window_height);
+  if (selectorContextMenu_) selectorContextMenu_->setViewportSize(rendering::window_width, rendering::window_height);
   if (revealContextMenu != nullptr) {
     revealContextMenu->setViewportSize(rendering::window_width,
                                        rendering::window_height);
@@ -9064,7 +9368,7 @@ void MainMenuScene::cleanupScene() {
   komboTab_.reset();
   activeTab_ = selectorTab_ = Tab::Play;
   selectorStates_ = {};
-  addBmsContextMenu_.reset();
+  selectorContextMenu_.reset();
   revealContextMenu.reset();
   rankingsModal.reset();
   playOptionsModal.reset();

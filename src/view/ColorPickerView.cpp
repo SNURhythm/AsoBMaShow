@@ -70,8 +70,8 @@ void ColorPickerView::renderImpl(RenderContext &context) {
   }
   const float markerX = g.x + current.saturation * g.width;
   const float markerY = g.y + (1 - current.value) * g.squareHeight;
-  disc(context, markerX, markerY, 8, 0xFF000000);
-  disc(context, markerX, markerY, 6, 0xFFFFFFFF);
+  disc(context, markerX, markerY, kInset, 0xFF000000);
+  disc(context, markerX, markerY, 7, 0xFFFFFFFF);
   disc(context, markerX, markerY, 4, abgr(color_picker::toRgb(current)));
   const float hueX = g.x + current.hue * g.width;
   quad(context, hueX - 4, g.hueY - 3, 8, kHueHeight + 6,

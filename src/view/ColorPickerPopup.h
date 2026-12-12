@@ -33,7 +33,10 @@ private:
   std::optional<Result> outcome;
   View *panel;
   TextView *title;
-  TextView *hex;
+  View *savedSwatch;
+  View *draftSwatch;
+  TextView *savedHex;
+  TextView *draftHex;
   ColorPickerView *picker;
   Button *confirm;
   Button *cancel;

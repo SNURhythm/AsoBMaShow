@@ -56,6 +56,8 @@ struct MainMenuScene {
   struct { bool inProgress() const { return false; } } replayExportJob_;
   View view;
   View *jacketView = &view;
+  bool drawerOpen = true;
+  void setLibraryDrawerOpen(bool open) { drawerOpen = open; }
   RecyclerView recycler;
   RecyclerView *recyclerView = &recycler;
   MainMenuPreviewController *previewWorker_ = nullptr;
@@ -193,7 +195,9 @@ void exerciseDirectSelectionTiming() {
   scene.recycler.onSelected(record, 0);
   expect(ready.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout,
          "ordinary selection keeps the preview debounce");
+  expect(scene.drawerOpen, "programmatic selection preserves the browser");
   scene.recycler.onSelectedByPointer(record, 0);
+  expect(!scene.drawerOpen, "tapping a song returns to its details");
   expect(ready.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready,
          "the actual pointer selection callback bypasses the preview debounce");
   worker.stop();

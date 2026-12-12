@@ -1,4 +1,5 @@
 #include "rendering/UniformCache.h"
+#include "rendering/ResponsiveUi.h"
 #include "rendering/common.h"
 #include "scene/NewcomerTutorialView.h"
 #include "view/IconText.h"
@@ -35,6 +36,14 @@ void require(bool condition, const char *message) {
   if (!condition) { std::cerr << message << '\n'; std::exit(1); }
 }
 
+const std::string &caption(NewcomerTutorialView &tour, const char *name) {
+  auto *control = tour.findViewByName(name);
+  if (auto *button = dynamic_cast<Button *>(control)) control = button->getContentView();
+  const auto *text = dynamic_cast<TextView *>(control);
+  require(text != nullptr, "expected tutorial caption");
+  return text->getText();
+}
+
 void testLanguagePrecedesTourAndCompletionRequiresSave() {
   bool savesSucceed = false;
   std::string preference;
@@ -53,16 +62,30 @@ void testLanguagePrecedesTourAndCompletionRequiresSave() {
   require(tour.step() == NewcomerTutorialStep::Language, "failed language save keeps chooser open");
   savesSucceed = true;
   tour.chooseLanguage("ko");
+  require(caption(tour, "tutorialBody") == i18n::tr("tutorial.language.body"),
+          "selecting a language updates the instructions before advancing");
+  require(!tour.findViewByName("tutorialBack")->getVisible() &&
+              caption(tour, "tutorialSkip") == i18n::tr("tutorial.controls.skip"),
+          "language chooser offers Skip tour without an inactive Back button");
+  for (const auto code : {"en", "ko", "ja", "zh-Hans", "zh-Hant"}) {
+    auto *choice = dynamic_cast<Button *>(tour.findViewByName(std::string("tutorialLanguage:") + code));
+    require(choice && choice->isSelected() == (preference == code),
+            "the selected language reflects the saved preference");
+    auto *check = choice->getContentView()->findViewByName("selectorButtonIcon");
+    require(check && check->getVisible() == choice->isSelected(),
+            "only the current language has a checkmark");
+  }
   tour.advance();
-  require(preference == "ko" && tour.step() == NewcomerTutorialStep::Tables,
-          "chosen language must be saved before explaining difficulty tables");
+  require(preference == "ko" && tour.step() == NewcomerTutorialStep::Folder,
+          "chosen language must be saved before explaining how to add songs");
+  require(tour.findViewByName("tutorialBack")->getVisible(), "Back returns after language selection");
+  const auto firstProgress = caption(tour, "tutorialProgress");
   tour.advance();
-  require(tour.step() == NewcomerTutorialStep::Download, "explain Find BMS after tables");
+  require(tour.step() == NewcomerTutorialStep::Tables, "explain difficulty tables after adding songs");
   tour.back();
-  require(tour.step() == NewcomerTutorialStep::Tables, "Back revisits the previous tip");
+  require(tour.step() == NewcomerTutorialStep::Folder && caption(tour, "tutorialProgress") == firstProgress,
+          "Back revisits the same tip and progress");
   tour.advance();
-  tour.advance();
-  require(tour.step() == NewcomerTutorialStep::Folder, "explain importing a library folder");
   tour.advance();
   require(tour.step() == NewcomerTutorialStep::PlayOptions, "explain play options last");
   savesSucceed = false;
@@ -99,8 +122,9 @@ void testChineseLanguageChoicesAndInitialSelection() {
 
 void testSkipAndInputBlocking() {
   bool completed = false;
+  std::string saved;
   NewcomerTutorialView tour({
-      .saveLanguage = [](const std::string &) { return true; },
+      .saveLanguage = [&](const std::string &value) { saved = value; return true; },
       .complete = [&] { completed = true; return true; }});
   tour.updateLayout(1280, 720);
   SDL_Event event{};
@@ -109,8 +133,9 @@ void testSkipAndInputBlocking() {
   event.button.x = 4;
   event.button.y = 4;
   require(!tour.handleEvents(event), "tutorial must block clicks through the backdrop");
+  tour.chooseLanguage("ja");
   tour.skip();
-  require(completed && !tour.getVisible(), "Skip persists dismissal too");
+  require(completed && !tour.getVisible() && saved == "ja", "Skip keeps the selected language");
   require(tour.handleEvents(event), "dismissed tutorial releases input");
 }
 
@@ -119,26 +144,55 @@ void testTranslatedTipsFitAndLeaveTargetsVisible() {
                               i18n::Language::Japanese, i18n::Language::SimplifiedChinese,
                               i18n::Language::TraditionalChinese}) {
     i18n::setLanguage(language);
-    for (const auto width : {1920, 1280, 800, 390}) {
-      const int height = width == 390 ? 844 : 720;
+    for (const auto width : {1920, 1280, 960, 800, 390}) {
+      const bool phone = width == 960;
+      const int height = width == 390 ? 844 : phone ? 540 : 720;
       rendering::window_width = width;
       rendering::window_height = height;
+      rendering::compactMenuCanvasActive = phone;
       View target(20, 100, 200, 580);
+      View dock(0, height - 96, width - 280, 96);
+      const bool tables = width != 1280;
       NewcomerTutorialView tour({
           .saveLanguage = [](const std::string &) { return true; },
           .complete = [] { return true; },
-          .target = [&](NewcomerTutorialStep) { return &target; }});
+          .target = [&](NewcomerTutorialStep tip) {
+            return phone && tip == NewcomerTutorialStep::PlayOptions ? &dock : &target;
+          }},
+          {.importChoices = phone, .showTables = tables});
       // Portrait coverage exercises the language chooser without a spotlight.
-      for (int step = 0; step <= (width == 390 ? 0 : 4); ++step) {
+      const int total = tables ? 3 : 2;
+      for (int step = 0; step <= (width == 390 ? 0 : total); ++step) {
         tour.updateLayout(width, height);
+        if (step > 0) {
+          const auto suffix = std::to_string(step) + " / " + std::to_string(total);
+          require(caption(tour, "tutorialProgress").ends_with(suffix),
+                  "progress counts only the displayed tips in every language");
+          require(caption(tour, "tutorialNext") == i18n::tr(
+                      step == total ? "tutorial.controls.finish" : "tutorial.controls.next"),
+                  "Done appears only on the final tip");
+        }
+        if (step == 1) {
+          const auto &body = caption(tour, "tutorialBody");
+          require(body.contains(i18n::tr("menu.add_bms.label")) &&
+                      (phone ? body.contains(i18n::tr("menu.import_folder.label")) &&
+                                   body.contains(i18n::tr("menu.import_archive.label"))
+                             : body.contains(i18n::tr("menu.all_songs.label"))),
+                  "the first tip uses the actual localized controls for this build");
+        }
         const auto *panel = tour.getChildren().back();
         require(panel->getX() >= 0 && panel->getY() >= 0 &&
                     panel->getX() + panel->getWidth() <= width &&
                     panel->getY() + panel->getHeight() <= height,
                 "tutorial card must remain inside the viewport");
-        require(step == 0 || panel->getX() >= target.getX() + target.getWidth() ||
-                    panel->getX() + panel->getWidth() <= target.getX(),
-                "tutorial card must not cover the highlighted control");
+        if (phone && step == total) {
+          require(panel->getY() + panel->getHeight() <= dock.getY(),
+                  "the final tip must fit above the phone's play options dock");
+        } else {
+          require(step == 0 || panel->getX() >= target.getX() + target.getWidth() ||
+                      panel->getX() + panel->getWidth() <= target.getX(),
+                  "tutorial card must not cover the highlighted control");
+        }
         const auto checkText = [&](auto &&self, View *parent) -> void {
           for (auto *child : parent->getChildren()) {
             if (!child->getVisible()) continue;
@@ -163,6 +217,7 @@ void testTranslatedTipsFitAndLeaveTargetsVisible() {
       }
     }
   }
+  rendering::compactMenuCanvasActive = false;
 }
 
 void testSpotlightDoesNotActivateTheUnderlyingButton() {
@@ -182,7 +237,7 @@ void testSpotlightDoesNotActivateTheUnderlyingButton() {
   SDL_Event enter{};
   enter.type = SDL_EVENT_KEY_DOWN;
   enter.key.key = SDLK_RETURN;
-  require(!root.handleEvents(enter) && tour->step() == NewcomerTutorialStep::Tables,
+  require(!root.handleEvents(enter) && tour->step() == NewcomerTutorialStep::Folder,
           "Enter advances the tour while consuming the input");
   tour->updateLayout(1280, 720);
   SDL_Event click{};
@@ -193,7 +248,7 @@ void testSpotlightDoesNotActivateTheUnderlyingButton() {
   root.handleEvents(click);
   click.type = SDL_EVENT_MOUSE_BUTTON_UP;
   root.handleEvents(click);
-  require(clicks == 0, "even the clear spotlight must block downloads and folder actions");
+  require(clicks == 0, "even the clear spotlight must block folder actions");
   tour->skip();
   click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
   root.handleEvents(click);

@@ -16,6 +16,7 @@ struct PlayOptionsPanelView {
 struct MainMenuPlayOptionsModal {
   PlayOptionsPanelView panelView;
   PlayOptionsPanelCallbacks callbacks;
+  PlayOptionsSection section = PlayOptionsSection::Default;
   View rootView;
   static std::unique_ptr<MainMenuPlayOptionsModal> Create(View *, PlayOptionsPanelCallbacks callbacks, View *) {
     auto modal = std::make_unique<MainMenuPlayOptionsModal>();
@@ -24,7 +25,7 @@ struct MainMenuPlayOptionsModal {
   }
   View *root() { return &rootView; }
   PlayOptionsPanelView *panel() { return &panelView; }
-  void show() {}
+  void show(PlayOptionsSection target) { section = target; }
   void hide() {}
 };
 namespace course_rules { struct { int percent = 100; } kRequiredPlaybackRate; }
@@ -68,7 +69,7 @@ struct MainMenuScene {
   void buildPlayOptionsModal();
   void refreshQuickRetryStartButton() {}
   void refreshPlayOptionsPanel();
-  void showPlayOptionsModal();
+  void showPlayOptionsModal(PlayOptionsSection section = PlayOptionsSection::Default);
   void hidePlayOptionsModal();
 };
 PRODUCTION_METHODS
@@ -91,8 +92,12 @@ int main() {
   scene.refreshPlaybackSelectionControls();
   assert(scene.playOptionsPanel->state.laneCovers == edited && "other option refreshes retain lane covers");
   scene.hidePlayOptionsModal();
-  scene.showPlayOptionsModal();
+  scene.showPlayOptionsModal(PlayOptionsSection::Speed);
+  assert(scene.playOptionsModal->section == PlayOptionsSection::Speed);
   assert(scene.playOptionsPanel->state.laneCovers == edited);
+  scene.hidePlayOptionsModal();
+  scene.showPlayOptionsModal();
+  assert(scene.playOptionsModal->section == PlayOptionsSection::Default);
 
   MainMenuScene reopened;
   reopened.context.settings = scene.context.persisted;

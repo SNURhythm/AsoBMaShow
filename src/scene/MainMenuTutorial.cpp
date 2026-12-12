@@ -10,9 +10,10 @@
 #endif
 
 void MainMenuScene::buildTutorial() {
-  bool folderImportCopies = false;
+  NewcomerTutorialOptions options;
+  options.showTables = !folderMetadataCache.tables.empty();
 #if TARGET_OS_ANDROID
-  folderImportCopies = !AndroidBuildHasManageExternalStorage();
+  options.importChoices = !AndroidBuildHasManageExternalStorage();
 #endif
   const float originalScroll = tutorialRightScroll_->getScrollOffset();
   tutorial_ = new NewcomerTutorialView({
@@ -53,17 +54,15 @@ void MainMenuScene::buildTutorial() {
         case NewcomerTutorialStep::Tables: return folderRecyclerView;
         case NewcomerTutorialStep::Folder: return addFolderButton_;
         case NewcomerTutorialStep::Language: return nullptr;
-        default: break;
+        case NewcomerTutorialStep::PlayOptions: break;
         }
-        View *target = step == NewcomerTutorialStep::Download
-                           ? findBmsButton : readyPlayOptionsButton;
-        // Play options scroll on short screens; Download stays in the fixed
-        // primary action area. Only scroll a target inside the scroll view.
+        View *target = readyPlayOptionsButton;
+        // Play options can scroll on short screens or sit in the fixed dock.
         auto *scrollContent = tutorialRightScroll_
             ? tutorialRightScroll_->getContentView() : nullptr;
         const bool targetScrolls = scrollContent &&
             scrollContent->findViewByName("mainMenuPlayOptions") == target;
-        if (step != NewcomerTutorialStep::Download && target && targetScrolls) {
+        if (target && targetScrolls) {
           const int top = tutorialRightScroll_->getY();
           const int bottom = top + tutorialRightScroll_->getHeight();
           if (target->getY() < top || target->getY() + target->getHeight() > bottom) {
@@ -73,13 +72,14 @@ void MainMenuScene::buildTutorial() {
         }
         return target;
       },
-      .stepChanged = [this, originalScroll](NewcomerTutorialStep) {
-        setFindBmsButtonVisible(findBmsAvailableWithoutTutorial_);
-        if (tutorial_ && !tutorial_->getVisible()) {
+      .stepChanged = [this, originalScroll](NewcomerTutorialStep step) {
+        const bool active = tutorial_ && tutorial_->getVisible();
+        setLibraryDrawerOpen(active && step == NewcomerTutorialStep::Tables);
+        if (!active) {
           tutorialRightScroll_->setScrollOffset(originalScroll);
         }
       },
-  }, folderImportCopies);
+  }, options);
   rootLayout->addView(tutorial_);
   rootLayout->applyYogaLayout();
 }

@@ -7,11 +7,15 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 enum class PracticeAnalyticsMode { Histogram, Lanes, Sections };
 
 namespace practice_analytics_presentation {
+
+[[nodiscard]] std::string formatSectionRange(long long startMicros,
+                                              long long endMicros);
 
 inline constexpr float kPreferredAnalyticsHeight = 250.0f;
 inline constexpr float kMinimumAnalyticsHeight = 236.0f;

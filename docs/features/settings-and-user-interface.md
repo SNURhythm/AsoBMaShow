@@ -8,9 +8,10 @@ for input, audio/video, Internet Ranking, gameplay options, tables, and skins.
 Views are reusable layout/rendering components, not owners of application
 transactions.
 
-The built-in PLAY selector includes the same three random rows as custom skins:
-Random Select, No Play Random Select, and Failed Random Select. Confirming one
-starts a matching chart immediately and leaves the random row selected on return.
+In the built-in PLAY selector, Shuffle opens a menu with the available choices
+from Random Select, No Play Random Select, and Failed Random Select. Songs stay
+at the top of the list. Choose a category and press Play to start a matching
+chart. The category stays selected on return. Custom skins retain random rows.
 Candidates come from the current folder and active search/filters, including
 favorites, difficulty tables and levels, and temporary same-folder views. Random
 Select appears with at least two candidates; No Play and Failed appear with at

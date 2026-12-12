@@ -677,62 +677,26 @@ View *SettingsScene::buildProfileTab(const LayoutMetrics &metrics) {
     actions->setFlexDirection(FlexDirection::Row);
     actions->setFlexWrap(YGWrapWrap);
     actions->setGap(metrics.compact ? 8.0f : 10.0f);
-    actions->addView(makeProfileActionButton(
-        metrics, active ? i18n::message("settings.profiles.active.label") : i18n::message("settings.profiles.activate.label"), idle && !active,
-        [this, id = profile.id]() { activateProfile(id); }, 0, app_theme::ActionCategory::Primary, 0xf00c));
+    if (!active) {
+      actions->addView(makeProfileActionButton(
+          metrics, i18n::message("settings.profiles.activate.label"), idle,
+          [this, id = profile.id]() { activateProfile(id); }, 0, app_theme::ActionCategory::Primary, 0xf00c));
+    }
     actions->addView(makeProfileActionButton(
         metrics, i18n::message("settings.profiles.rename.label"), idle,
         [this, id = profile.id, name = profile.displayName]() {
           profileInlineEditor.beginRename(id, name);
           invalidateProfileLayout();
-        }, 0, app_theme::ActionCategory::Information, 0xf303));
+        }, 0, app_theme::ActionCategory::Neutral, 0xf303));
     actions->addView(makeProfileActionButton(
         metrics, i18n::message("settings.profiles.copy.label"), idle,
         [this, id = profile.id, name = profile.displayName]() {
           profileInlineEditor.beginDuplicate(id, name);
           invalidateProfileLayout();
-        }, 0, app_theme::ActionCategory::Confirmation, 0xf0c5));
-    actions->addView(makeProfileActionButton(
-        metrics, confirmingDelete ? i18n::message("settings.profiles.confirm_delete.label") : i18n::message("settings.profiles.delete.label"),
-        confirmingDelete || (idle && deleteEligibility.enabled),
-        [this, id = profile.id, confirmingDelete]() {
-          if (confirmingDelete) {
-            profileController->confirmDelete();
-          } else {
-            profileController->requestDelete(id);
-          }
-          invalidateProfileLayout();
-        }, 0, app_theme::ActionCategory::Destructive, confirmingDelete ? 0 : 0xf1f8));
+        }, 0, app_theme::ActionCategory::Neutral, 0xf0c5));
     actions->addView(makeProfileActionButton(
         metrics, i18n::message("settings.profiles.export.label"), idle,
-        [this, id = profile.id]() { startProfileExportPreparation(id); }, 0, app_theme::ActionCategory::DataTransfer, 0xf56e));
-    actions->addView(makeProfileActionButton(
-        metrics,
-        confirmingOverwrite ? i18n::message("settings.profiles.confirm_import.label") : i18n::message("settings.profiles.import_over.label"),
-        confirmingOverwrite || (idle && overwriteEligibility.enabled),
-        [this, id = profile.id, confirmingOverwrite]() {
-          if (!confirmingOverwrite) {
-            profileController->requestOverwrite(id);
-            invalidateProfileLayout();
-            return;
-          }
-          startProfileImportDocumentPicker(
-              {.mode = ProfileImportMode::Overwrite, .overwriteProfileId = id},
-              true);
-        }, 0, app_theme::ActionCategory::Caution, confirmingOverwrite ? 0 : 0xf2f1));
-
-    if (confirmingDelete || confirmingOverwrite) {
-      body->addView(makeWrappedText(
-          confirmingDelete
-              ? i18n::message("settings.profiles.delete_profile.label")
-              : i18n::message("settings.profiles.replace_profile.label"),
-          metrics.bodyTextSize, app_theme::amber()));
-      actions->addView(makeProfileActionButton(
-          metrics, i18n::message("settings.profiles.cancel.label"), true, [this]() {
-            profileController->cancelConfirmation();
-            invalidateProfileLayout();
-          }));
-    }
+        [this, id = profile.id]() { startProfileExportPreparation(id); }, 0, app_theme::ActionCategory::Neutral, 0xf56e));
     body->addView(actions);
 
     if (profileInlineEditor.activeFor(profile.id)) {
@@ -777,17 +741,56 @@ View *SettingsScene::buildProfileTab(const LayoutMetrics &metrics) {
       body->addView(editorActions);
     }
 
-    i18n::Text disabledReason;
-    if (!deleteEligibility.enabled && !confirmingDelete) {
-      disabledReason = deleteEligibility.text;
-    } else if (!overwriteEligibility.enabled && !confirmingOverwrite) {
-      disabledReason = overwriteEligibility.text;
+    auto *restricted = new View();
+    restricted->setFlexDirection(FlexDirection::Row);
+    restricted->setFlexWrap(YGWrapWrap);
+    restricted->setGap(metrics.compact ? 8.0f : 10.0f);
+    if (confirmingDelete || confirmingOverwrite) {
+      body->addView(makeWrappedText(
+          confirmingDelete
+              ? i18n::message("settings.profiles.delete_profile.label")
+              : i18n::message("settings.profiles.replace_profile.label"),
+          metrics.bodyTextSize, app_theme::amber()));
+      restricted->addView(makeProfileActionButton(
+          metrics, i18n::message("settings.profiles.cancel.label"), true, [this]() {
+            profileController->cancelConfirmation();
+            invalidateProfileLayout();
+          }));
+      if (confirmingDelete) {
+        restricted->addView(makeProfileActionButton(
+            metrics, i18n::message("settings.profiles.confirm_delete.label"), true, [this]() {
+              profileController->confirmDelete();
+              invalidateProfileLayout();
+            }, 0, app_theme::ActionCategory::Destructive));
+      } else {
+        restricted->addView(makeProfileActionButton(
+            metrics, i18n::message("settings.profiles.confirm_import.label"), true, [this, id = profile.id]() {
+              startProfileImportDocumentPicker(
+                  {.mode = ProfileImportMode::Overwrite, .overwriteProfileId = id}, true);
+            }, 0, app_theme::ActionCategory::Caution));
+      }
+    } else {
+      if (active) {
+        body->addView(makeWrappedText(i18n::message("settings.profiles.switch_before_replacing"),
+            metrics.smallTextSize, app_theme::textSecondary()));
+      } else if (!deleteEligibility.enabled || !overwriteEligibility.enabled) {
+        body->addView(makeWrappedText(!deleteEligibility.enabled ? deleteEligibility.text : overwriteEligibility.text,
+            metrics.smallTextSize, app_theme::textSecondary()));
+      }
+      restricted->addView(makeProfileActionButton(
+          metrics, i18n::message("settings.profiles.delete.label"), idle && deleteEligibility.enabled,
+          [this, id = profile.id]() {
+            profileController->requestDelete(id);
+            invalidateProfileLayout();
+          }, 0, app_theme::ActionCategory::Neutral, 0xf1f8));
+      restricted->addView(makeProfileActionButton(
+          metrics, i18n::message("settings.profiles.import_over.label"), idle && overwriteEligibility.enabled,
+          [this, id = profile.id]() {
+            profileController->requestOverwrite(id);
+            invalidateProfileLayout();
+          }, 0, app_theme::ActionCategory::Neutral, 0xf2f1));
     }
-    if (!disabledReason.empty()) {
-      auto *reason = makeWrappedText(disabledReason, metrics.smallTextSize,
-                                     app_theme::textMuted());
-      body->addView(reason);
-    }
+    body->addView(restricted);
 
     cardsColumn->addView(makeCard(
         metrics, profile.displayName, "",
@@ -812,7 +815,7 @@ View *SettingsScene::buildProfileTab(const LayoutMetrics &metrics) {
       makeProfileActionButton(metrics, i18n::message("settings.profiles.create.label"), idle, [this]() {
         profileController->create(profileCreateNameText);
         invalidateProfileLayout();
-      }, 0, app_theme::ActionCategory::Confirmation));
+      }, 0, app_theme::ActionCategory::Primary));
   manageBody->addView(manageActions);
   cardsColumn->addView(makeCard(
       metrics, i18n::message("settings.profiles.player_profiles.label"), i18n::message("settings.profiles.keep_settings_records_separate.message"),
@@ -829,7 +832,7 @@ View *SettingsScene::buildProfileTab(const LayoutMetrics &metrics) {
       makeProfileActionButton(metrics, i18n::message("settings.profiles.import.label"), idle, [this]() {
         startProfileImportDocumentPicker(
             {.mode = ProfileImportMode::CreateWithNewId});
-      }, 0, app_theme::ActionCategory::DataTransfer));
+      }));
   archiveBody->addView(archiveActions);
 
   cardsColumn->addView(makeCard(

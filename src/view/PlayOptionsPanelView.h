@@ -5,6 +5,7 @@
 #include "../scene/play/RhythmState.h"
 #include "View.h"
 
+#include <array>
 #include <functional>
 #include <string>
 
@@ -14,9 +15,12 @@ class ChoiceControlView;
 class DropdownView;
 class OverlayPortal;
 class PlayOptionSectionView;
+class ScrollView;
 class SnappedSlider;
 class TextView;
 class LaneCoverControlsView;
+
+enum class PlayOptionsSection { Default, Gauge, Speed, Assist, Target, Random, Count };
 
 struct PlayOptionsPanelState {
   GameplayRuleset ruleset = kDefaultGameplayRuleset;
@@ -85,12 +89,14 @@ public:
                        OverlayPortal *overlayPortal);
 
   void refresh(const PlayOptionsPanelState &state);
+  void scrollToSection(ScrollView &scroll, PlayOptionsSection section) const;
   void setLaneOrderMessage(std::string message, bool error = false);
   void closeDropdowns();
 
 private:
   PlayOptionsPanelCallbacks callbacks;
   PlayOptionsPanelState state;
+  std::array<View *, static_cast<std::size_t>(PlayOptionsSection::Count)> sectionHeaders{};
   PlayOptionSectionView *playOptionSection = nullptr;
   LaneCoverControlsView *laneCoverControls = nullptr;
   ChoiceControlView *rulesetChoice = nullptr;

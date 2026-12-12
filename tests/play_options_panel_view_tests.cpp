@@ -353,6 +353,12 @@ void testColorPickerPopup() {
     require(picker && buttons.size() == 2 && picker->getHeight() >= 136,
             "popup provides a usable picker and two actions");
     auto *panel = popup.getChildren().front();
+    auto *saved = dynamic_cast<TextView *>(popup.findViewByName("savedColorHex"));
+    auto *draft = dynamic_cast<TextView *>(popup.findViewByName("draftColorHex"));
+    require(saved && draft && saved->getText().ends_with("#FF0000") && draft->getText().ends_with("#FF0000") &&
+                saved->getX() + saved->getWidth() <= draft->getX() &&
+                draft->getY() + draft->getHeight() <= picker->getY(),
+            "saved and draft values start together above the picker without overlapping");
     for (int i = 0; i < 48; ++i) {
       auto *sample = panel->getChildren()[i + 1];
       require(sample->getY() + sample->getHeight() <= picker->getY(),
@@ -376,6 +382,8 @@ void testColorPickerPopup() {
     require(previewChanges > 0 && previewColor == color_picker::toRgb(picker->value()) &&
                 previewColor != 0xFF0000 && !popup.result(),
             "picker forwards live draft colors before release or confirmation");
+    require(saved->getText().ends_with("#FF0000") && !draft->getText().ends_with("#FF0000"),
+            "the original color remains visible while dragging changes the draft");
     SDL_Event up = down;
     up.type = SDL_EVENT_MOUSE_BUTTON_UP;
     popup.handleEvents(up);
@@ -539,6 +547,24 @@ void testPhoneOptionsReflowWithoutLosingSelection() {
       require(button->getX() >= panel->getX() &&
                   button->getX() + button->getWidth() <= panel->getX() + width,
               "phone option choices stay inside the resized panel");
+      for (const auto &[section, name] : {
+               std::pair{PlayOptionsSection::Target, "pacemaker-choice"},
+               {PlayOptionsSection::Random, "play-option-choice"},
+               {PlayOptionsSection::Speed, "playback-rate-slider"},
+               {PlayOptionsSection::Assist, "assist-option-choice"},
+               {PlayOptionsSection::Gauge, "gauge-choice"}}) {
+        panel->scrollToSection(scroll, section);
+        auto *control = panel->findViewByName(name);
+        require(control && control->getVisible() && control->getHeight() > 0 &&
+                    control->getY() >= scroll.getY() &&
+                    control->getY() + control->getHeight() <= scroll.getY() + scroll.getHeight(),
+                "each play option shortcut reveals its entire control after rotation");
+      }
+      const auto offset = scroll.getScrollOffset();
+      panel->scrollToSection(scroll, PlayOptionsSection::Default);
+      require(scroll.getScrollOffset() == offset,
+              "opening options normally keeps the previous scroll position");
+      scroll.setScrollOffset(0);
     }
     auto *choice = panel->findViewByName("ruleset-choice");
     click(*static_cast<Button *>(choice->findViewByName("choice:beatoraja")));

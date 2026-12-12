@@ -155,6 +155,7 @@ MainMenuPlayOptionsModal::Create(View *parent,
   root->addView(panel);
   parent->addView(root);
   modal->root_ = root;
+  modal->scroll_ = scrollView;
   modal->panel_ = options;
   return modal;
 }
@@ -163,11 +164,12 @@ void MainMenuPlayOptionsModal::refresh(const PlayOptionsPanelState &state) {
   if (panel_ != nullptr) panel_->refresh(state);
 }
 
-void MainMenuPlayOptionsModal::show() {
+void MainMenuPlayOptionsModal::show(PlayOptionsSection section) {
   if (root_ == nullptr) return;
   resize(rendering::window_width, rendering::window_height);
   root_->setVisible(true);
   root_->applyYogaLayout();
+  panel_->scrollToSection(*scroll_, section);
 }
 
 void MainMenuPlayOptionsModal::hide() {
@@ -186,12 +188,11 @@ void MainMenuPlayOptionsModal::resize(int width, int height) {
   const float panelWidth = std::max(240.0f, std::min(760.0f, float(width - safe.left - safe.right - 24)));
   const float panelHeight = std::max(200.0f, std::min(820.0f, float(height - safe.top - safe.bottom - 24)));
   root_->findViewByName("playOptionsModalPanel")->setWidth(panelWidth)->setHeight(panelHeight);
-  auto *scroll = static_cast<ScrollView *>(root_->findViewByName("playOptionsModalScroll"));
-  scroll->setWidth(panelWidth - 36);
-  scroll->getContentView()->setWidth(panelWidth - 54);
+  scroll_->setWidth(panelWidth - 36);
+  scroll_->getContentView()->setWidth(panelWidth - 54);
   panel_->setWidth(panelWidth - 54);
   const bool compact = rendering::compactMenuCanvasActive;
   root_->findViewByName("playOptionsModalFooter")->setHeight(compact ? 82 : 72);
   root_->findViewByName("playOptionsModalClose")->setHeight(compact ? rendering::compactTouchTarget : 48);
-  scroll->refreshContentLayout();
+  scroll_->refreshContentLayout();
 }

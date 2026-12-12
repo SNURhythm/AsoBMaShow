@@ -1,10 +1,13 @@
 #include "NewcomerTutorialView.h"
 
 #include "../i18n/Localization.h"
+#include "../rendering/ResponsiveUi.h"
 #include "../rendering/common.h"
 #include "../view/Button.h"
+#include "../view/SelectorButtonContent.h"
 #include "../view/TextView.h"
 #include "../view/AppTheme.h"
+#include "../view/ViewVisibility.h"
 
 #include <algorithm>
 #include <utility>
@@ -13,6 +16,10 @@ namespace {
 constexpr std::array<const char *, 5> kLanguages{"en", "ko", "ja", "zh-Hans", "zh-Hant"};
 constexpr std::array<const char *, 5> kLanguageNames{"English", "한국어", "日本語", "简体中文", "繁體中文"};
 
+int controlHeight() {
+  return rendering::compactMenuCanvasActive ? rendering::compactTouchTarget : 52;
+}
+
 TextView *label(int size) {
   auto *text = new TextView(size >= 26 ? app_theme::boldFont : app_theme::font, size);
   text->setThemedColor(app_theme::textPrimary);
@@ -20,14 +27,19 @@ TextView *label(int size) {
   return text;
 }
 
-Button *button(const i18n::Text &caption, TextView **textOut = nullptr) {
+Button *buttonBase() {
   auto *result = new Button();
-  result->setHeight(52)->setFlex(1)->setCornerRadius(app_theme::controlRadius());
+  result->setHeight(controlHeight())->setFlex(1)->setCornerRadius(app_theme::controlRadius());
   result->setThemedBackgroundColors(app_theme::control, app_theme::controlHover,
                                     app_theme::controlPressed);
   result->setThemedBorderColors(app_theme::hairlineStrong, app_theme::accentBorder,
                                 app_theme::accentBorderStrong);
   result->setStyledBorderWidth(1);
+  return result;
+}
+
+Button *button(const i18n::Text &caption, TextView **textOut = nullptr) {
+  auto *result = buttonBase();
   auto *text = label(22);
   text->setAlign(TextView::CENTER);
   text->setLocalizedText(caption);
@@ -45,9 +57,12 @@ void place(View *view, float x, float y, float width, float height) {
 } // namespace
 
 NewcomerTutorialView::NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
-                                          bool folderImportCopies)
-    : callbacks_(std::move(callbacks)), folderImportCopies_(folderImportCopies) {
+                                          NewcomerTutorialOptions options)
+    : callbacks_(std::move(callbacks)), importChoices_(options.importChoices) {
   View::LayoutBatchScope batch;
+  // Keep tip numbers stable if the library changes during the tour.
+  if (options.showTables) steps_.push_back(NewcomerTutorialStep::Tables);
+  steps_.push_back(NewcomerTutorialStep::PlayOptions);
   language_ = i18n::language() == i18n::Language::Korean ? "ko"
               : i18n::language() == i18n::Language::Japanese ? "ja"
               : i18n::language() == i18n::Language::SimplifiedChinese ? "zh-Hans"
@@ -73,6 +88,7 @@ NewcomerTutorialView::NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
       ->setThemedBorderColor(app_theme::accentBorderStrong)
       ->setBorderWidth(1)->setCornerRadius(app_theme::panelRadius());
   progress_ = label(18);
+  progress_->setName("tutorialProgress");
   progress_->setHeight(32)->setFlexShrink(0);
   progress_->setThemedColor(app_theme::textSecondary);
   panel_->addView(progress_);
@@ -81,6 +97,7 @@ NewcomerTutorialView::NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
   title_->setFlexShrink(0);
   panel_->addView(title_);
   body_ = label(22);
+  body_->setName("tutorialBody");
   body_->setWrap(true);
   body_->setVAlign(TextView::TOP);
   // Keep the text intrinsically measured: a flex-sized text node can have
@@ -97,30 +114,42 @@ NewcomerTutorialView::NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
   for (std::size_t i = 0; i < kLanguages.size(); ++i) {
     if (i == 0 || i == 3) {
       languageRow = new View();
-      languageRow->setFlexDirection(FlexDirection::Row)->setGap(8)->setHeight(52);
+      languageRow->setFlexDirection(FlexDirection::Row)->setGap(8)->setHeight(controlHeight());
       languages_->addView(languageRow);
     }
-    auto *choice = button(kLanguageNames[i]);
-    choice->setOnClickListener([this, i] { chooseLanguage(kLanguages[i]); });
-    languageRow->addView(choice);
-    languageButtons_[i] = choice;
+    auto &choice = languageButtons_[i];
+    choice.button = buttonBase();
+    choice.button->setName(std::string("tutorialLanguage:") + kLanguages[i]);
+    auto *content = selector_button::makeContent(
+        kLanguageNames[i], 22, &choice.caption, ui_icons::kCheck);
+    content->setGap(5);
+    auto *check = static_cast<TextView *>(content->findViewByName("selectorButtonIcon"));
+    check->setThemedColor(app_theme::onAction);
+    choice.check = check;
+    choice.button->setContentView(content);
+    choice.button->setOnClickListener([this, i] { chooseLanguage(kLanguages[i]); });
+    languageRow->addView(choice.button);
   }
   panel_->addView(languages_);
   status_ = label(18);
+  status_->setHeight(46);
   status_->setThemedColor(app_theme::coral);
   status_->setWrap(true);
   panel_->addView(status_);
 
   auto *footer = new View();
-  footer->setFlexDirection(FlexDirection::Row)->setHeight(52)
+  footer->setFlexDirection(FlexDirection::Row)->setHeight(controlHeight())
       ->setFlexShrink(0)->setGap(10);
   auto *skipButton = button(i18n::message("tutorial.controls.skip"));
+  skipButton->setName("tutorialSkip");
   skipButton->setOnClickListener([this] { skip(); });
   footer->addView(skipButton);
   back_ = button(i18n::message("tutorial.controls.back"));
+  back_->setName("tutorialBack");
   back_->setOnClickListener([this] { back(); });
   footer->addView(back_);
   auto *next = button(i18n::message("tutorial.controls.next"), &nextText_);
+  next->setName("tutorialNext");
   next->setThemedBackgroundColors(app_theme::primaryAction,
                                   app_theme::primaryActionHover,
                                   app_theme::primaryActionPressed);
@@ -144,33 +173,33 @@ void NewcomerTutorialView::chooseLanguage(const std::string &language) {
   saveLanguage();
 }
 
-void NewcomerTutorialView::changeStep(NewcomerTutorialStep step) {
-  step_ = step;
+void NewcomerTutorialView::changeStep(std::size_t index) {
+  index_ = index;
   saveFailed_ = false;
-  if (callbacks_.stepChanged) callbacks_.stepChanged(step_);
+  if (callbacks_.stepChanged) callbacks_.stepChanged(step());
   refresh();
 }
 
 void NewcomerTutorialView::advance() {
   if (!getVisible()) return;
-  if (step_ == NewcomerTutorialStep::Language && !saveLanguage()) return;
-  if (step_ == NewcomerTutorialStep::PlayOptions) {
+  if (step() == NewcomerTutorialStep::Language && !saveLanguage()) return;
+  if (index_ + 1 == steps_.size()) {
     finish();
     return;
   }
-  changeStep(static_cast<NewcomerTutorialStep>(static_cast<int>(step_) + 1));
+  changeStep(index_ + 1);
 }
 
 void NewcomerTutorialView::back() {
-  if (!getVisible() || step_ == NewcomerTutorialStep::Language) return;
-  changeStep(static_cast<NewcomerTutorialStep>(static_cast<int>(step_) - 1));
+  if (!getVisible() || index_ == 0) return;
+  changeStep(index_ - 1);
 }
 
 void NewcomerTutorialView::finish() {
   saveFailed_ = callbacks_.complete && !callbacks_.complete();
   if (!saveFailed_) {
     setVisible(false);
-    if (callbacks_.stepChanged) callbacks_.stepChanged(step_);
+    if (callbacks_.stepChanged) callbacks_.stepChanged(step());
   } else {
     refresh();
   }
@@ -178,41 +207,62 @@ void NewcomerTutorialView::finish() {
 
 void NewcomerTutorialView::skip() {
   if (!getVisible()) return;
-  if (step_ == NewcomerTutorialStep::Language && !saveLanguage()) return;
+  if (step() == NewcomerTutorialStep::Language && !saveLanguage()) return;
   finish();
 }
 
 void NewcomerTutorialView::refresh() {
-  const bool language = step_ == NewcomerTutorialStep::Language;
+  View::LayoutBatchScope batch;
+  const bool language = step() == NewcomerTutorialStep::Language;
+  const bool last = index_ + 1 == steps_.size();
   progress_->setLocalizedText(language ? i18n::message("tutorial.welcome.title")
-      : i18n::message("tutorial.progress.label", {{"step", std::to_string(static_cast<int>(step_))}}));
-  if (language) {
+      : i18n::message("tutorial.progress.label",
+                      {{"step", std::to_string(index_)}, {"total", std::to_string(steps_.size() - 1)}}));
+  switch (step()) {
+  case NewcomerTutorialStep::Language:
     title_->setText("Language · 언어 · 言語 · 语言");
     body_->setLocalizedText(i18n::message("tutorial.language.body"));
-  } else {
-    constexpr std::array<const char *, 4> titles{
-        "tutorial.tables.title", "tutorial.download.title", "tutorial.folder.title", "tutorial.options.title"};
-    constexpr std::array<const char *, 4> bodies{
-        "tutorial.tables.body", "tutorial.download.body", "tutorial.folder.body", "tutorial.options.body"};
-    const auto index = static_cast<std::size_t>(step_) - 1;
-    title_->setLocalizedText(i18n::message(titles[index]));
-    body_->setLocalizedText(i18n::message(step_ == NewcomerTutorialStep::Folder && folderImportCopies_
-        ? "tutorial.folder.copy_body" : bodies[index]));
+    break;
+  case NewcomerTutorialStep::Folder:
+    title_->setLocalizedText(i18n::message("tutorial.folder.title"));
+    body_->setLocalizedText(importChoices_
+        ? i18n::message("tutorial.folder.copy_body", {
+              {"add", i18n::message("menu.add_bms.label")},
+              {"folder", i18n::message("menu.import_folder.label")},
+              {"archive", i18n::message("menu.import_archive.label")},
+              {"copy", i18n::message("menu.manage_files.copy.label")}})
+        : i18n::message("tutorial.folder.body", {
+              {"add", i18n::message("menu.add_bms.label")},
+              {"songs", i18n::message("menu.all_songs.label")}}));
+    break;
+  case NewcomerTutorialStep::Tables:
+    title_->setLocalizedText(i18n::message("tutorial.tables.title"));
+    body_->setLocalizedText(i18n::message("tutorial.tables.body"));
+    break;
+  case NewcomerTutorialStep::PlayOptions:
+    title_->setLocalizedText(i18n::message("tutorial.options.title"));
+    body_->setLocalizedText(i18n::message("tutorial.options.body"));
+    break;
   }
-  languages_->setVisible(language);
-  languages_->setHeight(language ? 112 : 0);
+  view_visibility::setLayoutVisible(languages_, language);
   for (std::size_t i = 0; i < kLanguages.size(); ++i) {
     const bool selected = language_ == kLanguages[i];
-    languageButtons_[i]->setSelected(selected);
-    languageButtons_[i]->setThemedBorderColors(
+    auto &choice = languageButtons_[i];
+    choice.button->setSelected(selected);
+    view_visibility::setLayoutVisible(choice.check, selected);
+    choice.caption->setThemedColor(selected ? app_theme::onAction : app_theme::textPrimary);
+    choice.button->setThemedBackgroundColors(
+        selected ? app_theme::primaryAction : app_theme::control,
+        selected ? app_theme::primaryActionHover : app_theme::controlHover,
+        selected ? app_theme::primaryActionPressed : app_theme::controlPressed);
+    choice.button->setThemedBorderColors(
         selected ? app_theme::accentBorderStrong : app_theme::hairlineStrong,
         app_theme::accentBorder, app_theme::accentBorderStrong);
   }
-  back_->setEnabled(!language);
+  view_visibility::setLayoutVisible(back_, !language);
   nextText_->setLocalizedText(i18n::message(language ? "tutorial.controls.begin"
-      : step_ == NewcomerTutorialStep::PlayOptions ? "tutorial.controls.finish" : "tutorial.controls.next"));
-  status_->setVisible(saveFailed_);
-  status_->setHeight(saveFailed_ ? 46 : 0);
+      : last ? "tutorial.controls.finish" : "tutorial.controls.next"));
+  view_visibility::setLayoutVisible(status_, saveFailed_);
   status_->setLocalizedText(i18n::message("tutorial.save.error"));
   propagateLanguageChange();
   updateLayout(rendering::window_width, rendering::window_height);
@@ -222,8 +272,8 @@ void NewcomerTutorialView::updateLayout(int width, int height) {
   if (!getVisible() || width <= 0 || height <= 0) return;
   View::LayoutBatchScope batch;
   setSize(width, height);
-  View *target = step_ == NewcomerTutorialStep::Language || !callbacks_.target
-                     ? nullptr : callbacks_.target(step_);
+  View *target = step() == NewcomerTutorialStep::Language || !callbacks_.target
+                     ? nullptr : callbacks_.target(step());
   const bool spotlight = target && target->getVisible() && target->getWidth() > 0 && target->getHeight() > 0;
   float left = 0, top = 0, right = 0, bottom = 0;
   if (spotlight) {
@@ -244,10 +294,17 @@ void NewcomerTutorialView::updateLayout(int width, int height) {
     const float sideWidth = std::max(left - 40, width - right - 40);
     if (sideWidth >= 340) panelWidth = std::min(panelWidth, sideWidth);
   }
-  const float desiredHeight = step_ == NewcomerTutorialStep::Language
+  const float desiredHeight = step() == NewcomerTutorialStep::Language
       ? (panelWidth < 440 ? 640.0F : 500.0F)
       : (panelWidth < 440 ? 500.0F : 400.0F);
-  const float panelHeight = std::min(desiredHeight + (saveFailed_ ? 46 : 0), std::max(0.0F, height - 40.0F));
+  float panelHeight = std::min(desiredHeight + (saveFailed_ ? 46 : 0), std::max(0.0F, height - 40.0F));
+  // A full-width dock leaves less vertical space for the tip on short phones.
+  if (spotlight && std::max(left, width - right) < panelWidth + 40) {
+    const float space = std::max(top, height - bottom) - 40;
+    if (space >= 340 && panelWidth >= 440 && !saveFailed_) panelHeight = std::min(panelHeight, space);
+  }
+  const bool shortPanel = height < 540 || panelHeight < 380;
+  panel_->setPadding(Edge::All, shortPanel ? 16 : 24)->setGap(shortPanel ? 8 : 12);
   float x = (width - panelWidth) / 2;
   float y = (height - panelHeight) / 2;
   if (spotlight) {
@@ -267,11 +324,10 @@ bool NewcomerTutorialView::handleEventsImpl(SDL_Event &event) {
     case SDLK_RIGHT: advance(); break;
     case SDLK_LEFT: back(); break;
     case SDLK_ESCAPE: skip(); break;
-    case SDLK_1: if (step_ == NewcomerTutorialStep::Language) chooseLanguage("en"); break;
-    case SDLK_2: if (step_ == NewcomerTutorialStep::Language) chooseLanguage("ko"); break;
-    case SDLK_3: if (step_ == NewcomerTutorialStep::Language) chooseLanguage("ja"); break;
-    case SDLK_4: if (step_ == NewcomerTutorialStep::Language) chooseLanguage("zh-Hans"); break;
-    case SDLK_5: if (step_ == NewcomerTutorialStep::Language) chooseLanguage("zh-Hant"); break;
+    case SDLK_1: case SDLK_2: case SDLK_3: case SDLK_4: case SDLK_5:
+      if (step() == NewcomerTutorialStep::Language)
+        chooseLanguage(kLanguages[event.key.key - SDLK_1]);
+      break;
     default: break;
     }
   }
