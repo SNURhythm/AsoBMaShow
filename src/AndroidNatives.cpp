@@ -1406,24 +1406,25 @@ bool PickAndroidChartFolder(std::filesystem::path &rootPath,
     return false;
   }
   const std::size_t separator = value.find('\n');
-  if (separator == std::string::npos) {
+  const auto secondSeparator = separator == std::string::npos
+                                   ? std::string::npos
+                                   : value.find('\n', separator + 1);
+  if (separator == 0 || secondSeparator == std::string::npos ||
+      value.find('\0') != std::string::npos) {
     errorMessage = "Android folder picker returned invalid data.";
     return false;
   }
-  treeUri = value.substr(0, separator);
-  const std::size_t secondSeparator = value.find('\n', separator + 1);
-  const std::string displayName =
-      secondSeparator == std::string::npos
-          ? value.substr(separator + 1)
-          : value.substr(separator + 1, secondSeparator - separator - 1);
-  const std::string directPath =
-      secondSeparator == std::string::npos ? std::string()
-                                           : value.substr(secondSeparator + 1);
+  const std::filesystem::path directPath(value.substr(secondSeparator + 1));
   if (!directPath.empty()) {
-    rootPath = std::filesystem::path(directPath).lexically_normal();
-    treeUri.clear();
+    if (!directPath.is_absolute()) {
+      errorMessage = "Android folder picker returned a relative storage path.";
+      return false;
+    }
+    rootPath = directPath.lexically_normal();
     return true;
   }
+  treeUri = value.substr(0, separator);
+  const auto displayName = value.substr(separator + 1, secondSeparator - separator - 1);
   rootPath = makeAndroidTreeRootPath(treeUri, displayName);
   RegisterAndroidChartFolder(rootPath, treeUri);
   return true;
@@ -1929,9 +1930,11 @@ bool ListAndroidTreeChartFiles(const std::filesystem::path &rootPath,
   }
 
   std::string callError;
+  auto syntheticRoot = rootPath.generic_string();
+  if (syntheticRoot.ends_with('/')) syntheticRoot.pop_back();
   const std::string result = callActivityStringMethod2(
       "listChartFiles", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-      treeUri->c_str(), rootPath.generic_string().c_str(), callError);
+      treeUri->c_str(), syntheticRoot.c_str(), callError);
   if (!callError.empty()) {
     errorMessage = callError;
     return false;
@@ -1940,20 +1943,32 @@ bool ListAndroidTreeChartFiles(const std::filesystem::path &rootPath,
   if (!parseBridgeResult(result, value, errorMessage)) {
     return false;
   }
-  for (const auto &line : splitLines(value)) {
+  const auto prefix = syntheticRoot + "/";
+  std::string_view remaining = value;
+  while (!remaining.empty()) {
     if (stopToken != nullptr && stopToken->stop_requested()) {
       errorMessage = "Scan cancelled.";
       return false;
     }
-    const std::size_t separator = line.rfind('\t');
-    const bool hasDocument =
-        separator != std::string::npos && separator + 2 == line.size() &&
-        (line[separator + 1] == '0' || line[separator + 1] == '1');
-    chartFiles.push_back({
-        .path = std::filesystem::path(hasDocument ? line.substr(0, separator)
-                                                   : line),
-        .hasDocument = hasDocument && line[separator + 1] == '1',
-    });
+    const auto end = remaining.find('\n');
+    const auto line = remaining.substr(0, end);
+    remaining.remove_prefix(end == std::string_view::npos ? remaining.size() : end + 1);
+    if (line.empty()) continue;
+    // Every row is a complete synthetic path followed by a tab and a readme
+    // flag. A malformed row must never become a path outside the selected tree.
+    if (line.starts_with(prefix) && (line.ends_with("\t0") || line.ends_with("\t1"))) {
+      const auto name = line.substr(0, line.size() - 2);
+      std::filesystem::path path(name);
+      if (name.find('\0') == std::string_view::npos &&
+          name.find('\\') == std::string_view::npos && path.has_filename() &&
+          path.lexically_normal().native() == name) {
+        chartFiles.push_back({.path = std::move(path), .hasDocument = line.back() == '1'});
+        continue;
+      }
+    }
+    chartFiles.clear();
+    errorMessage = "Invalid Android chart listing.";
+    return false;
   }
   return true;
 }

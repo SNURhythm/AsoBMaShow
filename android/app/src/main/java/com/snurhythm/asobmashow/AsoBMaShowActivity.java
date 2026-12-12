@@ -805,6 +805,13 @@ public class AsoBMaShowActivity extends SDLActivity {
             }
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
                 Uri treeUri = data.getData();
+                // The native picker reads the URI and label as two lines. Only
+                // the final, permission-checked direct path can span lines.
+                if (!DocumentsContract.isTreeUri(treeUri) || treeUri.toString().indexOf('\n') >= 0
+                        || treeUri.toString().indexOf('\0') >= 0) {
+                    folderPickerRequests.complete(requestCode, ERROR_PREFIX + "Invalid folder URI.");
+                    return;
+                }
                 int flags = data.getFlags();
                 int requiredFlags = Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                         | Intent.FLAG_GRANT_READ_URI_PERMISSION;
@@ -816,7 +823,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                         // Some providers grant transient access only; keep using the URI for this run.
                     }
                 }
-                String displayName = displayNameForTree(treeUri);
+                String displayName = displayNameForTree(treeUri).replace('\n', '_');
                 String directPath = directPathForTree(treeUri);
                 folderPickerRequests.complete(requestCode,
                         treeUri.toString() + "\n" + displayName + "\n" + directPath);
@@ -3041,7 +3048,7 @@ public class AsoBMaShowActivity extends SDLActivity {
         String treeDocumentId = DocumentsContract.getTreeDocumentId(treeUri);
         int separator = treeDocumentId.lastIndexOf(':');
         String name = separator >= 0 ? treeDocumentId.substring(separator + 1) : treeDocumentId;
-        if (name == null || name.isEmpty()) {
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) {
             return "Library";
         }
         return name.replace('/', '_').replace('\\', '_');
@@ -3071,7 +3078,11 @@ public class AsoBMaShowActivity extends SDLActivity {
                 String documentId = cursor.getString(idColumn);
                 String name = cursor.getString(nameColumn);
                 String mimeType = cursor.getString(mimeColumn);
-                if (name == null || name.isEmpty()) {
+                // Each provider name must occupy one path component and one
+                // record in the native chart listing, including directory names.
+                if (documentId == null || documentId.isEmpty() || name == null || name.isEmpty()
+                        || name.equals(".") || name.equals("..") || name.indexOf('/') >= 0
+                        || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0 || name.indexOf('\n') >= 0) {
                     continue;
                 }
                 documentIds.add(documentId);

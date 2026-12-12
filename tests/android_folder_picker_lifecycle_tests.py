@@ -37,6 +37,9 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
                       "public String ensureManageExternalStorageAccess(",
                       "private boolean hasManageExternalStorageAccess()",
                       "private String directPathForTree(", "private String storagePathForTree(",
+                      "private String displayNameForTree(", "public String listChartFiles(",
+                      "private void listChartFilesRecursive(", "static void requireChartFilesCursor(",
+                      "private String cacheKey(",
                       "private boolean isChartFile("]
         for optional in ["private void finishPicker()",
                          "private void finishManageStorageRequest()"]:
@@ -102,9 +105,13 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
     def test_chart_discovery_accepts_pms_and_existing_formats(self):
         self.run_scenario("chart-formats")
 
+    def test_chart_discovery_keeps_provider_names_in_one_component_and_record(self):
+        self.run_scenario("chart-names")
+
     def test_storage_tree_access_matches_actual_permission(self):
         for scenario in ("storage-28", "storage-29", "storage-30-denied",
-                         "storage-30-granted", "storage-restricted-file-access"):
+                         "storage-30-granted", "storage-restricted-file-access",
+                         "storage-multiline-denied", "storage-multiline-granted"):
             self.run_scenario(scenario)
 
 

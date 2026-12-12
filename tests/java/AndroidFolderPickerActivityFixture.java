@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.lang.reflect.Method;
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Locale;
 
 public final class AndroidFolderPickerActivityFixture {
@@ -45,6 +46,23 @@ public final class AndroidFolderPickerActivityFixture {
                 if ((Boolean) predicate.invoke(activity, name)) {
                     throw new AssertionError("Non-chart discovered: " + name);
                 }
+            }
+            return;
+        }
+        if (scenario.equals("chart-names")) {
+            String root = "@androidtree@/fixture/Charts";
+            activity.resolver.rows = new String[][] {
+                {"bad", "extra\nsong.bms", "file"}, {"bad", "NUL\0.bms", "file"},
+                {"bad", "a/b.bms", "file"}, {"bad", "a\\b.bms", "file"},
+                {"bad", ".", Document.MIME_TYPE_DIR}, {"bad", "..", Document.MIME_TYPE_DIR},
+                {"bad", "folder\nextra", Document.MIME_TYPE_DIR}, {"bad", "bad\nfile.txt", "file"},
+                {"good", "曲\t1.PMS", "file"}
+            };
+            String listed = activity.listChartFiles("content://tree", root);
+            if (!(root + "/曲\t1.PMS\t0\n").equals(listed) ||
+                    activity.documentIdCache.size() != 1 ||
+                    !activity.documentIdCache.containsValue("good")) {
+                throw new AssertionError("Chart listing or cached names were corrupted: " + listed);
             }
             return;
         }
@@ -144,6 +162,9 @@ public final class AndroidFolderPickerActivityFixture {
 
     private static void testStorageAccess(PickerActivity activity, String scenario)
             throws Exception {
+        boolean multiline = scenario.contains("multiline");
+        String directory = multiline ? "Charts\nMix" : "Charts";
+        DocumentsContract.treeId = "primary:" + directory;
         Build.VERSION.SDK_INT = scenario.equals("storage-28") ? 28
                 : scenario.equals("storage-29") ? 29 : 30;
         BuildConfig.ASOBMSHOW_MANAGE_EXTERNAL_STORAGE = !scenario.equals("storage-restricted-file-access");
@@ -151,7 +172,7 @@ public final class AndroidFolderPickerActivityFixture {
         Method direct = PickerActivity.class.getDeclaredMethod("directPathForTree", Uri.class);
         direct.setAccessible(true);
         String path = (String) direct.invoke(activity, Uri.parse("content://tree"));
-        String expected = scenario.endsWith("granted") ? "/storage/emulated/0/Charts" : "";
+        String expected = scenario.endsWith("granted") ? "/storage/emulated/0/" + directory : "";
         if (!expected.equals(path)) {
             throw new AssertionError("SAF must not be replaced by an unauthorized direct path: " + path);
         }
@@ -174,7 +195,8 @@ public final class AndroidFolderPickerActivityFixture {
                     | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             activity.onActivityResult(activity.lastCode, Activity.RESULT_OK, returned);
             worker.join(2000);
-            if (worker.isAlive() || !("content://tree\nfolder\n" + expected).equals(result.get())) {
+            String displayName = multiline ? "Charts_Mix" : "Charts";
+            if (worker.isAlive() || !("content://tree\n" + displayName + "\n" + expected).equals(result.get())) {
                 throw new AssertionError("Folder handoff lost SAF grant or returned wrong raw path");
             }
             if (!activity.resolver.persisted
@@ -248,7 +270,7 @@ class PickerActivity extends FakeSdlActivity {
     void completeDocumentSelectionLocked(DocumentHandoffOperation operation, Uri uri, String result) {}
     final Dummy resolver = new Dummy();
     Dummy getContentResolver() { return resolver; }
-    String displayNameForTree(Uri uri) { return "folder"; }
+    final java.util.Map<String, String> documentIdCache = new java.util.HashMap<>();
     String normalizeRelativePath(String path) { return path; }
     String displayNameForUri(Uri uri) { return "archive"; }
     boolean isSupportedArchiveUri(Uri uri, String name) { return true; }
@@ -270,6 +292,13 @@ class PickerActivity extends FakeSdlActivity {
 class Dummy {
     boolean persisted;
     int persistedFlags;
+    String[][] rows;
+    Cursor query(Uri uri, String[] columns, String selection, String[] args, String order) {
+        if (!uri.toString().equals(DocumentsContract.treeId)) {
+            throw new AssertionError("Invalid directory reached recursive discovery");
+        }
+        return new Cursor(rows, columns);
+    }
     void setActivityResumed(boolean resumed) {}
     void takePersistableUriPermission(Uri uri, int flags) { persisted = true; persistedFlags = flags; }
     void destroy() {}
@@ -280,8 +309,24 @@ class DocumentHandoffOperation { Object operationToken; int requestCode; }
 class ActivityInfo { static final int SCREEN_ORIENTATION_LANDSCAPE = 0; }
 class Activity { static final int RESULT_OK = -1; }
 class DocumentsContract {
+    static String treeId = "primary:Charts";
     static boolean isTreeUri(Uri uri) { return uri.toString().equals("content://tree"); }
-    static String getTreeDocumentId(Uri uri) { return "primary:Charts"; }
+    static String getTreeDocumentId(Uri uri) { return treeId; }
+    static Uri buildChildDocumentsUriUsingTree(Uri tree, String id) { return Uri.parse(id); }
+}
+class Document {
+    static final String COLUMN_DOCUMENT_ID = "id", COLUMN_DISPLAY_NAME = "name",
+            COLUMN_MIME_TYPE = "type", MIME_TYPE_DIR = "directory";
+}
+class Cursor implements AutoCloseable {
+    private final String[][] rows;
+    private final String[] columns;
+    private int index = -1;
+    Cursor(String[][] rows, String[] columns) { this.rows = rows; this.columns = columns; }
+    int getColumnIndexOrThrow(String name) { return java.util.Arrays.asList(columns).indexOf(name); }
+    boolean moveToNext() { return ++index < rows.length; }
+    String getString(int column) { return rows[index][column]; }
+    public void close() {}
 }
 class BuildConfig { static boolean ASOBMSHOW_MANAGE_EXTERNAL_STORAGE = true; }
 class Build {
