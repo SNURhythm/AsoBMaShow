@@ -578,7 +578,7 @@ findWithReplacedExtensions(const std::filesystem::path &basePath,
       });
 }
 
-unsigned char *decodeImageBytes(const std::vector<unsigned char> &bytes,
+unsigned char *decodeImageBytes(std::span<const unsigned char> bytes,
                                 int *width, int *height, int *channels,
                                 int requestedChannels) {
   if (bytes.empty() ||
@@ -2140,9 +2140,9 @@ bool Jukebox::loadVideoPath(int id, const std::filesystem::path &path,
   return loadMaterializedVideoPath(id, *playablePath, path, isCancelled);
 }
 
-bool Jukebox::loadImageBytes(int id, const std::filesystem::path &path,
-                             const std::vector<unsigned char> &bytes,
-                             std::atomic_bool &isCancelled) {
+bool Jukebox::loadImage(int id, const std::filesystem::path &path,
+                        std::atomic_bool &isCancelled,
+                        std::optional<std::span<const unsigned char>> encoded) {
   invalidatePreparedBgaPlans();
   if (isCancelled) {
     return false;
@@ -2150,7 +2150,9 @@ bool Jukebox::loadImageBytes(int id, const std::filesystem::path &path,
   const path_t displayPath = fspath_to_path_t(path);
   const std::string utf8Path = path_t_to_utf8(displayPath);
   int width, height, channels;
-  StbiImageHandle data(decodeImageBytes(bytes, &width, &height, &channels, 4));
+  StbiImageHandle data(encoded
+      ? decodeImageBytes(*encoded, &width, &height, &channels, 4)
+      : loadImageFile(path, &width, &height, &channels, 4));
   if (isCancelled) {
     return false;
   }
@@ -2166,9 +2168,11 @@ bool Jukebox::loadImageBytes(int id, const std::filesystem::path &path,
   if (isCancelled) {
     return false;
   }
+  const auto rgbaBytes = static_cast<std::uint32_t>(width) *
+                         static_cast<std::uint32_t>(height) * 4U;
   const auto texture = bgfx::createTexture2D(
       width, height, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_NONE,
-      bgfx::copy(data.get(), width * height * 4));
+      bgfx::copy(data.get(), rgbaBytes));
   if (!bgfx::isValid(texture)) {
     SDL_Log("Failed to create image texture: %s", utf8Path.c_str());
     return false;
@@ -2183,79 +2187,7 @@ bool Jukebox::loadImageBytes(int id, const std::filesystem::path &path,
   auto textureGuard = makeScopeExit([&image] { destroyImageTexture(image); });
   if (gameplayBgaLayerImageIds.contains(id)) {
     const auto layerPixels = MakeGameplayBgaLayerRgba(
-        std::span<const std::uint8_t>(
-            data.get(), static_cast<std::size_t>(width) *
-                            static_cast<std::size_t>(height) * 4U));
-    image.layerTexture = bgfx::createTexture2D(
-        width, height, false, 1, bgfx::TextureFormat::RGBA8,
-        BGFX_TEXTURE_NONE,
-        bgfx::copy(layerPixels.data(),
-                   static_cast<std::uint32_t>(layerPixels.size())));
-    if (!bgfx::isValid(image.layerTexture)) {
-      SDL_Log("Failed to create layer image texture: %s", utf8Path.c_str());
-      return false;
-    }
-  }
-  if (isCancelled) {
-    return false;
-  }
-  {
-    std::lock_guard<std::mutex> lock(imageTableMutex);
-    if (isCancelled) {
-      return false;
-    }
-    replaceImageLocked(imageTable, id, image);
-    visualPathTable[id] = displayPath;
-    textureGuard.dismiss();
-  }
-  return true;
-}
-
-bool Jukebox::loadImagePath(int id, const std::filesystem::path &path,
-                            std::atomic_bool &isCancelled) {
-  invalidatePreparedBgaPlans();
-  if (isCancelled) {
-    return false;
-  }
-  const path_t displayPath = fspath_to_path_t(path);
-  const std::string utf8Path = path_t_to_utf8(displayPath);
-  int width, height, channels;
-  StbiImageHandle data(loadImageFile(path, &width, &height, &channels, 4));
-  if (isCancelled) {
-    return false;
-  }
-  if (!data) {
-    SDL_Log("Failed to load image: %s", utf8Path.c_str());
-    return false;
-  }
-  if (!decodedImageDimensionsAreValid(width, height)) {
-    SDL_Log("Invalid image dimensions for %s: %dx%d", utf8Path.c_str(), width,
-            height);
-    return false;
-  }
-  if (isCancelled) {
-    return false;
-  }
-  const auto texture = bgfx::createTexture2D(
-      width, height, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_NONE,
-      bgfx::copy(data.get(), width * height * 4));
-  if (!bgfx::isValid(texture)) {
-    SDL_Log("Failed to create image texture: %s", utf8Path.c_str());
-    return false;
-  }
-  SDL_Log("Loaded image: %s", utf8Path.c_str());
-  ImageData image{
-      .texture = texture,
-      .width = width,
-      .height = height,
-      .channels = channels,
-  };
-  auto textureGuard = makeScopeExit([&image] { destroyImageTexture(image); });
-  if (gameplayBgaLayerImageIds.contains(id)) {
-    const auto layerPixels = MakeGameplayBgaLayerRgba(
-        std::span<const std::uint8_t>(
-            data.get(), static_cast<std::size_t>(width) *
-                            static_cast<std::size_t>(height) * 4U));
+        std::span<const std::uint8_t>(data.get(), rgbaBytes));
     image.layerTexture = bgfx::createTexture2D(
         width, height, false, 1, bgfx::TextureFormat::RGBA8,
         BGFX_TEXTURE_NONE,
@@ -2611,7 +2543,7 @@ void Jukebox::loadBMPs(bms_parser::Chart &chart,
           continue;
         }
         path = *resolvedImagePath;
-        if (loadImagePath(bmpId, path, isCancelled)) {
+        if (loadImage(bmpId, path, isCancelled)) {
           break;
         }
       }
@@ -2726,7 +2658,7 @@ bool Jukebox::loadArchivedBMPs(bms_parser::Chart &chart,
     if (isCancelled) {
       return true;
     }
-    loadImagePath(id, path, isCancelled);
+    loadImage(id, path, isCancelled);
   }
 
   for (const auto &archiveKey : videoBatchOrder) {
@@ -2827,7 +2759,7 @@ bool Jukebox::loadArchivedBMPs(bms_parser::Chart &chart,
         if (isCancelled) {
           return true;
         }
-        loadImageBytes(id, virtualPath, file.bytes, isCancelled);
+        loadImage(id, virtualPath, isCancelled, file.bytes);
       }
     }
   }
@@ -3347,7 +3279,7 @@ Jukebox::reconcileChartResources(
             if (isCancelled) {
               return false;
             }
-            (void)loadImageBytes(id, virtualPath, file.bytes, isCancelled);
+            (void)loadImage(id, virtualPath, isCancelled, file.bytes);
           }
         }
       }
@@ -3424,7 +3356,7 @@ bool Jukebox::preloadVisual(int visualId, std::atomic_bool &isCancelled) {
         return true;
       }
     }
-    return loadImagePath(visualId, descriptor.path, isCancelled);
+    return loadImage(visualId, descriptor.path, isCancelled);
   }
 
   {
