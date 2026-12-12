@@ -568,7 +568,8 @@ void testSpacedArchivedSoundsUseStagingWindows(const std::filesystem::path &root
   const auto dir = root / "spaced-archive";
   std::filesystem::create_directories(dir);
   const std::string digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  std::string body;
+  // An extension alias must share one archived entry and retain both triggers.
+  std::string body = "#WAV03 tap-0.ogg\n#00001:03\n";
   std::vector<std::filesystem::path> paths;
   for (int measure = 0; measure < 2; ++measure) {
     std::string notes;
@@ -645,6 +646,15 @@ void testSpacedArchivedSoundsUseStagingWindows(const std::filesystem::path &root
   std::atomic_bool cancelled{false};
   chart = play_options::parseChart(archivePath / "chart.bms", cancelled, "spaced archive test");
   require(bool(chart), "could not parse spaced archive fixture");
+  const auto archivedOutput = dir / "archived.wav";
+  bool preloaded = false;
+  const auto exported = chart_audio::RenderChartAudioToWav(*chart, archivedOutput,
+      {.log = [&](const std::string &message) {
+        if (message.starts_with("Chart audio archived preload finished: decoded=33 "))
+          preloaded = true;
+      }});
+  require(exported.success && preloaded && readWav(archivedOutput) == reference,
+          "batch-decoded archive export must preserve every WAV ID and the loose chart's PCM");
   const auto stream = music_stream::Source::Create(std::move(chart), dir / "streams");
   require(readAll(stream) == reference, "spaced archived keysounds must preserve exact mixed PCM");
   const auto reads = stream->GetStatistics().archiveReads;
