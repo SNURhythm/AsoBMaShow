@@ -322,7 +322,7 @@ TryReserveRealtimeCommand(const AudioCallbackState &state) noexcept;
 bool CommitRealtimeCommand(
     AudioCallbackState &state, RealtimeAudioCommandReservation reservation,
     const AudioCommand &command) noexcept;
-void DrainRealtimeCommands(AudioCallbackState &state, bool rendering = false) noexcept;
+void DrainRealtimeCommands(AudioCallbackState &state) noexcept;
 using CommandDrainSnapshotHook = void (*)(void *context);
 void DrainCommands(AudioCallbackState &state,
                    CommandDrainSnapshotHook afterSnapshot = nullptr,

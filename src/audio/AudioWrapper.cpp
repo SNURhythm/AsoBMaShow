@@ -502,7 +502,7 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
     return;
   }
   AudioCallbackState &state = *userData->callbackState;
-  audio::playback::DrainRealtimeCommands(state, true);
+  audio::playback::DrainRealtimeCommands(state);
   audio::playback::DrainCommands(state);
 
   if (userData->applicationSuspended.load(std::memory_order_acquire)) {
