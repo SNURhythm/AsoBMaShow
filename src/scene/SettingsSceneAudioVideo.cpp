@@ -1,6 +1,8 @@
 #include "../i18n/Localization.h"
 #include "SettingsSceneShared.h"
+#include "../settings/NumericInput.h"
 
+#include "../audio/AudioMix.h"
 #include "../path.h"
 #include "../view/BlockingOverlayView.h"
 #include "../view/DropdownView.h"
@@ -11,7 +13,6 @@
 #include <cmath>
 #include <cstdio>
 #include <iomanip>
-#include <limits>
 #include <sstream>
 
 using namespace settings_scene;
@@ -67,27 +68,6 @@ View *makeChoiceField(const LayoutMetrics &metrics, const i18n::Text &title,
                                    app_theme::textMuted()));
   }
   return field;
-}
-
-std::uint32_t parseUnsigned(const std::string &text,
-                            std::uint32_t fallback = 0) {
-  try {
-    const auto parsed = std::stoull(text);
-    if (parsed > std::numeric_limits<std::uint32_t>::max()) {
-      return fallback;
-    }
-    return static_cast<std::uint32_t>(parsed);
-  } catch (const std::exception &) {
-    return fallback;
-  }
-}
-
-int parseInt(const std::string &text, int fallback = 0) {
-  try {
-    return std::stoi(text);
-  } catch (const std::exception &) {
-    return fallback;
-  }
 }
 
 player_settings::DisplayMode parseDisplayMode(const std::string &value) {
@@ -243,8 +223,11 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
   auto *volumeControls = new View();
   volumeControls->setFlexDirection(FlexDirection::Column);
   volumeControls->setGap(metrics.compact ? 14.0F : 18.0F);
-  auto makeVolumeRow = [this, &metrics](const i18n::Text &label, int busIndex,
-                                        TextInputBox **inputOut) {
+  auto makeVolumeRow = [this, &metrics](const i18n::Text &label, VolumeMember member) {
+    const auto adjust = [this, member](int delta) {
+      const auto volumes = audio::VolumesFromSettings(context.settings.audioVideo.audio);
+      commitVolumeInput(member, volumePercent(volumes.*member) + delta);
+    };
     auto *group = new View();
     group->setFlexDirection(FlexDirection::Column);
     group->setGap(metrics.compact ? 7.0F : 9.0F);
@@ -257,31 +240,30 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
     row->setAlignItems(YGAlignCenter);
     auto *minus =
         makeStepButton(metrics, metrics.offsetButtonWidthSmall, "-5");
-    minus->setOnClickListener(
-        [this, busIndex]() { adjustVolume(busIndex, -5); });
+    minus->setOnClickListener([adjust]() { adjust(-5); });
     row->addView(minus);
     auto *input = makeNumericInput(metrics);
-    input->onEditingFinished([this, input, busIndex](const std::string &) {
-      commitVolumeInput(input, busIndex);
+    input->onEditingFinished([this, member](const std::string &text) {
+      commitVolumeInput(member, player_settings::parseInteger(text));
     });
-    *inputOut = input;
+    volumeInputs.push_back({input, member});
     row->addView(makeInputFrame(metrics, input));
     auto *plus = makeStepButton(metrics, metrics.offsetButtonWidthSmall, "+5");
-    plus->setOnClickListener(
-        [this, busIndex]() { adjustVolume(busIndex, 5); });
+    plus->setOnClickListener([adjust]() { adjust(5); });
     row->addView(plus);
     group->addView(row);
     return group;
   };
-  volumeControls->addView(
-      makeVolumeRow(i18n::message("settings.audio.volume.master.label"), 0, &masterVolumeInput));
-  volumeControls->addView(makeVolumeRow(i18n::message("settings.audio.volume.bgm.label"), 1, &bgmVolumeInput));
-  volumeControls->addView(
-      makeVolumeRow(i18n::message("settings.audio.volume.keysound.label"), 2, &keysoundVolumeInput));
-  volumeControls->addView(
-      makeVolumeRow(i18n::message("settings.audio.volume.menu_sfx.label"), 3, &menuSfxVolumeInput));
-  volumeControls->addView(
-      makeVolumeRow(i18n::message("settings.audio.volume.gameplay_sfx.label"), 4, &gameplaySfxVolumeInput));
+  volumeControls->addView(makeVolumeRow(
+      i18n::message("settings.audio.volume.master.label"), &audio::Volumes::master));
+  volumeControls->addView(makeVolumeRow(
+      i18n::message("settings.audio.volume.bgm.label"), &audio::Volumes::bgm));
+  volumeControls->addView(makeVolumeRow(
+      i18n::message("settings.audio.volume.keysound.label"), &audio::Volumes::keysound));
+  volumeControls->addView(makeVolumeRow(
+      i18n::message("settings.audio.volume.menu_sfx.label"), &audio::Volumes::menuSfx));
+  volumeControls->addView(makeVolumeRow(
+      i18n::message("settings.audio.volume.gameplay_sfx.label"), &audio::Volumes::gameplaySfx));
   cardsColumn->addView(makeCard(
       metrics, i18n::message("settings.audio.volume.label"), "",
       volumeControls, metrics.modeCardHeight, metrics.cardsWidth));
@@ -325,7 +307,8 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
       context.settings.prepMetronomeMaxDurationMilliseconds));
   prepMetronomeMaxDurationInput->onEditingFinished([this](const std::string &text) {
     context.settings.prepMetronomeMaxDurationMilliseconds = std::max(0,
-        parseInt(text, context.settings.prepMetronomeMaxDurationMilliseconds));
+        player_settings::parseInteger(text).value_or(
+            context.settings.prepMetronomeMaxDurationMilliseconds));
     prepMetronomeMaxDurationInput->setEditingText(std::to_string(
         context.settings.prepMetronomeMaxDurationMilliseconds));
     persistSettings();
@@ -394,7 +377,7 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
                            .onOptionSelected =
                                [this](const std::string &id) {
                                  audioDraft.requestedSampleRate =
-                                     parseUnsigned(id);
+                                     player_settings::parseInteger<std::uint32_t>(id).value_or(0);
                                  audioSampleRateDropdownOpen = false;
                                  refreshAudioVideoControls();
                                },
@@ -409,7 +392,7 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
                            .onOptionSelected =
                                [this](const std::string &id) {
                                  audioDraft.requestedBufferFrames =
-                                     parseUnsigned(id);
+                                     player_settings::parseInteger<std::uint32_t>(id).value_or(0);
                                  audioBufferDropdownOpen = false;
                                  refreshAudioVideoControls();
                                },
@@ -562,7 +545,7 @@ View *SettingsScene::buildDisplayTab(const LayoutMetrics &metrics) {
           .onOptionSelected =
               [this](const std::string &id) {
                 displayDraft.displayIndex =
-                    parseInt(id, displayDraft.displayIndex);
+                    player_settings::parseInteger(id).value_or(displayDraft.displayIndex);
                 if (context.displaySettingsManager != nullptr) {
                   const auto capabilities =
                       context.displaySettingsManager->capabilities();
@@ -609,7 +592,7 @@ View *SettingsScene::buildDisplayTab(const LayoutMetrics &metrics) {
                                },
                            .onOptionSelected =
                                [this](const std::string &id) {
-                                 displayDraft.frameCap = parseUnsigned(id);
+                                 displayDraft.frameCap = player_settings::parseInteger<std::uint32_t>(id).value_or(0);
                                  displayFrameCapDropdownOpen = false;
                                  refreshAudioVideoControls();
                                },
@@ -621,7 +604,7 @@ View *SettingsScene::buildDisplayTab(const LayoutMetrics &metrics) {
          closeOtherDisplayDropdowns(5, open);
        },
        .onOptionSelected = [this](const std::string &id) {
-         displayDraft.msaaSamples = parseInt(id, -1);
+         displayDraft.msaaSamples = player_settings::parseInteger(id).value_or(-1);
          displayAntiAliasingDropdownOpen = false;
          refreshAudioVideoControls();
        }},
@@ -965,73 +948,28 @@ void SettingsScene::setDisplayStatus(const i18n::Text &message,
 }
 
 void SettingsScene::syncVolumeInputText(bool force) {
-  const auto &audio = context.settings.audioVideo.audio;
-  auto sync = [force](TextInputBox *input, float value) {
-    if (input == nullptr || (!force && input->getSelected())) {
-      return;
+  const auto volumes = audio::VolumesFromSettings(context.settings.audioVideo.audio);
+  for (const auto &[input, member] : volumeInputs) {
+    if (force || !input->getSelected()) {
+      input->setEditingText(std::to_string(volumePercent(volumes.*member)));
     }
-    input->setEditingText(std::to_string(volumePercent(value)));
-  };
-  sync(masterVolumeInput, audio.masterVolume);
-  sync(bgmVolumeInput, audio.bgmVolume);
-  sync(keysoundVolumeInput, audio.keysoundVolume);
-  sync(menuSfxVolumeInput, audio.menuSfxVolume);
-  sync(gameplaySfxVolumeInput, audio.gameplaySfxVolume);
+  }
 }
 
-void SettingsScene::commitVolumeInput(TextInputBox *input, int busIndex) {
-  if (input == nullptr || audioVideoSession == nullptr) {
-    return;
-  }
-  try {
-    const int percent = std::clamp(std::stoi(input->getText()), 0, 100);
-    const auto &current = context.settings.audioVideo.audio;
-    float master = current.masterVolume;
-    float bgm = current.bgmVolume;
-    float keysound = current.keysoundVolume;
-    float menuSfx = current.menuSfxVolume;
-    float gameplaySfx = current.gameplaySfxVolume;
-    const float value = static_cast<float>(percent) / 100.0F;
-    if (busIndex == 0) {
-      master = value;
-    } else if (busIndex == 1) {
-      bgm = value;
-    } else if (busIndex == 2) {
-      keysound = value;
-    } else if (busIndex == 3) {
-      menuSfx = value;
-    } else {
-      gameplaySfx = value;
-    }
-    const auto result = audioVideoSession->applyVolumes(master, bgm, keysound,
-                                                       menuSfx, gameplaySfx);
+void SettingsScene::commitVolumeInput(VolumeMember member, std::optional<int> percent) {
+  if (!audioVideoSession) return;
+  if (percent) {
+    auto volumes = audio::VolumesFromSettings(context.settings.audioVideo.audio);
+    volumes.*member = static_cast<float>(std::clamp(*percent, 0, 100)) / 100.0F;
+    const auto result = audioVideoSession->applyVolumes(
+        volumes.master, volumes.bgm, volumes.keysound, volumes.menuSfx, volumes.gameplaySfx);
     audioDraft = context.settings.audioVideo.audio;
     if (result.status != audio::ApplyStatus::Applied) {
       setAudioStatus(audioApplyMessage(result), audioApplyColor(result.status));
     }
-  } catch (const std::exception &) {
   }
   syncVolumeInputText(true);
   refreshAudioVideoControls();
-}
-
-void SettingsScene::adjustVolume(int busIndex, int deltaPercent) {
-  const auto &audio = context.settings.audioVideo.audio;
-  int percent = busIndex == 0   ? volumePercent(audio.masterVolume)
-                : busIndex == 1 ? volumePercent(audio.bgmVolume)
-                : busIndex == 2 ? volumePercent(audio.keysoundVolume)
-                : busIndex == 3 ? volumePercent(audio.menuSfxVolume)
-                                : volumePercent(audio.gameplaySfxVolume);
-  percent = std::clamp(percent + deltaPercent, 0, 100);
-  TextInputBox *input = busIndex == 0   ? masterVolumeInput
-                        : busIndex == 1 ? bgmVolumeInput
-                        : busIndex == 2 ? keysoundVolumeInput
-                        : busIndex == 3 ? menuSfxVolumeInput
-                                        : gameplaySfxVolumeInput;
-  if (input != nullptr) {
-    input->setEditingText(std::to_string(percent));
-  }
-  commitVolumeInput(input, busIndex);
 }
 
 bool SettingsScene::playSettingsTestSound() {

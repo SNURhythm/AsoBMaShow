@@ -47,6 +47,7 @@ class BMSRenderer;
 class PlayfieldPresentation;
 class PlayfieldProjection;
 struct PlayfieldProjectionResult;
+namespace audio { struct Volumes; }
 namespace gameplay { class RealtimeTouchInputRouter; }
 struct GameplayGaugeRules;
 class RhythmInputHandler;
@@ -307,11 +308,12 @@ private:
   ChoiceControlView *displayVsyncDropdown = nullptr;
   DropdownView *displayFrameCapDropdown = nullptr;
   DropdownView *displayAntiAliasingDropdown = nullptr;
-  TextInputBox *masterVolumeInput = nullptr;
-  TextInputBox *bgmVolumeInput = nullptr;
-  TextInputBox *keysoundVolumeInput = nullptr;
-  TextInputBox *menuSfxVolumeInput = nullptr;
-  TextInputBox *gameplaySfxVolumeInput = nullptr;
+  using VolumeMember = float audio::Volumes::*;
+  struct VolumeInput {
+    TextInputBox *input;
+    VolumeMember member;
+  };
+  std::vector<VolumeInput> volumeInputs;
   TextView *audioEffectiveText = nullptr;
   std::optional<audio::RuntimeState> displayedAudioState;
   TextView *audioStatusText = nullptr;
@@ -707,8 +709,7 @@ private:
   void setAudioStatus(const i18n::Text &message, const SDL_Color &color);
   void setDisplayStatus(const i18n::Text &message, const SDL_Color &color);
   void syncVolumeInputText(bool force = false);
-  void commitVolumeInput(TextInputBox *input, int busIndex);
-  void adjustVolume(int busIndex, int deltaPercent);
+  void commitVolumeInput(VolumeMember member, std::optional<int> percent);
   bool playSettingsTestSound();
   void syncOffsetInputText(bool force = false);
   void syncVisualOffsetInputText(bool force = false);

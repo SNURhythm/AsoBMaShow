@@ -309,6 +309,27 @@ void testMonoAudioRoundTrip() {
          "malformed mono audio is diagnosed and retains the stereo default");
 }
 
+void testLegacyInvalidNumbersPreserveLastValidSetting() {
+  std::istringstream input(
+      "audio_offset_ms = +19\naudio_offset_ms=27ms\n"
+      "visible_time_green_number=420\nvisible_time_green_number=3.5\n"
+      "gameplay_hispeed=2.5\ngameplay_hispeed=NaN\n"
+      "bga_blur_strength=3.5\nbga_blur_strength=7px\n"
+      "bga_enabled=no\nbga_enabled=maybe\nvisual_offset_ms=-13\n");
+  const auto result = AppSettingsStore::LoadLegacyCfgStreamForTesting(input);
+  const auto &settings = result.settings;
+  expect(result.status == AppSettingsLoadStatus::Loaded &&
+             settings.audioOffsetMs == 19 && settings.visualOffsetMs == -13 &&
+             settings.visibleTimeGreenNumber() == 420 &&
+             settings.gameplayHispeed == 2.5F && settings.bgaBlurStrength == 3.5F &&
+             !settings.bgaEnabled,
+         "invalid overrides preserve earlier values and later settings still load");
+  expect(hasDiagnostic(result.diagnostics, "audio_offset_ms", "") &&
+             hasDiagnostic(result.diagnostics, "gameplay_hispeed", "") &&
+             !hasDiagnostic(result.diagnostics, "27ms", ""),
+         "bad numeric settings identify the key without logging field contents");
+}
+
 void testLegacyFixtureLoadsEverySetting() {
   const auto result =
       AppSettingsStore::LoadLegacyCfg(fixture("legacy-full.cfg"));
@@ -3306,6 +3327,7 @@ int main() {
   testOrientationPresentationMigrationAndIndependentRoundTrip();
   testPresentationValidationAndRuntimeSelection();
   testLegacyFixtureLoadsEverySetting();
+  testLegacyInvalidNumbersPreserveLastValidSetting();
   testJsonRoundTripIncludesAudioAndVideo();
   testGameplaySkinPlayerConfigSelectorsRoundTrip();
   testGameplaySkinPlayerConfigSelectorsUseBeatorajaBounds();
