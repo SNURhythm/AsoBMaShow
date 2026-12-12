@@ -5119,8 +5119,8 @@ void verifyExplicitZeroConfiguredHispeedDoesNotFallBack() {
   renderer.configure({.visibleTimeDurationMilliseconds = 500,
                       .configuredHispeed = 0.0F,
                       .hispeedMultiplier = 1.0F,
-                      .noteStartPositionPercent = 100,
-                      .laneCoverEnabled = true});
+                      .laneCoverEnabled = true,
+                      .noteStartPositionPercent = 100});
 
   const auto traversal = renderer.projectionTraversal();
   expect(traversal.configuredHispeed == 0.0F,

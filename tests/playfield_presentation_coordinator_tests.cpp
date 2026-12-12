@@ -511,8 +511,8 @@ void testSelectedSkinReceivesOptionGatedReplayGhostFrame() {
     projection.builtInTraversal =
         BuiltInRendererTraversal{.judgeY = 2.0F,
                                  .upperBound = 10.0F,
-                                 .noteVisibleUpperBound = 6.0F,
-                                 .hispeed = 1.25F};
+                                 .hispeed = 1.25F,
+                                 .noteVisibleUpperBound = 6.0F};
     (void)coordinator.prepareFrame(state, projection);
     RenderContext context;
     (void)coordinator.render(context);
