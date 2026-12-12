@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
@@ -211,10 +212,29 @@ bool canonicalMetadata(const ReplayFileMetadata &metadata,
   return canonicalObservedMetadata(metadata, limits, diagnostic);
 }
 
-bool safeTemporaryRelativePath(const std::filesystem::path &path) {
-  return !path.empty() && !path.is_absolute() && !path.has_root_path() &&
-         path.lexically_normal() == path && path.parent_path() == "replay" &&
-         isPrivateReplayTemporaryFilename(path.filename().string());
+std::filesystem::path temporaryPathFor(std::string_view attemptToken,
+                                       const std::string &contentHash) {
+  const auto name = std::string(kTemporaryPrefix) +
+                    file_checksum::sha256(attemptToken) + "-" +
+                    contentHash.substr(0, kContentDigestPrefixBytes) +
+                    std::string(kTemporarySuffix);
+  return std::filesystem::path("replay") / name;
+}
+
+std::filesystem::path writingPathFor(const ReplayFileReservation &reservation) {
+  // Reuse the private filename grammar so startup can reclaim interrupted
+  // writes. Exclusive creation still protects any coincident name.
+  static std::atomic_uint64_t serial{0};
+#if defined(_WIN32)
+  const auto process = GetCurrentProcessId();
+#else
+  const auto process = ::getpid();
+#endif
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto token = reservation.attemptToken + ":" + std::to_string(process) +
+                     ":" + std::to_string(stamp) + ":" +
+                     std::to_string(serial.fetch_add(1, std::memory_order_relaxed));
+  return temporaryPathFor(token, reservation.expectedMetadata.sha256);
 }
 
 enum class EntryKind { Missing, Regular, Directory, Symlink, Other, Error };
@@ -267,14 +287,20 @@ bool ensureReplayDirectory(const std::filesystem::path &profileRoot,
     return false;
   }
   std::error_code error;
-  if (!std::filesystem::create_directory(replayDirectory, error) || error) {
+  const bool created = std::filesystem::create_directory(replayDirectory, error);
+  if (error) {
     diagnostic = "Unable to create replay directory: " + error.message();
     return false;
   }
-  if (!atomic_file::syncDirectory(profileRoot, diagnostic)) {
+  // A competing first install can create the directory between our checks.
+  if (!created &&
+      entryKind(replayDirectory, diagnostic) != EntryKind::Directory) {
+    if (diagnostic.empty()) {
+      diagnostic = "Replay directory is not a real directory";
+    }
     return false;
   }
-  return true;
+  return atomic_file::syncDirectory(profileRoot, diagnostic);
 }
 
 bool existingReplayDirectory(const std::filesystem::path &profileRoot,
@@ -561,15 +587,20 @@ bool removeEntryAndSync(const std::filesystem::path &path,
 
 class ReplayFileSnapshotLifetime {
 public:
-  explicit ReplayFileSnapshotLifetime(std::filesystem::path directory)
-      : directory_(std::move(directory)) {}
+  explicit ReplayFileSnapshotLifetime(std::filesystem::path snapshot)
+      : snapshot_(std::move(snapshot)) {}
   ~ReplayFileSnapshotLifetime() {
     std::error_code ignored;
-    std::filesystem::remove_all(directory_, ignored);
+    const auto directory = snapshot_.parent_path();
+    if (std::filesystem::is_directory(
+            std::filesystem::symlink_status(directory, ignored))) {
+      std::filesystem::remove(snapshot_, ignored);
+      std::filesystem::remove(directory, ignored);
+    }
   }
 
 private:
-  std::filesystem::path directory_;
+  std::filesystem::path snapshot_;
 };
 
 } // namespace
@@ -635,11 +666,6 @@ ReplayFileStore::reserve(const ReplayPathIdentity &identity,
     return outcome;
   }
   const std::string contentHash = hashBytes(bytes);
-  const std::string attemptHash = file_checksum::sha256(attemptToken);
-  const std::string temporaryName =
-      std::string(kTemporaryPrefix) + attemptHash + "-" +
-      contentHash.substr(0, kContentDigestPrefixBytes) +
-      std::string(kTemporarySuffix);
   outcome.reservation = ReplayFileReservation{
       .identity = identity,
       .attemptToken = std::string(attemptToken),
@@ -648,7 +674,7 @@ ReplayFileStore::reserve(const ReplayPathIdentity &identity,
                            .compressedSize =
                                static_cast<std::uint64_t>(bytes.size()),
                            .codecVersion = BeatorajaReplayCodec::kCodecVersion},
-      .temporaryRelativePath = std::filesystem::path("replay") / temporaryName,
+      .temporaryRelativePath = temporaryPathFor(attemptToken, contentHash),
   };
   return outcome;
 }
@@ -659,16 +685,20 @@ ReplayFileStore::install(const ReplayFileReservation &reservation,
                          const ReplayInstallOwnershipJournal &ownershipJournal)
     const {
   ReplayInstallOutcome outcome;
-  if (!limits_.valid() || !canonicalIdentity(reservation.identity, limits_) ||
-      !safeTemporaryRelativePath(reservation.temporaryRelativePath) ||
+  if (!limits_.valid() || bytes.empty() ||
+      bytes.size() > limits_.maxCompressedBytes ||
       reservation.attemptToken.empty() ||
+      reservation.attemptToken.size() > limits_.maxStringBytes ||
+      !canonicalIdentity(reservation.identity, limits_) ||
       reservation.expectedMetadata.relativePath !=
           reservation.identity.relativePath ||
-      reservation.expectedMetadata.sha256 != hashBytes(bytes) ||
       reservation.expectedMetadata.compressedSize != bytes.size() ||
       reservation.expectedMetadata.codecVersion !=
           BeatorajaReplayCodec::kCodecVersion ||
-      bytes.empty() || bytes.size() > limits_.maxCompressedBytes) {
+      reservation.expectedMetadata.sha256 != hashBytes(bytes) ||
+      reservation.temporaryRelativePath !=
+          temporaryPathFor(reservation.attemptToken,
+                           reservation.expectedMetadata.sha256)) {
     outcome.state = ReplayInstallState::Unsafe;
     outcome.diagnostic = "Replay installation reservation is invalid";
     return outcome;
@@ -743,14 +773,17 @@ ReplayFileStore::install(const ReplayFileReservation &reservation,
     outcome.diagnostic = "Injected replay temporary-write failure";
     return outcome;
   }
+  // Retries share a reservation. Keep each in-progress write isolated until
+  // both the complete payload and its ownership intent are durable.
+  const auto writingPath = profileRoot_ / writingPathFor(reservation);
   const auto operations = atomic_file::privateFileOperations();
-  if (!operations.writeAndSync(temporaryPath, bytes, outcome.diagnostic)) {
+  if (!operations.writeAndSync(writingPath, bytes, outcome.diagnostic)) {
     outcome.state = ReplayInstallState::Failed;
     return outcome;
   }
   if (fault(faults_, "install")) {
     std::string ignored;
-    removeEntryAndSync(temporaryPath, replayDirectory, ignored);
+    removeEntryAndSync(writingPath, replayDirectory, ignored);
     outcome.state = ReplayInstallState::Failed;
     outcome.diagnostic = "Injected replay install failure";
     return outcome;
@@ -763,7 +796,7 @@ ReplayFileStore::install(const ReplayFileReservation &reservation,
     };
     if (!ownershipJournal(receipt, outcome.diagnostic)) {
       std::string cleanupDiagnostic;
-      if (!removeEntryAndSync(temporaryPath, replayDirectory,
+      if (!removeEntryAndSync(writingPath, replayDirectory,
                               cleanupDiagnostic) &&
           outcome.diagnostic.empty()) {
         outcome.diagnostic = std::move(cleanupDiagnostic);
@@ -774,6 +807,15 @@ ReplayFileStore::install(const ReplayFileReservation &reservation,
       outcome.state = ReplayInstallState::Failed;
       return outcome;
     }
+  }
+
+  // Atomically replace a stale (possibly hard-linked) entry without ever
+  // writing through it. Concurrent retries can only publish complete bytes.
+  if (!operations.replace(writingPath, temporaryPath, outcome.diagnostic)) {
+    std::string ignored;
+    removeEntryAndSync(writingPath, replayDirectory, ignored);
+    outcome.state = ReplayInstallState::Failed;
+    return outcome;
   }
 
   std::error_code linkError;
@@ -854,7 +896,9 @@ ReplayFileStore::probe(const ReplayFileMetadata &metadata) const {
 ReplayFileReadOutcome
 ReplayFileStore::readVerified(const ReplayFileMetadata &metadata) const {
   ReplayFileReadOutcome outcome;
-  const auto inspection = inspect(metadata);
+  // Check containment and size before allocation, then hash only the bytes
+  // returned to the caller. A separate file checksum would read them twice.
+  const auto inspection = probe(metadata);
   outcome.state = inspection.state;
   outcome.diagnostic = inspection.diagnostic;
   if (inspection.state != ReplayFileState::Available) {
@@ -886,7 +930,7 @@ ReplayFileStore::readVerified(const ReplayFileMetadata &metadata) const {
   }
   if (hashBytes(bytes) != metadata.sha256) {
     outcome.state = ReplayFileState::Corrupt;
-    outcome.diagnostic = "Replay hash changed while reading verified bytes";
+    outcome.diagnostic = "Replay file hash does not match metadata";
     return outcome;
   }
   outcome.bytes = std::move(bytes);
@@ -909,7 +953,14 @@ ReplayFileSnapshotOutcome ReplayFileStore::stageVerifiedSnapshot(
     return outcome;
   }
 
-  const auto temporaryRoot = std::filesystem::temp_directory_path();
+  std::error_code temporaryError;
+  const auto temporaryRoot = std::filesystem::temp_directory_path(temporaryError);
+  if (temporaryError) {
+    outcome.state = ReplayFileState::IoFailure;
+    outcome.diagnostic =
+        "Unable to locate replay share staging: " + temporaryError.message();
+    return outcome;
+  }
   std::filesystem::path directory;
   bool created = false;
   for (int attempt = 0; attempt < 16; ++attempt) {
@@ -942,15 +993,17 @@ ReplayFileSnapshotOutcome ReplayFileStore::stageVerifiedSnapshot(
 
   const auto snapshot = directory / metadata.relativePath.filename();
   const auto operations = atomic_file::privateFileOperations();
-  if (!operations.writeAndSync(snapshot, *read.bytes, outcome.diagnostic) ||
-      !atomic_file::syncDirectory(directory, outcome.diagnostic)) {
+  if (!operations.writeAndSync(snapshot, *read.bytes, outcome.diagnostic)) {
     std::error_code ignored;
-    std::filesystem::remove_all(directory, ignored);
+    std::filesystem::remove(directory, ignored);
     outcome.state = ReplayFileState::IoFailure;
     return outcome;
   }
-  ReplayFileMetadata stagedMetadata = metadata;
-  stagedMetadata.relativePath = metadata.relativePath;
+  auto lifetime = std::make_shared<ReplayFileSnapshotLifetime>(snapshot);
+  if (!atomic_file::syncDirectory(directory, outcome.diagnostic)) {
+    outcome.state = ReplayFileState::IoFailure;
+    return outcome;
+  }
   std::string checksumError;
   const auto checksum = file_checksum::sha256File(
       snapshot, checksumError, limits_.maxCompressedBytes);
@@ -958,8 +1011,6 @@ ReplayFileSnapshotOutcome ReplayFileStore::stageVerifiedSnapshot(
   const auto size = std::filesystem::file_size(snapshot, sizeError);
   if (!checksum || *checksum != metadata.sha256 || sizeError ||
       size != metadata.compressedSize) {
-    std::error_code ignored;
-    std::filesystem::remove_all(directory, ignored);
     outcome.state = ReplayFileState::IoFailure;
     outcome.diagnostic = checksumError.empty()
                              ? "Replay share snapshot verification failed"
@@ -970,8 +1021,7 @@ ReplayFileSnapshotOutcome ReplayFileStore::stageVerifiedSnapshot(
   outcome.snapshot = ReplayFileSnapshot{
       .sourcePath = snapshot,
       .compressedSize = metadata.compressedSize,
-      .sourceLifetime =
-          std::make_shared<ReplayFileSnapshotLifetime>(directory)};
+      .sourceLifetime = std::move(lifetime)};
   outcome.diagnostic.clear();
   return outcome;
 }

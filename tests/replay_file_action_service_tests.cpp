@@ -166,6 +166,17 @@ void testVerifiedShareUsesStableSnapshotAndDeleteKeepsResult() {
   assert(loaded.status == ModernChartResultReadStatus::Loaded &&
          loaded.record && loaded.record->result == installed.result &&
          loaded.record->replayFile && loaded.record->replayFile->userDeleted);
+  const auto snapshot = shared.share->sourcePath;
+  std::filesystem::copy_file(snapshot, original);
+  const auto deleted = actions.prepareShare(request);
+  assert(deleted.state == replay::ReplayFileActionState::UserDeleted &&
+         !deleted.share);
+  const auto neighbor = snapshot.parent_path() / "unrelated.txt";
+  std::ofstream(neighbor) << "keep";
+  shared.share.reset();
+  assert(!std::filesystem::exists(snapshot) && std::filesystem::exists(neighbor));
+  std::filesystem::remove(neighbor);
+  std::filesystem::remove(snapshot.parent_path());
   const auto repeated = actions.remove(request);
   assert(repeated.state == replay::ReplayFileActionState::UserDeleted &&
          !repeated.changed && !repeated.cleanupPending);
@@ -235,12 +246,15 @@ void testListProbeDefersFullHashVerificationUntilAction() {
   }
 
   replay::ReplayFileActionService actions(repository, store);
+  const replay::ReplayFileActionRequest request{
+      .owner = ModernReplayOwnerKind::ChartResult,
+      .attemptId = installed.result.attemptId};
   assert(actions.probe(installed.reference).state ==
              replay::ReplayFileActionState::Verified &&
-         actions
-                 .inspect({.owner = ModernReplayOwnerKind::ChartResult,
-                           .attemptId = installed.result.attemptId})
-                 .state == replay::ReplayFileActionState::Corrupt);
+         actions.inspect(request).state == replay::ReplayFileActionState::Corrupt);
+  const auto shared = actions.prepareShare(request);
+  assert(shared.state == replay::ReplayFileActionState::Corrupt &&
+         !shared.share);
 }
 
 void testMissingFileDoesNotCreateADeletionTombstone() {
