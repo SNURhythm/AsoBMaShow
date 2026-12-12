@@ -23,6 +23,9 @@ associated with a result.
 - `replay/ReplayExportJob.*` owns export execution and queued progress/results;
   `scene/ReplayRecordTask.*` owns cancellable preparation and UI completion.
 - `ReplayVideoExporter.*` and `ResultImageExporter.*` produce user artifacts.
+- `replay/ReplayFrameQueue.h` tracks GPU readbacks for both chart and course
+  video exports. It submits completed frames in order and waits for outstanding
+  reads before releasing their buffers, including on cancellation.
 
 ## Boundaries and invariants
 

@@ -45,13 +45,6 @@ struct IOSSystemTextMetrics {
   int height = 0;
 };
 
-struct IOSReplayVideoWriterProfile {
-  long long videoPixelBufferCopyMicros = 0;
-  long long videoAppendMicros = 0;
-  long long audioAppendMicros = 0;
-  long long finishMicros = 0;
-};
-
 enum class IOSNativeTextEditorEvent {
   Changed,
   SelectionChanged,
@@ -230,16 +223,6 @@ bool SeekIOSNativeMusic(long long positionMicros, std::string &errorMessage);
 bool SetIOSNativeMusicPlaybackRate(int percent, bool timeStretch,
                                    std::string &errorMessage);
 IOSNativeMusicState GetIOSNativeMusicState();
-void *CreateIOSReplayVideoWriter(const std::string &wavPath,
-                                 const std::string &outputPath, int width,
-                                 int height, int fps, int64_t bitRate,
-                                 std::string &errorMessage);
-bool AppendIOSReplayVideoFrame(void *writer, const uint8_t *bgraFrame,
-                               size_t frameIndex, std::string &errorMessage);
-bool FinishIOSReplayVideoWriter(void *writer,
-                                IOSReplayVideoWriterProfile &profile,
-                                std::string &errorMessage);
-void CancelIOSReplayVideoWriter(void *writer);
 IOSSystemTextMetrics GetIOSSystemTextMetrics(int fontSize);
 int MeasureIOSSystemTextWidth(const std::string &utf8, int fontSize);
 SDL_Surface *RenderIOSSystemTextSurface(const std::string &utf8, int fontSize,
