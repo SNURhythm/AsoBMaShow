@@ -4,7 +4,7 @@
 #include "../../ResultContracts.h"
 #include "../../scene/play/GameplayGaugeTypes.h"
 
-#include "nlohmann/json.hpp"
+#include "TachiFields.h"
 
 #include <algorithm>
 #include <array>
@@ -92,27 +92,6 @@ std::optional<std::string> requiredString(const Json &object,
   return text;
 }
 
-std::optional<std::int64_t> jsonInteger(const Json &value) {
-  if (value.is_number_unsigned()) {
-    const auto number = value.get<std::uint64_t>();
-    if (number >
-        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-      return std::nullopt;
-    }
-    return static_cast<std::int64_t>(number);
-  }
-  if (!value.is_number_integer()) {
-    return std::nullopt;
-  }
-  return value.get<std::int64_t>();
-}
-
-std::optional<std::int64_t> requiredInteger(const Json &object,
-                                            std::string_view key) {
-  const auto value = object.find(key);
-  return value == object.end() ? std::nullopt : jsonInteger(*value);
-}
-
 std::optional<double> requiredFiniteNumber(const Json &object,
                                            std::string_view key) {
   const auto value = object.find(key);
@@ -126,46 +105,6 @@ std::optional<double> requiredFiniteNumber(const Json &object,
 bool requiredTrue(const Json &object, std::string_view key) {
   const auto value = object.find(key);
   return value != object.end() && value->is_boolean() && value->get<bool>();
-}
-
-std::optional<int> mapBmsLamp(std::string_view lamp) {
-  if (lamp == "NO PLAY" || lamp == "FAILED") {
-    return kClearTypeFailedRank;
-  }
-  if (lamp == "ASSIST CLEAR") {
-    return kClearTypeAssistedEasyClearRank;
-  }
-  if (lamp == "EASY CLEAR") {
-    return kClearTypeEasyClearRank;
-  }
-  if (lamp == "CLEAR") {
-    return kClearTypeNormalClearRank;
-  }
-  if (lamp == "HARD CLEAR") {
-    return kClearTypeHardClearRank;
-  }
-  if (lamp == "EX HARD CLEAR") {
-    return kClearTypeExHardClearRank;
-  }
-  if (lamp == "FULL COMBO") {
-    return kClearTypeFullComboRank;
-  }
-  return std::nullopt;
-}
-
-bool readOptionalNonnegativeInt(const Json &object, std::string_view key,
-                                std::optional<int> &result) {
-  const auto value = object.find(key);
-  if (value == object.end() || value->is_null()) {
-    result.reset();
-    return true;
-  }
-  const auto parsed = jsonInteger(*value);
-  if (!parsed || *parsed < 0 || *parsed > std::numeric_limits<int>::max()) {
-    return false;
-  }
-  result = static_cast<int>(*parsed);
-  return true;
 }
 
 bool readOptionalGauge(const Json &object, std::string_view key,
@@ -333,7 +272,7 @@ std::optional<ChartMap> parseCharts(const Json &charts,
         requiredString(*song, "title", kMaximumIrRemoteScoreTextBytes);
     auto embeddedArtist =
         requiredString(*song, "artist", kMaximumIrRemoteScoreTextBytes);
-    const auto noteCount = requiredInteger(*data, "notecount");
+    const auto noteCount = fields::requiredInteger(*data, "notecount");
     auto md5 =
         requiredString(*data, "hashMD5", kMaximumIrRemoteScoreIdBytes, true);
     auto sha256 =
@@ -369,35 +308,12 @@ std::optional<ChartMap> parseCharts(const Json &charts,
   return parsed;
 }
 
-bool parseJudgements(const Json &judgements, IrRemoteScore &score) {
-  return judgements.is_object() &&
-         readOptionalNonnegativeInt(judgements, "pgreat",
-                                    score.judgements.pGreat) &&
-         readOptionalNonnegativeInt(judgements, "great",
-                                    score.judgements.great) &&
-         readOptionalNonnegativeInt(judgements, "good",
-                                    score.judgements.good) &&
-         readOptionalNonnegativeInt(judgements, "bad", score.judgements.bad) &&
-         readOptionalNonnegativeInt(judgements, "poor", score.judgements.poor);
-}
-
 bool parseOptionalMetrics(const Json &optional, IrRemoteScore &score) {
-  return optional.is_object() &&
-         readOptionalNonnegativeInt(optional, "epg",
-                                    score.timing.earlyPGreat) &&
-         readOptionalNonnegativeInt(optional, "lpg", score.timing.latePGreat) &&
-         readOptionalNonnegativeInt(optional, "egr", score.timing.earlyGreat) &&
-         readOptionalNonnegativeInt(optional, "lgr", score.timing.lateGreat) &&
-         readOptionalNonnegativeInt(optional, "egd", score.timing.earlyGood) &&
-         readOptionalNonnegativeInt(optional, "lgd", score.timing.lateGood) &&
-         readOptionalNonnegativeInt(optional, "ebd", score.timing.earlyBad) &&
-         readOptionalNonnegativeInt(optional, "lbd", score.timing.lateBad) &&
-         readOptionalNonnegativeInt(optional, "epr", score.timing.earlyPoor) &&
-         readOptionalNonnegativeInt(optional, "lpr", score.timing.latePoor) &&
-         readOptionalNonnegativeInt(optional, "fast", score.fast) &&
-         readOptionalNonnegativeInt(optional, "slow", score.slow) &&
-         readOptionalNonnegativeInt(optional, "maxCombo", score.maxCombo) &&
-         readOptionalNonnegativeInt(optional, "bp", score.badPoints) &&
+  return fields::parseTiming(optional, score.timing) &&
+         fields::readOptionalNonnegativeInt(optional, "fast", score.fast) &&
+         fields::readOptionalNonnegativeInt(optional, "slow", score.slow) &&
+         fields::readOptionalNonnegativeInt(optional, "maxCombo", score.maxCombo) &&
+         fields::readOptionalNonnegativeInt(optional, "bp", score.badPoints) &&
          readOptionalGauge(optional, "gauge", score.finalGauge) &&
          readGaugeHistory(optional, score);
 }
@@ -436,8 +352,8 @@ parseScore(const Json &document, std::string_view expectedGame,
       requiredString(document, "game", kMaximumIrRemoteScoreTextBytes, true);
   auto service =
       requiredString(document, "service", kMaximumIrRemoteScoreTextBytes);
-  const auto userId = requiredInteger(document, "userID");
-  const auto timeAdded = requiredInteger(document, "timeAdded");
+  const auto userId = fields::requiredInteger(document, "userID");
+  const auto timeAdded = fields::requiredInteger(document, "timeAdded");
   const auto timeAchieved = document.find("timeAchieved");
   const auto scoreData = document.find("scoreData");
   const auto scoreMeta = document.find("scoreMeta");
@@ -457,7 +373,7 @@ parseScore(const Json &document, std::string_view expectedGame,
   if (relatedChart == charts.end() || relatedChart->second.songId != *songId) {
     return std::nullopt;
   }
-  const auto numericScore = requiredInteger(*scoreData, "score");
+  const auto numericScore = fields::requiredInteger(*scoreData, "score");
   auto lamp =
       requiredString(*scoreData, "lamp", kMaximumIrRemoteScoreTextBytes, true);
   const auto judgements = scoreData->find("judgements");
@@ -467,7 +383,7 @@ parseScore(const Json &document, std::string_view expectedGame,
       judgements == scoreData->end() || optional == scoreData->end()) {
     return std::nullopt;
   }
-  const auto lampRank = mapBmsLamp(*lamp);
+  const auto lampRank = fields::mapBmsLamp(*lamp);
   if (!lampRank) {
     return std::nullopt;
   }
@@ -493,13 +409,13 @@ parseScore(const Json &document, std::string_view expectedGame,
   if (timeAchieved->is_null()) {
     score.timeAchievedUnixMillis.reset();
   } else {
-    const auto parsedTime = jsonInteger(*timeAchieved);
+    const auto parsedTime = fields::jsonInteger(*timeAchieved);
     if (!parsedTime || *parsedTime <= 0) {
       return std::nullopt;
     }
     score.timeAchievedUnixMillis = *parsedTime;
   }
-  if (!parseJudgements(*judgements, score) ||
+  if (!fields::parseJudgements(*judgements, score.judgements) ||
       !parseOptionalMetrics(*optional, score) ||
       !parseScoreMeta(*scoreMeta, expectedGame, score)) {
     return std::nullopt;

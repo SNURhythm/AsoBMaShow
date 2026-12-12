@@ -12,7 +12,7 @@
 #include "../IrHttpClient.h"
 #include "../IrProfileSettings.h"
 
-#include "nlohmann/json.hpp"
+#include "TachiFields.h"
 
 #include <algorithm>
 #include <array>
@@ -30,7 +30,6 @@ namespace {
 
 constexpr std::size_t kMaximumTachiResponseBytes = 1024 * 1024;
 constexpr std::size_t kMaximumRankingPageTokenBytes = 2048;
-constexpr std::size_t kMaximumRankingChartIdBytes = 256;
 // Tachi's account schema is /^[a-zA-Z_-][a-zA-Z0-9_-]{2,20}$/.
 constexpr std::size_t kMinimumTachiUsernameBytes = 3;
 constexpr std::size_t kMaximumTachiUsernameBytes = 21;
@@ -394,33 +393,6 @@ struct RankingPageCursor {
   int outOf = 0;
 };
 
-std::optional<std::int64_t> cursorInteger(const nlohmann::json &object,
-                                          std::string_view key) {
-  const auto found = object.find(key);
-  if (found == object.end()) {
-    return std::nullopt;
-  }
-  if (found->is_number_unsigned()) {
-    const auto value = found->get<std::uint64_t>();
-    if (value >
-        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-      return std::nullopt;
-    }
-    return static_cast<std::int64_t>(value);
-  }
-  if (!found->is_number_integer()) {
-    return std::nullopt;
-  }
-  return found->get<std::int64_t>();
-}
-
-bool validCursorChartId(std::string_view value) {
-  return !value.empty() && value.size() <= kMaximumRankingChartIdBytes &&
-         std::ranges::none_of(value, [](unsigned char character) {
-           return character <= 0x20U || character == 0x7fU;
-         });
-}
-
 std::optional<RankingPageCursor>
 parseRankingPageCursor(std::string_view token,
                        const IrChartQuery &normalizedQuery) {
@@ -432,16 +404,16 @@ parseRankingPageCursor(std::string_view token,
     if (!document.is_object()) {
       return std::nullopt;
     }
-    const auto version = cursorInteger(document, "v");
+    const auto version = fields::requiredInteger(document, "v");
     const auto userIdValue = document.find("userID");
     std::optional<std::int64_t> userId;
     if (userIdValue != document.end() && !userIdValue->is_null()) {
-      userId = cursorInteger(document, "userID");
+      userId = fields::requiredInteger(document, "userID");
     }
-    const auto startRanking = cursorInteger(document, "startRanking");
-    const auto loadedEntries = cursorInteger(document, "loadedEntries");
-    const auto lastRank = cursorInteger(document, "lastRank");
-    const auto outOf = cursorInteger(document, "outOf");
+    const auto startRanking = fields::requiredInteger(document, "startRanking");
+    const auto loadedEntries = fields::requiredInteger(document, "loadedEntries");
+    const auto lastRank = fields::requiredInteger(document, "lastRank");
+    const auto outOf = fields::requiredInteger(document, "outOf");
     const auto chartSha = document.find("chartSHA256");
     const auto chartId = document.find("chartID");
     if (!version || *version != 1 || userIdValue == document.end() ||
@@ -460,7 +432,7 @@ parseRankingPageCursor(std::string_view token,
         chartSha->get_ref<const std::string &>() !=
             normalizedQuery.chartSha256 ||
         chartId == document.end() || !chartId->is_string() ||
-        !validCursorChartId(chartId->get_ref<const std::string &>())) {
+        !fields::validChartId(chartId->get_ref<const std::string &>())) {
       return std::nullopt;
     }
     return RankingPageCursor{
