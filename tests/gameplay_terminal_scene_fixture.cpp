@@ -974,7 +974,8 @@ void testPausePenaltyAndFreshAttemptBoundary() {
                 warning.getVisible() && warning.display == YGDisplayFlex,
             "a fresh attempt can acquire its own pause penalty and warning");
   }
-  for (const auto *assist : {assist_options::kDrag, assist_options::kBpmGuide}) {
+  for (const auto *assist : {assist_options::kDrag, assist_options::kBpmGuide,
+                             assist_options::kDragBpmGuide}) {
     GamePlayScene scene;
     scene.options.assistOption = assist;
     scene.chart->Meta.MinBpm = 120;

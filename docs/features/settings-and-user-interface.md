@@ -22,8 +22,13 @@ faster. The compact controls step by 10, accept a typed value and reset to
 400 green (667 ms). With Fixed Hi-Speed off, the shortcut shows the active
 Hi-Speed multiplier. A NO SPEED course keeps the saved duration untouched.
 
-**Assist** groups the song playback rate with **Pitch Shift** and **Time
-Stretch**. Both change tempo from 50% to 200% in 5% steps. Pitch Shift changes
+Under **Assist**, check **DRAG** and **BPM GUIDE** separately or together.
+Uncheck both to turn these aids off. The BPM GUIDE shortcut also leaves DRAG
+unchanged. DRAG always counts as an assist, while BPM GUIDE alone counts
+only on charts with BPM changes.
+
+**Song Playback Rate** is a separate assist. **Pitch Shift** and **Time
+Stretch** both change tempo from 50% to 200% in 5% steps. Pitch Shift changes
 pitch with tempo and remains the default. Time Stretch preserves pitch.
 A rate other than 100% counts as an assist in either mode. Courses retain
 their required rate. Practice saves its own rate and mode with each preset.

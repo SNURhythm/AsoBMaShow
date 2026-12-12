@@ -255,7 +255,7 @@ std::string parseAssistOptionId(const std::string &value,
                                 const std::string &fallback) {
   const std::string normalized = normalizeAssistOptionId(value);
   if (normalized == assist_options::kOff || normalized == assist_options::kDrag ||
-      normalized == assist_options::kBpmGuide) {
+      normalized == assist_options::kBpmGuide || normalized == assist_options::kDragBpmGuide) {
     return normalized;
   }
   return fallback;

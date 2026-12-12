@@ -92,6 +92,37 @@ View *makeRow(float height = 48.0f) {
   return row;
 }
 
+Button *addCheckbox(View *parent, const char *name, const i18n::Text &label,
+                    std::function<void(bool)> onChanged) {
+  auto *content = new CheckboxButtonContent(label.resolve(), 18, 22);
+  content->labelView()->setLocalizedText(label);
+  content->labelView()->setFlex(1)->setMinWidth(0)->setHeight(48);
+  content->iconView()->setHeight(48)->setFlexShrink(0);
+  content->setJustifyContent(YGJustifyFlexStart);
+  content->setPadding(Edge::Left, 8)->setPadding(Edge::Right, 8);
+  auto *button = new Button();
+  button->setName(name);
+  button->setHeight(std::max(48.0f, rendering::compactMenuCanvasActive ? rendering::compactTouchTarget : 0.0f));
+  button->setCornerRadius(app_theme::controlRadius());
+  button->setContentView(content);
+  button->setOnClickListener([content, onChanged = std::move(onChanged)] {
+    const bool checked = !content->checked();
+    content->setChecked(checked);
+    if (onChanged) onChanged(checked);
+  });
+  parent->addView(button);
+  return button;
+}
+
+void refreshCheckbox(Button *button, bool checked, bool enabled) {
+  button->setEnabled(enabled);
+  auto *content = static_cast<CheckboxButtonContent *>(button->getContentView());
+  content->setChecked(checked);
+  content->setThemedColor(enabled ? app_theme::textPrimary : app_theme::textMuted);
+  const auto background = enabled ? app_theme::control : app_theme::panelSubtle;
+  button->setThemedBackgroundColors(background, enabled ? app_theme::controlHover : background,
+                                    enabled ? app_theme::controlPressed : background);
+}
 
 std::string gaugeLabel(GaugeType type, GaugeAutoShiftMode autoShift) {
   if (gaugeAutoShiftEnabled(autoShift)) {
@@ -254,13 +285,19 @@ PlayOptionsPanelView::PlayOptionsPanelView(
 
   assistOptionLabel = makeLabel(i18n::message("play_options.assist_option.label"));
   addSection(PlayOptionsSection::Assist, makeSectionHeader(assistOptionLabel, ui_icons::kLifeRing));
-  assistOptionChoice = new ChoiceControlView([this](const std::string &id) {
-    if (state.assistOptionLocked) return false;
-    if (callbacks.onAssistOptionSelected) callbacks.onAssistOptionSelected(id);
-    return true;
-  }, overlayPortal);
-  assistOptionChoice->setName("assist-option-choice");
-  addView(assistOptionChoice);
+  auto *assists = new View();
+  assists->setName("assist-checkboxes");
+  assists->setFlexDirection(FlexDirection::Row)->setFlexWrap(YGWrapWrap)->setGap(8);
+  dragCheckbox = addCheckbox(assists, "drag-checkbox", "DRAG", [this](bool checked) {
+    changeAssists(checked, assist_options::isBpmGuide(state.assistOption));
+  });
+  bpmGuideCheckbox = addCheckbox(assists, "bpm-guide-checkbox", "BPM GUIDE", [this](bool checked) {
+    changeAssists(assist_options::isDragMode(state.assistOption), checked);
+  });
+  for (auto *button : {dragCheckbox, bpmGuideCheckbox}) {
+    button->setFlex(1)->setMinWidth(160);
+  }
+  addView(assists);
 
   auto *playbackGroup = makeNestedControls("assist-playback");
   playbackGroup->addView(makeLabel(i18n::message("play_options.playback_rate.label")));
@@ -373,33 +410,12 @@ PlayOptionsPanelView::PlayOptionsPanelView(
     }, overlayPortal, 16);
     quickRetryFailurePolicyChoice->setName("quick-retry-failure-policy-choice");
     children->addView(quickRetryFailurePolicyChoice);
-    const auto addCondition = [&](const char *name, const char *key,
-                                  std::function<void(bool)> onChanged) {
-      auto *content = new CheckboxButtonContent(i18n::tr(key), 18, 22);
-      content->labelView()->setLocalizedText(i18n::message(key));
-      content->labelView()->setFlex(1)->setMinWidth(0)->setHeight(48);
-      content->iconView()->setHeight(48)->setFlexShrink(0);
-      content->setJustifyContent(YGJustifyFlexStart);
-      content->setPadding(Edge::Left, 8)->setPadding(Edge::Right, 8);
-      auto *button = new Button();
-      button->setName(name);
-      button->setHeight(std::max(48.0f, rendering::compactMenuCanvasActive ? rendering::compactTouchTarget : 0.0f));
-      button->setCornerRadius(app_theme::controlRadius());
-      button->setContentView(content);
-      button->setOnClickListener([content, onChanged = std::move(onChanged)] {
-        const bool checked = !content->checked();
-        content->setChecked(checked);
-        if (onChanged) onChanged(checked);
-      });
-      children->addView(button);
-      return button;
-    };
-    quickRetryGaugeCheckbox = addCondition("quick-retry-gauge-checkbox",
-        "play_options.quick_retry.gauge.label", callbacks.onQuickRetryGaugeSelected);
-    quickRetryPacemakerCheckbox = addCondition("quick-retry-pacemaker-checkbox",
-        "play_options.quick_retry.pacemaker.label", callbacks.onQuickRetryPacemakerSelected);
-    quickRetryGoalsCheckbox = addCondition("quick-retry-goals-checkbox",
-        "play_options.quick_retry.goals.label", callbacks.onQuickRetryGoalsSelected);
+    quickRetryGaugeCheckbox = addCheckbox(children, "quick-retry-gauge-checkbox",
+        i18n::message("play_options.quick_retry.gauge.label"), callbacks.onQuickRetryGaugeSelected);
+    quickRetryPacemakerCheckbox = addCheckbox(children, "quick-retry-pacemaker-checkbox",
+        i18n::message("play_options.quick_retry.pacemaker.label"), callbacks.onQuickRetryPacemakerSelected);
+    quickRetryGoalsCheckbox = addCheckbox(children, "quick-retry-goals-checkbox",
+        i18n::message("play_options.quick_retry.goals.label"), callbacks.onQuickRetryGoalsSelected);
     addChildLabel("play_options.retry_pattern.label");
     retryPatternChoice = new ChoiceControlView([this](const std::string &id) {
       if (callbacks.onRetryPatternSelected) callbacks.onRetryPatternSelected(id == "new");
@@ -497,11 +513,8 @@ void PlayOptionsPanelView::refresh(const PlayOptionsPanelState &newState) {
   }
   longNoteModeChoice->refresh({.selectedId = state.longNoteMode,
       .options = std::move(longNoteOptions), .enabled = !state.longNoteModeLocked});
-  assistOptionChoice->refresh({.selectedId = state.assistOption,
-      .options = {{.id = assist_options::kOff, .label = assist_options::kOff},
-                  {.id = assist_options::kDrag, .label = assist_options::kDrag},
-                  {.id = assist_options::kBpmGuide, .label = assist_options::kBpmGuide}},
-      .enabled = !state.assistOptionLocked});
+  refreshCheckbox(dragCheckbox, assist_options::isDragMode(state.assistOption), !state.assistOptionLocked);
+  refreshCheckbox(bpmGuideCheckbox, assist_options::isBpmGuide(state.assistOption), !state.assistOptionLocked);
   if (assistOptionLabel != nullptr) {
     if (state.playbackRatePercent != 100) {
       assistOptionLabel->setLocalizedText(i18n::message("play_options.assist_option_light_assist_easy.label"));
@@ -550,19 +563,9 @@ void PlayOptionsPanelView::refresh(const PlayOptionsPanelState &newState) {
         .options = {{.id = "any", .label = i18n::message("play_options.quick_retry.when.any")},
                     {.id = "all", .label = i18n::message("play_options.quick_retry.when.all")}},
         .enabled = state.quickRetryEnabled});
-    const auto refreshCondition = [&](Button *button, bool checked) {
-      button->setEnabled(state.quickRetryEnabled);
-      auto *content = static_cast<CheckboxButtonContent *>(button->getContentView());
-      content->setChecked(checked);
-      content->setThemedColor(state.quickRetryEnabled ? app_theme::textPrimary : app_theme::textMuted);
-      const auto background = state.quickRetryEnabled ? app_theme::control : app_theme::panelSubtle;
-      button->setThemedBackgroundColors(background,
-          state.quickRetryEnabled ? app_theme::controlHover : background,
-          state.quickRetryEnabled ? app_theme::controlPressed : background);
-    };
-    refreshCondition(quickRetryGaugeCheckbox, state.quickRetryGauge);
-    refreshCondition(quickRetryPacemakerCheckbox, state.quickRetryPacemaker);
-    refreshCondition(quickRetryGoalsCheckbox, state.quickRetryGoals);
+    refreshCheckbox(quickRetryGaugeCheckbox, state.quickRetryGauge, state.quickRetryEnabled);
+    refreshCheckbox(quickRetryPacemakerCheckbox, state.quickRetryPacemaker, state.quickRetryEnabled);
+    refreshCheckbox(quickRetryGoalsCheckbox, state.quickRetryGoals, state.quickRetryEnabled);
     retryPatternChoice->refresh({.selectedId = state.quickRetryNewPattern ? "new" : "same",
         .options = {{.id = "same", .label = i18n::message("play_options.retry_pattern.same")},
                     {.id = "new", .label = i18n::message("play_options.retry_pattern.new")}},
@@ -584,6 +587,12 @@ void PlayOptionsPanelView::refresh(const PlayOptionsPanelState &newState) {
   }
 }
 
+void PlayOptionsPanelView::changeAssists(bool drag, bool bpmGuide) {
+  if (state.assistOptionLocked) return;
+  state.assistOption = assist_options::fromFlags(drag, bpmGuide);
+  if (callbacks.onAssistOptionSelected) callbacks.onAssistOptionSelected(state.assistOption);
+}
+
 void PlayOptionsPanelView::changeVisibleTime(int milliseconds) {
   visibleTimeInput->setEditingText(settings_scene::formatVisibleTimeInputValue(
       milliseconds, state.visibleTimeUseMilliseconds));
@@ -602,7 +611,7 @@ void PlayOptionsPanelView::setLaneOrderMessage(std::string message,
 void PlayOptionsPanelView::closeDropdowns() {
   for (auto *choice : {rulesetChoice, gaugeChoice, gaugeAutoShiftChoice,
                       gaugeLowerBoundChoice, longNoteModeChoice,
-                      assistOptionChoice, playbackModeChoice, quickRetryChoice, quickRetryFailurePolicyChoice,
+                      playbackModeChoice, quickRetryChoice, quickRetryFailurePolicyChoice,
                       retryPatternChoice, pacemakerChoice, pacemakerDisplayChoice}) {
     if (choice) choice->closeMenu();
   }

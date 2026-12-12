@@ -551,7 +551,7 @@ void testPhoneOptionsReflowWithoutLosingSelection() {
                std::pair{PlayOptionsSection::Target, "pacemaker-choice"},
                {PlayOptionsSection::Random, "play-option-choice"},
                {PlayOptionsSection::Speed, "visible-time-input"},
-               {PlayOptionsSection::Assist, "assist-option-choice"},
+               {PlayOptionsSection::Assist, "assist-checkboxes"},
                {PlayOptionsSection::Gauge, "gauge-choice"}}) {
         panel->scrollToSection(scroll, section);
         auto *control = panel->findViewByName(name);
@@ -570,6 +570,24 @@ void testPhoneOptionsReflowWithoutLosingSelection() {
     click(*static_cast<Button *>(choice->findViewByName("choice:beatoraja")));
     require(selected == GameplayRuleset::Beatoraja,
             "phone options remain interactive after rotating twice");
+    panel->refresh({.ruleset = selected, .assistOption = "DRAG+BPM-GUIDE"});
+    for (const int width : {300, 420}) {
+      scroll.setWidth(width);
+      panel->setWidth(width);
+      scroll.refreshContentLayout();
+      scroll.applyYogaLayout();
+      auto *drag = static_cast<Button *>(panel->findViewByName("drag-checkbox"));
+      auto *guide = static_cast<Button *>(panel->findViewByName("bpm-guide-checkbox"));
+      require(drag && guide && (width == 300 ? guide->getY() >= drag->getY() + drag->getHeight()
+                                             : guide->getX() >= drag->getX() + drag->getWidth()),
+              "assist checkboxes stack on narrow panels and share a row when they fit");
+      for (auto *button : {drag, guide}) {
+        require(button->getHeight() >= rendering::compactTouchTarget &&
+                    button->getX() + button->getWidth() <= panel->getX() + width &&
+                    static_cast<CheckboxButtonContent *>(button->getContentView())->checked(),
+                "both saved assists stay checked and tappable after resizing");
+      }
+    }
     scroll.scrollToBottom();
     require(scroll.getScrollOffset() > 0, "short phone option panes remain scrollable");
   }
@@ -727,9 +745,35 @@ void testPlayOptionsChoiceCallbacksLocksAndPopupClosure() {
           "an unavailable saved shuffle stays selected and visible");
   choosePanelOption(panel, "play-option-choice", "MIRROR");
   choosePanelOption(panel, "long-note-mode-choice", "HCN");
-  choosePanelOption(panel, "assist-option-choice", "BPM-GUIDE");
+  auto *drag = dynamic_cast<Button *>(panel.findViewByName("drag-checkbox"));
+  auto *guide = dynamic_cast<Button *>(panel.findViewByName("bpm-guide-checkbox"));
+  require(drag && guide, "Assist offers separate DRAG and BPM GUIDE controls");
+  const auto checked = [](Button *button) {
+    return static_cast<CheckboxButtonContent *>(button->getContentView())->checked();
+  };
+  require(!checked(drag) && !checked(guide), "both assists start unchecked for OFF");
+  click(*drag);
+  require(selected.assistOption == "DRAG" && checked(drag) && !checked(guide),
+          "DRAG can be enabled by itself");
+  click(*guide);
+  require(selected.assistOption == "DRAG+BPM-GUIDE" && checked(drag) && checked(guide),
+          "enabling BPM GUIDE leaves DRAG checked");
+  click(*drag);
+  require(selected.assistOption == "BPM-GUIDE" && !checked(drag) && checked(guide),
+          "disabling DRAG leaves BPM GUIDE checked");
+  click(*guide);
+  require(selected.assistOption == "OFF" && !checked(drag) && !checked(guide),
+          "unchecking the last assist restores OFF");
+  click(*guide);
+  click(*drag);
+  require(selected.assistOption == "DRAG+BPM-GUIDE" && checked(drag) && checked(guide),
+          "enabling in the other order saves the same combination");
+  click(*guide);
+  require(selected.assistOption == "DRAG" && checked(drag) && !checked(guide),
+          "disabling BPM GUIDE leaves DRAG checked");
+  click(*guide);
   choosePanelOption(panel, "pacemaker-choice", "AAA");
-  require(selected.longNoteMode == "HCN" && selected.assistOption == "BPM-GUIDE" &&
+  require(selected.longNoteMode == "HCN" && selected.assistOption == "DRAG+BPM-GUIDE" &&
               selected.pacemakerTarget == "AAA", "remaining groups preserve their option callbacks");
   const int beforeReselect = changes;
   choosePanelOption(panel, "pacemaker-choice", "AAA");
@@ -760,9 +804,10 @@ void testPlayOptionsChoiceCallbacksLocksAndPopupClosure() {
   panel.applyYogaLayout();
   const int before = changes;
   choosePanelOption(panel, "long-note-mode-choice", "LN");
-  choosePanelOption(panel, "assist-option-choice", "OFF");
+  click(*drag);
+  click(*guide);
   require(changes == before && panelChoice(panel, "long-note-mode-choice").selectedId() == "HCN" &&
-              panelChoice(panel, "assist-option-choice").selectedId() == "BPM-GUIDE",
+              !drag->isEnabled() && !guide->isEnabled() && checked(drag) && checked(guide),
           "locked choices retain their saved selections without callbacks");
   choosePanelOption(panel, "playback-mode-choice", "time-stretch");
   require(changes == before && selected.playbackMode == audio::PlaybackMode::PitchShift,
@@ -812,7 +857,7 @@ void testVisibleTimeAndPlaybackAreIndependent() {
   auto *row = panel.findViewByName("visible-time-controls");
   auto *label = static_cast<TextView *>(panel.findViewByName("scroll-speed-label"));
   require(rate && rate->value() == 80 && group->findViewByName("playback-mode-choice") &&
-              group->getY() >= panel.findViewByName("assist-option-choice")->getY() &&
+              group->getY() >= panel.findViewByName("assist-checkboxes")->getY() &&
               input && row && input->getY() >= group->getY() + group->getHeight(),
           "both playback controls belong under Assist and scroll speed has a separate row");
   require(input->getText() == "300" && label->getText().contains(i18n::tr("settings.controls.green_number.label")),

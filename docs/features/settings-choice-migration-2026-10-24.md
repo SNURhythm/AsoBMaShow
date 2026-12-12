@@ -27,6 +27,10 @@
 
 These use buttons if their labels fit, otherwise a dropdown. They do not cycle.
 
+## Independent checkboxes
+
+- DRAG and BPM GUIDE in Play Options. Players can enable either, both or neither.
+
 ## Adaptive three/four-choice groups
 
 - Note priority Lowest/Combo/Duration/Score.
@@ -38,7 +42,6 @@ These use buttons if their labels fit, otherwise a dropdown. They do not cycle.
 - Skin safety three levels.
 - Side-tap Edge Lane/Scratch/Ignore.
 - Long-note LN/CN/HCN.
-- Assist Off/Drag/BPM Guide.
 - Calibration four chart patterns.
 - Window mode: Windowed / Borderless / Exclusive Fullscreen.
 

@@ -1,4 +1,5 @@
 #include "../src/AppSettingsStore.h"
+#include "../src/AssistOptionUtils.h"
 #include "../src/settings/AppearanceSections.h"
 #include "../src/scene/SettingsSearch.h"
 #include "../src/i18n/Localization.h"
@@ -976,6 +977,16 @@ void testBpmGuideAssistOptionPersists() {
   expect(loaded.status == AppSettingsLoadStatus::Loaded &&
              loaded.settings.selectedAssistOption == "BPM-GUIDE",
          "BPM Guide survives settings round trip");
+
+  settings.selectedAssistOption = assist_options::kDragBpmGuide;
+  expect(AppSettingsStore::Save(path, settings, error),
+         "combined assists save successfully: " + error);
+  const auto combined = AppSettingsStore::Load(path);
+  const auto &option = combined.settings.selectedAssistOption;
+  expect(combined.status == AppSettingsLoadStatus::Loaded &&
+             option == "DRAG+BPM-GUIDE" && assist_options::isDragMode(option) &&
+             assist_options::isBpmGuide(option),
+         "Drag and BPM Guide stay enabled together after reload");
 }
 
 void testSchemaThreeMigrationDisablesCompatibility() {

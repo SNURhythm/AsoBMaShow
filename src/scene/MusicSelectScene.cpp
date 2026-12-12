@@ -3176,13 +3176,13 @@ void MusicSelectScene::applyInputAction(
     context.settings.markProcessedNotes = !context.settings.markProcessedNotes;
     saveSettings = true;
     break;
-  case MusicSelectInputActionKind::ToggleBpmGuide:
-    context.settings.selectedAssistOption =
-        assist_options::isBpmGuide(context.settings.selectedAssistOption)
-            ? assist_options::kOff
-            : assist_options::kBpmGuide;
+  case MusicSelectInputActionKind::ToggleBpmGuide: {
+    auto &option = context.settings.selectedAssistOption;
+    option = assist_options::fromFlags(assist_options::isDragMode(option),
+                                       !assist_options::isBpmGuide(option));
     saveSettings = true;
     break;
+  }
   case MusicSelectInputActionKind::ToggleNoMine:
     context.settings.mineMode = context.settings.mineMode == 1 ? 0 : 1;
     saveSettings = true;

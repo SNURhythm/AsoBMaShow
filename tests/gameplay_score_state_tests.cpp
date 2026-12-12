@@ -247,6 +247,12 @@ void testBpmGuideUsesLightAssistOnlyForVariableTempoCharts() {
               kClearTypeAssistedEasyClearRank, true, audio::PlaybackRate{}) ==
               kClearTypeFullComboRank,
           "an Assisted Easy gauge alone still permits a full-combo lamp");
+  for (const double maxBpm : {120.0, 180.0}) {
+    state.setAssistClearMark(clear_policy::assistClearMarkRequired(
+        assist_options::kDragBpmGuide, 120.0, maxBpm, {}));
+    require(state.getClearType() == ClearType::LightAssistedEasyClear,
+            "Drag with BPM Guide retains Light Assist Easy at any tempo range");
+  }
   state.setAssistClearMark(clear_policy::assistClearMarkRequired(
       "ASSISTED", 120.0, 120.0, {}));
   require(state.getClearType() == ClearType::LightAssistedEasyClear &&

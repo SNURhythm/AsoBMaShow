@@ -75,6 +75,16 @@ void testBpmGuideOnlyModifiesVariableTempoAttempt() {
   assert(variableResult.assistOption == assist_options::kBpmGuide);
   assert(variableResult.eligibility == ScoreEligibility::Modified);
 
+  auto combined = constantTempo;
+  combined.assistOption = assist_options::kDragBpmGuide;
+  for (const double maxBpm : {150.0, 180.0}) {
+    combined.chartMeta.MaxBpm = maxBpm;
+    const auto both = makeScoreProvenance(combined);
+    assert(both.assistOption == assist_options::kDragBpmGuide);
+    assert(both.eligibility == ScoreEligibility::Modified);
+    assert(resultRetryAssistOption(both.assistOption) == assist_options::kDragBpmGuide);
+  }
+
   auto assisted = constantTempo;
   assisted.assistOption = "ASSISTED";
   const auto assistedResult = makeScoreProvenance(assisted);

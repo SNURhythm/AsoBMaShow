@@ -113,7 +113,9 @@ private:
   TextView *gaugeSectionLabel = nullptr;
   View *gaugeAutoShiftBoundsSection = nullptr;
   ChoiceControlView *longNoteModeChoice = nullptr;
-  ChoiceControlView *assistOptionChoice = nullptr;
+  Button *dragCheckbox = nullptr;
+  Button *bpmGuideCheckbox = nullptr;
+  void changeAssists(bool drag, bool bpmGuide);
   ChoiceControlView *quickRetryChoice = nullptr;
   ChoiceControlView *quickRetryFailurePolicyChoice = nullptr;
   Button *quickRetryGaugeCheckbox = nullptr;

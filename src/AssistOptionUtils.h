@@ -9,8 +9,15 @@ namespace assist_options {
 inline constexpr const char *kOff = "OFF";
 inline constexpr const char *kDrag = "DRAG";
 inline constexpr const char *kBpmGuide = "BPM-GUIDE";
+inline constexpr const char *kDragBpmGuide = "DRAG+BPM-GUIDE";
 // Result-only assist classification, without enabling an input/play aid.
 inline constexpr const char *kAssisted = "ASSISTED";
+
+// Profiles, score provenance and replays share a single canonical option ID.
+inline constexpr const char *fromFlags(bool drag, bool bpmGuide) noexcept {
+  if (drag) return bpmGuide ? kDragBpmGuide : kDrag;
+  return bpmGuide ? kBpmGuide : kOff;
+}
 
 inline std::string normalize(std::string option) {
   option.erase(option.begin(), std::find_if_not(option.begin(), option.end(),
@@ -35,8 +42,8 @@ inline std::string normalize(std::string option) {
   if (option == "BPM-GUIDE" || option == "BPMGUIDE") {
     return kBpmGuide;
   }
-  if (option == kAssisted) {
-    return kAssisted;
+  if (option == kDragBpmGuide || option == kAssisted) {
+    return option;
   }
   return kOff;
 }
@@ -46,11 +53,13 @@ inline bool isEnabled(const std::string &option) {
 }
 
 inline bool isDragMode(const std::string &option) {
-  return normalize(option) == kDrag;
+  const auto id = normalize(option);
+  return id == kDrag || id == kDragBpmGuide;
 }
 
 inline bool isBpmGuide(const std::string &option) {
-  return normalize(option) == kBpmGuide;
+  const auto id = normalize(option);
+  return id == kBpmGuide || id == kDragBpmGuide;
 }
 
 // BMSPlayer only applies BPM Guide's light-assist result consequence when
@@ -67,8 +76,9 @@ inline bool bpmGuideAffectsClear(const std::string &option, double minimumBpm,
 inline std::string effectiveForChart(std::string option, double minimumBpm,
                                      double maximumBpm) {
   option = normalize(std::move(option));
-  return bpmGuideAffectsClear(option, minimumBpm, maximumBpm) ? kBpmGuide
-       : isBpmGuide(option)                                  ? kOff
-                                                               : option;
+  // Drag already makes the attempt assisted. Preserve both flags for replay
+  // and retry, including STOP guides on charts with constant BPM.
+  if (option == kBpmGuide && !(minimumBpm < maximumBpm)) return kOff;
+  return option;
 }
 } // namespace assist_options

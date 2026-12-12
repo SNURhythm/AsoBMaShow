@@ -37,7 +37,7 @@ bool testLocalReplaySetupCapture() {
     provenance.gaugeAutoShiftLowerBound = GaugeType::Easy;
     provenance.player1 = {.option = "RANDOM", .seed = 123};
     provenance.player2 = {.option = layout.players == 2 ? "MIRROR" : "NORMAL"};
-    provenance.assistOption = assist_options::kOff;
+    provenance.assistOption = assist_options::kDragBpmGuide;
     provenance.clubMode = true;
     provenance.playback = {.percent = 75,
                            .mode = audio::PlaybackMode::PitchShift};
@@ -66,6 +66,8 @@ bool testLocalReplaySetupCapture() {
     if (!expect(setup.has_value() && diagnostic.empty(),
                 "supported key mode captures a canonical replay setup") ||
         !expect(setup->chart == facts.chart && setup->longNoteMode == 2 &&
+                    setup->assistOption == assist_options::kDragBpmGuide &&
+                    replay::replaySetupAgreesWithProvenance(*setup, provenance) &&
                     setup->hasUndefinedLongNotes &&
                     setup->chartRandomValues == std::vector<int>({3, 1, 4}) &&
                     setup->player1.option == "RANDOM" &&

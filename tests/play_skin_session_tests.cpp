@@ -10229,7 +10229,7 @@ void testResultSkinConfigurationCarriesPlayerConfigAcrossResultSurfaces() {
   settings.presentation().hiddenEnabled = true;
   settings.hispeedAutoAdjust = true;
   settings.notePriorityMode = AppSettings::NotePriorityMode::Duration;
-  settings.selectedAssistOption = assist_options::kBpmGuide;
+  settings.selectedAssistOption = assist_options::kDragBpmGuide;
   settings.selectedGaugeAutoShiftMode = "best_clear";
   settings.selectedGaugeAutoShiftLowerBound = "normal";
   settings.skinModeFilterName = "7 KEYS";
