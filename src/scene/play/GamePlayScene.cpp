@@ -2537,13 +2537,7 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
     }
   }
 
-  const std::size_t automaticCapacity =
-      std::max<std::size_t>(4096, definition.noteCount() * 3 + 1024);
-  const std::size_t gaugeHistoryCapacity = std::max(
-      automaticCapacity,
-      skinGameplayGaugeHistoryCapacityHint(
-          definition.metadata().finalTimelineTimeMicros));
-  const std::size_t replayCapacity = gameplay::realtimeGameplayReplayCapacity(
+  const auto capacities = gameplay::realtimeGameplayCapacities(
       definition.noteCount(), definition.metadata().finalTimelineTimeMicros);
   gameplay::GameplaySimulationConfig simulationConfig{
       .judge = rulesetPolicyBuild.policy->judge,
@@ -2561,9 +2555,9 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
               .assistClearMark = state->assistClearMark,
               .lightAssistClearMark = state->lightAssistClearMark,
               .autoPlay = options.autoPlay,
-              .replayCapacity = replayCapacity,
-              .automaticResultCapacity = automaticCapacity,
-              .gaugeHistoryCapacity = gaugeHistoryCapacity,
+              .replayCapacity = capacities.replayEvents,
+              .automaticResultCapacity = capacities.automaticResults,
+              .gaugeHistoryCapacity = capacities.gaugeHistory,
           },
   };
   simulationConfig.allowedNoteRange = policy.allowedNoteRange;

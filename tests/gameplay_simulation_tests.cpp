@@ -12,6 +12,7 @@
 #include "scene/play/PlayfieldPresentationEvents.h"
 #include "scene/play/PlayfieldPresentation.h"
 #include "scene/play/PlayfieldProjection.h"
+#include "scene/play/RealtimeGameplayAuthorityPolicy.h"
 #include "scene/play/RhythmLaneInputController.h"
 
 #include "bms_parser.hpp"
@@ -2904,6 +2905,41 @@ void testLr2RepeatedKpoorAndStrictAutomaticPoor() {
           "LR2 automatic POOR occurs exactly at +200001 microseconds");
 }
 
+void testRepeatedChordsFitRealtimeGaugeHistory() {
+  // Each early KPoor updates the gauge without consuming the future note.
+  // Five presses per lane per second exceed 4096 judgements before song end.
+  bms_parser::Chart chart;
+  chart.Meta.KeyMode = 7;
+  chart.Meta.TotalNotes = 120 * 7;
+  auto *measure = new bms_parser::Measure();
+  chart.Measures.push_back(measure);
+  for (int second = 1; second <= 120; ++second) {
+    auto *timeline = addTimeline(*measure, second * 1'000'000);
+    for (int lane = 0; lane < 7; ++lane) timeline->SetNote(lane, new bms_parser::Note(1));
+  }
+  const auto definition = gameplay::buildGameplayDefinition(chart, 0);
+  const auto capacities = gameplay::realtimeGameplayCapacities(
+      definition.noteCount(), definition.metadata().finalTimelineTimeMicros);
+  gameplay::GameplaySimulation simulation(definition, {
+      .judge = lr2Judge(),
+      .attempt = {.replayCapacity = capacities.replayEvents,
+                  .automaticResultCapacity = capacities.automaticResults,
+                  .gaugeHistoryCapacity = capacities.gaugeHistory}});
+  for (int second = 1; second <= 120; ++second) {
+    for (const int early : {900'000, 700'000, 500'000, 300'000, 0}) {
+      const auto time = second * 1'000'000 - early;
+      for (int lane = 0; lane < 7; ++lane)
+        simulation.pressLane(lane, {.songTimeMicros = time});
+      for (int lane = 0; lane < 7; ++lane)
+        simulation.releaseLane(lane, {.songTimeMicros = time + 50'000});
+    }
+  }
+  require(!simulation.scoreState().gaugeHistoryOverflowed() &&
+              simulation.scoreState().gaugeHistory.size() == 4200 &&
+              simulation.snapshot().judgeCounts[PGreat] == 840,
+          "early chord presses exhausted gauge history before the last judgement");
+}
+
 void testLr2MultiBadBatchAndFixedSelection() {
   const auto run = [](AppSettings::NotePriorityMode mode) {
     bms_parser::Chart chart;
@@ -3850,6 +3886,7 @@ int main(int argc, char **argv) {
   testSharedNoteRoleClassification();
   testLr2CandidateFilterGoldenClusters();
   testLr2RepeatedKpoorAndStrictAutomaticPoor();
+  testRepeatedChordsFitRealtimeGaugeHistory();
   testLr2MultiBadBatchAndFixedSelection();
   testLr2MultiBadCompletesOneInputBeforeSurvivalFailure();
   testLr2MultiBadLongHeadConsumesTail();

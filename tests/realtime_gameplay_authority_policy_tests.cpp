@@ -138,16 +138,14 @@ void testExistingExclusionsAndNormalActivationRemain() {
           "a deferred mobile authority starts only after a skin publishes lane "
           "geometry");
 
-  const std::size_t longSparseReplayCapacity =
-      gameplay::realtimeGameplayReplayCapacity(2, 600'000'000);
-  require(longSparseReplayCapacity > 4096 &&
-              longSparseReplayCapacity > 2 * 3 + 1024,
-          "long sparse charts reserve replay space for input transitions, not "
-          "only notes");
-  require(gameplay::realtimeGameplayReplayCapacity(
-              2, std::numeric_limits<std::int64_t>::max()) ==
+  const auto sparse = gameplay::realtimeGameplayCapacities(2, 600'000'000);
+  require(sparse.replayEvents > 4096 && sparse.gaugeHistory == sparse.replayEvents &&
+              sparse.automaticResults == 4096,
+          "long sparse charts allow repeated judgements without enlarging the automatic result buffer");
+  require(gameplay::realtimeGameplayCapacities(
+              2, std::numeric_limits<std::int64_t>::max()).replayEvents ==
               (1U << 20U) &&
-              gameplay::realtimeGameplayReplayCapacity(400'000, 0) ==
+              gameplay::realtimeGameplayCapacities(400'000, 0).replayEvents ==
                   1'201'024,
           "duration-based replay reserve is bounded without truncating a "
           "larger note-derived requirement");
