@@ -22,7 +22,9 @@ public:
                   std::uint64_t geometryGeneration = 0, bool geometryChanging = false);
   bool needsOrdinaryFrame() const;
   bool hasFrame() const;
-  bool didSchedulePresent() const;
+  // Call after a managed bgfx submission, never for a skipped idle frame.
+  // Returns whether Metal scheduled a present for this frame.
+  bool finishSubmission();
   void endFrame();
   void pause();
   static void pauseCurrent();

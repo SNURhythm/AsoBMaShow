@@ -149,7 +149,7 @@ bool shouldPresent(void *layer, void *drawable) {
     state.scheduled = true;
 #if !TARGET_OS_SIMULATOR
     const double submittedAt = CACurrentMediaTime();
-    if (state.progress->shouldObserve(submittedAt)) {
+    if (state.progress->recordAttempt(submittedAt)) {
       auto progress = state.progress;
       [state.drawable addPresentedHandler:^(id<MTLDrawable> presented) {
         if (presented.presentedTime > 0) progress->displayed(submittedAt);
@@ -281,7 +281,14 @@ bool MetalDisplayLink::needsOrdinaryFrame() const {
   return state_->warmup && state_->warmup->phase.load(std::memory_order_acquire) ==
       MetalDisplayLinkWarmup::NeedsFrame;
 }
-bool MetalDisplayLink::didSchedulePresent() const { return state_->scheduled; }
+bool MetalDisplayLink::finishSubmission() {
+  // A missing render or presentation command buffer bypasses shouldPresent.
+  // Keep the same recovery deadline even if valid callbacks keep arriving.
+  if (!state_->scheduled && state_->frame.managed() && state_->progress) {
+    state_->progress->recordAttempt(CACurrentMediaTime());
+  }
+  return state_->scheduled;
+}
 void MetalDisplayLink::endFrame() { video::endFrame(*state_); }
 // Merely setting paused leaves the layer owned by CAMetalDisplayLink, which
 // forbids nextDrawable. Detach before timer fallback or export takes ownership.

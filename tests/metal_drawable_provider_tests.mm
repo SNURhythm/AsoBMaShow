@@ -1,5 +1,6 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 #include "video/MetalDrawableProvider.h"
 #include "../src/video/MetalDisplayLink.mm"
 #include <bgfx/bgfx.h>
@@ -52,6 +53,47 @@ bool present(void *, void *drawable) {
   return allowPresentation;
 }
 const video::MetalDrawableProvider provider{acquire, present};
+
+IMP originalCommandBuffer = nullptr;
+thread_local unsigned rejectAllocation = 0;
+id<MTLCommandBuffer> allocateCommandBuffer(id queue, SEL selector) {
+  if (rejectAllocation && --rejectAllocation == 0) return nil;
+  using Allocate = id<MTLCommandBuffer> (*)(id, SEL);
+  return reinterpret_cast<Allocate>(originalCommandBuffer)(queue, selector);
+}
+
+void renderWithShortage(id<MTLDevice> device, unsigned reject) {
+  // Only fail the selected allocation on the single-threaded renderer.
+  auto queue = [device newCommandQueue];
+  auto method = class_getInstanceMethod(object_getClass(queue), @selector(commandBuffer));
+  require(method != nullptr, "Metal queue exposes command buffer allocation");
+  originalCommandBuffer = method_getImplementation(method);
+  method_setImplementation(method, reinterpret_cast<IMP>(allocateCommandBuffer));
+  rejectAllocation = reject;
+  bgfx::touch(0);
+  bgfx::frame();
+  method_setImplementation(method, originalCommandBuffer);
+  require(!rejectAllocation, "the requested Metal allocation was exercised");
+}
+
+void testCommandBufferShortage(id<MTLDevice> device) {
+  // Each lost completion used to permanently consume a frame slot, even
+  // with successful frames between failures. Exceed the three-slot limit.
+  for (unsigned i = 0; i < 4; ++i) {
+    const auto acquired = providerCalls;
+    const auto presented = presentationCalls;
+    renderWithShortage(device, 1);
+    require(providerCalls == acquired && presentationCalls == presented,
+            "a failed render allocation must skip drawable acquisition");
+    renderWithShortage(device, 2);
+    require(providerCalls == acquired + 1 && presentationCalls == presented,
+            "a failed flip allocation must not signal presentation");
+    bgfx::touch(0);
+    bgfx::frame();
+    require(providerCalls == acquired + 2 && presentationCalls == presented + 1,
+            "an available command buffer resumes drawing after allocation failure");
+  }
+}
 }
 
 int main() {
@@ -85,10 +127,14 @@ int main() {
     require(providerCalls == 2 && presentationCalls == 1 &&
                 layer.acquisitions == acquired,
             "borrowed drawable is checked at presentation without reacquisition");
+    testCommandBufferShortage(layer.device);
+    const auto beforePresentation = providerCalls;
+    const auto beforeSchedule = presentationCalls;
     allowPresentation = true;
     bgfx::touch(0);
     bgfx::frame();
-    require(providerCalls == 3 && presentationCalls == 2 && layer.acquisitions == acquired,
+    require(providerCalls == beforePresentation + 1 && presentationCalls == beforeSchedule + 1 &&
+                layer.acquisitions == acquired,
             "valid borrowed provider drawable uses ordinary command-buffer presentation");
     supplied = nullptr;
     drawable = nil;
@@ -164,10 +210,16 @@ int main() {
               "displayed ordinary frame permits native link attachment");
       const auto attachedAcquisitions = layer.acquisitions;
       const auto render = [] { bgfx::touch(0); bgfx::frame(); };
+      require(!state.progress->stalled(CACurrentMediaTime() + 1.0),
+              "a callback alone does not start the presentation timeout");
+      renderWithShortage(layer.device, 1);
+      require(!link.finishSubmission() && !state.progress->stalled(CACurrentMediaTime()) &&
+                  state.progress->stalled(CACurrentMediaTime() + 1.0),
+              "a failed render must start a bounded wait even before drawable acquisition");
       // A link attached between iterations still owns acquisition.
       link.endFrame();
       render();
-      require(layer.acquisitions == attachedAcquisitions && !link.didSchedulePresent(),
+      require(layer.acquisitions == attachedAcquisitions && !link.finishSubmission(),
               "attached idle lease must return handled nil without nextDrawable");
       state.generation = 7;
       state.isCurrent = [&] { return active; };
@@ -175,7 +227,7 @@ int main() {
       require(state.frame.receive(10.0, 10.008), "synthetic fresh callback seeds lease");
       state.drawable = leased;
       render();
-      require(link.didSchedulePresent() && layer.acquisitions == attachedAcquisitions,
+      require(link.finishSubmission() && layer.acquisitions == attachedAcquisitions,
               "accepted lease presents normally without reacquiring");
       render();
       require(layer.acquisitions == attachedAcquisitions,
@@ -184,7 +236,7 @@ int main() {
       require(attachmentChanges == std::vector<bool>{true},
               "ending a frame retains Metal refresh ownership");
       render();
-      require(layer.acquisitions == attachedAcquisitions && !link.didSchedulePresent(),
+      require(layer.acquisitions == attachedAcquisitions && !link.finishSubmission(),
               "endFrame must preserve attached layer ownership");
       state.generation = 8;
       state.isCurrent = [&] { return active; };
@@ -193,7 +245,7 @@ int main() {
       state.drawable = leased;
       active = false;
       render();
-      require(layer.acquisitions == attachedAcquisitions && !link.didSchedulePresent(),
+      require(layer.acquisitions == attachedAcquisitions && !link.finishSubmission(),
               "lifecycle rejection must not fall through to nextDrawable");
       require(!link.beginFrame((__bridge void *)layer, 120, 0, 8,
                                [] { return true; }, 1, true) && state.link == nil,

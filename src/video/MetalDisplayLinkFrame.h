@@ -20,13 +20,15 @@ inline float metalDisplayLinkRate(float refreshRate, std::uint32_t cap) noexcept
 // One instance per attachment. Only displayed() runs on Metal's callback threads.
 class MetalDisplayLinkProgress {
 public:
-  bool shouldObserve(double submittedAt) noexcept {
+  // Count failed render attempts too. If a drawable is being submitted, the
+  // return value tells the caller whether to install a presentation handler.
+  bool recordAttempt(double attemptedAt) noexcept {
     const double confirmed = lastDisplayedSubmissionAt_.load(std::memory_order_relaxed);
     if (confirmed >= firstUnconfirmedAt_) {
       // Between healthy probes there is no deadline. While awaiting proof of
       // display, any subsequent frame can recover from an isolated drop.
-      if (confirmed > 0 && submittedAt - confirmed < kProbeIntervalSeconds) return false;
-      firstUnconfirmedAt_ = submittedAt;
+      if (confirmed > 0 && attemptedAt - confirmed < kProbeIntervalSeconds) return false;
+      firstUnconfirmedAt_ = attemptedAt;
     }
     return true;
   }

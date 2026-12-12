@@ -1766,7 +1766,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
 #if TARGET_OS_IPHONE
         if (!iosPreparedFrame.finish(GetIOSPresentationState(), submitIOSFrame))
           continue;
-        if (iosDisplayLinkFrame && !iosDisplayLink.didSchedulePresent()) {
+        if (iosDisplayLinkFrame && !iosDisplayLink.finishSubmission()) {
           context.uiBatchRenderer.invalidateFrame();
           uiPresentationSchedule.invalidate();
           continue;
@@ -1932,7 +1932,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
             context.uiBatchRenderer.invalidateFrame();
             continue;
           }
-          if (iosDisplayLinkFrame && !iosDisplayLink.didSchedulePresent()) {
+          if (iosDisplayLinkFrame && !iosDisplayLink.finishSubmission()) {
             s_fullscreenBgaCache.invalidate();
             context.uiBatchRenderer.invalidateFrame();
             uiPresentationSchedule.invalidate();
