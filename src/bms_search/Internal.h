@@ -2,6 +2,7 @@
 
 #include "../BmsMetadataText.h"
 #include "../BmsSearchService.h"
+#include "../RelativeUrl.h"
 #include "../Utils.h"
 #include "../archive/ArchiveExtensions.h"
 #include "../bms_parser.hpp"
@@ -104,6 +105,7 @@ using bms_metadata::stripBracketedDecorations;
 using bms_metadata::stripTitleDecorations;
 using bms_metadata::stripTrailingSquareBracketDecorations;
 using bms_metadata::trimCopy;
+using url::resolveUrl;
 
 bool hostMatches(const std::string &host, std::string_view domain);
 std::string replaceAll(std::string value, std::string_view needle,
@@ -111,9 +113,6 @@ std::string replaceAll(std::string value, std::string_view needle,
 std::string htmlDecode(std::string value);
 std::string normalizeEmbeddedUrl(std::string value);
 std::optional<ParsedUrl> parseUrl(const std::string &url);
-bool hasUrlScheme(const std::string &value);
-std::string trimUrlForBase(std::string url);
-std::string resolveUrl(const std::string &baseUrl, const std::string &link);
 std::string queryParam(const ParsedUrl &url, const std::string &name);
 std::string urlDecode(const std::string &value, bool plusAsSpace = false);
 std::string setQueryParameter(std::string url, const std::string &name,
