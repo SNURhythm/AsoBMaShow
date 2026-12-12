@@ -709,6 +709,9 @@ int main(int argv, char **args) {
   bgfx_init.platformData = pd;
   rendering::applyBgfxTransientBufferLimits(bgfx_init.limits);
 #if TARGET_OS_IPHONE
+  // Our 2D passes use view and submission order. Avoid a full-resolution
+  // depth/stencil attachment that would also be multisampled during play.
+  bgfx_init.resolution.formatDepthStencil = bgfx::TextureFormat::Count;
   const int appExitCode = RunIOSApplication(win, [bgfx_init] {
     // Both the bgfx API and Metal submission belong to this application worker.
     // Only layer configuration crosses synchronously to UIKit's main thread.
