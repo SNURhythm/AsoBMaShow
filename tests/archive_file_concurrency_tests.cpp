@@ -3445,12 +3445,24 @@ void testIndexVisitorStreamsAndReleasesStorageOnlyIndexes() {
   assert(entries == 1000 && readTestFile(cacheFile) == validCache);
   assert(archive_file::residentArchiveIndexCountForTesting() == 0);
 
-  std::vector<archive_file::Entry> resident;
-  assert(archive_file::listEntries(archive, resident, &error));
+  // Scanning borrows the resident records in archive order. A later lookup
+  // must reuse the same directory without copying its paths.
+  const auto resident = archive_file::indexedEntries(archive, &error);
+  assert(resident && resident->size() == paths.size());
   assert(archive_file::residentArchiveIndexCountForTesting() == 1);
-  assert(archive_file::visitIndexEntries(archive, [](const auto &) { return true; }, &error));
+  entries = 0;
+  assert(archive_file::visitIndexEntries(archive, [&](const auto &entry) {
+    assert(&entry == &resident->at(entries));
+    assert(entry.path == paths[entries]);
+    ++entries;
+    return true;
+  }, &error));
+  assert(entries == paths.size());
+  assert(archive_file::indexedEntries(archive, &error) == resident);
   assert(archive_file::residentArchiveIndexCountForTesting() == 1);
   archive_file::clearArchiveIndexCacheForTesting();
+  // A scanner can finish classifying even after the cache evicts its index.
+  assert(resident->front().path == paths.front() && resident->back().path == paths.back());
   entries = 0;
   assert(!archive_file::visitIndexEntries(archive, [&](const auto &) { ++entries; return false; }, &error));
   assert(entries == 1 && archive_file::residentArchiveIndexCountForTesting() == 0);
@@ -4520,14 +4532,14 @@ void testMetadataVisitorsDoNotBuildFilenameTables() {
   std::size_t visits = 0;
   assert(archive_file::visitIndexEntries(path, [&](const auto &) { ++visits; return true; }));
   assert(visits == 1);
-  std::vector<archive_file::Entry> entries;
-  assert(archive_file::listEntries(path, entries));
-  assert(entries.size() == 1);
+  const auto entries = archive_file::indexedEntries(path);
+  assert(entries && entries->size() == 1);
   assert(archive_file::indexLookupBuildCountForTesting() == builds &&
          "storage visits and browsing lists must not allocate filename lookup tables");
   std::vector<unsigned char> bytes;
   assert(archive_file::readFile(archive_file::makeVirtualPath(path, "sound.wav"), bytes));
   assert(archive_file::indexLookupBuildCountForTesting() == builds + 1);
+  assert(archive_file::indexedEntries(path) == entries);
   assert(archive_file::readFile(archive_file::makeVirtualPath(path, "SOUND.WAV"), bytes));
   assert(archive_file::indexLookupBuildCountForTesting() == builds + 1);
 }

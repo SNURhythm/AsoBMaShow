@@ -8892,23 +8892,29 @@ bool visitIndexEntries(const std::filesystem::path &archivePath,
   return true;
 }
 
-bool listEntries(const std::filesystem::path &archivePath,
-                 std::vector<Entry> &entries, std::string *errorMessage,
-                 PauseCallback pauseCallback) {
-  entries.clear();
+std::shared_ptr<const std::vector<Entry>> indexedEntries(
+    const std::filesystem::path &archivePath, std::string *errorMessage,
+    PauseCallback pauseCallback) {
   if (!isArchiveSupportAvailable() || !hasSupportedArchiveExtension(archivePath)) {
     if (errorMessage != nullptr) {
       *errorMessage = "Archive format is not supported for direct browsing.";
     }
-    return false;
+    return nullptr;
   }
 
   const auto index =
       cachedIndexForArchive(archivePath, errorMessage, pauseCallback);
-  if (index == nullptr) {
-    return false;
-  }
-  entries = index->entries;
+  if (!index) return nullptr;
+  return {index, &index->entries};
+}
+
+bool listEntries(const std::filesystem::path &archivePath,
+                 std::vector<Entry> &entries, std::string *errorMessage,
+                 PauseCallback pauseCallback) {
+  entries.clear();
+  const auto indexed = indexedEntries(archivePath, errorMessage, std::move(pauseCallback));
+  if (!indexed) return false;
+  entries = *indexed;
   return true;
 }
 

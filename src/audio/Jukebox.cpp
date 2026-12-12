@@ -764,13 +764,13 @@ class ArchiveEntryLookup {
 public:
   bool load(const std::filesystem::path &archivePath,
             std::string *errorMessage) {
-    entries.clear();
     exact.clear();
     lower.clear();
-    if (!archive_file::listEntries(archivePath, entries, errorMessage)) {
+    const auto entries = archive_file::indexedEntries(archivePath, errorMessage);
+    if (!entries) {
       return false;
     }
-    for (const auto &entry : entries) {
+    for (const auto &entry : *entries) {
       if (entry.directory) {
         continue;
       }
@@ -823,7 +823,6 @@ private:
     return std::nullopt;
   }
 
-  std::vector<archive_file::Entry> entries;
   std::unordered_map<std::string, std::filesystem::path> exact;
   std::unordered_map<std::string, std::filesystem::path> lower;
 };

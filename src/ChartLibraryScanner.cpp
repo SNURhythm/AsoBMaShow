@@ -246,7 +246,6 @@ scanArchiveForChartsOrSolid(const std::filesystem::path &archivePath,
     return pauseCallback == nullptr || pauseCallback();
   };
   ArchiveScanResult result;
-  std::vector<archive_file::Entry> entries;
   std::string errorMessage;
   const std::string archiveText = fspath_to_utf8(archivePath);
   archive_file::appendDebugLogLine("Scanning archive for BMS charts: " +
@@ -254,8 +253,9 @@ scanArchiveForChartsOrSolid(const std::filesystem::path &archivePath,
   if (!pauseIfNeeded()) {
     return result;
   }
-  if (!archive_file::listEntries(archivePath, entries, &errorMessage,
-                                 pauseCallback)) {
+  const auto entries =
+      archive_file::indexedEntries(archivePath, &errorMessage, pauseCallback);
+  if (!entries) {
     if (!errorMessage.empty()) {
       SDL_Log("Failed to scan archive %s: %s", archiveText.c_str(),
               errorMessage.c_str());
@@ -266,14 +266,14 @@ scanArchiveForChartsOrSolid(const std::filesystem::path &archivePath,
   }
   result.readable = true;
   std::unordered_set<path_t> seenArchiveChartPaths;
-  for (std::size_t entryIndex = 0; entryIndex < entries.size(); ++entryIndex) {
+  for (std::size_t entryIndex = 0; entryIndex < entries->size(); ++entryIndex) {
     if (entryIndex > 0 &&
         entryIndex % kArchiveClassificationPauseInterval == 0 &&
         !pauseIfNeeded()) {
       result.readable = false;
       return result;
     }
-    const auto &entry = entries[entryIndex];
+    const auto &entry = (*entries)[entryIndex];
     if (entry.directory) {
       continue;
     }
@@ -313,7 +313,7 @@ scanArchiveForChartsOrSolid(const std::filesystem::path &archivePath,
   archive_file::appendDebugLogLine(
       "Archive chart scan complete: " + archiveText +
       " charts=" + std::to_string(result.innerPaths.size()) +
-      " entries=" + std::to_string(entries.size()) +
+      " entries=" + std::to_string(entries->size()) +
       " files=" + std::to_string(result.fileCount) +
       " solid=" + std::string(result.solid ? "yes" : "no") +
       " estimatedUnpacked=" + std::to_string(result.uncompressedSize));

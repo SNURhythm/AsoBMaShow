@@ -136,6 +136,12 @@ bool visitIndexEntries(const std::filesystem::path &archivePath,
     const std::function<bool(const Entry &)> &visitor,
     std::string *errorMessage = nullptr, PauseCallback pauseCallback = nullptr);
 
+// Shares the browsing index with subsequent reads. Entries stay valid while
+// the returned pointer is held, even after cache eviction. Null on failure.
+std::shared_ptr<const std::vector<Entry>> indexedEntries(
+    const std::filesystem::path &archivePath,
+    std::string *errorMessage = nullptr, PauseCallback pauseCallback = nullptr);
+
 bool listEntries(const std::filesystem::path &archivePath,
                  std::vector<Entry> &entries,
                  std::string *errorMessage = nullptr,
