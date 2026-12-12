@@ -3273,6 +3273,44 @@ void testStartupRecoversInterruptedProfileOverwrite() {
                readFile(target.settingsJson) == futureBytes,
            "future-version recovery retains both complete versions");
   }
+
+  {
+    Fixture fixture;
+    const auto target = fixture.manager.pathsFor(fixture.targetId);
+    const auto backup =
+        fixture.temp.path() / "profiles" / (".backup-" + fixture.targetId);
+    std::filesystem::copy(target.root, backup,
+                          std::filesystem::copy_options::recursive);
+    const auto sentinel = target.root / "newer-data";
+    writeFile(sentinel, "destination only");
+    const auto expectRetained = [&] {
+      expect(fixture.manager.validateProfileForActivation(fixture.targetId).error ==
+                 ProfileError::IntegrityFailure,
+             "linked profile data blocks ordinary activation");
+      PlayerProfileManager recovered(fixture.temp.path());
+      expect(recovered.Initialize().error == ProfileError::IoFailure &&
+                 std::filesystem::exists(backup / "scores.db") &&
+                 readFile(sentinel) == "destination only",
+             "unsafe file inspection preserves the destination and its backup");
+    };
+
+    const auto alias = fixture.temp.path() / "scores-alias.db";
+    std::filesystem::create_hard_link(target.scoresDb, alias);
+    expectRetained();
+    std::filesystem::remove(alias);
+    std::filesystem::remove(target.profileJson);
+#ifndef _WIN32
+    std::filesystem::create_symlink(backup / "profile.json", target.profileJson);
+    expectRetained();
+    std::filesystem::remove(target.profileJson);
+#endif
+
+    PlayerProfileManager recovered(fixture.temp.path());
+    expect(recovered.Initialize().ok() &&
+               recovered.validateProfile(fixture.targetId).ok() &&
+               !std::filesystem::exists(backup) && !std::filesystem::exists(sentinel),
+           "a definitely missing metadata file permits restoring the backup");
+  }
 }
 
 void testOverwriteFaultMatrixRecoversOneCompleteProfile() {

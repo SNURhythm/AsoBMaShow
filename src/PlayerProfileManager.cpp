@@ -35,6 +35,7 @@ enum class ProfileUse : unsigned char {
   Manage,
   Activate,
   RuntimeReady,
+  RecoverOverwrite,
 };
 
 namespace {
@@ -46,6 +47,7 @@ enum class BuildMode { Migration, Create, Duplicate };
 struct ProfileValidationPolicy {
   bool deep;
   bool allowSupportedOlderDatabases;
+  ProfileError unsafeFileError = ProfileError::IntegrityFailure;
 };
 
 constexpr ProfileValidationPolicy validationPolicy(ProfileUse use) {
@@ -57,6 +59,11 @@ constexpr ProfileValidationPolicy validationPolicy(ProfileUse use) {
     return {.deep = true, .allowSupportedOlderDatabases = true};
   case ProfileUse::RuntimeReady:
     return {.deep = true, .allowSupportedOlderDatabases = false};
+  case ProfileUse::RecoverOverwrite:
+    // Only proven corruption permits replacing the destination with its
+    // backup. A link or failed inspection leaves both versions intact.
+    return {.deep = true, .allowSupportedOlderDatabases = true,
+            .unsafeFileError = ProfileError::IoFailure};
   }
   return {.deep = true, .allowSupportedOlderDatabases = false};
 }
@@ -366,17 +373,20 @@ bool ensureContainedPath(const std::filesystem::path &applicationRoot,
 
 // A hard link passes canonical containment. SQLite writes through it and
 // credentials or cache contents could belong to another profile.
-bool validatePrivateProfileFile(const std::filesystem::path &applicationRoot,
-                                const std::filesystem::path &path,
-                                bool optional, std::string &errorMessage) {
+ProfileError validatePrivateProfileFile(
+    const std::filesystem::path &applicationRoot,
+    const std::filesystem::path &path, bool optional,
+    ProfileError unsafeFileError, std::string &errorMessage) {
   if (!ensureContainedPath(applicationRoot, path, errorMessage)) {
-    return false;
+    return unsafeFileError;
   }
   std::error_code error;
   const auto status = std::filesystem::symlink_status(path, error);
-  if (optional && (isMissingPathError(error) ||
-                   (!error && status.type() == std::filesystem::file_type::not_found))) {
-    return true;
+  if (isMissingPathError(error) ||
+      (!error && status.type() == std::filesystem::file_type::not_found)) {
+    if (optional) return ProfileError::None;
+    errorMessage = "missing profile component: " + path.filename().string();
+    return ProfileError::IntegrityFailure;
   }
   if (error || !std::filesystem::is_regular_file(status) ||
       hasUnsafeLink(path, status, errorMessage) ||
@@ -385,9 +395,9 @@ bool validatePrivateProfileFile(const std::filesystem::path &applicationRoot,
       errorMessage = "profile component is not a private regular file: " +
                      path.filename().string();
     }
-    return false;
+    return unsafeFileError;
   }
-  return true;
+  return ProfileError::None;
 }
 
 PlayerProfilePaths makePathsAtRoot(const std::filesystem::path &root) {
@@ -546,7 +556,8 @@ const std::array<versioned_json::Migration, 1> kNoopV0Migration = {
     [](Json &, std::string &) { return true; }};
 
 ProfileResult loadProfileMetadata(const std::filesystem::path &path,
-                                  std::string_view expectedId = {}) {
+                                  std::string_view expectedId,
+                                  ProfileError unsafeFileError) {
   const auto loaded = versioned_json::loadAndMigrate(
       path, kPlayerProfileSchemaVersion, kNoopV0Migration);
   if (loaded.status == versioned_json::LoadStatus::FutureVersion) {
@@ -557,7 +568,8 @@ ProfileResult loadProfileMetadata(const std::filesystem::path &path,
     return failure(ProfileError::NotFound, "profile metadata is missing");
   }
   if (loaded.status != versioned_json::LoadStatus::Loaded) {
-    return failure(ProfileError::IntegrityFailure,
+    return failure(loaded.status == versioned_json::LoadStatus::IoError
+                       ? unsafeFileError : ProfileError::IntegrityFailure,
                    loaded.diagnostics.empty() ? "profile metadata is invalid"
                                               : loaded.diagnostics.front());
   }
@@ -715,28 +727,33 @@ ProfileResult validateProfileFiles(const std::filesystem::path &applicationRoot,
     return failure(ProfileError::NotFound, "profile directory is missing");
   }
   if (hasUnsafeLink(paths.root, rootStatus, safetyError)) {
-    return failure(ProfileError::IntegrityFailure, "unsafe profile directory");
+    return failure(policy.unsafeFileError, "unsafe profile directory");
   }
-  if (!validatePrivateProfileFile(applicationRoot, paths.profileJson, false, safetyError)) {
-    return failure(ProfileError::IntegrityFailure, safetyError);
+  const auto checkFile = [&](const std::filesystem::path &file, bool optional = false) {
+    return validatePrivateProfileFile(applicationRoot, file, optional,
+                                      policy.unsafeFileError, safetyError);
+  };
+  if (const auto status = checkFile(paths.profileJson); status != ProfileError::None) {
+    return failure(status, safetyError);
   }
-  ProfileResult metadata = loadProfileMetadata(paths.profileJson, expectedId);
+  ProfileResult metadata =
+      loadProfileMetadata(paths.profileJson, expectedId, policy.unsafeFileError);
   if (!metadata.ok()) {
     return metadata;
   }
   for (const auto &file : {paths.settingsJson, paths.inputJson,
                            paths.scoresDb, paths.replaysDb}) {
-    if (!validatePrivateProfileFile(applicationRoot, file, false, safetyError)) {
-      return failure(ProfileError::IntegrityFailure, safetyError);
+    if (const auto status = checkFile(file); status != ProfileError::None) {
+      return failure(status, safetyError);
     }
   }
   for (const auto &file : {paths.irCredentialsJson, paths.bokutachiCacheJson}) {
-    if (!validatePrivateProfileFile(applicationRoot, file, true, safetyError)) {
-      return failure(ProfileError::IntegrityFailure, safetyError);
+    if (const auto status = checkFile(file, true); status != ProfileError::None) {
+      return failure(status, safetyError);
     }
   }
   if (!validatePracticeDirectory(applicationRoot, paths, nullptr, safetyError)) {
-    return failure(ProfileError::IntegrityFailure, safetyError);
+    return failure(policy.unsafeFileError, safetyError);
   }
 
   const auto settings = AppSettingsStore::Load(paths.settingsJson);
@@ -1566,7 +1583,7 @@ bool cleanupAbandonedStaging(
       if (destinationExists) {
         const ProfileResult destinationValidation =
             validateProfileFiles(applicationRoot, destination, id,
-                                 ProfileUse::Manage);
+                                 ProfileUse::RecoverOverwrite);
         if (destinationValidation.ok()) {
           if (!dependencies.filesystem.removeTree(entry.path(), errorMessage)) {
             errorMessage =
