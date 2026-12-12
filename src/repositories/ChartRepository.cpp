@@ -565,7 +565,6 @@ bool migrateChartDatabaseToVersion2(sqlite3 *db, bool &completed) {
     return false;
   }
   if (changed) {
-    chart_repository_detail::InvalidateDifficultyLabelCache();
     chart_repository_detail::BumpLibraryRevision();
   }
   completed = true;

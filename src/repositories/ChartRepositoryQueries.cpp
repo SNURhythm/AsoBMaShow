@@ -213,14 +213,6 @@ constexpr const char *kDifficultyCourseEntrySearchText =
 constexpr const char *kSolidArchiveSelectColumns =
     "sa.path, sa.name, sa.archive_size, sa.uncompressed_size, sa.file_count";
 
-struct DifficultyLabelCache {
-  bool loaded = false;
-  std::unordered_map<std::string, std::vector<std::string>> labelsBySha256;
-  std::unordered_map<std::string, std::vector<std::string>> labelsByMd5;
-};
-
-std::mutex gDifficultyLabelCacheMutex;
-DifficultyLabelCache gDifficultyLabelCache;
 std::atomic<std::uint64_t> gLibraryRevision{1};
 std::mutex gLibraryChangesMutex;
 std::map<std::filesystem::path, std::uint64_t> gLibraryChangedRoots;
@@ -228,7 +220,6 @@ std::uint64_t gLibraryUnknownRevision = 1;
 constexpr std::size_t kLibraryChangeRootLimit = 4096;
 
 std::string columnString(sqlite3_stmt *stmt, int idx);
-void invalidateDifficultyLabelCache();
 
 void bumpLibraryRevision(const std::vector<std::filesystem::path> &roots = {}) {
   std::lock_guard lock(gLibraryChangesMutex);
@@ -395,12 +386,6 @@ bool updateSongReviewChartFavorite(sqlite3 *db, std::string_view sha256,
   return true;
 }
 
-bool queryNeedsDifficultyTableSchema(const ChartMetaQuery &query) {
-  return query.tableId > 0 || query.coursesOnly || query.courseId > 0 ||
-         query.courseTableId > 0 || !query.courseGroupName.empty() ||
-         query.difficultyMinLevel.has_value() ||
-         query.difficultyMaxLevel.has_value();
-}
 void logSqlErrorText(const char *context, const std::string &error) {
   std::cerr << "SQL error while " << context << ": " << error << "\n";
 }
@@ -1302,101 +1287,78 @@ std::string columnString(sqlite3_stmt *stmt, int idx) {
   return sqliteColumnString(stmt, idx);
 }
 
-void appendUniqueLabel(
-    std::unordered_map<std::string, std::vector<std::string>> &labelsByHash,
-    const std::string &hash, const std::string &label) {
-  if (hash.empty() || label.empty()) {
-    return;
-  }
-  auto &labels = labelsByHash[hash];
-  if (std::find(labels.begin(), labels.end(), label) == labels.end()) {
-    labels.push_back(label);
-  }
-}
+void populateDifficultyTableLabels(sqlite3 *db,
+                                   std::span<ChartMetaRecord> records,
+                                   std::stop_token stop = {}) {
+  if (records.empty()) return;
 
-void appendChartLabels(const std::vector<std::string> &source,
-                       std::vector<std::string> &destination,
-                       std::unordered_set<std::string> &seen) {
-  for (const auto &label : source) {
-    if (seen.insert(label).second) {
-      destination.push_back(label);
-    }
+  // Probe each hash index separately. When a table lists only MD5 hashes,
+  // SQLite's statistics can otherwise favor scanning every SHA-256 value
+  // (all empty) for each chart in the page.
+  constexpr std::size_t kPageSize = 256;
+  const auto pageSize = std::min(kPageSize, records.size());
+  std::string query = "WITH label_keys(idx, sha256, md5) AS (VALUES ";
+  for (std::size_t i = 0; i < pageSize; ++i) {
+    if (i) query += ",";
+    query += "(" + std::to_string(i) + ",?,?)";
   }
-}
-
-std::string joinLabels(const std::vector<std::string> &labels) {
-  std::string joined;
-  for (const auto &label : labels) {
-    if (!joined.empty()) {
-      joined += " / ";
-    }
-    joined += label;
-  }
-  return joined;
-}
-
-void loadDifficultyLabelCache(sqlite3 *db, DifficultyLabelCache &cache) {
-  cache.loaded = false;
-  cache.labelsBySha256.clear();
-  cache.labelsByMd5.clear();
-  auto query = "SELECT dte.sha256, dte.md5, dt.symbol || dte.level AS label "
-               "FROM difficulty_table_entries dte "
-               "JOIN difficulty_tables dt ON dt.id = dte.table_id "
-               "WHERE dte.sha256 != '' OR dte.md5 != '' "
-               "ORDER BY dt.id, dte.sort_order, label";
+  query += "), matches AS ("
+           "SELECT k.idx, 0 AS priority, e.table_id, e.level, e.sort_order "
+           "FROM label_keys k CROSS JOIN difficulty_table_entries e "
+           "INDEXED BY idx_difficulty_entries_sha256 WHERE e.sha256 = k.sha256 "
+           "UNION ALL "
+           "SELECT k.idx, 1, e.table_id, e.level, e.sort_order "
+           "FROM label_keys k CROSS JOIN difficulty_table_entries e "
+           "INDEXED BY idx_difficulty_entries_md5 "
+           "WHERE e.md5 = k.md5 AND e.sha256 IS NOT k.sha256) "
+           "SELECT m.idx, dt.symbol || m.level AS label "
+           "FROM matches m CROSS JOIN difficulty_tables dt ON dt.id = m.table_id "
+           "ORDER BY m.idx, m.priority, m.table_id, m.sort_order, label";
   SqliteStatementHandle stmt;
-  if (!prepareSqliteStatementLogged(db, query, stmt,
-                                    "loading difficulty labels",
+  if (!prepareSqliteStatementLogged(db, query, stmt, "loading difficulty labels",
                                     logSqlErrorText)) {
     return;
   }
 
-  while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
-    const std::string sha256 = normalizedHash(columnString(stmt.get(), 0));
-    const std::string md5 = normalizedHash(columnString(stmt.get(), 1));
-    const std::string label = columnString(stmt.get(), 2);
-    appendUniqueLabel(cache.labelsBySha256, sha256, label);
-    appendUniqueLabel(cache.labelsByMd5, md5, label);
-  }
-  cache.loaded = true;
-}
-
-void invalidateDifficultyLabelCache() {
-  std::lock_guard<std::mutex> lock(gDifficultyLabelCacheMutex);
-  gDifficultyLabelCache.loaded = false;
-  gDifficultyLabelCache.labelsBySha256.clear();
-  gDifficultyLabelCache.labelsByMd5.clear();
-}
-
-void populateDifficultyTableLabels(
-    sqlite3 *db, std::vector<ChartMetaRecord> &chartRecords) {
-  if (chartRecords.empty()) {
-    return;
-  }
-
-  std::lock_guard<std::mutex> lock(gDifficultyLabelCacheMutex);
-  if (!gDifficultyLabelCache.loaded) {
-    loadDifficultyLabelCache(db, gDifficultyLabelCache);
-  }
-  if (!gDifficultyLabelCache.loaded) {
-    return;
-  }
-
-  for (auto &chartRecord : chartRecords) {
-    std::vector<std::string> labels;
-    std::unordered_set<std::string> seen;
-    const auto shaIt = gDifficultyLabelCache.labelsBySha256.find(
-        normalizedHash(chartRecord.meta.SHA256));
-    if (shaIt != gDifficultyLabelCache.labelsBySha256.end()) {
-      appendChartLabels(shaIt->second, labels, seen);
+  std::unordered_set<std::string> seen;
+  while (!records.empty()) {
+    checkReadCancelled(stop);
+    const auto page = records.first(std::min(pageSize, records.size()));
+    // Missing hashes and unused slots on the last page stay NULL. Empty
+    // strings would match all the entries with only the other hash.
+    sqlite3_clear_bindings(stmt.get());
+    int parameter = 0;
+    for (const auto &record : page) {
+      for (const auto *hash : {&record.meta.SHA256, &record.meta.MD5}) {
+        ++parameter;
+        const auto key = normalizedHash(*hash);
+        if (!key.empty() && !bindSqliteText(stmt.get(), parameter, key)) {
+          logSqlError("binding difficulty labels", db);
+          return;
+        }
+      }
     }
-    const auto md5It =
-        gDifficultyLabelCache.labelsByMd5.find(
-            normalizedHash(chartRecord.meta.MD5));
-    if (md5It != gDifficultyLabelCache.labelsByMd5.end()) {
-      appendChartLabels(md5It->second, labels, seen);
+
+    std::size_t previous = page.size();
+    while (stepReadRow(db, stmt.get(), stop)) {
+      const auto index =
+          static_cast<std::size_t>(sqlite3_column_int(stmt.get(), 0));
+      if (index != previous) {
+        seen.clear();
+        previous = index;
+      }
+      const auto label = columnString(stmt.get(), 1);
+      if (label.empty() || !seen.insert(label).second) continue;
+      auto &text = page[index].difficultyTableLabels;
+      if (!text.empty()) text += " / ";
+      text += label;
     }
-    chartRecord.difficultyTableLabels = joinLabels(labels);
+    if (sqlite3_reset(stmt.get()) != SQLITE_OK) {
+      logSqlError("reading difficulty labels", db);
+      for (auto &record : page) record.difficultyTableLabels.clear();
+      return;
+    }
+    records = records.subspan(page.size());
   }
 }
 } // namespace
@@ -1426,10 +1388,6 @@ int findChartMetaIndex(sqlite3 *database, const ChartMetaQuery &query,
 std::string difficultyTableLabelsForChart(
     sqlite3 *database, const bms_parser::ChartMeta &meta);
 } // namespace
-
-void chart_repository_detail::InvalidateDifficultyLabelCache() {
-  invalidateDifficultyLabelCache();
-}
 
 void chart_repository_detail::BumpLibraryRevision(const std::vector<std::filesystem::path> &roots) {
   bumpLibraryRevision(roots);
@@ -2105,10 +2063,6 @@ std::array<int, 3> ChartRepository::Session::RandomChartMetaIndices(
     if (const auto &error = prepared->error()) throw std::runtime_error(*error);
   }
   ScopedReadCancellation cancellation(database, stop);
-  if (queryNeedsDifficultyTableSchema(query) &&
-      !chart_repository_detail::EnsureDifficultySchema(database)) {
-    throw std::runtime_error(sqlite3_errmsg(database));
-  }
   // Keep the same row order and missing-entry positions as QueryChartMeta.
   // Reservoir sampling retains only three indices and reads no chart payloads.
   const bool table = chartMetaQueryUsesDifficultyEntries(query);
@@ -2179,10 +2133,6 @@ std::array<bool, 3> ChartRepository::Session::RandomChartMetaAvailability(
     if (const auto &error = prepared->error()) throw std::runtime_error(*error);
   }
   ScopedReadCancellation cancellation(database, stop);
-  if (queryNeedsDifficultyTableSchema(query) &&
-      !chart_repository_detail::EnsureDifficultySchema(database)) {
-    throw std::runtime_error(sqlite3_errmsg(database));
-  }
   // Existence is independent of order; stop once all thresholds are met.
   const bool table = chartMetaQueryUsesDifficultyEntries(query);
   std::string sql = "SELECT COALESCE(cm.path, '') != '', ";
@@ -2780,10 +2730,6 @@ void queryChartMeta(
   if (db == nullptr) {
     return;
   }
-  if (queryNeedsDifficultyTableSchema(chartQuery) &&
-      !chart_repository_detail::EnsureDifficultySchema(db)) {
-    return;
-  }
   if (chartQuery.solidArchivesOnly) {
     std::string query = "SELECT ";
     query += kSolidArchiveSelectColumns;
@@ -2947,20 +2893,19 @@ void queryChartMeta(
     sqlite3_bind_int(stmt, bindIndex++, std::max(0, chartQuery.offset));
   }
 
+  const auto first = chartMetas.size();
   while (stepReadRow(db, stmt, stop)) {
-    chartMetas.push_back(std::move(readChartMetaRecord(stmt)));
+    chartMetas.push_back(readChartMetaRecord(stmt));
   }
   checkReadCancelled(stop);
-  if (!chartQuery.rawSongData) populateDifficultyTableLabels(db, chartMetas);
+  if (!chartQuery.rawSongData) {
+    populateDifficultyTableLabels(db, std::span(chartMetas).subspan(first), stop);
+  }
 }
 
 int countChartMeta(sqlite3 *db,
                                     const ChartMetaQuery &chartQuery) {
   if (db == nullptr) {
-    return 0;
-  }
-  if (queryNeedsDifficultyTableSchema(chartQuery) &&
-      !chart_repository_detail::EnsureDifficultySchema(db)) {
     return 0;
   }
   if (chartQuery.solidArchivesOnly) {
@@ -3068,10 +3013,6 @@ int findChartMetaIndex(sqlite3 *db,
                                         const ChartMetaQuery &chartQuery,
                                         const std::filesystem::path &path) {
   if (db == nullptr || path.empty()) {
-    return -1;
-  }
-  if (queryNeedsDifficultyTableSchema(chartQuery) &&
-      !chart_repository_detail::EnsureDifficultySchema(db)) {
     return -1;
   }
 
@@ -3397,15 +3338,12 @@ ChartMetaRecord readChartMetaRecord(sqlite3_stmt *stmt) {
 
 std::string difficultyTableLabelsForChart(
     sqlite3 *db, const bms_parser::ChartMeta &meta) {
-  if (db == nullptr ||
-      !chart_repository_detail::EnsureDifficultySchema(db)) {
-    return {};
-  }
-
-  std::vector<ChartMetaRecord> records(1);
-  records.front().meta = meta;
-  populateDifficultyTableLabels(db, records);
-  return records.front().difficultyTableLabels;
+  if (!db || (meta.SHA256.empty() && meta.MD5.empty())) return {};
+  ChartMetaRecord record;
+  record.meta.SHA256 = meta.SHA256;
+  record.meta.MD5 = meta.MD5;
+  populateDifficultyTableLabels(db, std::span(&record, 1));
+  return record.difficultyTableLabels;
 }
 
 } // namespace

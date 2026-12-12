@@ -1370,6 +1370,7 @@ void testCourseFallbackLookupUsesHashIndexes() {
       "(1,'2','sha-only','','Zulu',20000),"
       "(1,'3','','md5-only','Alpha',20000),"
       "(1,'4','sha-only','md5-only','Both',30000),"
+      "(1,'3','','md5-only','Repeated label',31000),"
       "(2,'9','sha-only','md5-only','Wrong table',0),"
       "(1,'8','','','Empty hashes',0);"
       "INSERT INTO difficulty_courses(id,table_id,name,course_key) VALUES(1,1,'Course','key');"
@@ -1394,6 +1395,53 @@ void testCourseFallbackLookupUsesHashIndexes() {
   assert(std::ranges::all_of(stages, [](const auto &stage) { return stage.unavailable; }));
   std::cout << "Course fallback lookup VM steps: " << observedReadVmSteps << std::endl;
   assert(observedReadVmSteps > 0 && observedReadVmSteps < 5000);
+  assert(!traced("CREATE TABLE IF NOT EXISTS difficulty_"));
+  assert(!traced("WHERE COALESCE(TRIM(dc.course_key), '') = ''"));
+
+  // A single result lookup should touch only the matching table entries.
+  // SHA-256 labels come first, in table order, then any unique MD5 labels.
+  bms_parser::ChartMeta meta;
+  meta.SHA256 = " SHA-ONLY ";
+  meta.MD5 = "md5-only";
+  cancelReadSql = "WITH label_keys(";
+  observedReadVmSteps = 0;
+  assert(session->DifficultyTableLabelsForChart(meta) == "L2 / L4 / O9 / L3");
+  assert(observedReadVmSteps > 0 && observedReadVmSteps < 1000);
+
+  // Cross a batch boundary and include one chart with neither hash.
+  assert(execute(database.get(),
+      "INSERT INTO chart_meta(path,sha256,md5,title) "
+      "SELECT printf('%04d.bms',id),sha256,md5,'Song' "
+      "FROM difficulty_table_entries WHERE id <= 257;"
+      "INSERT INTO chart_meta(path,sha256,md5,title) VALUES('unknown.bms','','','Unknown')"));
+  std::vector<ChartMetaRecord> songs(1);
+  songs.front().difficultyTableLabels = "Keep";
+  std::stop_source cancelled;
+  readCancellation = &cancelled;
+  cancelReadAfterRows = 3;
+  observedReadRows = 0;
+  bool threw = false;
+  try {
+    session->QueryChartMeta({}, songs, cancelled.get_token());
+  } catch (const std::runtime_error &) {
+    threw = true;
+  }
+  readCancellation = nullptr;
+  cancelReadSql.clear();
+  assert(threw && observedReadRows == 3 && songs.size() == 1);
+  {
+    std::lock_guard lock(traceMutex);
+    tracedStatements.clear();
+  }
+  session->QueryChartMeta({}, songs);
+  assert(songs.size() == 259 && songs.front().difficultyTableLabels == "Keep");
+  for (const auto &song : std::span(songs).subspan(1)) {
+    assert(song.difficultyTableLabels == (song.meta.SHA256.empty() ? "" : "L1"));
+  }
+  std::lock_guard lock(traceMutex);
+  assert(std::ranges::count_if(tracedStatements, [](const auto &sql) {
+    return sql.starts_with("WITH label_keys(");
+  }) == 2);
 }
 
 void testDirectoryRecordsIncludeDirectChartsAndRawDescendants() {
@@ -4586,7 +4634,7 @@ void testScratchlessMembershipWhileAnotherConnectionWrites() {
   table.symbol = "C";
   table.sourceUrl = "https://example.test/table.json";
   const std::string md5(32, 'e');
-  table.charts = {{.md5 = md5}};
+  table.charts = {{.level = "2", .md5 = std::string(32, 'E')}};
   table.courses = {{.name = "Grade", .charts = {{.md5 = md5}}}};
   assert(session->ReplaceDifficultyTable(table));
   auto writer = openDatabase(path);
@@ -4598,7 +4646,26 @@ void testScratchlessMembershipWhileAnotherConnectionWrites() {
   meta.MD5 = md5;
   assert(session->DifficultyTableSourcesForChart(meta) ==
          std::vector<std::string>{table.sourceUrl});
+  assert(session->DifficultyTableLabelsForChart(meta) == "C2");
+  const auto tables = session->SelectDifficultyTables();
+  assert(tables.size() == 1);
+  const ChartMetaQuery query{.tableId = tables.front().id};
+  assert(session->CountChartMeta(query) == 1);
+  std::vector<ChartMetaRecord> entries;
+  session->QueryChartMeta(query, entries);
+  assert(entries.size() == 1 && entries.front().difficultyTableLabels == "C2");
   assert(execute(writer.get(), "ROLLBACK"));
+
+  // The same chart may have different labels in another library. Switching
+  // between open sessions must also reflect a committed table update.
+  ChartRepository other(temp.path() / "other.db");
+  auto second = other.OpenSession();
+  table.symbol = "S";
+  assert(second && second->ReplaceDifficultyTable(table));
+  assert(second->DifficultyTableLabelsForChart(meta) == "S2");
+  assert(session->DifficultyTableLabelsForChart(meta) == "C2");
+  assert(execute(writer.get(), "UPDATE difficulty_table_entries SET level = '3'"));
+  assert(session->DifficultyTableLabelsForChart(meta) == "C3");
 }
 
 void testAssignmentCandidateQueries() {
