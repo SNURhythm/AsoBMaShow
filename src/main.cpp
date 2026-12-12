@@ -1047,7 +1047,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
   FramePacer iosPresentationPacer;
   video::MetalDisplayLink iosDisplayLink([](bool attached) {
     SetIOSSDLRefreshClockEnabled(s_window, !attached);
-  });
+  }, [&iosSceneMetal] { iosSceneMetal.displayStalled(); });
   platform::IOSPreparedFrame iosPreparedFrame;
   std::uint64_t lastUiPresentationGeneration = 0;
   bool iosViewportRestorePending = false;

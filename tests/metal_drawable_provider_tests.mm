@@ -146,7 +146,9 @@ int main() {
             "removing provider restores native drawable acquisition");
     if (@available(macOS 14.0, iOS 17.0, *)) {
       std::vector<bool> attachmentChanges;
-      video::MetalDisplayLink link([&](bool attached) { attachmentChanges.push_back(attached); });
+      unsigned displayStalls = 0;
+      video::MetalDisplayLink link([&](bool attached) { attachmentChanges.push_back(attached); },
+                                   [&] { ++displayStalls; });
       require(attachmentChanges.empty(), "inactive link leaves the fallback refresh clock alone");
       // White-box native fixture: use a real attached CAMetalDisplayLink and
       // real drawable, but seed the lease deterministically. No claim of native
@@ -312,6 +314,7 @@ int main() {
       CFRelease(staleUpdates);
       require(callbacks > 0 && !managed && state.link == nil && state.retryAfter > waitStarted,
               "fresh callbacks with incompatible textures must time out to ordinary pacing");
+      require(displayStalls == 0, "pauses and callback timeouts do not count as display loss");
       render();
       require(layer.acquisitions == beforeRejection + 1,
               "fallback must reacquire an ordinary drawable after rejected callbacks");
@@ -347,6 +350,7 @@ int main() {
       }
       require(submitted > 1 && state.link == nil && state.retryAfter > CACurrentMediaTime(),
               "continued submissions without a displayed frame must detach to timer pacing");
+      require(displayStalls == 1, "the owner learns of display loss once per stalled link");
       require(lateManagedHandler != nil, "a managed display observer was left outstanding");
       probe.presentedTime = CACurrentMediaTime();
       lateManagedHandler(probeDrawable);

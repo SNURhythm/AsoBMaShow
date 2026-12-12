@@ -25,6 +25,7 @@ struct MetalDisplayLinkState {
   MetalDisplayLinkFrame frame;
   std::function<bool()> isCurrent;
   std::function<void(bool)> attachmentChanged;
+  std::function<void()> displayStalled;
   bool notifiedAttached = false;
   std::uint64_t generation = 0;
   float rate = 0;
@@ -162,10 +163,12 @@ bool shouldPresent(void *layer, void *drawable) {
 const MetalDrawableProvider provider{acquireDrawable, shouldPresent};
 }
 
-MetalDisplayLink::MetalDisplayLink(std::function<void(bool)> attachmentChanged)
+MetalDisplayLink::MetalDisplayLink(std::function<void(bool)> attachmentChanged,
+                                   std::function<void()> displayStalled)
     : state_(std::make_unique<MetalDisplayLinkState>()) {
   assert(current == nullptr);
   state_->attachmentChanged = std::move(attachmentChanged);
+  state_->displayStalled = std::move(displayStalled);
   current = state_.get();
   asobmashowMetalSetDrawableProvider(&provider);
 }
@@ -205,6 +208,7 @@ bool MetalDisplayLink::beginFrame(void *nativeLayer, float refreshRate,
         // Release the layer and request an ordinary frame on this iteration.
         invalidate(state);
         state.retryAfter = now + 1.0;
+        if (state.displayStalled) state.displayStalled();
       }
       if (!state.warmup) {
         state.layer = layer;
