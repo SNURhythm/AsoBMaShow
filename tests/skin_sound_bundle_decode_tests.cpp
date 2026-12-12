@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -83,6 +84,20 @@ private:
   std::filesystem::path root_;
 };
 
+// Constant evaluation also catches overflow before an invalid seek is rejected.
+static_assert([] {
+  using asobmashow::audio::seekVirtualSoundFile;
+  constexpr auto largest = std::numeric_limits<sf_count_t>::max();
+  constexpr auto smallest = std::numeric_limits<sf_count_t>::min();
+  sf_count_t position = 4;
+  return seekVirtualSoundFile(position, 8, largest, SEEK_CUR) == -1 &&
+         seekVirtualSoundFile(position, 8, largest, SEEK_END) == -1 &&
+         seekVirtualSoundFile(position, 8, smallest, SEEK_CUR) == -1 &&
+         position == 4 &&
+         seekVirtualSoundFile(position, 8, 4, SEEK_CUR) == 8 &&
+         seekVirtualSoundFile(position, 8, -8, SEEK_END) == 0;
+}());
+
 void testImaAdpcmFrameCountWidensBeforeMultiplication() {
   // Five million 256-byte mono IMA blocks contain 2,525,000,000 frames.
   // Virtual I/O exposes the length without allocating or scanning the payload.
@@ -116,11 +131,8 @@ void testImaAdpcmFrameCountWidensBeforeMultiplication() {
   io.get_filelen = [](void *) -> sf_count_t { return VirtualWave::length(); };
   io.seek = [](sf_count_t offset, int whence, void *data) -> sf_count_t {
     auto &file = *static_cast<VirtualWave *>(data);
-    const auto base = whence == SEEK_SET ? 0 :
-                      whence == SEEK_CUR ? file.position : VirtualWave::length();
-    const auto next = base + offset;
-    if (next < 0 || next > VirtualWave::length()) return -1;
-    return file.position = next;
+    return asobmashow::audio::seekVirtualSoundFile(
+        file.position, VirtualWave::length(), offset, whence);
   };
   io.read = [](void *output, sf_count_t count, void *data) -> sf_count_t {
     auto &file = *static_cast<VirtualWave *>(data);
@@ -321,6 +333,26 @@ void testChunkedDecodeMatchesOneShot() {
              "truncated audio plays the decoded prefix with its actual duration and no silent tail");
     }
   }
+}
+
+void testNonFiniteFloatSamples() {
+  SoundSandbox sandbox;
+  const auto path = sandbox.root() / "non-finite.wav";
+  SF_INFO info{};
+  info.samplerate = 44100;
+  info.channels = 1;
+  info.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
+  const auto infinity = std::numeric_limits<float>::infinity();
+  const std::array samples{-0.5f, -infinity, std::numeric_limits<float>::quiet_NaN(),
+                           infinity, 0.5f};
+  {
+    auto file = asobmashow::audio::openSoundFileHandle(path, SFM_WRITE, info);
+    expect(file && sf_writef_float(file.get(), samples.data(), samples.size()) ==
+                       static_cast<sf_count_t>(samples.size()),
+           "write floating-point WAV with a NaN between clipped samples");
+  }
+  info.frames = samples.size();
+  compareFileAndMemoryDecode(path, {info, info.frames, {-16383, -32767, 0, 32767, 16383}});
 }
 
 void testForgedFrameCountDoesNotAllocateDeclaredPcm() {
@@ -833,6 +865,7 @@ int main(int argc, char **argv) {
   testKeysoundDecodeAvoidsRepeatedGrowth();
   testSkinDecodeUsesOutputRateBudget();
   testChunkedDecodeMatchesOneShot();
+  testNonFiniteFloatSamples();
   testPcm16DecodeWithoutFloatingScratch();
   testLongDecodeUsesBoundedScratch();
   testBundleAwareDecodeProducesPcm(false);
