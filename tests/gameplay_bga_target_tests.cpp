@@ -2035,9 +2035,12 @@ void testFullscreenBgaReuseOnMetal() {
       require(jukebox.updateFullscreenVideoReadiness(frame) ==
                   Jukebox::FullscreenVideoReadiness::InvalidFrame,
               "consumed video lease cannot be revived by a readiness retry");
-      return pixels;
+      // A fast decoder may already have supplied the first frame at prepare
+      // time. Readiness can fill an empty lease later, but only an identity
+      // captured at preparation makes the initial output cacheable.
+      return std::pair{pixels, frame.base->contentIdentity};
     };
-    const auto initialPixels = awaitInitialVideo(0);
+    const auto [initialPixels, initialIdentity] = awaitInitialVideo(0);
     const auto awaitVideo = [&](long long micros, std::uint64_t previous = 0) {
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
       do {
@@ -2052,7 +2055,7 @@ void testFullscreenBgaReuseOnMetal() {
     };
     auto frame = awaitVideo(0);
     const auto firstIdentity = frame.base->contentIdentity;
-    const auto firstPixels = present(frame, false).pixels;
+    const auto firstPixels = present(frame, initialIdentity != 0).pixels;
     require(firstPixels == initialPixels,
             "waiting for initial software/native pixels matches ordinary decoded output");
     require(present(prepare(0), true).pixels == firstPixels,
@@ -2061,7 +2064,7 @@ void testFullscreenBgaReuseOnMetal() {
     const auto newPixels = present(frame, false).pixels;
     require(newPixels != firstPixels && present(prepare(40'000), true).pixels == newPixels,
             "new software/native decoded content invalidates then reuses");
-    require(awaitInitialVideo(80'000) == firstPixels,
+    require(awaitInitialVideo(80'000).first == firstPixels,
             "a new clip activated mid-chart waits for its own first frame");
     jukebox.seekVisualsToSongTime(0);
     frame = awaitVideo(0);
@@ -2080,14 +2083,14 @@ void testFullscreenBgaReuseOnMetal() {
     sparseChart.ReferencedBmpTable.emplace(1, path.filename().string());
     appendBgaTimeline(sparseChart, 0, 1, -1);
     jukebox.loadVisuals(sparseChart, cancelled);
-    require(awaitInitialVideo(250'000) == firstPixels,
+    require(awaitInitialVideo(250'000).first == firstPixels,
             "export seeking inside a sparse frame interval retains the preceding image");
 
     jukebox.unloadVisuals();
     fixture.timestamps = {0};
     storage_test::makeVideo(path, fixture);
     jukebox.loadVisuals(sparseChart, cancelled);
-    require(awaitInitialVideo(250'000) == firstPixels,
+    require(awaitInitialVideo(250'000).first == firstPixels,
             "export seeking past the final timestamp retains the last image at EOF");
 
     if (!native) {
@@ -2100,21 +2103,21 @@ void testFullscreenBgaReuseOnMetal() {
       fixture.timestamps = {0, 1, 2, 3, 4, 5};
       storage_test::makeVideo(path, fixture);
       jukebox.loadVisuals(sparseChart, cancelled);
-      const auto mpegFirstPixels = awaitInitialVideo(0);
-      frame = prepare(0);
+      const auto [mpegFirstPixels, initialMpegIdentity] = awaitInitialVideo(0);
+      frame = awaitVideo(0);
       const auto mpegFirstIdentity = frame.base->contentIdentity;
-      require(present(frame, false).pixels == mpegFirstPixels &&
+      require(present(frame, initialMpegIdentity != 0).pixels == mpegFirstPixels &&
                   present(prepare(20'000), true).pixels == mpegFirstPixels,
               "elementary MPEG keeps its first image until the next timestamp");
       frame = awaitVideo(100'000, mpegFirstIdentity);
       require(present(frame, false).pixels != mpegFirstPixels,
               "elementary MPEG advances after its initial export image");
       jukebox.seekVisualsToSongTime(0);
-      require(awaitInitialVideo(0) == mpegFirstPixels,
+      require(awaitInitialVideo(0).first == mpegFirstPixels,
               "elementary MPEG seeks back to its first image at a frozen clock");
       jukebox.unloadVisuals();
       jukebox.loadVisuals(sparseChart, cancelled);
-      require(awaitInitialVideo(3) == mpegFirstPixels,
+      require(awaitInitialVideo(3).first == mpegFirstPixels,
               "initial image is due even when the seek falls between stream clock ticks");
     }
   }

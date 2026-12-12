@@ -495,11 +495,15 @@ void testColdSeekSkipsExpiredVorbisDecoders(const std::filesystem::path &root,
     body += "#" + number + "11:" + code(measure * 2 + 10) +
             code(measure * 2 + 11) + "\n";
   }
+  // Seek into the final measure (62 s at 120 BPM). Both remaining taps fit
+  // in the seek's staging window, so read-ahead cannot start extra archive
+  // batches while the consumer wakes up and samples the counters.
+  constexpr std::uint64_t target = 62 * 44100 + 123;
   // Repeated sounds and aliases must retain the occurrence overlapping the
   // target, even when another occurrence/alias in the same batch has expired.
   writeWav(dir / "second.wav", 44100, 1, std::vector<short>(4410, 1000));
-  body += "#01212:" + code(60) + "\n#WAV04 tap-50.ogg\n#02513:04\n"
-          "#02012:02\n#WAV03 second.wav\n#02512:03\n";
+  body += "#01212:" + code(72) + "\n#WAV04 tap-62.ogg\n#03113:04\n"
+          "#02012:02\n#WAV03 second.wav\n#03112:03\n";
   auto chart = chartAt(dir, body);
   const auto referencePath = dir / "reference.wav";
   require(chart_audio::RenderChartAudioToWav(*chart, referencePath).success,
@@ -540,7 +544,6 @@ void testColdSeekSkipsExpiredVorbisDecoders(const std::filesystem::path &root,
   stream->SetRenderingEnabled(false);
   const auto before = stream->GetStatistics().decoderOpens;
   const auto archiveReadsBefore = stream->GetStatistics().archiveReads;
-  constexpr std::uint64_t target = 50 * 44100 + 123;
   std::array<short, 1994> samples{};
   stream->ReadFrames(target, samples, 0ms);
   stream->SetRenderingEnabled(true);
