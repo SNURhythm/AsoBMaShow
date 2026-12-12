@@ -12,11 +12,14 @@ on:
       - develop
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   ios-firebase:
     name: Distribute iOS PR to Firebase
     runs-on: [self-hosted, macOS]
-    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' }}
+    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.head.repo.full_name == github.repository }}
     timeout-minutes: 30
     env:
       LANG: en_US.UTF-8
@@ -24,6 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           submodules: "recursive"
       - uses: ruby/setup-ruby@v1
         with:
@@ -31,7 +35,7 @@ jobs:
           self-hosted: true
       - run: ./scripts/ios_init.sh
       - working-directory: ./ios/Xcode/AsoBMaShow
-        run: bundle exec fastlane ios firebase --verbose
+        run: bundle exec fastlane ios firebase
         env:
           FASTLANE_USER: zudevxf@gmail.com
           FASTLANE_PASSWORD: ${{ secrets.FASTLANE_PASSWORD }}
@@ -57,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           submodules: "recursive"
       - uses: ruby/setup-ruby@v1
         with:
@@ -64,7 +69,7 @@ jobs:
           self-hosted: true
       - run: ./scripts/ios_init.sh
       - working-directory: ./ios/Xcode/AsoBMaShow
-        run: bundle exec fastlane ios testflight_release --verbose
+        run: bundle exec fastlane ios testflight_release
         env:
           FASTLANE_USER: zudevxf@gmail.com
           FASTLANE_PASSWORD: ${{ secrets.FASTLANE_PASSWORD }}

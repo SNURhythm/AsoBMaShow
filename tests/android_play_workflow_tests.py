@@ -210,8 +210,21 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
             ["ruby", "-r", "yaml", "-r", "json", "-e",
              "puts JSON.generate(YAML.load_file(ARGV.fetch(0)))",
              str(ROOT / ".github/workflows/android-play-deploy.yml")], text=True))
-        build = next(step for step in workflow["jobs"]["android-release"]["steps"]
-                     if step.get("id") == "build")
+        job = workflow["jobs"]["android-release"]
+        build = next(step for step in job["steps"] if step.get("id") == "build")
+        app_keys = {"ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD",
+                    "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD"}
+        upload_keys = {key.replace("ANDROID_", "ANDROID_UPLOAD_") for key in app_keys}
+        for step in job["steps"]:
+            effective_env = {**workflow.get("env", {}), **job.get("env", {}),
+                             **step.get("env", {})}
+            expected = set()
+            if step is build:
+                expected = app_keys | upload_keys
+            elif "android_play_deploy.sh" in step.get("run", ""):
+                expected = upload_keys
+            self.assertEqual((app_keys | upload_keys).intersection(effective_env),
+                             expected, step.get("name", step.get("uses")))
         self.prepare_build_fixture()
         (self.root / "tests").mkdir()
         checker = "tests/android_native_libraries_tests.py"
