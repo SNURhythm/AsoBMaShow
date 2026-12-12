@@ -770,61 +770,61 @@ bool RealtimeGameplayWorker::processGameplayInput(
     return false;
   }
 
-  std::size_t previewMatchCount = 0;
-  bool unexpectedSound = false;
+  const auto isRelease = [](const GameplayInputResult &transaction) {
+    return transaction.hasReplayEvent &&
+           transaction.replayEvent.action == GameplayReplayAction::Release;
+  };
+  // A reservation borrows the current audio write cursor until commit.
+  // A late press can both trigger the next note and restore an older HCN.
+  // Settle the preview before any gain or release command can use its slot
+  // or fail and leave the audio shutdown gate waiting on the reservation.
+  const auto commitPreview = [&](std::span<const GameplayInputResult> transactions) {
+    if (!requiresSound) return;
+    std::size_t matches = 0;
+    bool unexpectedSound = false;
+    for (const auto &transaction : transactions) {
+      if (isRelease(transaction) || transaction.soundNoteId == kInvalidNoteId) continue;
+      if (transaction.soundNoteId == preview) ++matches;
+      else unexpectedSound = true;
+    }
+    if (unexpectedSound || matches != 1 || config_.audio.commit == nullptr) {
+      if (reservation.requiresCommit && config_.audio.cancel != nullptr) {
+        config_.audio.cancel(config_.audio.context, reservation, preview);
+      }
+      latchFault(unexpectedSound || matches != 1 ? RealtimeGameplayFault::InternalConsistency
+                                                : RealtimeGameplayFault::AudioCommitFailed);
+      return;
+    }
+    if (!config_.audio.commit(config_.audio.context, reservation, preview)) {
+      latchFault(RealtimeGameplayFault::AudioCommitFailed);
+    }
+  };
   if (preparationInput) {
     const auto transaction = simulation_.pressLaneForPreparation(
         input.lane, compensateLane, context);
-    previewMatchCount = transaction.soundNoteId == preview ? 1 : 0;
-    unexpectedSound = transaction.soundNoteId != kInvalidNoteId &&
-                      transaction.soundNoteId != preview;
+    commitPreview(std::span(&transaction, 1));
     recordTransaction(transaction);
   } else {
     const auto batch =
         scratchKey ? simulation_.pressScratchKey(input.lane, clockwise, context)
                    : simulation_.pressLane(input.lane, compensateLane, context);
+    commitPreview(batch.transactions);
     for (const auto &transaction : batch.transactions) {
       // An opposite scratch-key Press can resolve a CN/HCN tail instead of
       // selecting a head. Its release audio is independent of the press preview.
-      if (transaction.hasReplayEvent &&
-          transaction.replayEvent.action == GameplayReplayAction::Release) {
+      if (isRelease(transaction)) {
         if (!commitAutomaticTransactions(std::span(&transaction, 1))) {
           return false;
         }
         continue;
       }
       if (!commitVoiceControl(transaction)) return false;
-      if (transaction.soundNoteId == preview) {
-        ++previewMatchCount;
-      } else if (transaction.soundNoteId != kInvalidNoteId) {
-        unexpectedSound = true;
-      }
       recordTransaction(transaction);
     }
     if (!sharedUpdate && !commitAutomaticTransactions(
             simulation_.finishInputUpdate(context).transactions)) {
       return false;
     }
-  }
-  if (!requiresSound) {
-    return true;
-  }
-  if (unexpectedSound || previewMatchCount != 1) {
-    if (reservation.requiresCommit && config_.audio.cancel != nullptr) {
-      config_.audio.cancel(config_.audio.context, reservation, preview);
-    }
-    latchFault(RealtimeGameplayFault::InternalConsistency);
-    return true;
-  }
-  if (config_.audio.commit == nullptr) {
-    if (reservation.requiresCommit && config_.audio.cancel != nullptr) {
-      config_.audio.cancel(config_.audio.context, reservation, preview);
-    }
-    latchFault(RealtimeGameplayFault::AudioCommitFailed);
-    return true;
-  }
-  if (!config_.audio.commit(config_.audio.context, reservation, preview)) {
-    latchFault(RealtimeGameplayFault::AudioCommitFailed);
   }
   return true;
 }

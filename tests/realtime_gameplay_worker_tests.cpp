@@ -2674,6 +2674,8 @@ struct WorkerVoiceAudio {
   SoundData head;
   std::atomic<int> controls{0};
   std::atomic<int> starts{0};
+  int outstanding = 0;
+  bool rejectRestore = false;
   WorkerVoiceAudio() {
     head.channels = 1;
     std::vector<short> pcm(3000, 1000);
@@ -2687,12 +2689,18 @@ struct WorkerVoiceAudio {
     auto &self = *static_cast<WorkerVoiceAudio *>(context);
     const auto reservation = audio::playback::TryReserveRealtimeCommand(self.state);
     if (!reservation) return false;
+    ++self.outstanding;
+    out.requiresCommit = true;
     out.value = reservation->cursor;
     return true;
+  }
+  static void cancel(void *context, gameplay::RealtimeGameplayAudioReservation, gameplay::NoteId) {
+    --static_cast<WorkerVoiceAudio *>(context)->outstanding;
   }
   static bool commit(void *context, gameplay::RealtimeGameplayAudioReservation reservation,
                      gameplay::NoteId id) {
     auto &self = *static_cast<WorkerVoiceAudio *>(context);
+    --self.outstanding;
     const bool ok = audio::playback::CommitRealtimeCommand(self.state,
         {.cursor = static_cast<std::uint32_t>(reservation.value)},
         {.type = AudioCommandType::PlayNow, .soundData = &self.head,
@@ -2703,6 +2711,8 @@ struct WorkerVoiceAudio {
   static bool setGain(void *context, gameplay::RealtimeGameplayAudioReservation reservation,
                       gameplay::NoteId id, float gain) {
     auto &self = *static_cast<WorkerVoiceAudio *>(context);
+    --self.outstanding;
+    if (self.rejectRestore && gain > 0) return false;
     const bool ok = audio::playback::CommitRealtimeCommand(self.state,
         {.cursor = static_cast<std::uint32_t>(reservation.value)},
         {.type = AudioCommandType::SetVoiceGain, .bus = audio::Bus::Keysound,
@@ -2906,6 +2916,56 @@ void testWorkerClassicScratchCompletionAudio() {
         require(std::abs(replayPcm.back() * 32768 - expected) < 1,
                 "captured replay PCM matches actual worker through classic scratch boundary");
       }
+}
+
+void testLatePressDuringFailedHcn() {
+  auto chart = bmsonAdjacentHcnFixture(false);
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    for (const bool rejectRestore : {true, false}) {
+      WorkerVoiceAudio audio;
+      audio.rejectRestore = rejectRestore;
+      FakeClock clock;
+      FakeAudio unused;
+      auto config = makeConfig(clock, unused);
+      std::atomic<int> samples{0};
+      config.clock.context = &samples;
+      config.clock.currentSongTime = [](void *context) -> std::optional<std::int64_t> {
+        static_cast<std::atomic<int> *>(context)->fetch_add(1);
+        return 1'900'001;
+      };
+      config.simulation.judge = gameplay::CompiledGameplayJudge::from(
+          gameplay::compileGameplayJudgeRules(ruleset, 2));
+      config.audio = {.context = &audio, .reserve = &WorkerVoiceAudio::reserve,
+                      .commit = &WorkerVoiceAudio::commit, .cancel = &WorkerVoiceAudio::cancel,
+                      .setGain = &WorkerVoiceAudio::setGain};
+      gameplay::RealtimeGameplayWorker worker(gameplay::buildGameplayDefinition(*chart, 0), config);
+      const auto edge = [&](bool pressed, long long time) {
+        require(worker.enqueueInput({.epoch = 7,
+            .type = pressed ? gameplay::RealtimeGameplayInputType::Press
+                            : gameplay::RealtimeGameplayInputType::Release,
+            .source = gameplay::RealtimeGameplayInputSource::Physical,
+            .lane = 0, .steadyTimestampMicros = time}), "HCN keyboard edge queued");
+      };
+      edge(true, 1'000'000);
+      edge(false, 1'200'000);
+      require(worker.start() && waitUntil([&] { return samples.load() >= 2; }),
+              "worker advanced beyond the delayed key timestamp");
+      // The heartbeat passed this press while it was in transit. The press
+      // both restores the old HCN and starts the adjacent note's keysound.
+      edge(true, 1'900'000);
+      require(waitUntil([&] {
+        return worker.fault() != gameplay::RealtimeGameplayFault::None ||
+               (audio.starts.load() == 2 && audio.controls.load() == 2);
+      }), "delayed HCN press processed");
+      worker.stop();
+      require(audio.outstanding == 0, "shutdown would wait for an abandoned sound reservation");
+      require(rejectRestore
+                  ? worker.fault() == gameplay::RealtimeGameplayFault::AudioCommitFailed
+                  : worker.fault() == gameplay::RealtimeGameplayFault::None &&
+                        audio.starts.load() == 2 && audio.controls.load() == 2,
+              "delayed HCN gain and keysound must use separate queue slots");
+    }
+  }
 }
 
 void testWorkerAdjacentHcnReplayAudio() {
@@ -3637,6 +3697,7 @@ void testWorkerBmsonReleaseAudio() {
 
 int main() {
   testCompletedChartKeepsLaneFeedbackLive();
+  testLatePressDuringFailedHcn();
   testWorkerAdjacentHcnReplayAudio();
   testWorkerBackspinCompanionAudio();
   testWorkerLateClassicReplayAudio();
