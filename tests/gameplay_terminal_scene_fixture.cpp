@@ -669,6 +669,10 @@ struct ResultPersistenceOptions {
 
 RESULT_PERSIST_HELPERS
 
+bool resumeDirectoryDecide(auto &, auto, std::shared_ptr<CoursePlaySession>, bool) {
+  return false;
+}
+
 class ResultScene {
 public:
   struct LocalSource {
@@ -678,6 +682,8 @@ public:
     } courseOptions;
     RhythmState resultState{nullptr, false};
     bool courseTransitionStarted = false;
+    bool guidedAccessReminderSkipped = false;
+    struct { std::nullptr_t returnScene = nullptr; } practiceOptions;
     ResultPersistenceOptions persistenceOptions;
     ScoreProvenance attemptProvenance = ScoreProvenance::Legacy();
     std::int64_t currentScoreDateUnixSeconds = 0;

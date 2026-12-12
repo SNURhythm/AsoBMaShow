@@ -30,9 +30,11 @@ Decide support, run **Rescan** under **Packages & troubleshooting** first.
 The built-in choice keeps the usual loading screen and starts play as soon
 as the chart is ready.
 
-Both selectors keep the loading screen during preparation. A selected Decide
-skin then shows the prepared song before play or replay. Courses show the
-course title once, while folder autoplay shows each song separately.
+In both selectors the selected Decide skin replaces the built-in loading
+screen. Its timer runs while the chart and audio load, including for replays.
+If you skip or the timer expires before loading finishes, the skin keeps
+animating until gameplay is ready, then fades out. Courses show Decide once.
+Folder autoplay shows it for each song.
 Once the skin accepts input, press Enter or tap an empty area to skip.
 Press Escape or hold Start and Select together to return to the selector.
 Both actions honor the skin's fadeout. If a skin fails to load or render,
@@ -48,8 +50,9 @@ the app records a diagnostic and continues without changing the selection.
   code create chart-lifetime sessions without giving the scene direct renderer
   ownership.
 - `src/scene/GameplaySkinSettings*` presents package and configuration work.
-- `src/scene/DecideScene.cpp` retains the prepared launch while
-  `DecideTimeline.h` advances the input, scene and fadeout timers.
+- `src/scene/DecideLoadingOverlay.cpp` draws the selected skin and holds
+  the prepared launch. `DecideSkin.cpp` supplies song data and input to the
+  skin. `DecideTimeline.h` advances the input, scene and fadeout timers.
 
 ## Boundaries and invariants
 

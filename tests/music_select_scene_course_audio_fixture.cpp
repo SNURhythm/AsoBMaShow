@@ -157,6 +157,7 @@ struct StartOptions {
   int courseConstraints, ruleset, requiredRulesetDescriptor;
   bool ownsChart;
   void *returnScene;
+  bool guidedAccessReminderSkipped;
 };
 struct GamePlayScene {
   std::unique_ptr<bms_parser::Chart> chart;
@@ -164,10 +165,6 @@ struct GamePlayScene {
   GamePlayScene(auto &, std::unique_ptr<bms_parser::Chart> value, StartOptions start)
       : chart(std::move(value)), options(std::move(start)) {}
 };
-auto makeSelectedGameplayScene(auto &context, std::unique_ptr<bms_parser::Chart> chart,
-                               StartOptions options) {
-  return std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options));
-}
 struct SceneManager {
   int transitions = 0;
   std::unique_ptr<GamePlayScene> gameplay;
@@ -212,6 +209,11 @@ struct Preview {
 struct ExternalUrl { void close(int) {} };
 struct FolderStatusLoader { void cancel() {} };
 struct MusicSelectScene {
+  void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options) {
+    context.sceneManager->changeScene(
+        std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options)), true);
+    launching_ = false;
+  }
   // These lifecycle cases have no pending kombo assignment.
   std::string pendingKomboAssignment_;
   void openKomboAssignment(const std::string &) { assert(false); }
@@ -261,7 +263,7 @@ struct MusicSelectScene {
     preloadStopped = true;
     if (beforeLaunchWorker) beforeLaunchWorker();
   }
-  void showDecideOverlay(const ChartMetaRecord &) { assertUi(); overlayVisible = true; }
+  void showDecideOverlay(const ChartMetaRecord &, bool, const std::shared_ptr<CoursePlaySession> &) { assertUi(); overlayVisible = true; }
   void hideDecideOverlay() { assertUi(); overlayVisible = false; }
   void stopInputListening() { assertUi(); }
   void startInputListening() { assertUi(); }
@@ -293,6 +295,7 @@ struct MusicSelectScene {
     drain();
   }
   void launchCourse(const MusicSelectBar &bar, bool autoplay);
+  void launchCourseStage(std::shared_ptr<CoursePlaySession>, const ChartMetaRecord &, bool);
   void launchDirectoryAutoplay(const MusicSelectBar &directory);
 };
 

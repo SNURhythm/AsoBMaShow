@@ -8,7 +8,7 @@
 //
 
 #include "GamePlayScene.h"
-#include "../DecideScene.h"
+#include "../DecideSkin.h"
 #include "QuickRetrySummary.h"
 #include "../../input/SDLPointerEvent.h"
 #include "BestReplayLoad.h"
@@ -6053,6 +6053,12 @@ bool GamePlayScene::startCourseChartAtCurrentIndex() {
     return false;
   }
 
+  if (session->directoryAutoplay && session->currentIndex > 0 &&
+      resumeDirectoryDecide(context, options.returnScene, session,
+                            options.guidedAccessReminderSkipped)) {
+    return true;
+  }
+
   std::atomic_bool parseCancelled = false;
   const ReplayData *retrySetup =
       session->courseRetrySameStageSetup(session->currentIndex);
@@ -6134,11 +6140,8 @@ bool GamePlayScene::startCourseChartAtCurrentIndex() {
   nextOptions.guidedAccessReminderSkipped = options.guidedAccessReminderSkipped;
 
   context.sceneManager->changeScene(
-      session->directoryAutoplay && session->currentIndex > 0
-          ? makeSelectedGameplayScene(context, std::move(nextChart),
-                                       std::move(nextOptions))
-          : std::make_unique<GamePlayScene>(context, std::move(nextChart),
-                                            std::move(nextOptions)),
+      std::make_unique<GamePlayScene>(context, std::move(nextChart),
+                                      std::move(nextOptions)),
       false);
   return true;
 }

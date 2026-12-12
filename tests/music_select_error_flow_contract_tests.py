@@ -207,6 +207,7 @@ class MusicSelectSceneBehaviorTests(unittest.TestCase):
         source = read_music_select_scene()
         signatures = [
             "void MusicSelectScene::launchCourse(const MusicSelectBar &bar, bool autoplay)",
+            "void MusicSelectScene::launchCourseStage(std::shared_ptr<CoursePlaySession> session, const ChartMetaRecord &record, bool reminderSkipped)",
             "void MusicSelectScene::resetFailedLaunch(std::uint64_t generation)",
             "void MusicSelectScene::launchDirectoryAutoplay(const MusicSelectBar &directory)",
             "void MusicSelectScene::onPause()",

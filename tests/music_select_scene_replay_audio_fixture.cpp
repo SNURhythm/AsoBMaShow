@@ -193,10 +193,6 @@ struct GamePlayScene {
   GamePlayScene(auto &, std::unique_ptr<bms_parser::Chart> value, StartOptions start)
       : chart(std::move(value)), options(std::move(start)) {}
 };
-auto makeSelectedGameplayScene(auto &context, std::unique_ptr<bms_parser::Chart> chart,
-                               StartOptions options) {
-  return std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options));
-}
 struct SceneManager {
   int transitions = 0;
   std::function<void()> pause;
@@ -246,6 +242,19 @@ std::string uploadSavedResult(auto &, int) {
 }
 enum class MusicSelectToolbarControl { Kombo };
 struct MusicSelectScene {
+  struct Overlay {
+    Overlay *skin() { return nullptr; }
+    void backgroundChanged(bool) {}
+  } *decideOverlay_ = nullptr;
+  bool advanceDecideOverlay() { return false; }
+  void showDecideOverlay(const ChartMetaRecord &, bool, std::nullptr_t, bool) {}
+  void showCourseReplayDecide(auto &, auto *, const auto &, const auto &) {}
+  void hideDecideOverlay() {}
+  void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options) {
+    context.sceneManager->changeScene(
+        std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options)), true);
+    launching_ = false;
+  }
   // Replay cases have no pending kombo notification.
   bool toolbarControlAvailable(MusicSelectToolbarControl) const { assert(false); return false; }
   void openKombo() { assert(false); }

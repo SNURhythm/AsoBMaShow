@@ -33,6 +33,10 @@ struct ExternalUrlService {
 };
 
 struct MusicSelectScene {
+  struct Overlay {
+    Overlay *skin() { return nullptr; }
+    void backgroundChanged(bool) {}
+  } *decideOverlay_ = nullptr;
   // These lifecycle cases have no pending kombo assignment.
   std::string pendingKomboAssignment_;
   void openKomboAssignment(const std::string &) { assert(false); }

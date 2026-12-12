@@ -9,7 +9,7 @@
 #include "../view/ActionButtonStyle.h"
 #include "../i18n/Localization.h"
 #include "ResultScene.h"
-#include "DecideScene.h"
+#include "DecideSkin.h"
 #include "../ir/IrSkinProvider.h"
 #include "../BeatorajaScoreMetrics.h"
 #include "../CourseConstraintUtils.h"
@@ -3411,6 +3411,12 @@ void ResultScene::continueCourse() {
     return;
   }
 
+  if (session->directoryAutoplay && session->currentIndex > 0 &&
+      resumeDirectoryDecide(context, local->practiceOptions.returnScene, session,
+                            local->guidedAccessReminderSkipped)) {
+    return;
+  }
+
   std::atomic_bool parseCancelled = false;
   const ReplayData *retrySetup =
       session->courseRetrySameStageSetup(session->currentIndex);
@@ -3495,11 +3501,8 @@ void ResultScene::continueCourse() {
   nextOptions.guidedAccessReminderSkipped = local->guidedAccessReminderSkipped;
 
   context.sceneManager->changeScene(
-      session->directoryAutoplay
-          ? makeSelectedGameplayScene(context, std::move(nextChart),
-                                       std::move(nextOptions))
-          : std::make_unique<GamePlayScene>(context, std::move(nextChart),
-                                            std::move(nextOptions)),
+      std::make_unique<GamePlayScene>(context, std::move(nextChart),
+                                      std::move(nextOptions)),
       false);
 }
 

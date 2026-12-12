@@ -1,4 +1,5 @@
-#include "DecideScene.h"
+#include "DecideSkin.h"
+#include "DecideLoadingOverlay.h"
 
 #include "play/GamePlayScene.h"
 #include "SceneManager.h"
@@ -43,15 +44,8 @@ struct PreparedLaunch {
 
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
 
-ResultSkinData decideData(ApplicationContext &context, const PreparedLaunch &launch) {
-  const auto &options = launch.options;
-  const auto &meta = launch.chart->Meta;
-  ResultSkinData data{.state = nullptr, .meta = &meta, .context = &context};
-  data.decide = true;
-  data.playerName = context.profileManager.activeProfile().displayName;
-  data.configuration = makeResultSkinConfiguration(context.settings);
-  data.configuration->irAccountName = context.irAccountNameSnapshot();
-  data.irOnline = !data.configuration->irAccountName.empty();
+void updateDecideSong(ResultSkinData &data, const bms_parser::ChartMeta &meta,
+                      const StartOptions &options) {
   data.tableName = options.tableName;
   data.tableLevel = options.tableLevel;
   data.chartMd5 = meta.MD5;
@@ -72,6 +66,17 @@ ResultSkinData decideData(ApplicationContext &context, const PreparedLaunch &lau
     data.courseStageIndex = course->currentIndex;
     data.courseStageCount = course->entries.size();
   }
+}
+
+ResultSkinData decideData(ApplicationContext &context, const bms_parser::ChartMeta &meta,
+                          const StartOptions &options) {
+  ResultSkinData data{.state = nullptr, .meta = &meta, .context = &context};
+  data.decide = true;
+  data.playerName = context.profileManager.activeProfile().displayName;
+  data.configuration = makeResultSkinConfiguration(context.settings);
+  data.configuration->irAccountName = context.irAccountNameSnapshot();
+  data.irOnline = !data.configuration->irAccountName.empty();
+  updateDecideSong(data, meta, options);
   if (auto library = context.chartRepository.OpenSession()) {
     const std::array paths{meta.BmsPath};
     const auto records = library->SelectChartMetaByPaths(paths);
@@ -81,12 +86,6 @@ ResultSkinData decideData(ApplicationContext &context, const PreparedLaunch &lau
       data.songReviewFavorite = records.records.front().songReviewFavorite;
     }
   }
-  // Analyze the actual prepared #RANDOM branch and LN mode, without opening
-  // the chart a second time or depending on a selector preview having run.
-  auto model = buildPlayfieldChartVisualModel(
-      *launch.chart, options.longNoteMode, resolveEffectiveGaugeTotal(options.ruleset, meta));
-  data.gameplayGraph.chart = std::make_shared<const SkinGameplayChartGraphState>(
-      std::move(model.skinGameplayGraph));
   return data;
 }
 
@@ -105,29 +104,22 @@ void recordDiagnostic(ApplicationContext &context, const skin::SkinEntryId &entr
       .frameSerial = frame ? std::optional(frame) : std::nullopt});
 }
 
-class DecideScene final : public Scene {
+class SelectedDecideSkin final : public DecideSkin {
 public:
-  DecideScene(ApplicationContext &context, PreparedLaunch launch,
-              skin::GameplaySkinActivationRequest request)
-      : Scene(context), selector_(launch.options.returnScene
-                                     ? launch.options.returnScene
-                                     : context.sceneManager->currentScene),
-        launch_(std::move(launch)), request_(std::move(request)),
-        input_(context.inputProfile,
-               musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput)) {}
-
-  bool locksOrientation() const override { return true; }
-  bool pausesBackgroundTasksForPerformance() const override { return true; }
-
-  void init() override {
-    data_ = decideData(context, launch_);
-    auto &activation = request_.activation;
+  SelectedDecideSkin(ApplicationContext &context, const bms_parser::ChartMeta &meta,
+                     const StartOptions &options,
+                     std::optional<skin::GameplaySkinActivationRequest> request)
+      : context(context), meta_(meta), input_(context.inputProfile,
+            musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput)) {
+    if (!request) return;
+    data_ = decideData(context, meta_, options);
+    auto &activation = request->activation;
     revision_ = activation.revision.revision().lowercaseSha256;
     configuration_ = activation.configurationDigest;
     entry_ = activation.entry;
     auto created = skin::ResultSkinSession::create(
         std::move(activation),
-        {.expectedSkinType = 6, .profileId = request_.profileId,
+        {.expectedSkinType = 6, .profileId = request->profileId,
          .storageRoots = *context.skinStorageRoots,
          .resourcePreparation = *context.skinResourcePreparationService,
          .initialData = data_,
@@ -139,14 +131,14 @@ public:
          },
          .audioBackend = skin::createLuaSkinApplicationAudioBackend(
              context.systemAudio(), [this] {
-               return context.settings.audioVideo.audio.masterVolume;
+               return this->context.settings.audioVideo.audio.masterVolume;
              }, {}, context.skinLiveResourceCounters),
          .liveResourceCounters = context.skinLiveResourceCounters,
          .captureLegacyInputGeneration = [this] {
-           return context.inputDeviceRegistry.legacyInputGeneration(
+           return this->context.inputDeviceRegistry.legacyInputGeneration(
                rendering::render_width, rendering::render_height);
          },
-         .safetyPolicy = skin::SkinSafetyPolicy(request_.safetyLevel),
+         .safetyPolicy = skin::SkinSafetyPolicy(request->safetyLevel),
          .httpTransport = skin::createLuaSkinProductionHttpTransport()});
     for (auto &diagnostic : created.diagnostics) {
       recordDiagnostic(context, entry_, revision_, configuration_, std::move(diagnostic));
@@ -169,14 +161,26 @@ public:
     started_ = SDL_GetTicks();
   }
 
-  void onInputQueueOverflow() override {
+  void prepared(const bms_parser::Chart &chart, const StartOptions &options) override {
+    if (!session_) return;
+    // The worker has handed off its final #RANDOM branch and lane options.
+    // Keep the same Lua instance and timer origin while updating the graph.
+    meta_ = chart.Meta;
+    updateDecideSong(data_, meta_, options);
+    auto model = buildPlayfieldChartVisualModel(
+        chart, options.longNoteMode, resolveEffectiveGaugeTotal(options.ruleset, meta_));
+    data_.gameplayGraph.chart = std::make_shared<const SkinGameplayChartGraphState>(
+        std::move(model.skinGameplayGraph));
+  }
+
+  void resetInput() override {
     input_.reset();
     captures_.clear();
     enterHeld_ = escapeHeld_ = tap_ = false;
   }
 
-  void onApplicationBackgroundChanged(bool background) override {
-    onInputQueueOverflow();
+  void backgroundChanged(bool background) override {
+    resetInput();
     if (background) {
       if (!pausedAt_) pausedAt_ = SDL_GetTicks();
       sound_.reset();
@@ -186,10 +190,10 @@ public:
     }
   }
 
-  EventHandleResult handleEvents(SDL_Event &event) override {
+  void handleEvent(SDL_Event &event) override {
     if (!session_ || pausedAt_ || timeline_.fadeStartMicros() ||
         sdl_pointer_event::isTouchSynthesizedMouse(event) ||
-        sdl_pointer_event::isMouseSynthesizedTouch(event)) return {};
+        sdl_pointer_event::isMouseSynthesizedTouch(event)) return;
     if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
         !event.key.repeat) {
       const auto key = event.key.key;
@@ -209,11 +213,15 @@ public:
     } else if (event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED) {
       captures_.erase(event.tfinger.fingerID);
     }
-    return {};
   }
 
-  void update(float) override {
-    if (context.appInBackground.load() || pausedAt_) return;
+  DecideTimeline::Action advance(bool ready) override {
+    using Action = DecideTimeline::Action;
+    if (context.appInBackground.load() || pausedAt_) return Action::Wait;
+    if (!session_) {
+      if (timeline_.cancelled()) return Action::Cancel;
+      return ready ? Action::Play : Action::Wait;
+    }
     const auto &keys = input_.state();
     bool skip = std::exchange(tap_, false) || enterHeld_;
     for (std::size_t index : {0, 2, 4, 6}) {
@@ -221,28 +229,14 @@ public:
     }
     const bool cancel = escapeHeld_ || (keys.start && keys.select);
     elapsed_ = SDL_GetTicks() - started_;
-    auto action = timeline_.advance(elapsed_, skip, cancel);
     input_.clearFrameEdges();
-    // A broken skin must never hold a prepared chart indefinitely. Only
-    // change scene in update, after the last render pass has unwound.
-    if (!session_) {
-      action = timeline_.cancelled() ? DecideTimeline::Action::Cancel
-                                     : DecideTimeline::Action::Play;
-    }
-    if (action == DecideTimeline::Action::Cancel) {
-      context.jukebox.stop();
-      context.sceneManager->changeScene(selector_);
-    } else if (action == DecideTimeline::Action::Play) {
-      context.sceneManager->changeScene(launch_.gameplay(context));
-    }
+    return timeline_.advance(elapsed_, skip, cancel, ready);
   }
 
-  void renderScene() override {
+  void render(RenderContext &renderContext) override {
     if (!session_) return;
     data_.decideStartInputMicros = timeline_.inputStartMicros();
     data_.decideFadeoutMicros = timeline_.fadeStartMicros();
-    RenderContext renderContext(context.uiBatchRenderer);
-    RenderContext::UiBatchScope batch(renderContext);
     const bool rendered = session_->render(renderContext, data_, ++frame_, elapsed_);
     for (auto &diagnostic : session_->takeLastDiagnostics()) {
       if (!reported_.insert(diagnostic.code).second) continue;
@@ -269,7 +263,7 @@ public:
     }
   }
 
-  void cleanupScene() override {
+  ~SelectedDecideSkin() override {
     if (inputSubscription_) context.inputDeviceRegistry.unsubscribe(inputSubscription_);
     if (deviceSubscription_) context.inputDeviceRegistry.unsubscribe(deviceSubscription_);
     sound_.reset();
@@ -301,9 +295,8 @@ private:
     }
   }
 
-  Scene *selector_;
-  PreparedLaunch launch_;
-  skin::GameplaySkinActivationRequest request_;
+  ApplicationContext &context;
+  bms_parser::ChartMeta meta_;
   MusicSelectInputBindingAdapter input_;
   std::unordered_map<SDL_FingerID, PresentationUiHit> captures_;
   std::unordered_set<std::string> reported_;
@@ -322,17 +315,31 @@ private:
 };
 #endif
 
-std::unique_ptr<Scene> selectedScene(ApplicationContext &context,
-                                     PreparedLaunch launch) {
+void handoff(ApplicationContext &context, DecideLoadingOverlay *overlay,
+             PreparedLaunch launch) {
+  if (overlay && overlay->skin()) {
+    overlay->skin()->prepared(*launch.chart, launch.options);
+    overlay->whenReady([&context, pending = std::make_shared<PreparedLaunch>(
+                            std::move(launch))] {
+      context.sceneManager->changeScene(pending->gameplay(context), true);
+    });
+    return;
+  }
+  context.sceneManager->changeScene(launch.gameplay(context), true);
+}
+
+} // namespace
+
+bool showSelectedDecide(ApplicationContext &context, DecideLoadingOverlay *overlay,
+                        const bms_parser::ChartMeta &meta, const StartOptions &options) {
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
-  if (context.settings.presentation().skin.selectedSkinEntries.contains(6) &&
-      context.gameplaySkinLifecycle && context.skinStorageRoots &&
+  if (!overlay || !context.settings.presentation().skin.selectedSkinEntries.contains(6))
+    return false;
+  if (overlay->skin()) return true; // Preload fallback keeps the same clock.
+  skin::GameplaySkinAcquisition acquired;
+  if (context.gameplaySkinLifecycle && context.skinStorageRoots &&
       context.skinResourcePreparationService && context.skinLiveResourceCounters) {
-    auto acquired = context.gameplaySkinLifecycle->acquireForSkinType(6, false);
-    if (acquired.request) {
-      return std::make_unique<DecideScene>(
-          context, std::move(launch), std::move(*acquired.request));
-    }
+    acquired = context.gameplaySkinLifecycle->acquireForSkinType(6, false);
     if (acquired.failure) {
       auto &failure = *acquired.failure;
       recordDiagnostic(context, failure.entry.value_or(skin::SkinEntryId{}),
@@ -340,21 +347,41 @@ std::unique_ptr<Scene> selectedScene(ApplicationContext &context,
                        std::move(failure.diagnostic));
     }
   }
+  // Even on acquisition failure, keep input blocked and skip the built-in
+  // panel. A missing session hands off immediately once loading finishes.
+  overlay->showSkin(std::make_unique<SelectedDecideSkin>(
+      context, meta, options, std::move(acquired.request)));
+  return true;
+#else
+  return false;
 #endif
-  return launch.gameplay(context);
 }
 
-} // namespace
+void showCourseReplayDecide(ApplicationContext &context, DecideLoadingOverlay *overlay,
+                            std::span<const ChartMetaRecord> charts,
+                            const result_persistence::ModernCourseResult &result) {
+  if (charts.empty() || !context.settings.presentation().skin.selectedSkinEntries.contains(6))
+    return;
+  // Course replay loading supplies the authoritative session later. The
+  // title and stage names must already be available to the skin's header.
+  auto course = std::make_shared<CoursePlaySession>();
+  course->courseName = result.courseName;
+  course->entries.reserve(charts.size());
+  for (const auto &chart : charts) course->entries.push_back({.meta = chart.meta});
+  showSelectedDecide(context, overlay, charts.front().meta, {
+      .gaugeType = result.initialGaugeType,
+      .playOption = result.requestedPlayOption,
+      .courseSession = std::move(course)});
+}
 
-std::unique_ptr<Scene> makeSelectedGameplayScene(
-    ApplicationContext &context, std::unique_ptr<bms_parser::Chart> chart,
-    StartOptions options) {
+void startPreparedGameplay(ApplicationContext &context, DecideLoadingOverlay *overlay,
+                           std::unique_ptr<bms_parser::Chart> chart, StartOptions options) {
   auto *borrowed = chart.get();
-  return selectedScene(context, {std::move(chart), borrowed, std::move(options)});
+  handoff(context, overlay, {std::move(chart), borrowed, std::move(options)});
 }
 
-std::unique_ptr<Scene> makeSelectedGameplayScene(
-    ApplicationContext &context, bms_parser::Chart *chart, StartOptions options) {
+void startPreparedGameplay(ApplicationContext &context, DecideLoadingOverlay *overlay,
+                           bms_parser::Chart *chart, StartOptions options) {
   std::unique_ptr<bms_parser::Chart> owned(options.ownsChart ? chart : nullptr);
-  return selectedScene(context, {std::move(owned), chart, std::move(options)});
+  handoff(context, overlay, {std::move(owned), chart, std::move(options)});
 }

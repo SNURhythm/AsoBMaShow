@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -76,7 +77,17 @@ struct LibraryFolderItem {
 struct DifficultyTableInfo { int id; std::string name, symbol; };
 struct ImageView { static void dropAllCache() {} };
 struct Label { void setLocalizedText(std::string) {} };
-struct Overlay { void setChart(const ChartMetaRecord &) {} void setVisible(bool) {} };
+struct Overlay {
+  bool selected = false, visible = false;
+  int builtinBinds = 0;
+  bool skin() { return selected; }
+  void setChart(const ChartMetaRecord &) { ++builtinBinds; }
+  void setVisible(bool value) { visible = value; }
+};
+bool showSelectedDecide(auto &, Overlay *overlay, const auto &, const StartOptions &) {
+  overlay->visible = overlay->selected;
+  return overlay->selected;
+}
 struct Worker { void cancel() {} void stop() {} };
 struct Scene {
   std::atomic_bool willStart = false, selectedChartMediaReady = true, selectedChartReusableForStart = true;
@@ -110,13 +121,10 @@ struct Scene {
   std::shared_ptr<bms_parser::Chart> selectedChart = std::make_shared<bms_parser::Chart>();
   bms_parser::Chart *launched = nullptr;
   StartOptions launchedOptions;
-  bms_parser::Chart *parsedSelectedChartForPath(const auto &path) {
-    return selectedChartReusableForStart && selectedChart && selectedChart->Meta.BmsPath == path ? selectedChart.get() : nullptr;
+  std::shared_ptr<bms_parser::Chart> parsedSelectedChartForPath(const auto &path) {
+    return selectedChartReusableForStart && selectedChart && selectedChart->Meta.BmsPath == path ? selectedChart : nullptr;
   }
-  bms_parser::Chart *loadedSelectedChartForPath(const auto &path) {
-    return selectedChartMediaReady ? parsedSelectedChartForPath(path) : nullptr;
-  }
-  bms_parser::Chart *setSelectedChart(std::unique_ptr<bms_parser::Chart> chart, bool ready, bool reusable) {
+  bms_parser::Chart *setSelectedChart(std::shared_ptr<bms_parser::Chart> chart, bool ready, bool reusable) {
     selectedChart = std::move(chart); selectedChartMediaReady = ready; selectedChartReusableForStart = reusable;
     return selectedChart.get();
   }
@@ -124,7 +132,12 @@ struct Scene {
     launched = chart; launchedOptions = std::move(options); selectedChartReusableForStart = false;
   }
   void resetStartLoadingUi() { willStart = false; }
-  template<typename F> void defer(F callback, int, bool) { callback(); }
+  std::function<void()> pendingLoad;
+  void startReplayLoadWorker(auto work) {
+    pendingLoad = [work = std::move(work)]() mutable { work(std::make_shared<std::atomic_bool>(false)); };
+    if (!decideOverlay_) pendingLoad();
+  }
+  void queueReplayLoadCompletion(auto completion) { completion(); }
   void startChartDirect(const ChartMetaRecord &record) START_METHOD
 };
 void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
@@ -150,6 +163,21 @@ int main() {
                 "the applied random seed must reach gameplay/replay capture");
       }
     }
+    for (const bool custom : {false, true}) {
+      Scene scene;
+      Overlay overlay{.selected = custom};
+      scene.decideOverlay_ = &overlay;
+      scene.selectedChartMediaReady = false;
+      scene.startChartDirect({});
+      require(overlay.visible && overlay.builtinBinds == (custom ? 0 : 1),
+              "only the selected Decide presentation should be bound before loading");
+      require(!scene.launched && scene.context.jukebox.loads == 0 && scene.pendingLoad,
+              "Play must leave the UI available to animate Decide before loading");
+      scene.pendingLoad();
+      require(scene.context.jukebox.loads == 1 && scene.launched && scene.willStart == custom,
+              "only a custom Decide should hold the prepared launch for its fade");
+    }
+
     Scene partial;
     partial.profileSelections.playOption = "RANDOM";
     partial.selectedChartMediaReady = false;

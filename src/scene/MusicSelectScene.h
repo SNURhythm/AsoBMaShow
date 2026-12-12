@@ -63,6 +63,8 @@ class ContextMenuView;
 struct OverlayAnchor;
 class OverlayPortal;
 class DecideLoadingOverlay;
+struct CoursePlaySession;
+struct StartOptions;
 class ChartPreloadWorker;
 class ResultRecordListView;
 class TextInputBox;
@@ -76,6 +78,8 @@ public:
                    skin::GameplaySkinActivationRequest);
   ~MusicSelectScene() override;
 
+  void launchCourseStage(std::shared_ptr<CoursePlaySession> session,
+                         const ChartMetaRecord &record, bool reminderSkipped);
   void onInputQueueOverflow() override;
   void init() override;
   bool canPrepareForStorageMaintenance(std::string &error) override;
@@ -139,7 +143,12 @@ private:
   void launchSelectedDirectoryAutoplay();
   void startPreloadForSelection();
   void stopPreloadWorker();
-  void showDecideOverlay(const ChartMetaRecord &record);
+  void showDecideOverlay(const ChartMetaRecord &record, bool autoplay,
+                         const std::shared_ptr<CoursePlaySession> &course = {},
+                         bool useBuiltin = true);
+  void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options);
+  bool advanceDecideOverlay();
+  void cancelDecideLaunch();
   void hideDecideOverlay();
   [[nodiscard]] std::unique_ptr<bms_parser::Chart> takePreloadedChart(
       const ChartMetaRecord &,

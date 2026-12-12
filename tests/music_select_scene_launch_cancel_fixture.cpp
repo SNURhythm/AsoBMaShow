@@ -84,10 +84,6 @@ struct StartOptions {
 struct GamePlayScene {
   GamePlayScene(auto &, std::unique_ptr<bms_parser::Chart>, StartOptions) {}
 };
-auto makeSelectedGameplayScene(auto &context, std::unique_ptr<bms_parser::Chart> chart,
-                               StartOptions options) {
-  return std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options));
-}
 struct SceneManager {
   std::thread::id uiThread = std::this_thread::get_id();
   int launches = 0;
@@ -110,6 +106,11 @@ struct PreviewAudio {
   void resumeDefaultBgm() { ++resumes; }
 };
 struct MusicSelectScene {
+  void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options) {
+    context.sceneManager->changeScene(
+        std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options)), true);
+    launching_ = false;
+  }
   std::unique_ptr<int> revealContextMenu_;
 
   void resetFailedLaunch(std::uint64_t generation);

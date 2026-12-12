@@ -51,6 +51,77 @@ ChartMetaRecord makeRecord() {
   return record;
 }
 
+struct TestDecideSkin final : DecideSkin {
+  DecideTimeline timeline{10, 1000, 100};
+  int millis = 0, frames = 0;
+  bool skip = false, cancel = false;
+
+  void prepared(const bms_parser::Chart &, const StartOptions &) override {}
+  void render(RenderContext &) override { ++frames; }
+  void handleEvent(SDL_Event &event) override {
+    skip = event.key.key == SDLK_RETURN;
+    cancel = event.key.key == SDLK_ESCAPE;
+  }
+  void backgroundChanged(bool) override {}
+  void resetInput() override { skip = cancel = false; }
+  DecideTimeline::Action advance(bool ready) override {
+    auto action = timeline.advance(millis, skip, cancel, ready);
+    resetInput();
+    return action;
+  }
+};
+
+void testCustomDecideDuringLoading() {
+  using Action = DecideTimeline::Action;
+  DecideLoadingOverlay overlay(0, 0, 1280, 720, makeRecord());
+  overlay.setVisible(false);
+  auto skin = std::make_unique<TestDecideSkin>();
+  auto *clock = skin.get();
+  overlay.showSkin(std::move(skin));
+  expect(overlay.getVisible() && overlay.getChildren().empty(),
+         "a selected skin replaces the entire built-in panel");
+  overlay.clearBackgroundColor(); // Exercise the skin draw without loading a GPU shader.
+  RenderContext context;
+  overlay.render(context);
+  expect(clock->frames == 1, "skin renders before media is ready");
+  SDL_Event key{};
+  key.type = SDL_EVENT_KEY_DOWN;
+  key.key.key = SDLK_RETURN;
+  expect(!overlay.handleEvents(key), "Decide receives input exclusively");
+  clock->millis = 20;
+  expect(overlay.updateSkin() == Action::Wait && !clock->timeline.fadeStartMicros(),
+         "skip during loading cannot start a premature fade");
+  int launches = 0;
+  overlay.whenReady([&] {
+    expect(!overlay.getVisible() && !overlay.skin(), "skin is retired before handoff");
+    ++launches;
+  });
+  clock->millis = 200;
+  expect(overlay.updateSkin() == Action::Wait && clock->timeline.fadeStartMicros() == 200000,
+         "completion honors the earlier skip on the original clock");
+  clock->millis = 301;
+  expect(overlay.updateSkin() == Action::Play && launches == 1,
+         "prepared gameplay starts after fadeout");
+  expect(overlay.updateSkin() == Action::Wait && launches == 1, "launch runs only once");
+
+  skin = std::make_unique<TestDecideSkin>();
+  clock = skin.get();
+  overlay.showSkin(std::move(skin));
+  clock->millis = 2000;
+  expect(overlay.updateSkin() == Action::Wait && !clock->timeline.fadeStartMicros(),
+         "scene timeout cannot blank the overlay while loading");
+  key.key.key = SDLK_ESCAPE;
+  overlay.handleEvents(key);
+  expect(overlay.updateSkin() == Action::Wait && clock->timeline.cancelled(),
+         "escape starts cancellation even while loading");
+  overlay.whenReady([&] { ++launches; });
+  clock->millis += 101;
+  expect(overlay.updateSkin() == Action::Cancel && !overlay.ready() && launches == 1,
+         "completion during a cancel fade is discarded");
+  overlay.setChart(makeRecord());
+  expect(!overlay.getChildren().empty(), "built-in display can be selected again");
+}
+
 void testOverlayBindsChartMetadata() {
   const auto record = makeRecord();
   DecideLoadingOverlay overlay(0, 0, 1280, 720, record);
@@ -160,6 +231,7 @@ int main() {
   }
   ui_theme::setActiveMode(ui_theme::ThemeMode::Dark);
 
+  testCustomDecideDuringLoading();
   testOverlayBindsChartMetadata();
   testOverlayBlocksInput();
   testOverlayReuseAcrossCharts();

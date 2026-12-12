@@ -61,7 +61,7 @@
 #include "../view/ContextMenuView.h"
 #include "ChartPreloadWorker.h"
 #include "DecideLoadingOverlay.h"
-#include "DecideScene.h"
+#include "DecideSkin.h"
 #include "../view/ResultRecordListView.h"
 #include "../view/ScrollView.h"
 #include "../view/TextInputBox.h"
@@ -674,6 +674,9 @@ void MusicSelectScene::onLanguageChanged() {
 }
 
 void MusicSelectScene::onApplicationBackgroundChanged(bool background) {
+  if (decideOverlay_ && decideOverlay_->skin()) {
+    decideOverlay_->skin()->backgroundChanged(background);
+  }
   if (background) {
     if (archiveUnzipModal_) archiveUnzipModal_->cancelAndWait();
     cancelDirectoryLoad();
@@ -2221,17 +2224,66 @@ void MusicSelectScene::stopPreloadWorker() {
   preloadedPath_.clear();
 }
 
-void MusicSelectScene::showDecideOverlay(const ChartMetaRecord &record) {
-  if (decideOverlay_ != nullptr) {
+void MusicSelectScene::showDecideOverlay(
+    const ChartMetaRecord &record, bool autoplay,
+    const std::shared_ptr<CoursePlaySession> &course, bool useBuiltin) {
+  if (!decideOverlay_) return;
+  const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
+  const auto table = musicSelectTableContextForLaunch(bars_.readView());
+  StartOptions options{
+      .autoPlay = autoplay,
+      .gaugeType = course ? course->gaugeType : selections.gaugeType,
+      .playOption = course ? course->requestedPlayOption : selections.playOption,
+      .playOption2 = course ? course->requestedPlayOption2 : std::string(
+          replay::beatorajaReplayOptionName(context.settings.skinPlayer2RandomOption)
+              .value_or("NORMAL")),
+      .doublePlayFlip = course ? course->doublePlayFlip : context.settings.skinDoublePlayOption == 1,
+      .tableName = table.name,
+      .tableLevel = table.level,
+      .courseSession = course};
+  if (showSelectedDecide(context, decideOverlay_, record.meta, options)) {
+    resetLogicalInput();
+    if (previewAudio_) previewAudio_->silence();
+    return;
+  }
+  if (useBuiltin) {
     decideOverlay_->setChart(record);
     decideOverlay_->setVisible(true);
   }
 }
 
 void MusicSelectScene::hideDecideOverlay() {
-  if (decideOverlay_ != nullptr) {
-    decideOverlay_->setVisible(false);
+  if (decideOverlay_) decideOverlay_->dismiss();
+}
+
+void MusicSelectScene::startPreparedChart(std::unique_ptr<bms_parser::Chart> chart,
+                                           StartOptions options) {
+  launching_ = decideOverlay_ && decideOverlay_->skin();
+  startPreparedGameplay(context, decideOverlay_, std::move(chart), std::move(options));
+}
+
+bool MusicSelectScene::advanceDecideOverlay() {
+  if (!decideOverlay_ || !decideOverlay_->skin()) return false;
+  decideOverlay_->setSize(rendering::window_width, rendering::window_height);
+  const auto action = decideOverlay_->updateSkin();
+  if (action == DecideTimeline::Action::Cancel) cancelDecideLaunch();
+  return action != DecideTimeline::Action::Wait;
+}
+
+void MusicSelectScene::cancelDecideLaunch() {
+  ++launchGeneration_;
+  launchCancelled_.store(true, std::memory_order_release);
+  pendingLaunch_.reset();
+  if (launchThread_.joinable()) {
+    launchThread_.request_stop();
+    launchThread_.join();
   }
+  recordsTask_.cancelAndWait();
+  stopPreloadWorker();
+  context.jukebox.stop();
+  finishRecordsLoading();
+  resetLogicalInput();
+  onApplicationBackgroundChanged(false);
 }
 
 void MusicSelectScene::tryCompletePendingPreloadLaunch() {
@@ -2297,11 +2349,7 @@ void MusicSelectScene::tryCompletePendingPreloadLaunch() {
       .clubMode = clubMode,
       .returnScene = this,
       .ruleset = selections.ruleset};
-  context.sceneManager->changeScene(
-      makeSelectedGameplayScene(context, std::move(preparedChart),
-                                std::move(options)),
-      true);
-  launching_ = false;
+  startPreparedChart(std::move(preparedChart), std::move(options));
 }
 
 std::unique_ptr<bms_parser::Chart> MusicSelectScene::takePreloadedChart(
@@ -2441,7 +2489,7 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
       systemSound_->playDecide();
     }
   }
-  showDecideOverlay(record);
+  showDecideOverlay(record, autoplay);
   // Stop the select BGM the moment Start is pressed so it does not play over
   // the decide overlay or bleed into gameplay. The preview worker stays
   // silenced until the scene is resumed back to the selector.
@@ -2491,11 +2539,7 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
           .clubMode = clubMode,
           .returnScene = this,
           .ruleset = selections.ruleset};
-      context.sceneManager->changeScene(
-          makeSelectedGameplayScene(context, std::move(preparedChart),
-                                    std::move(options)),
-          true);
-      launching_ = false;
+      startPreparedChart(std::move(preparedChart), std::move(options));
     }
     return;
   }
@@ -2609,11 +2653,7 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
                   .clubMode = clubMode,
                   .returnScene = this,
                   .ruleset = selections.ruleset};
-              context.sceneManager->changeScene(
-                  makeSelectedGameplayScene(context, std::move(*preparedChart),
-                                            std::move(options)),
-                  true);
-              launching_ = false;
+              startPreparedChart(std::move(*preparedChart), std::move(options));
               return true;
             });
       });
@@ -2651,11 +2691,37 @@ void MusicSelectScene::launchCourse(const MusicSelectBar &bar,
        .inputKeysoundEnabled = context.settings.inputKeysoundEnabled});
   session->autoPlay = autoplay;
   session->directoryAutoplay = bar.kind == skin::MusicSelectBarKind::Folder;
+  launchCourseStage(std::move(session), bar.courseCharts.front(), false);
+}
+
+bool resumeDirectoryDecide(ApplicationContext &context, Scene *selector,
+                           std::shared_ptr<CoursePlaySession> session, bool reminderSkipped) {
+#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
+  if (!context.settings.presentation().skin.selectedSkinEntries.contains(6) ||
+      !context.sceneManager->hasBackgroundScene(selector)) return false;
+  auto *music = dynamic_cast<MusicSelectScene *>(selector);
+  if (!music) return false;
+  // Copy the next song before retiring the outgoing play/result scene.
+  ChartMetaRecord record{.meta = *session->currentMeta()};
+  context.sceneManager->changeScene(music);
+  if (context.sceneManager->currentScene == music) {
+    music->launchCourseStage(std::move(session), record, reminderSkipped);
+  }
+  return true;
+#else
+  return false;
+#endif
+}
+
+void MusicSelectScene::launchCourseStage(std::shared_ptr<CoursePlaySession> session,
+                                         const ChartMetaRecord &record, bool reminderSkipped) {
+  if (!sceneActive_ || failed_ || launching_) return;
+  const bool autoplay = session->autoPlay;
   const auto *firstMeta = session->currentMeta();
   if (firstMeta == nullptr || firstMeta->BmsPath.empty()) return;
 
   launching_ = true;
-  showDecideOverlay(bar.courseCharts.front());
+  showDecideOverlay(record, autoplay, session);
   previewController_.reset();
   if (previewAudio_) previewAudio_->silence();
   const auto tableContext = musicSelectTableContextForLaunch(bars_.readView());
@@ -2669,7 +2735,7 @@ void MusicSelectScene::launchCourse(const MusicSelectBar &bar,
   try {
     launchThread_ = std::jthread(
       [this, session = std::move(session), tableContext, clubMode, autoplay,
-       generation]() mutable {
+       reminderSkipped, generation]() mutable {
         auto resetLaunching = [this, generation]() {
           postDeferred([this, generation]() {
             resetFailedLaunch(generation);
@@ -2704,7 +2770,7 @@ void MusicSelectScene::launchCourse(const MusicSelectBar &bar,
              preparedChart =
                  std::make_shared<std::unique_ptr<bms_parser::Chart>>(
                      std::move(chart)),
-             playInfo, tableContext, clubMode, autoplay, generation]() mutable {
+             playInfo, tableContext, clubMode, autoplay, reminderSkipped, generation]() mutable {
               if (!launching_ || !sceneActive_ || failed_ ||
                   generation != launchGeneration_ ||
                   launchCancelled_.load(std::memory_order_acquire)) {
@@ -2735,11 +2801,9 @@ void MusicSelectScene::launchCourse(const MusicSelectBar &bar,
                   .returnScene = this,
                   .ruleset = session->ruleset,
                   .requiredRulesetDescriptor = session->rulesetDescriptor,
+                  .guidedAccessReminderSkipped = reminderSkipped,
               };
-              context.sceneManager->changeScene(
-                  makeSelectedGameplayScene(context, std::move(*preparedChart),
-                                            std::move(options)),
-                  true);
+              startPreparedChart(std::move(*preparedChart), std::move(options));
               return true;
             });
       });
@@ -3418,17 +3482,20 @@ void MusicSelectScene::update(float) {
   }
 #endif
   if (failed_ || !sceneActive_ || context.appInBackground.load()) return;
+  if (advanceDecideOverlay()) return;
   if (auto completion = recordsTask_.takeCompletion()) {
     finishRecordsLoading();
     completion();
-    if (!sceneActive_) return;
+    if (!sceneActive_ || launching_) return;
+    // A cancelled Records worker may complete without publishing a chart.
+    hideDecideOverlay();
     // Records preparation drains and suppresses previews even when no scene
     // transition follows. Restore them only after the completion has decided
     // whether this selector still owns the foreground.
     onApplicationBackgroundChanged(false);
   }
   tryCompletePendingPreloadLaunch();
-  if (!sceneActive_) return;
+  if (!sceneActive_ || (decideOverlay_ && decideOverlay_->skin())) return;
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
   updateSelectedChartAnalysis();
 #endif
@@ -3555,6 +3622,7 @@ void MusicSelectScene::update(float) {
 }
 
 void MusicSelectScene::renderScene() {
+  if (decideOverlay_ && decideOverlay_->skin()) return;
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
   finalizeSkinPreparationIfReady();
   if (failed_ || !skinSession_) return;
@@ -4914,6 +4982,7 @@ void MusicSelectScene::cleanupScene() {
 
 void MusicSelectScene::onInputQueueOverflow() {
   Scene::onInputQueueOverflow();
+  if (decideOverlay_ && decideOverlay_->skin()) decideOverlay_->skin()->resetInput();
   resetLogicalInput();
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
   skinTouchGesture_.cancel();

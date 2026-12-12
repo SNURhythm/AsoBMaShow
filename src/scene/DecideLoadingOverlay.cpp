@@ -18,11 +18,13 @@ DecideLoadingOverlay::DecideLoadingOverlay(int x, int y, int width, int height,
   setJustifyContent(YGJustifyCenter);
   setAlignItems(YGAlignCenter);
   setPadding(Edge::All, 24);
-  setThemedBackgroundColor(app_theme::backdrop);
   setChart(record);
 }
 
 void DecideLoadingOverlay::setChart(const ChartMetaRecord &record) {
+  skin_.reset();
+  launch_ = {};
+  setThemedBackgroundColor(app_theme::backdrop);
   titleText_ = record.meta.Title;
   if (!record.meta.SubTitle.empty()) {
     titleText_ += " " + record.meta.SubTitle;
@@ -41,6 +43,45 @@ void DecideLoadingOverlay::setChart(const ChartMetaRecord &record) {
     stageFileResourcePath_.clear();
   }
   rebuild();
+}
+
+void DecideLoadingOverlay::showSkin(std::unique_ptr<DecideSkin> skin) {
+  clearChildren();
+  launch_ = {};
+  setBackgroundColor(Color(0, 0, 0, 255));
+  skin_ = std::move(skin);
+  setVisible(true);
+}
+
+void DecideLoadingOverlay::dismiss() {
+  setVisible(false);
+  launch_ = {};
+  skin_.reset();
+}
+
+void DecideLoadingOverlay::whenReady(std::function<void()> launch) {
+  launch_ = std::move(launch);
+}
+
+DecideTimeline::Action DecideLoadingOverlay::updateSkin() {
+  using Action = DecideTimeline::Action;
+  if (!skin_) return Action::Wait;
+  const auto action = skin_->advance(static_cast<bool>(launch_));
+  if (action == Action::Wait) return action;
+  auto launch = std::move(launch_);
+  dismiss();
+  // The callback may change the current scene. Release input and sound first.
+  if (action == Action::Play && launch) launch();
+  return action;
+}
+
+void DecideLoadingOverlay::renderImpl(RenderContext &context) {
+  if (skin_) skin_->render(context);
+}
+
+bool DecideLoadingOverlay::handleEventsImpl(SDL_Event &event) {
+  if (skin_) skin_->handleEvent(event);
+  return false;
 }
 
 void DecideLoadingOverlay::rebuild() {

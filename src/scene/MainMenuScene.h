@@ -568,9 +568,7 @@ private:
   void stopAndClearSelectedChart();
   SelectedChartRandomInfo
   selectedChartRandomInfoForPath(const std::filesystem::path &path) const;
-  bms_parser::Chart *
-  loadedSelectedChartForPath(const std::filesystem::path &path) const;
-  bms_parser::Chart *
+  std::shared_ptr<bms_parser::Chart>
   parsedSelectedChartForPath(const std::filesystem::path &path) const;
   void resetStartLoadingUi();
   void resetReplayWatchLoadingUi();
@@ -581,6 +579,7 @@ private:
   void changeToGameplayScene(bms_parser::Chart *chart, StartOptions options);
   void startSelectedChart();
   void startRandomChart(const ChartMetaRecord &record);
+  void showRecordsDecide(const ChartMetaRecord &record, bool autoplay);
   void startChartDirect(const ChartMetaRecord &record);
   const CourseValidationCache &courseValidationForActiveFolder();
   [[nodiscard]] std::optional<CurrentCourseSelection>

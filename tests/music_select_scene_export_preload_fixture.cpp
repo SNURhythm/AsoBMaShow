@@ -307,10 +307,6 @@ struct GamePlayScene {
   GamePlayScene(Context &, std::unique_ptr<bms_parser::Chart> value, StartOptions)
       : chart(std::move(value)) {}
 };
-auto makeSelectedGameplayScene(auto &context, std::unique_ptr<bms_parser::Chart> chart,
-                               StartOptions options) {
-  return std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options));
-}
 struct SceneManager {
   int launches = 0;
   std::function<void()> pause;
@@ -329,6 +325,8 @@ auto musicSelectTableContextForLaunch(const Bars &) {
 namespace rendering { int window_width = 1280, window_height = 720; }
 namespace platform_open { bool openExternalUrl(const std::string &, std::string &) { return true; } }
 struct View {
+  View *skin() { return nullptr; }
+  void backgroundChanged(bool) {}
   void setViewportSize(int, int) {}
   void setSize(int, int) {}
   void resize(int, int) {}
@@ -365,6 +363,11 @@ namespace kombo { inline int day=0; int today() { return day; } }
 
 enum class MusicSelectToolbarControl { Kombo };
 struct MusicSelectScene {
+  void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options) {
+    context.sceneManager->changeScene(
+        std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options)), true);
+    launching_ = false;
+  }
   // Export/preload cases have no pending kombo assignment or notification.
   std::string pendingKomboAssignment_;
   void openKomboAssignment(const std::string &) { assert(false); }
@@ -395,7 +398,7 @@ struct MusicSelectScene {
   void executeEvent(const skin::Action &) { ++eventsDispatched; launchSelected(false, false); }
   void search(const std::string &) {}
   void launchCourse(const Bar &, bool) {}
-  void showDecideOverlay(const ChartMetaRecord &) {}
+  void showDecideOverlay(const ChartMetaRecord &, bool, std::nullptr_t = {}, bool = true) {}
   void hideDecideOverlay() {}
   void syncToolbar() {}
   void refreshToolbarAvailability() {}
@@ -431,6 +434,7 @@ struct MusicSelectScene {
   View *toolbar_ = nullptr, *searchOverlay_ = nullptr, *modalLayer_ = nullptr;
   View *modalOverlayPortal_ = nullptr, *playOptionsModal_ = nullptr, *tasksModal_ = nullptr;
   View *decideOverlay_ = nullptr;
+  bool advanceDecideOverlay() { return false; }
   std::uint64_t irAccountEvidenceRevision_ = 0;
   std::optional<std::int64_t> startInputMicros_;
   FolderStatus *folderStatusLoader_ = nullptr;

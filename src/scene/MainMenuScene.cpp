@@ -58,7 +58,7 @@
 #include "../view/OverlayPortal.h"
 #include "MainMenuPreviewController.h"
 #include "DecideLoadingOverlay.h"
-#include "DecideScene.h"
+#include "DecideSkin.h"
 #include "../view/PlayOptionsPanelView.h"
 #include "../view/TextView.h"
 #include "../view/TextInputBox.h"
@@ -1077,6 +1077,7 @@ void MainMenuScene::init() {
 
 void MainMenuScene::onInputQueueOverflow() {
   Scene::onInputQueueOverflow();
+  if (decideOverlay_ && decideOverlay_->skin()) decideOverlay_->skin()->resetInput();
   searchPointerDown_ = false;
   if (auto *scene = activeUtilityTab()) scene->onInputQueueOverflow();
 }
@@ -1125,7 +1126,10 @@ void MainMenuScene::onPause() {
 
 void MainMenuScene::onApplicationBackgroundChanged(bool background) {
   if (musicTab_) musicTab_->onApplicationBackgroundChanged(background);
-  if (background && previewWorker_) previewWorker_->stop();
+  if (decideOverlay_ && decideOverlay_->skin()) {
+    decideOverlay_->skin()->backgroundChanged(background);
+  }
+  if (background && previewWorker_ && !replayLoadTask_.active()) previewWorker_->stop();
   if (!background && selectorTabActive() && !willStart.load()) reselectCurrentChart();
   if (background && archiveUnzipModal_ != nullptr) {
     archiveUnzipModal_->cancelAndWait();
@@ -5447,46 +5451,32 @@ void MainMenuScene::startCourseDirect(
     session->assistOption = assist_options::kOff;
   }
 
-  defer(
-      [this, session, selectedLongNoteMode]() {
-#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
-        if (context.gameplaySkinLifecycle &&
-            !context.gameplaySkinLifecycle->presentationReady()) {
-          return false;
-        }
-#endif
-        auto finishStart = [this]() {
-          resetStartLoadingUi();
-          return true;
-        };
-        if (previewWorker_ != nullptr) {
-          previewWorker_->stop();
-        }
+  const auto *firstMeta = session->currentMeta();
+  if (!firstMeta || firstMeta->BmsPath.empty()) {
+    resetStartLoadingUi();
+    return;
+  }
+  showSelectedDecide(context, decideOverlay_, *firstMeta, {
+      .gaugeType = session->gaugeType,
+      .playOption = session->requestedPlayOption,
+      .playOption2 = session->requestedPlayOption2,
+      .doublePlayFlip = session->doublePlayFlip,
+      .courseSession = session});
+  startReplayLoadWorker(
+      [this, session, selectedLongNoteMode](std::shared_ptr<std::atomic_bool> cancelled) {
+        if (previewWorker_) previewWorker_->stop();
+        if (cancelled->load()) return;
         clearSelectedChart();
-
-        const bms_parser::ChartMeta *firstMeta = session->currentMeta();
-        if (firstMeta == nullptr || firstMeta->BmsPath.empty()) {
-          return finishStart();
-        }
-
-        std::atomic_bool parseCancelled = false;
-        std::unique_ptr<bms_parser::Chart> preparedChart;
-        try {
-          preparedChart = play_options::parseChart(firstMeta->BmsPath,
-                                                   parseCancelled, "course");
-        } catch (const std::exception &e) {
-          SDL_Log("Error parsing %s for course start: %s",
-                  fspath_to_utf8(firstMeta->BmsPath).c_str(), e.what());
-          archive_file::appendDebugLogLine(
-              "Course start parse exception: " +
-              fspath_to_utf8(firstMeta->BmsPath) + ": " + e.what());
-        }
-        if (preparedChart == nullptr || parseCancelled) {
-          finishStart();
-          if (startButtonText != nullptr) {
-            startButtonText->setLocalizedText(i18n::message("menu.course_start_failed.label"));
-          }
-          return true;
+        auto preparedChart = play_options::parseChart(
+            session->currentMeta()->BmsPath, *cancelled, "course");
+        if (!preparedChart || cancelled->load()) {
+          queueReplayLoadCompletion([this] {
+            resetStartLoadingUi();
+            if (startButtonText) {
+              startButtonText->setLocalizedText(i18n::message("menu.course_start_failed.label"));
+            }
+          });
+          return;
         }
         applyCourseConstraintsToChart(*preparedChart, session->constraints);
 
@@ -5502,42 +5492,41 @@ void MainMenuScene::startCourseDirect(
         session->playOption2Seed = playInfo.seed2;
 
         context.jukebox.stop();
-        context.jukebox.loadChart(*preparedChart, true, parseCancelled);
-        if (parseCancelled) {
-          return finishStart();
+        const auto loaded = context.jukebox.loadChart(*preparedChart, true, *cancelled);
+        if (!loaded.success || cancelled->load()) {
+          queueReplayLoadCompletion([this] { resetStartLoadingUi(); });
+          return;
         }
+        auto chart = std::make_shared<std::unique_ptr<bms_parser::Chart>>(std::move(preparedChart));
+        queueReplayLoadCompletion([this, chart, session, playInfo, selectedLongNoteMode] {
+          StartOptions options;
+          options.startPosition = 0;
+          options.autoKeySound = session->autoKeySound;
+          options.autoPlay = false;
+          options.gaugeType = session->gaugeType;
+          options.gaugeProfile = session->gaugeProfile;
+          options.gaugeAutoShift = session->gaugeAutoShift;
+          options.gaugeAutoShiftLowerBound =
+              session->gaugeAutoShiftLowerBound;
+          options.playOption = playInfo.option;
+          options.playOptionSeed = playInfo.seed;
+          options.playOption2 = playInfo.option2;
+          options.playOption2Seed = playInfo.seed2;
+          options.doublePlayFlip = session->doublePlayFlip;
+          options.longNoteMode = selectedLongNoteMode;
+          options.assistOption = session->assistOption;
+          options.playback = course_rules::kRequiredPlaybackRate;
+          options.clubMode = context.settings.gameplayClubModeEnabled;
+          options.courseSession = session;
+          options.courseConstraints = session->constraints;
+          options.ruleset = session->ruleset;
+          options.requiredRulesetDescriptor = session->rulesetDescriptor;
+          options.ownsChart = true;
 
-        StartOptions options;
-        options.startPosition = 0;
-        options.autoKeySound = session->autoKeySound;
-        options.autoPlay = false;
-        options.gaugeType = session->gaugeType;
-        options.gaugeProfile = session->gaugeProfile;
-        options.gaugeAutoShift = session->gaugeAutoShift;
-        options.gaugeAutoShiftLowerBound =
-            session->gaugeAutoShiftLowerBound;
-        options.playOption = playInfo.option;
-        options.playOptionSeed = playInfo.seed;
-        options.playOption2 = playInfo.option2;
-        options.playOption2Seed = playInfo.seed2;
-        options.doublePlayFlip = session->doublePlayFlip;
-        options.longNoteMode = selectedLongNoteMode;
-        options.assistOption = session->assistOption;
-        options.playback = course_rules::kRequiredPlaybackRate;
-        options.clubMode = context.settings.gameplayClubModeEnabled;
-        options.courseSession = session;
-        options.courseConstraints = session->constraints;
-        options.ruleset = session->ruleset;
-        options.requiredRulesetDescriptor = session->rulesetDescriptor;
-        options.ownsChart = true;
-
-        context.sceneManager->changeScene(
-            makeSelectedGameplayScene(context, std::move(preparedChart),
-                                      std::move(options)),
-            true);
-        return finishStart();
-      },
-      0, true);
+          startPreparedGameplay(context, decideOverlay_, std::move(*chart), std::move(options));
+          if (!decideOverlay_ || !decideOverlay_->skin()) resetStartLoadingUi();
+        });
+      });
 }
 
 void MainMenuScene::startSelectedChart() {
@@ -5609,10 +5598,6 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
   if (startButtonText != nullptr) {
     startButtonText->setLocalizedText(i18n::message("menu.loading.progress"));
   }
-  if (decideOverlay_ != nullptr) {
-    decideOverlay_->setChart(record);
-    decideOverlay_->setVisible(true);
-  }
   ImageView::dropAllCache();
 
   const GaugeType gaugeType = profileSelections.gaugeType;
@@ -5656,172 +5641,69 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
     }
   }
 
-  defer(
-      [this, record, gaugeType, gaugeAutoShift, gaugeAutoShiftLowerBound,
-       ruleset, autoKeySound, playOption, selectedLongNoteMode, assistOption,
-       pacemakerTarget, playback,
-       chartRandomInfo, tableName = std::move(tableName),
-       tableLevel = std::move(tableLevel)]() {
-#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
-        if (context.gameplaySkinLifecycle &&
-            !context.gameplaySkinLifecycle->presentationReady()) {
-          return false;
-        }
-#endif
-        auto finishStart = [this]() {
-          resetStartLoadingUi();
-          return true;
-        };
-        if (previewWorker_ != nullptr) {
-          previewWorker_->stop();
-        }
+  StartOptions options{
+      .autoKeySound = autoKeySound,
+      .gaugeType = gaugeType,
+      .gaugeAutoShift = gaugeAutoShift,
+      .gaugeAutoShiftLowerBound = gaugeAutoShiftLowerBound,
+      .playOption = playOption,
+      .longNoteMode = selectedLongNoteMode,
+      .assistOption = assistOption,
+      .pacemakerTarget = pacemakerTarget,
+      .tableName = std::move(tableName),
+      .tableLevel = std::move(tableLevel),
+      .playback = playback,
+      .ruleset = ruleset};
+  if (decideOverlay_ && !showSelectedDecide(context, decideOverlay_, record.meta, options)) {
+    decideOverlay_->setChart(record);
+    decideOverlay_->setVisible(true);
+  }
 
+  // Stop and join the preview on the worker. A deferred UI callback still
+  // blocks every Decide frame while it parses the chart and loads audio.
+  startReplayLoadWorker(
+      [this, path = record.meta.BmsPath, chartRandomInfo, playOption,
+       options = std::move(options)](std::shared_ptr<std::atomic_bool> cancelled) mutable {
+        if (previewWorker_) previewWorker_->stop();
+        if (cancelled->load()) return;
         context.jukebox.setDecodedAssetCache(previewDecodedAssets_);
-        ScopeExit releasePreparationCache([this, jukebox = &context.jukebox] {
-          jukebox->setDecodedAssetCache(nullptr);
-          if (selectedChartMediaReady.load()) previewDecodedAssets_.reset();
-        });
-        auto *readyChart = loadedSelectedChartForPath(record.meta.BmsPath);
-        if (readyChart == nullptr) {
-          auto *parsedChart = parsedSelectedChartForPath(record.meta.BmsPath);
-          if (parsedChart != nullptr) {
-            std::atomic_bool prepareCancelled = false;
-            const auto loaded = context.jukebox.loadChart(*parsedChart, true, prepareCancelled);
-            if (!loaded.success || prepareCancelled) {
-              SDL_Log("Preview gameplay preparation failed: %s", loaded.diagnostic.c_str());
-              return finishStart();
-            }
-            selectedChartMediaReady.store(true);
-            readyChart = parsedChart;
-          }
-        }
-        if (readyChart != nullptr) {
-          archive_file::appendDebugLogLine(
-              "Start reusing loaded preview chart: " +
-              fspath_to_utf8(record.meta.BmsPath));
-          // Preview already chose BMS #RANDOM branches and loaded their assets.
-          // Lane modifiers reuse those resources, but still roll at Play time.
-          // Consume the pristine chart before any modifier can mutate it.
-          selectedChartReusableForStart.store(false);
-          const auto playInfo =
-              play_options::applySelectedPlayOptions(*readyChart, playOption);
-          applyEffectiveLongNoteModeToChart(*readyChart,
-                                            selectedLongNoteMode);
-          context.jukebox.stop();
-          changeToGameplayScene(readyChart,
-                                {
-                                    .startPosition = 0,
-                                    .autoKeySound = autoKeySound,
-                                    .autoPlay = false,
-                                    .gaugeType = gaugeType,
-                                    .gaugeAutoShift = gaugeAutoShift,
-                                    .gaugeAutoShiftLowerBound =
-                                        gaugeAutoShiftLowerBound,
-                                    .playOption = playInfo.option,
-                                    .playOptionSeed = playInfo.seed,
-                                    .playOption2 = playInfo.option2,
-                                    .playOption2Seed = playInfo.seed2,
-                                    .longNoteMode = selectedLongNoteMode,
-                                    .assistOption = assistOption,
-                                    .pacemakerTarget = pacemakerTarget,
-                                    .tableName = tableName,
-                                    .tableLevel = tableLevel,
-                                    .playback = playback,
-                                    .ruleset = ruleset,
-                                });
-          return finishStart();
-        }
+        ScopeExit releasePreparationCache([this] { context.jukebox.setDecodedAssetCache(nullptr); });
 
-        if (previewWorker_ != nullptr) {
-          previewWorker_->cancel();
+        // Preserve the preview's #RANDOM branch, even for a partial preload.
+        auto chart = parsedSelectedChartForPath(path);
+        const bool mediaReady = chart && selectedChartMediaReady.load();
+        if (!chart) {
+          chart = play_options::parseChart(path, chartRandomInfo.seed, chartRandomInfo.prng,
+                                          chartRandomInfo.values, *cancelled);
         }
-        selectedChartMediaReady.store(false);
-        selectedChartReusableForStart.store(false);
-        std::atomic_bool parseCancelled = false;
-        std::unique_ptr<bms_parser::Chart> preparedChart;
-        try {
-          preparedChart = play_options::parseChart(
-              record.meta.BmsPath, chartRandomInfo.seed, chartRandomInfo.prng,
-              chartRandomInfo.values, parseCancelled);
-        } catch (const std::exception &e) {
-          SDL_Log("Error parsing %s for start: %s",
-                  fspath_to_utf8(record.meta.BmsPath).c_str(), e.what());
-          archive_file::appendDebugLogLine(
-              "Start parse exception: " +
-              fspath_to_utf8(record.meta.BmsPath) + ": " + e.what());
+        if (!chart || cancelled->load()) {
+          queueReplayLoadCompletion([this] { resetStartLoadingUi(); });
+          return;
         }
-        if (preparedChart != nullptr && !parseCancelled) {
-          play_options::PlayOptionReplayInfo playInfo =
-              play_options::applySelectedPlayOptions(*preparedChart,
-                                                     playOption);
-          applyEffectiveLongNoteModeToChart(*preparedChart,
-                                            selectedLongNoteMode);
-          context.jukebox.stop();
-          const auto loaded = context.jukebox.loadChart(*preparedChart, true, parseCancelled);
-          if (!loaded.success || parseCancelled) {
-            SDL_Log("Gameplay preparation failed: %s", loaded.diagnostic.c_str());
-            return finishStart();
-          }
-          bms_parser::Chart *loadedChart = nullptr;
-          if (!parseCancelled) {
-            loadedChart = setSelectedChart(
-                std::move(preparedChart), true,
-                play_options::isNormalPlayOption(playOption));
-          }
-          if (parseCancelled) {
-            preparedChart.reset();
-          } else {
-            changeToGameplayScene(loadedChart,
-                                  {
-                                      .startPosition = 0,
-                                      .autoKeySound = autoKeySound,
-                                      .autoPlay = false,
-                                      .gaugeType = gaugeType,
-                                      .gaugeAutoShift = gaugeAutoShift,
-                                      .gaugeAutoShiftLowerBound =
-                                          gaugeAutoShiftLowerBound,
-                                      .playOption = playInfo.option,
-                                      .playOptionSeed = playInfo.seed,
-                                      .playOption2 = playInfo.option2,
-                                      .playOption2Seed = playInfo.seed2,
-                                      .longNoteMode = selectedLongNoteMode,
-                                      .assistOption = assistOption,
-                                      .pacemakerTarget = pacemakerTarget,
-                                      .tableName = tableName,
-                                      .tableLevel = tableLevel,
-                                      .playback = playback,
-                                      .ruleset = ruleset,
-                                  });
-            return finishStart();
-          }
-        }
-
-        auto *chart = loadedSelectedChartForPath(record.meta.BmsPath);
-        if (chart == nullptr) {
-          return finishStart();
-        }
-
         context.jukebox.stop();
-        applyEffectiveLongNoteModeToChart(*chart, selectedLongNoteMode);
-        changeToGameplayScene(chart, {
-                                         .startPosition = 0,
-                                         .autoKeySound = autoKeySound,
-                                         .autoPlay = false,
-                                         .gaugeType = gaugeType,
-                                         .gaugeAutoShift = gaugeAutoShift,
-                                         .gaugeAutoShiftLowerBound =
-                                             gaugeAutoShiftLowerBound,
-                                         .longNoteMode = selectedLongNoteMode,
-                                         .assistOption = assistOption,
-                                         .pacemakerTarget = pacemakerTarget,
-                                         .tableName = tableName,
-                                         .tableLevel = tableLevel,
-                                         .playback = playback,
-                                         .ruleset = ruleset,
-                                     });
-        return finishStart();
-      },
-      0, true);
+        if (!mediaReady) {
+          const auto loaded = context.jukebox.loadChart(*chart, true, *cancelled);
+          if (!loaded.success || cancelled->load()) {
+            SDL_Log("Gameplay preparation failed: %s", loaded.diagnostic.c_str());
+            queueReplayLoadCompletion([this] { resetStartLoadingUi(); });
+            return;
+          }
+        }
+        queueReplayLoadCompletion(
+            [this, chart = std::move(chart), playOption, options = std::move(options)]() mutable {
+              setSelectedChart(chart, true, false);
+              previewDecodedAssets_.reset();
+              // Only mutate the pristine chart after all media has loaded.
+              const auto playInfo = play_options::applySelectedPlayOptions(*chart, playOption);
+              applyEffectiveLongNoteModeToChart(*chart, options.longNoteMode);
+              options.playOption = playInfo.option;
+              options.playOptionSeed = playInfo.seed;
+              options.playOption2 = playInfo.option2;
+              options.playOption2Seed = playInfo.seed2;
+              changeToGameplayScene(chart.get(), std::move(options));
+              if (!decideOverlay_ || !decideOverlay_->skin()) resetStartLoadingUi();
+            });
+      });
 }
 
 void MainMenuScene::resumeGoalNavigation() {
@@ -8064,6 +7946,13 @@ bool MainMenuScene::prepareAutoPlayChartForRecord(
   return true;
 }
 
+void MainMenuScene::showRecordsDecide(const ChartMetaRecord &record, bool autoplay) {
+  showSelectedDecide(context, decideOverlay_, record.meta, {
+      .autoPlay = autoplay,
+      .gaugeType = profileSelections.gaugeType,
+      .playOption = profileSelections.playOption});
+}
+
 void MainMenuScene::startAutoPlayPlayback(const ChartMetaRecord &record) {
   if (context.storageMaintenanceActive) return;
   if (record.courseStart || willStart.load()) return;
@@ -8076,6 +7965,7 @@ void MainMenuScene::startAutoPlayPlayback(const ChartMetaRecord &record) {
       .percent = context.settings.selectedPlaybackRatePercent,
       .mode = context.settings.selectedPlaybackMode};
   const auto autoPlayRuleset = selections.ruleset;
+  showRecordsDecide(record, true);
   startReplayLoadWorker([this, record, selections, randomInfo, autoPlayPlayback,
                          autoPlayRuleset](std::shared_ptr<std::atomic_bool> cancelled) {
     if (previewWorker_) previewWorker_->stop();
@@ -8154,6 +8044,7 @@ void MainMenuScene::startModernReplayPlayback(
   if (previewWorker_ != nullptr) {
     previewWorker_->cancelAndReleaseWhenIdle();
   }
+  showRecordsDecide(record, false);
   startReplayLoadWorker(
       [this, record, modern = std::move(modern), pacemakerTarget,
        renderTouchPoints,
@@ -8262,6 +8153,7 @@ void MainMenuScene::startModernGBattlePlayback(
   if (previewWorker_ != nullptr) {
     previewWorker_->cancelAndReleaseWhenIdle();
   }
+  showRecordsDecide(record, false);
   startReplayLoadWorker(
       [this, record, modern = std::move(modern), gaugeType, gaugeAutoShift,
        gaugeAutoShiftLowerBound, autoKeySound, ruleset,
@@ -8383,6 +8275,8 @@ void MainMenuScene::startModernCourseReplayPlayback(
   if (previewWorker_ != nullptr) {
     previewWorker_->cancelAndReleaseWhenIdle();
   }
+  showCourseReplayDecide(context, decideOverlay_,
+                         courseValidationForActiveFolder().records, modern.result);
   startReplayLoadWorker(
       [this, modern = std::move(modern), chartPaths = std::move(chartPaths),
        renderTouchPoints, pacemakerTarget,
@@ -8441,8 +8335,8 @@ void MainMenuScene::startModernCourseReplayPlayback(
               [this, preparedChart, options = std::move(options), warning]() mutable {
                 if (!warning.empty()) publishReplayLoadDiagnostic(i18n::tr("menu.course_watch_warning.label"), warning);
                 if (recordsModal_) recordsModal_->hide();
-                context.sceneManager->changeScene(makeSelectedGameplayScene(
-                    context, std::move(*preparedChart), std::move(options)), true);
+                startPreparedGameplay(context, decideOverlay_, std::move(*preparedChart),
+                                      std::move(options));
                 willStart.store(false);
               });
         } catch (...) {
@@ -8511,30 +8405,19 @@ MainMenuScene::selectedChartRandomInfoForPath(
   return info;
 }
 
-bms_parser::Chart *MainMenuScene::loadedSelectedChartForPath(
-    const std::filesystem::path &path) const {
-  std::lock_guard<std::mutex> lock(selectedChartMutex);
-  if (!selectedChartMediaReady.load() || !selectedChartReusableForStart.load() ||
-      selectedChart == nullptr ||
-      fspath_to_path_t(selectedChart->Meta.BmsPath) != fspath_to_path_t(path)) {
-    return nullptr;
-  }
-  return selectedChart.get();
-}
-
-bms_parser::Chart *MainMenuScene::parsedSelectedChartForPath(
+std::shared_ptr<bms_parser::Chart> MainMenuScene::parsedSelectedChartForPath(
     const std::filesystem::path &path) const {
   std::lock_guard lock(selectedChartMutex);
   if (!selectedChartReusableForStart.load() || selectedChart == nullptr ||
       fspath_to_path_t(selectedChart->Meta.BmsPath) != fspath_to_path_t(path))
     return nullptr;
-  return selectedChart.get();
+  return selectedChart;
 }
 
 void MainMenuScene::resetStartLoadingUi() {
   willStart.store(false);
   if (decideOverlay_ != nullptr) {
-    decideOverlay_->setVisible(false);
+    decideOverlay_->dismiss();
   }
   refreshStartButtonForActiveFolder();
 }
@@ -8625,8 +8508,7 @@ void MainMenuScene::changeToGameplayScene(bms_parser::Chart *chart,
   if (options.replayData == nullptr) {
     options.clubMode = context.settings.gameplayClubModeEnabled;
   }
-  auto gameplay = makeSelectedGameplayScene(context, chart, std::move(options));
-  context.sceneManager->changeScene(std::move(gameplay), true);
+  startPreparedGameplay(context, decideOverlay_, chart, std::move(options));
 }
 
 bool MainMenuScene::beginReplayExport(const i18n::Text &progressTitle,
@@ -9190,6 +9072,7 @@ void MainMenuScene::updatePreviewVisuals() {
 }
 
 bool MainMenuScene::needsContinuousPresentation() const {
+  if (decideOverlay_ && decideOverlay_->getVisible()) return true;
   if (const auto *scene = activeUtilityTab()) {
     return scene->needsContinuousPresentation();
   }
@@ -9200,6 +9083,29 @@ bool MainMenuScene::needsContinuousPresentation() const {
 }
 
 void MainMenuScene::update(float dt) {
+  if (decideOverlay_ && decideOverlay_->getVisible()) {
+    if (context.appInBackground.load()) return;
+    applyReplayLoadCompletion();
+    if (!decideOverlay_->getVisible()) return;
+    if (!replayLoadTask_.active() && !decideOverlay_->ready()) {
+      // A failed or cancelled worker can publish an empty completion.
+      resetStartLoadingUi();
+      reselectCurrentChart();
+      return;
+    }
+    if (!decideOverlay_->skin()) return;
+    willStart.store(true);
+    const auto action = decideOverlay_->updateSkin();
+    if (action == DecideTimeline::Action::Cancel) {
+      stopReplayLoadWorker();
+      context.jukebox.stop();
+      resetStartLoadingUi();
+      reselectCurrentChart();
+    } else if (action == DecideTimeline::Action::Play) {
+      resetStartLoadingUi();
+    }
+    return;
+  }
   if (!chartSession) return;
 #if TARGET_OS_IPHONE || TARGET_OS_ANDROID
   if (downloads::takeDownloadsPresentation()) showTasksModal(true);

@@ -1,5 +1,6 @@
 #include "../i18n/Localization.h"
 #include "MusicSelectScene.h"
+#include "DecideSkin.h"
 #include "MusicSelectRecords.h"
 #include "MusicSelectGhostBattle.h"
 #include "RecordsDiagnostics.h"
@@ -10,7 +11,6 @@
 #include "ResultScene.h"
 #include "SceneManager.h"
 #include "ChartPreloadWorker.h"
-#include "DecideScene.h"
 #include "play/GamePlayStartOptions.h"
 #include "../ArchiveFile.h"
 #include "../LongNoteModeUtils.h"
@@ -132,6 +132,7 @@ void MusicSelectScene::publishRecordsDiagnostic(const std::string &diagnostic) c
 
 void MusicSelectScene::finishRecordsFailure(const std::string &diagnostic) {
   finishRecordsLoading();
+  hideDecideOverlay();
   const auto message = replay_records::diagnosticOr(diagnostic, i18n::tr("music_select.records.result_unavailable.message"));
   publishRecordsDiagnostic(message);
   if (recordsModal_) {
@@ -155,6 +156,7 @@ void MusicSelectScene::launchChartReplay(
       !beginRecordsOperation(false)) {
     return;
   }
+  showDecideOverlay(record, false, {}, false);
   const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
   const bool autoKeySound = !context.settings.inputKeysoundEnabled;
@@ -207,8 +209,7 @@ void MusicSelectScene::launchChartReplay(
         recordsTask_.publish([this, prepared, options = std::move(options)]() mutable {
           finishRecordsLoading();
           if (recordsModal_) recordsModal_->hide();
-          context.sceneManager->changeScene(makeSelectedGameplayScene(
-              context, std::move(prepared->chart), std::move(options)), true);
+          startPreparedChart(std::move(prepared->chart), std::move(options));
         });
       }, i18n::tr("music_select.records.replay_playback_failed_prepared.message"));
 }
@@ -265,6 +266,7 @@ void MusicSelectScene::launchCourseReplay(
     return;
   }
   if (!beginRecordsOperation(false)) return;
+  showCourseReplayDecide(context, decideOverlay_, recordsCourse_->courseCharts, modern.result);
   const auto pacemaker = context.settings.selectedPacemakerTarget;
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
   const bool replayAutoKeySound = recordsModal_ && recordsModal_->autoKeySound();
@@ -314,8 +316,7 @@ void MusicSelectScene::launchCourseReplay(
         recordsTask_.publish([this, preparedChart, options = std::move(options)]() mutable {
           finishRecordsLoading();
           if (recordsModal_) recordsModal_->hide();
-          context.sceneManager->changeScene(makeSelectedGameplayScene(
-              context, std::move(*preparedChart), std::move(options)), true);
+          startPreparedChart(std::move(*preparedChart), std::move(options));
         });
       }, i18n::tr("music_select.records.course_replay_playback_failed_prepared.message"));
 }
@@ -365,6 +366,7 @@ void MusicSelectScene::recallCourseResult(
 void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
   if (record.courseStart || record.unavailable || record.solidArchive ||
       record.meta.BmsPath.empty() || !beginRecordsOperation(false)) return;
+  showDecideOverlay(record, true, {}, false);
   const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
   const audio::PlaybackRate playback{.percent = context.settings.selectedPlaybackRatePercent,
                                      .mode = context.settings.selectedPlaybackMode};
@@ -419,11 +421,9 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
     };
     auto preparedChart = std::make_shared<std::unique_ptr<bms_parser::Chart>>(std::move(chart));
     recordsTask_.publish([this, preparedChart, options = std::move(options)]() mutable {
-      auto scene = makeSelectedGameplayScene(
-          context, std::move(*preparedChart), std::move(options));
       finishRecordsLoading();
       if (recordsModal_) recordsModal_->hide();
-      context.sceneManager->changeScene(std::move(scene), true);
+      startPreparedChart(std::move(*preparedChart), std::move(options));
     });
   }, i18n::tr("music_select.records.autoplay_chart_failed_prepared.message"));
 }

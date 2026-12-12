@@ -298,6 +298,7 @@ struct MainMenuScene {
     modal.setStatus(message.empty() ? fallback : message);
     return true;
   }
+  void showRecordsDecide(const ChartMetaRecord &, bool) {}
   void startAutoPlayPlayback(const ChartMetaRecord &);
   void resetReplayWatchLoadingUi();
   void startModernReplayResultRecall(const ChartMetaRecord &, ModernChartResultRecord);
