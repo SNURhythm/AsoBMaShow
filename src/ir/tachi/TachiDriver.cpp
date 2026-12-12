@@ -8,6 +8,7 @@
 #include "TachiRankingParser.h"
 #include "TachiResponseParser.h"
 #include "TachiUserScoreParser.h"
+#include "../IrCredentialStore.h"
 #include "../IrHttpClient.h"
 #include "../IrProfileSettings.h"
 
@@ -173,18 +174,6 @@ DeliveryOutcome classifyFailure(const IrHttpResponse &response,
 
 bool isHttpSuccess(long statusCode) {
   return statusCode >= 200 && statusCode < 300;
-}
-
-bool validCredential(std::string_view apiKey) {
-  if (apiKey.empty() || apiKey.size() > 4 * 1024) {
-    return false;
-  }
-  for (const unsigned char character : apiKey) {
-    if (character <= 0x20U || character == 0x7fU) {
-      return false;
-    }
-  }
-  return true;
 }
 
 std::string javaJsonText(const nlohmann::json &value) {
@@ -682,7 +671,7 @@ DeliveryOutcome TachiDriver::submitBatch(std::span<const IrOutboxEntry> entries,
   if (entries.front().state == IrOutboxState::AwaitingRemoteResult) {
     return pollBatch(entries, config, http, stopToken);
   }
-  if (!validCredential(config.apiKey)) {
+  if (!IrCredentialStore::isApiKeyFormatValid(config.apiKey)) {
     return blocked("missing_api_key", "Tachi API key is missing or invalid");
   }
   const auto origin = normalizeServerOrigin(config.serverOrigin);
@@ -741,7 +730,7 @@ DeliveryOutcome TachiDriver::pollBatch(std::span<const IrOutboxEntry> entries,
       return *invalidProof;
     }
   }
-  if (!validCredential(config.apiKey)) {
+  if (!IrCredentialStore::isApiKeyFormatValid(config.apiKey)) {
     return blocked("missing_api_key", "Tachi API key is missing or invalid");
   }
   const auto &first = entries.front();
@@ -798,7 +787,7 @@ ChartRankingOutcome TachiDriver::fetchChartRanking(
                           "Bokutachi supports BMS 7K and 14K rankings only");
   }
   const bool authenticated = !config.apiKey.empty();
-  if (authenticated && !validCredential(config.apiKey)) {
+  if (authenticated && !IrCredentialStore::isApiKeyFormatValid(config.apiKey)) {
     return rankingFailure(ChartRankingStatus::AuthenticationRequired,
                           "Tachi API key is invalid");
   }
@@ -998,7 +987,7 @@ IrAuthenticatedAccountOutcome TachiDriver::fetchAuthenticatedAccount(
     return accountFailure(IrAuthenticatedAccountStatus::Cancelled,
                           "Tachi authenticated account request was cancelled");
   }
-  if (!validCredential(config.apiKey)) {
+  if (!IrCredentialStore::isApiKeyFormatValid(config.apiKey)) {
     return accountFailure(IrAuthenticatedAccountStatus::AuthenticationRequired,
                           "Tachi API key is missing or invalid");
   }
@@ -1157,7 +1146,7 @@ IrUserScoreSnapshotOutcome TachiDriver::fetchUserScoreSnapshot(
   if (stopToken.stop_requested()) {
     return cancelledUserScore();
   }
-  if (!validCredential(config.apiKey)) {
+  if (!IrCredentialStore::isApiKeyFormatValid(config.apiKey)) {
     return userScoreFailure(IrUserScoreSnapshotStatus::AuthenticationRequired,
                             "authentication_required",
                             "Tachi API key is missing or invalid");

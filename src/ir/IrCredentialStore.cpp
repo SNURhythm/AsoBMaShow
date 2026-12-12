@@ -5,8 +5,8 @@
 
 #include "nlohmann/json.hpp"
 
-#include <algorithm>
 #include <array>
+#include <span>
 #include <system_error>
 #include <utility>
 
@@ -14,6 +14,7 @@ namespace ir {
 namespace {
 
 using nlohmann::json;
+constexpr std::size_t kMaximumProviders = 64;
 
 std::string redactKeys(std::string diagnostic,
                        const IrCredentials &credentials) {
@@ -37,7 +38,7 @@ IrCredentialWriteResult invalidWrite(std::string diagnostic) {
 
 bool validateCredentials(const IrCredentials &credentials,
                          std::string &diagnostic) {
-  if (credentials.apiKeys.size() > 64) {
+  if (credentials.apiKeys.size() > kMaximumProviders) {
     diagnostic = "credential provider count exceeds the supported limit";
     return false;
   }
@@ -69,14 +70,15 @@ IrCredentialLoadResult
 IrCredentialStore::load(const std::filesystem::path &path) {
   IrCredentialLoadResult result;
   std::error_code error;
-  const bool exists = std::filesystem::exists(path, error);
-  if (error) {
-    result.status = IrCredentialLoadStatus::Invalid;
-    result.diagnostics.push_back("credential file could not be inspected");
+  const auto status = std::filesystem::symlink_status(path, error);
+  if (error == std::errc::no_such_file_or_directory ||
+      (!error && !std::filesystem::exists(status))) {
+    result.status = IrCredentialLoadStatus::Missing;
     return result;
   }
-  if (!exists) {
-    result.status = IrCredentialLoadStatus::Missing;
+  if (error || !std::filesystem::is_regular_file(status)) {
+    result.status = IrCredentialLoadStatus::Invalid;
+    result.diagnostics.push_back("credential path must be a regular file");
     return result;
   }
   const auto size = std::filesystem::file_size(path, error);
@@ -117,6 +119,12 @@ IrCredentialStore::load(const std::filesystem::path &path) {
     result.diagnostics.push_back("credential providers must be an object");
     return result;
   }
+  if (providers->size() > kMaximumProviders) {
+    result.status = IrCredentialLoadStatus::Invalid;
+    result.diagnostics.push_back(
+        "credential provider count exceeds the supported limit");
+    return result;
+  }
   IrCredentials credentials;
   for (const auto &[providerId, provider] : providers->items()) {
     if (!ir::isValidProviderId(providerId) || !provider.is_object()) {
@@ -151,8 +159,8 @@ IrCredentialWriteResult IrCredentialStore::save(
   if (!validateCredentials(credentials, diagnostic)) {
     return invalidWrite(redactKeys(std::move(diagnostic), credentials));
   }
-  const json document = credentialsToJson(credentials);
-  if (document.dump(2).size() + 1 > kMaximumFileBytes) {
+  const std::string encoded = credentialsToJson(credentials).dump(2) + "\n";
+  if (encoded.size() > kMaximumFileBytes) {
     return invalidWrite("credential file exceeds size limit");
   }
   if (!atomic_file::restrictToOwnerOnly(path, diagnostic)) {
@@ -162,8 +170,8 @@ IrCredentialWriteResult IrCredentialStore::save(
       atomic_file::privateFileOperations();
   const atomic_file::Operations *writeOperations =
       operations == nullptr ? &privateOperations : operations;
-  if (!versioned_json::saveAtomicWithoutBackup(
-          path, document, diagnostic, writeOperations)) {
+  if (!atomic_file::writeWithoutBackup(
+          path, std::as_bytes(std::span(encoded)), diagnostic, writeOperations)) {
     return invalidWrite(redactKeys(std::move(diagnostic), credentials));
   }
   return {.succeeded = true};

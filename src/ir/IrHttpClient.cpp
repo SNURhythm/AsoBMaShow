@@ -140,6 +140,10 @@ bool validateRequest(const IrHttpRequest &request, std::string &diagnostic) {
     }
     authenticated = authenticated || asciiCaseEqual(name, "Authorization");
   }
+  if (authenticated && !request.url.starts_with("https://")) {
+    diagnostic = "authenticated IR HTTP requests require HTTPS";
+    return false;
+  }
   if (authenticated && request.followRedirects) {
     diagnostic = "authenticated IR HTTP redirects are forbidden";
     return false;

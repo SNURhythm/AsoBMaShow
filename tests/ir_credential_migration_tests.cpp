@@ -128,6 +128,7 @@ void testMissingLegacyFileNeedsNoBackendMutation() {
   FakeBackend backend;
   const auto missing = temp.path() / "missing.json";
   writeFile(missing.string() + ".bak", "orphaned-secret");
+  writeFile(missing.string() + ".tmp", "interrupted-secret");
   const auto result = ir::migrateLegacyIrCredentials(
       kProfileId, missing, backend);
   expect(result.status == ir::IrCredentialMigrationStatus::NotNeeded &&
@@ -135,7 +136,7 @@ void testMissingLegacyFileNeedsNoBackendMutation() {
          "missing legacy file is ready without migration");
   expect(backend.events.empty(), "missing migration does not touch backend");
   expect(std::filesystem::is_empty(temp.path()),
-         "missing migration removes orphaned credential backups");
+         "missing migration removes backups and interrupted writes");
 }
 
 void testFileBackendPreservesProfileIsolationAndRemoval() {
@@ -149,7 +150,10 @@ void testFileBackendPreservesProfileIsolationAndRemoval() {
              backend->replace(secondProfile, "tachi", "second-profile-key")
                  .succeeded,
          "file backend stores credentials for separate profiles");
-  expect(backend->removeProfile(kProfileId).succeeded,
+  const auto directory = temp.path() / "profiles" / kProfileId;
+  writeFile(directory / "ir-credentials.json.tmp", "interrupted-secret");
+  expect(backend->removeProfile(kProfileId).succeeded &&
+             std::filesystem::is_empty(directory),
          "profile-wide credential removal succeeds");
   expect(backend->load(kProfileId, "tachi").status ==
                  ir::IrCredentialBackendReadStatus::Missing &&
@@ -272,6 +276,17 @@ void testInvalidLegacyAndCleanupFailuresFailClosed() {
              malformedBackend.events.empty() &&
              std::filesystem::exists(malformed),
          "malformed legacy credentials fail without partial exposure");
+
+#ifndef _WIN32
+  const auto linked = malformedTemp.path() / "linked.json";
+  const auto real = seedLegacyFile(malformedTemp);
+  std::filesystem::create_symlink(real, linked);
+  result = ir::migrateLegacyIrCredentials(kProfileId, linked, malformedBackend);
+  expect(result.status == ir::IrCredentialMigrationStatus::Failed &&
+             malformedBackend.events.empty() &&
+             std::filesystem::is_symlink(linked),
+         "migration refuses a link to another credential file");
+#endif
 
   TempDirectory cleanupTemp;
   const auto cleanupPath = seedLegacyFile(cleanupTemp);
