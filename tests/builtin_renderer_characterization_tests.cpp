@@ -15,6 +15,7 @@
 #include "scene/play/StartLaneIndicatorGeometry.h"
 #include "settings/BuiltInNoteEditing.h"
 #include "settings/BuiltInScratchGradient.h"
+#include "settings/NumericInput.h"
 #include "view/DropdownView.h"
 #include "view/KeybombPreviewView.h"
 #include "scene/play/KeybombEffect.h"
@@ -42,7 +43,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <charconv>
 #include <set>
 #include <cstdint>
 #include <cstdlib>
