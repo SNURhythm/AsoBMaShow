@@ -1320,6 +1320,17 @@ void populateDifficultyTableLabels(sqlite3 *db,
     return;
   }
 
+  // Resetting the statement ends its implicit read transaction. Pin one
+  // snapshot across pages so a table refresh cannot mix two sets of labels.
+  std::optional<SqliteTransactionHandle> snapshot;
+  std::string error;
+  if (records.size() > pageSize && sqlite3_get_autocommit(db)) {
+    snapshot.emplace(db, "BEGIN", error);
+    if (!snapshot->active()) {
+      logSqlErrorText("starting difficulty label snapshot", error);
+      return;
+    }
+  }
   std::unordered_set<std::string> seen;
   while (!records.empty()) {
     checkReadCancelled(stop);
@@ -1359,6 +1370,9 @@ void populateDifficultyTableLabels(sqlite3 *db,
       return;
     }
     records = records.subspan(page.size());
+  }
+  if (snapshot && !snapshot->commit(error)) {
+    logSqlErrorText("finishing difficulty label snapshot", error);
   }
 }
 } // namespace

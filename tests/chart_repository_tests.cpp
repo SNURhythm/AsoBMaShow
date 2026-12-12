@@ -37,6 +37,8 @@
 
 namespace {
 
+constexpr int kExpectedChartSchemaVersion = 17;
+
 static_assert(std::is_move_constructible_v<ChartRepository::Session>);
 static_assert(std::is_move_assignable_v<ChartRepository::Session>);
 static_assert(!std::is_copy_constructible_v<ChartRepository::Session>);
@@ -135,6 +137,7 @@ int observedReadVmSteps = 0;
 int observedProbeVmSteps = 0;
 std::string deniedChartReadColumn;
 bool interruptSelectionRead = false;
+sqlite3 *labelRefreshWriter = nullptr;
 struct PhysicalDirectoryPageObservation {
   std::size_t limit = 0;
   std::size_t offset = 0;
@@ -160,6 +163,13 @@ int traceStatement(unsigned mask, void *, void *statement, void *) {
   }
   const char *sql = sqlite3_sql(static_cast<sqlite3_stmt *>(statement));
   const std::string_view sqlText = sql != nullptr ? sql : "";
+  if (labelRefreshWriter && mask == SQLITE_TRACE_ROW &&
+      sqlText.starts_with("WITH label_keys(")) {
+    assert(sqlite3_exec(labelRefreshWriter,
+                        "UPDATE difficulty_tables SET symbol='N' WHERE id=1",
+                        nullptr, nullptr, nullptr) == SQLITE_OK);
+    labelRefreshWriter = nullptr;
+  }
   if (observingScopedScan && mask == SQLITE_TRACE_PROFILE &&
       sqlText.find(" FROM chart_meta") != std::string_view::npos) {
     scopedScanFullSteps += sqlite3_stmt_status(static_cast<sqlite3_stmt *>(statement), SQLITE_STMTSTATUS_FULLSCAN_STEP, 1);
@@ -653,7 +663,7 @@ void testSessionRoundTripAndReadinessCost() {
 
   Database inspection = openDatabase(path);
   assert(inspection);
-  assert(queryInt(inspection.get(), "PRAGMA user_version") == 16);
+  assert(queryInt(inspection.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
   SqliteStatementHandle journalMode;
   assert(prepareSqliteStatement(inspection.get(), "PRAGMA journal_mode",
                                 journalMode) == SQLITE_OK);
@@ -864,7 +874,7 @@ void testRejectedFamiliesRemainUnchanged() {
     assert(execute(database.get(),
                    "CREATE TABLE sentinel(value TEXT);"
                    "INSERT INTO sentinel VALUES('unchanged');"
-                   "PRAGMA user_version=17"));
+                   "PRAGMA user_version=" + std::to_string(kExpectedChartSchemaVersion + 1)));
   }
   const auto futureBefore =
       repository_test::rawDatabaseFamilySnapshot(futurePath);
@@ -1433,15 +1443,22 @@ void testCourseFallbackLookupUsesHashIndexes() {
     std::lock_guard lock(traceMutex);
     tracedStatements.clear();
   }
+  // A writer commits after the first matching row. All pages of this
+  // result must retain the old symbol, and the next lookup must see the new one.
+  labelRefreshWriter = database.get();
   session->QueryChartMeta({}, songs);
+  assert(labelRefreshWriter == nullptr);
   assert(songs.size() == 259 && songs.front().difficultyTableLabels == "Keep");
   for (const auto &song : std::span(songs).subspan(1)) {
     assert(song.difficultyTableLabels == (song.meta.SHA256.empty() ? "" : "L1"));
   }
-  std::lock_guard lock(traceMutex);
-  assert(std::ranges::count_if(tracedStatements, [](const auto &sql) {
-    return sql.starts_with("WITH label_keys(");
-  }) == 2);
+  {
+    std::lock_guard lock(traceMutex);
+    assert(std::ranges::count_if(tracedStatements, [](const auto &sql) {
+      return sql.starts_with("WITH label_keys(");
+    }) == 2);
+  }
+  assert(session->DifficultyTableLabelsForChart(meta) == "N2 / N4 / O9 / N3");
 }
 
 void testDirectoryRecordsIncludeDirectChartsAndRawDescendants() {
@@ -2256,7 +2273,7 @@ void testChartMigrationCompatibilityMatrix() {
     assert(migrated.EnsureReady());
     Database database = openDatabase(path);
     assert(database);
-    assert(queryInt(database.get(), "PRAGMA user_version") == 16);
+    assert(queryInt(database.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
     assert(queryInt(database.get(), "SELECT COUNT(*) FROM chart_meta") == 0);
     assert(queryInt(database.get(),
                     "SELECT COUNT(*) FROM chart_favorites") == 1);
@@ -2425,7 +2442,7 @@ void testJudgeRankMigrationPreservesAddedDatesAcrossResumedScan() {
     assert(queryInt(database.get(),
                     "SELECT add_date FROM chart_meta WHERE title='New'") > 345678);
     assert(queryInt(database.get(), "SELECT adddate FROM folder") == 345678);
-    assert(queryInt(database.get(), "PRAGMA user_version") == 16);
+    assert(queryInt(database.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
   }
 }
 
@@ -2451,7 +2468,7 @@ void testBmsonMigrationPreservesLibrary() {
   ChartRepository repository(path);
   assert(repository.EnsureReady());
   auto db = openDatabase(path);
-  assert(queryInt(db.get(), "PRAGMA user_version") == 16);
+  assert(queryInt(db.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
   assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_meta") == 1);
   assert(queryInt(db.get(), "SELECT total_is_relative FROM chart_meta") == 0);
   assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_scan_cache") == 1);
@@ -2471,6 +2488,41 @@ void testBmsonMigrationPreservesLibrary() {
   assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_scan_cache") == 1);
   assert(queryInt(db.get(), "SELECT add_date FROM chart_meta") == 123456);
   assert(queryInt(db.get(), "SELECT length(bmson_mode_hint) FROM chart_meta") == 0);
+}
+
+void testDifficultyHashMigrationPreservesLibrary() {
+  TempDirectory temporary;
+  const auto path = temporary.path() / "difficulty-migration.db";
+  auto meta = chartMeta(temporary.path());
+  meta.MD5 = std::string(32, 'b');
+  {
+    ChartRepository repository(path);
+    auto session = repository.OpenSession();
+    assert(session && session->InsertChartMeta(meta));
+    auto db = openDatabase(path);
+    assert(db && execute(db.get(),
+        "INSERT INTO difficulty_tables(id,name,symbol) VALUES(1,'Legacy','L');"
+        "INSERT INTO difficulty_table_entries(table_id,level,sha256,md5) "
+        "SELECT 1,'1',' A' || substr(sha256,2) || ' ','' FROM chart_meta "
+        "UNION ALL SELECT 1,'2','',char(9) || 'B' || substr(md5,2) || char(13) FROM chart_meta;"
+        "INSERT INTO difficulty_courses(id,table_id,name,course_key) "
+        "VALUES(1,1,'Course','existing-key');"
+        "INSERT INTO difficulty_course_entries(course_id,sha256,md5) "
+        "SELECT 1,max(sha256),max(md5) FROM difficulty_table_entries;"
+        "INSERT INTO archive_scan_cache(path,solid,chart_count) VALUES('keep.zip',0,1);"
+        "PRAGMA user_version=16"));
+  }
+
+  ChartRepository reopened(path);
+  auto session = reopened.OpenSession();
+  assert(session && session->DifficultyTableLabelsForChart(meta) == "L1 / L2");
+  auto db = openDatabase(path);
+  assert(db && queryInt(db.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
+  assert(queryString(db.get(), "SELECT sha256 FROM difficulty_course_entries") == meta.SHA256);
+  assert(queryString(db.get(), "SELECT md5 FROM difficulty_course_entries") == meta.MD5);
+  assert(queryString(db.get(), "SELECT course_key FROM difficulty_courses") == "existing-key");
+  assert(queryString(db.get(), "SELECT title FROM chart_meta") == meta.Title);
+  assert(queryInt(db.get(), "SELECT chart_count FROM archive_scan_cache") == 1);
 }
 
 void testParserSemanticsMigrationIsResumable() {
@@ -2699,7 +2751,7 @@ void testChartMigrationReleaseFailureDoesNotReportSuccess() {
   {
     Database database = openDatabase(path);
     assert(database);
-    assert(queryInt(database.get(), "PRAGMA user_version") == 16);
+    assert(queryInt(database.get(), "PRAGMA user_version") == kExpectedChartSchemaVersion);
     assert(queryInt(database.get(), "SELECT COUNT(*) FROM chart_meta") == 0);
     assert(queryInt(database.get(),
                     "SELECT required FROM chart_meta_rebuild_state "
@@ -4865,6 +4917,7 @@ int main(int argc, char **argv) {
   testSolidArchiveClassificationMigration();
   testParserSemanticsMigrationIsResumable();
   testBmsonMigrationPreservesLibrary();
+  testDifficultyHashMigrationPreservesLibrary();
   testSolidArchiveDirectoryLoadsOnlyArchiveRecords();
   testUnicodeSolidArchiveNameSurvivesScanAndBrowsing();
   testChartMigrationReleaseFailureDoesNotReportSuccess();
