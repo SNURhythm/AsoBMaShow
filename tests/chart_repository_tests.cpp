@@ -161,7 +161,7 @@ int traceStatement(unsigned mask, void *, void *statement, void *) {
   const char *sql = sqlite3_sql(static_cast<sqlite3_stmt *>(statement));
   const std::string_view sqlText = sql != nullptr ? sql : "";
   if (observingScopedScan && mask == SQLITE_TRACE_PROFILE &&
-      sqlText.starts_with("SELECT path, md5, sha256 FROM chart_meta")) {
+      sqlText.find(" FROM chart_meta") != std::string_view::npos) {
     scopedScanFullSteps += sqlite3_stmt_status(static_cast<sqlite3_stmt *>(statement), SQLITE_STMTSTATUS_FULLSCAN_STEP, 1);
     scopedScanVmSteps += sqlite3_stmt_status(static_cast<sqlite3_stmt *>(statement), SQLITE_STMTSTATUS_VM_STEP, 1);
   }
@@ -4425,23 +4425,36 @@ void testScopedScanReadsOnlyRequestedPaths() {
   auto database = openDatabase(repository.DatabasePath());
   const auto scope = root / "small_%";
   const auto key = scope.generic_string();
-  assert(execute(database.get(), "UPDATE chart_meta SET path='" + key + "/a.bms' WHERE rowid=1;"
-      "UPDATE chart_meta SET path='" + key + "/nested/b.bms' WHERE rowid=2;"
-      "UPDATE chart_meta SET path='" + key + "neighbor/c.bms' WHERE rowid=3;"
+  assert(execute(database.get(),
+      "UPDATE chart_meta SET path='" + key + "/a.bms', source_priority=0, source_archive_size=0 WHERE rowid=1;"
+      "UPDATE chart_meta SET path='" + key + "/nested/b.bms', has_document=0, source_archive_size=0 WHERE rowid=2;"
+      "UPDATE chart_meta SET path='" + key + "neighbor/c.bms', source_priority=0 WHERE rowid=3;"
+      "UPDATE chart_meta SET source_priority=1, source_archive_size=0 WHERE rowid=4;"
+      "UPDATE chart_meta SET source_priority=0, source_archive_size=4294967296 WHERE rowid=5;"
       "INSERT INTO solid_archives(path) VALUES('" + key + "/nested/pack.zip'),('" + key + "neighbor/pack.zip')"));
   auto session = repository.OpenSession();
   const std::vector<std::filesystem::path> roots{scope, scope / "nested", scope};
   scopedScanFullSteps = scopedScanVmSteps = 0; observingScopedScan = true;
   const auto rows = session->LoadScanReconcileIdentities(roots);
   observingScopedScan = false;
-  assert(scopedScanFullSteps == 0 && scopedScanVmSteps < 200);
+  assert(scopedScanFullSteps == 0 && scopedScanVmSteps > 0 && scopedScanVmSteps < 200);
   assert(rows.size() == 2 && rows[0].path != rows[1].path);
+  for (const auto &row : rows) {
+    assert(row.hasDocument == (row.path == scope / "a.bms"));
+    assert(row.needsSourcePreferenceRefresh == (row.path == scope / "nested/b.bms"));
+  }
   const auto snapshot = session->LoadScanSnapshot(ChartScanSnapshotLoad::Reconcile, roots);
   assert(snapshot.charts.empty() && snapshot.solidArchives.size() == 1);
   const auto exact = session->LoadScanReconcileIdentities({scope / "a.bms"});
   assert(exact.size() == 1 && exact.front().path == scope / "a.bms");
   assert(session->LoadScanReconcileIdentities({root / "missing"}).empty());
-  assert(session->LoadScanReconcileIdentities().size() == 3000);
+  const auto allRows = session->LoadScanReconcileIdentities();
+  assert(allRows.size() == 3000);
+  // Only a.bms has both ordinary-source values set to zero. NULLs and
+  // nonzero values in either column require refresh, including 64-bit sizes.
+  for (const auto &row : allRows) {
+    assert(row.needsSourcePreferenceRefresh == (row.path != scope / "a.bms"));
+  }
   const auto sibling = std::filesystem::path(key + "-extra");
   assert(execute(database.get(), "UPDATE chart_meta SET path='" + sibling.generic_string() + "/c.bms' WHERE rowid=4;"
       "INSERT INTO solid_archives(path) VALUES('" + sibling.generic_string() + "/pack.zip');"
