@@ -704,6 +704,8 @@ const ChartMetaRecord &MainMenuScene::ChartListPageCache::get(int index) const {
   if (index < 0 || index >= totalCount) {
     return pageCache.get(pageCache.size());
   }
+  if (index < static_cast<int>(randomRecords.size())) return randomRecords[index];
+  index -= static_cast<int>(randomRecords.size());
   if (leadingRecord.has_value()) {
     if (index == 0) {
       return *leadingRecord;
@@ -905,8 +907,7 @@ void MainMenuScene::completeTabSwitch(Tab tab) {
     if (state.selected) {
       int index = -1;
       if (state.selected->randomSelect) {
-        if (chartListCache.randomRecordIndex(*state.selected) >= 0)
-          recyclerView->onSelected(*state.selected, -1);
+        index = chartListCache.randomRecordIndex(*state.selected);
       } else if (chartListCache.leadingRecord &&
           ((state.selected->courseStart && chartListCache.leadingRecord->courseStart) ||
            (state.selected->unzipAll && chartListCache.leadingRecord->unzipAll))) {
@@ -2258,14 +2259,6 @@ void MainMenuScene::initView(ApplicationContext &context) {
   done->setOnClickListener([this] { searchBox->endEditing(); });
   filterRow->addView(done);
 
-  TextView *shuffleText = nullptr;
-  auto *shuffle = makeSelectorButton(i18n::message("menu.selector.shuffle"), 20, &shuffleText, 0xf074);
-  shuffle->setName("mainMenuShuffle");
-  shuffle->setHeight(kMenuActionHeight);
-  styleMenuButton(shuffle, shuffleText);
-  shuffle->setOnClickListener([this] { toggleShuffleMenu(); });
-  filterRow->addView(shuffle);
-
   chartFilterButton =
       makeModalIconButton(kIconFilter, 20, &chartFilterButtonText);
   chartFilterButton->setWidth(kMenuActionHeight);
@@ -2800,8 +2793,6 @@ void MainMenuScene::refreshChartListActions(int count) {
   const bool explain = count == 0 && (firstSong || filtered || !searchText.empty());
   setLayoutVisible(recyclerView, !explain);
   setLayoutVisible(empty, explain);
-  setLayoutVisible(rootLayout->findViewByName("mainMenuShuffle"),
-               !searchFocused_ && !chartListCache.randomRecords.empty());
   if (!explain) return;
   auto *content = empty->getContentView();
   static_cast<TextView *>(content->findViewByName("emptyTitle"))->setLocalizedText(
@@ -2984,8 +2975,6 @@ void MainMenuScene::updateSelectorVisibility() {
   setLayoutVisible(rootLayout->findViewByName("mainMenuSearchDone"), searchFocused_);
   setLayoutVisible(chartFilterButton, !searchFocused_);
   setLayoutVisible(chartSortButton, !searchFocused_);
-  setLayoutVisible(rootLayout->findViewByName("mainMenuShuffle"),
-               !searchFocused_ && !chartListCache.randomRecords.empty());
   auto *songs = rootLayout->findViewByName("mainMenuSongs");
   songs->setGap(searchFocused_ ? 4 : 12)->setPadding(Edge::Top, searchFocused_ ? 0 : 16);
 }
@@ -3152,11 +3141,6 @@ void MainMenuScene::updateMenuPresentation(bool portrait) {
   if (auto *space = rootLayout->findViewByName("mainMenuHeaderSpace"))
     space->setDisplay(narrowHeader || compactHeader ? YGDisplayNone : YGDisplayFlex);
   toolbar->setPadding(Edge::Right, tight ? 8 : 24)->setGap(tight ? 4 : 12);
-  auto *shuffle = static_cast<Button *>(rootLayout->findViewByName("mainMenuShuffle"));
-  const bool iconShuffle = (portrait && rendering::window_width < 800) ||
-      (!portrait && (rendering::window_width < 900 || (!compactHeader && rendering::window_width < 1450)));
-  shuffle->setWidth(iconShuffle ? 66 : 136)->setHeight(height);
-  setLayoutVisible(shuffle->getContentView()->findViewByName("selectorButtonLabel"), !iconShuffle);
   toolbar->setFlex(0)->setMinWidth(0);
   toolbar->setWidth(YGUndefined);
   if (narrowHeader) toolbar->setWidthPercent(100);
@@ -4166,9 +4150,10 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   recommendedGoalsRow_.addRecommendedGoals = true;
   const int chartCount = databaseCount + leadingOffset;
   const int count = chartCount + (hasRecommendationsRow ? 1 : 0);
+  int randomSelectedIndex = -1;
   if (selectedChartRecord && selectedChartRecord->randomSelect) {
-    const int category = chartListCache.randomRecordIndex(*selectedChartRecord);
-    if (category >= 0) selectedChartRecord = chartListCache.randomRecords[category];
+    randomSelectedIndex = chartListCache.randomRecordIndex(*selectedChartRecord);
+    if (randomSelectedIndex >= 0) selectedChartRecord = chartListCache.get(randomSelectedIndex);
     else selectedChartRecord.reset();
   }
   recyclerView->setItemProvider(
@@ -4190,6 +4175,10 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
     }
   }
   if (!preserveViewState) {
+    if (randomSelectedIndex >= 0) {
+      recyclerView->selectedIndex = randomSelectedIndex;
+      recyclerView->rebindVisibleItems();
+    }
     return;
   }
 
@@ -4229,6 +4218,7 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   recyclerView->scrollOffset = restoredScrollOffset;
 
   const int restoredSelectedIndex =
+      randomSelectedIndex >= 0 ? randomSelectedIndex :
       selectedChartRecord && (selectedChartRecord->unzipAll || selectedChartRecord->courseStart) && leadingOffset > 0
           ? 0 : findPathNear(previousSelectedPath, previousSelectedIndex);
 
@@ -5964,20 +5954,7 @@ void MainMenuScene::toggleAddBmsMenu() {
     if (actions.front().enabled) handleSelectorAction(actions.front().id);
     return;
   }
-  showSelectorMenu(addFolderButton_, std::move(actions));
-}
-
-void MainMenuScene::toggleShuffleMenu() {
-  std::vector<ContextMenuView::Action> actions;
-  for (const auto &record : chartListCache.randomRecords) {
-    actions.push_back({.id = "shuffle-" + std::to_string(static_cast<int>(*record.randomSelect)),
-                       .label = record.meta.Title});
-  }
-  showSelectorMenu(rootLayout->findViewByName("mainMenuShuffle"), std::move(actions));
-}
-
-void MainMenuScene::showSelectorMenu(View *anchor, std::vector<ContextMenuView::Action> actions) {
-  if (!overlayPortal || !anchor || actions.empty()) return;
+  if (!overlayPortal || !addFolderButton_) return;
   if (!selectorContextMenu_) {
     selectorContextMenu_ = std::make_unique<ContextMenuView>(overlayPortal, ContextMenuView::Callbacks{
         .onActionSelected = [this](const std::string &id) {
@@ -5988,8 +5965,8 @@ void MainMenuScene::showSelectorMenu(View *anchor, std::vector<ContextMenuView::
   }
   if (selectorContextMenu_->isOpen()) { selectorContextMenu_->dismiss(); return; }
   selectorContextMenu_->setViewportSize(rendering::window_width, rendering::window_height);
-  selectorContextMenu_->show({.x = anchor->getX(), .y = anchor->getY(),
-      .width = anchor->getWidth(), .height = anchor->getHeight()}, std::move(actions), 320);
+  selectorContextMenu_->show({.x = addFolderButton_->getX(), .y = addFolderButton_->getY(),
+      .width = addFolderButton_->getWidth(), .height = addFolderButton_->getHeight()}, std::move(actions), 320);
 }
 
 void MainMenuScene::handleSelectorAction(const std::string &action) {
@@ -6012,16 +5989,6 @@ void MainMenuScene::handleSelectorAction(const std::string &action) {
     return;
   }
 #endif
-  // Revalidate the category against the current query if the library changed
-  // while the menu was open. Play still confirms the selected category.
-  for (const auto &record : chartListCache.randomRecords) {
-    if (action != "shuffle-" + std::to_string(static_cast<int>(*record.randomSelect))) continue;
-    recyclerView->selectedIndex = -1;
-    recyclerView->onSelected(record, -1);
-    recyclerView->rebindVisibleItems();
-    setLibraryDrawerOpen(false);
-    return;
-  }
 }
 
 void MainMenuScene::toggleRevealContextMenu(View *anchor) {

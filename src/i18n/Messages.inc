@@ -956,7 +956,6 @@
 {"menu.selector.retry.summary", "Keep {targets}", "{targets} 유지", "{targets}を維持", "保持 {targets}", "保持 {targets}"},
 {"menu.selector.retry.unavailable", "Targets unavailable", "목표 조회 실패", "目標を取得できません", "无法获取目标", "無法取得目標"},
 {"menu.selector.search.label", "Search songs…", "곡 검색…", "曲を検索…", "搜索歌曲…", "搜尋歌曲…"},
-{"menu.selector.shuffle", "Shuffle", "무작위 선곡", "シャッフル", "随机选曲", "隨機選曲"},
 {"menu.selector.speed.label", "SPEED", "속도", "速度", "速度", "速度"},
 {"menu.selector.target.label", "TARGET", "목표", "ターゲット", "目标", "目標"},
 {"menu.settings.label", "Settings", "설정", "設定", "设置", "設定"},

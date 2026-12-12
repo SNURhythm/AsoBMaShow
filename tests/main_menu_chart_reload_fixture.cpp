@@ -76,7 +76,8 @@ struct Recycler {
   void setItemProvider(int size, decltype(provider) value) {
     count=size; provider=std::move(value); selectedIndex=-1; scrollOffset=0;
   }
-  void rebindVisibleItems() {}
+  int boundSelection = -1;
+  void rebindVisibleItems() { boundSelection=selectedIndex; }
 };
 namespace long_note_mode { int valueFromId(int mode) { return mode; } }
 std::string formatGaugeTotal(const auto &, int) { return ""; }
@@ -197,7 +198,7 @@ int main() {
     scene.activeFolder.expandable = true;
     scene.reloadChartList();
     scene.selectFolder(scene.activeFolder); // Expansion-only reload must retain a usable query.
-    scene.startRandomChart(scene.chartListCache.randomRecords.at(0));
+    scene.startRandomChart(scene.list.get(0));
     assert(scene.playedPath == "eligible.bms");
   }
 
@@ -206,7 +207,7 @@ int main() {
     scene.chartSession->rows = {{{"first.bms"}}, {{"second.bms"}}};
     scene.chartSession->randomIndices = {0, 0, 1};
     scene.reloadChartList();
-    assert(scene.list.size()==2 && scene.chartListCache.randomRecords.size()==3 && "shuffle choices never displace songs");
+    assert(scene.list.size()==5 && "three random rows precede the scoped charts");
     assert(scene.chartSession->availabilityCalls==1);
     scene.activeQuery.sortCriterion=ChartRecordSortCriterion::Rate;
     scene.reloadChartList();
@@ -214,23 +215,25 @@ int main() {
     scene.assignmentAllowlistReady=false;
     scene.reloadChartList();
     assert(scene.assignmentAllowlistReady && "reload prepares the assignment query before use");
-    assert(scene.list.size()==2 && scene.chartSession->availabilityCalls==1);
+    assert(scene.list.size()==5 && scene.chartSession->availabilityCalls==1);
     scene.activeQuery.scopeAllowed=false; // A prepared, empty assignment allowlist changes membership.
     scene.reloadChartList();
     assert(scene.list.size()==0 && scene.chartSession->availabilityCalls==2);
     scene.activeQuery.scopeAllowed=true;
     scene.reloadChartList();
-    assert(scene.list.size()==2 && scene.chartSession->availabilityCalls==3);
-    for (int i=0; i<3; ++i) assert(scene.chartListCache.randomRecords.at(i).randomSelect==i);
-    assert(scene.list.get(0).meta.BmsPath=="first.bms" && scene.list.get(1).meta.BmsPath=="second.bms");
+    assert(scene.list.size()==5 && scene.chartSession->availabilityCalls==3);
+    for (int i=0; i<3; ++i) assert(scene.list.get(i).randomSelect==i);
+    assert(scene.list.get(3).meta.BmsPath=="first.bms");
     for (int i=0; i<3; ++i) {
-      scene.selectedChartRecord=scene.chartListCache.randomRecords.at(i);
+      scene.list.selectedIndex=i;
+      scene.selectedChartRecord=scene.list.get(i);
       scene.clickPlayButton();
       assert(scene.playedPath==(i==2 ? "second.bms" : "first.bms"));
-      assert(scene.list.selectedIndex==-1 && scene.selectedChartRecord->randomSelect==i);
+      assert(scene.list.selectedIndex==i && scene.selectedChartRecord->randomSelect==i);
     }
     scene.playedPath.clear();
-    scene.selectedChartRecord=scene.chartListCache.randomRecords.at(1);
+    scene.list.selectedIndex=1;
+    scene.selectedChartRecord=scene.list.get(1);
     scene.context.chartRepository.revision=2;
     scene.chartSession->rows[0].meta.BmsPath="updated.bms";
     scene.clickPlayButton();
@@ -242,19 +245,21 @@ int main() {
     scene.scoreClearRanksRevision=2;
     scene.clickPlayButton();
     assert(scene.playedPath=="updated.bms" && scene.previewPath.empty());
-    assert(scene.list.selectedIndex==-1 && scene.selectedChartRecord->randomSelect==1);
+    assert(scene.list.selectedIndex==1 && scene.selectedChartRecord->randomSelect==1);
+    scene.reloadChartList();
+    assert(scene.list.boundSelection==1 && scene.list.get(1).randomSelect==1);
     scene.chartListCache.releasePages();
     scene.reloadChartList(true);
-    assert(scene.list.selectedIndex==-1 && scene.selectedChartRecord->randomSelect==1);
+    assert(scene.list.selectedIndex==1 && scene.selectedChartRecord->randomSelect==1);
     scene.chartSession->randomIndices={0, -1, 1};
     ++scene.activeQuery.selectedLongNoteMode;
     scene.refreshLongNoteModeClearRankViews();
     assert(!scene.selectedChartRecord && scene.list.selectedIndex==-1);
-    assert(scene.list.size()==2 && scene.chartListCache.randomRecords.at(1).randomSelect==2);
+    assert(scene.list.size()==4 && scene.list.get(1).randomSelect==2);
     scene.chartSession->randomIndices={0, 0, 1};
     ++scene.scoreClearRanksRevision;
     scene.refreshLongNoteModeClearRankViews();
-    assert(scene.list.size()==2 && scene.chartListCache.randomRecords.at(1).randomSelect==1);
+    assert(scene.list.size()==5 && scene.list.get(1).randomSelect==1);
   }
   for (bool releasePages : {true, false}) {
     for (bool selectionWasVisible : {false, true}) {

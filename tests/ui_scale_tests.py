@@ -296,7 +296,6 @@ struct MainMenuScene {
   View *primaryActionSlot_=nullptr;
   bool unzipButtonAvailable_=false;
   bool libraryDrawerOpen_=false,moreActionsOpen_=false,searchFocused_=false;
-  struct { std::vector<int> randomRecords{1,2,3}; } chartListCache;
   bool searchPointerDown_=false,chartFilterPanelVisible=false,chartSortPanelVisible=false;
   double searchScrollBeforeFocus_=0,searchScrollAfterFocus_=0;
   struct Songs { double scrollOffset=0; void rebindVisibleItems() {} } songs;
@@ -334,10 +333,10 @@ int main() {
   library.setPadding(Edge::All,14);button.setWidth(292)->setHeight(84);
   songs.setFlex(1)->setMinWidth(0)->setMinHeight(0)->setPadding(Edge::All,16);
   songs.add(searchRow);searchRow.setFlexDirection(FlexDirection::Row)->setGap(10);
-  Button libraryToggle("mainMenuLibraryToggle"),done("mainMenuSearchDone"),shuffle("mainMenuShuffle"),more("mainMenuMore");
+  Button libraryToggle("mainMenuLibraryToggle"),done("mainMenuSearchDone"),more("mainMenuMore");
   libraryToggle.setWidth(66);done.setWidth(66);more.setHeight(66);
   searchRow.add(libraryToggle);searchRow.add(search);search.setFlex(1)->setMinWidth(0);
-  searchRow.add(done);searchRow.add(shuffle);searchRow.add(filter);searchRow.add(sort);
+  searchRow.add(done);searchRow.add(filter);searchRow.add(sort);
   toolbar.setFlexDirection(FlexDirection::Row)->setGap(12);
   std::array<Button,3> headerButtons={Button("logs"),Button("tasks"),Button("files")};
   int widths[]={56,56,140};
@@ -508,7 +507,7 @@ int main() {
       search.selected=true;scene.updateSearchFocus();
       assert(!scene.chartSortPanelVisible);
       assert(!header.visible && !dock.visible && !library.visible && !details.visible);
-      assert(done.visible && !filter.visible && !sort.visible && !shuffle.visible);
+      assert(done.visible && !filter.visible && !sort.visible);
       assert(YGNodeLayoutGetWidth(search.node)>dimensions.first-120);
       assert(YGNodeLayoutGetTop(searchRow.node)==0);
       scene.trackSearchPointer({SDL_EVENT_FINGER_DOWN});
@@ -516,7 +515,7 @@ int main() {
       assert(!header.visible && "do not move a result out from under the finger");
       scene.trackSearchPointer({SDL_EVENT_FINGER_UP});
       scene.updateSearchFocus();
-      assert(header.visible && dock.visible && details.visible && filter.visible && sort.visible && shuffle.visible);
+      assert(header.visible && dock.visible && details.visible && filter.visible && sort.visible);
       for (size_t i=0;i<summaryCells.size();++i) {
         assert(summaryCells[i].visible==(i==0 || i==2 || i==4));
         if (!summaryCells[i].visible) continue;

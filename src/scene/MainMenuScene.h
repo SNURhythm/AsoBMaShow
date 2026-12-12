@@ -267,10 +267,9 @@ private:
     int totalCount = 0;
     BoundedPageCache<ChartMetaRecord> pageCache;
     std::optional<ChartMetaRecord> leadingRecord;
-    // Shuffle choices belong to the current query but never occupy list indices.
     std::vector<ChartMetaRecord> randomRecords;
     [[nodiscard]] int leadingCount() const {
-      return leadingRecord ? 1 : 0;
+      return static_cast<int>(randomRecords.size()) + (leadingRecord ? 1 : 0);
     }
     [[nodiscard]] int randomRecordIndex(const ChartMetaRecord &record) const {
       for (std::size_t i = 0; i < randomRecords.size(); ++i) {
@@ -645,8 +644,6 @@ private:
   void resizeTasksModal();
   void resizeParseLogModal();
   void toggleAddBmsMenu();
-  void toggleShuffleMenu();
-  void showSelectorMenu(View *anchor, std::vector<ContextMenuView::Action> actions);
   void handleSelectorAction(const std::string &action);
   void buildTasksModal();
   void showTasksModal(bool downloads = false);
