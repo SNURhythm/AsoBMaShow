@@ -41,7 +41,12 @@ public:
   // or suppressed events. The caller keeps the callback alive until return.
   bool push(const SDL_Event &event, bool stateOnly = false,
             const DiscardCallback &onDiscard = {});
-  bool poll(OwnedApplicationEvent &event);
+  // Use a fresh batch for each frame. The first poll snapshots the backlog
+  // under the queue lock so concurrent pushes cannot prolong that frame.
+  struct FrameBatch {
+    std::optional<std::size_t> remaining;
+  };
+  bool poll(OwnedApplicationEvent &event, FrameBatch *batch = nullptr);
   // The owner acknowledges after draining retained events, before processing
   // fresh input. Recovery also waits for the producer's current batch to end.
   bool takeOverflow();

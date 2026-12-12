@@ -1549,7 +1549,10 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
     };
 
 #if TARGET_OS_IPHONE
-    const auto pollApplicationEvent = PollIOSApplicationEvent;
+    platform::ApplicationEventQueue::FrameBatch frameEvents;
+    const auto pollApplicationEvent = [&](SDL_Event *event) {
+      return PollIOSApplicationEvent(event, &frameEvents);
+    };
 #else
     const auto pollApplicationEvent = platform::pollApplicationEvent;
 #endif

@@ -221,7 +221,7 @@ bool ApplicationEventQueue::push(const SDL_Event &event, bool stateOnly,
   return false;
 }
 
-bool ApplicationEventQueue::poll(OwnedApplicationEvent &event) {
+bool ApplicationEventQueue::poll(OwnedApplicationEvent &event, FrameBatch *batch) {
   OwnedApplicationEvent next;
   {
     const std::lock_guard lock(mutex_);
@@ -240,6 +240,13 @@ bool ApplicationEventQueue::poll(OwnedApplicationEvent &event) {
       }
       next = OwnedApplicationEvent(recovery);
     } else {
+      // Overflow replaces the backlog with retained system events. Drain
+      // those above even if the interrupted batch had no room left.
+      if (batch) {
+        if (!batch->remaining) batch->remaining = events_.size();
+        if (*batch->remaining == 0) return false;
+        --*batch->remaining;
+      }
       if (events_.empty()) return false;
       next = std::move(events_.front());
       events_.pop_front();

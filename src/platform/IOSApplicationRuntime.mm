@@ -194,10 +194,10 @@ void SetIOSApplicationInputSuppressed(bool suppressed) {
   });
 }
 
-bool PollIOSApplicationEvent(SDL_Event *event) {
+bool PollIOSApplicationEvent(SDL_Event *event, platform::ApplicationEventQueue::FrameBatch *batch) {
   auto state = currentRuntime();
   if (!state) return SDL_PollEvent(event);
-  if (!state->events.poll(currentEvent)) return false;
+  if (!state->events.poll(currentEvent, batch)) return false;
   if (event) *event = currentEvent.event();
   return true;
 }

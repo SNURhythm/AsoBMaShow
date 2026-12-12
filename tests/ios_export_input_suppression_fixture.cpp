@@ -53,6 +53,7 @@ bool SDLCALL SDL_PollEvent(SDL_Event *event) {
   return true;
 }
 
+bool PollIOSApplicationEvent(SDL_Event *, platform::ApplicationEventQueue::FrameBatch * = nullptr);
 RUNTIME_METHODS
 
 void pump() {
@@ -67,6 +68,32 @@ void send(Uint32 type) {
   nativeEvents.push_back(event);
 }
 
+void testKeyboardRefillDuringFrame() {
+  for (const auto key : {SDL_SCANCODE_S, SDL_SCANCODE_D}) {
+    send(SDL_EVENT_KEY_DOWN);
+    nativeEvents.back().key.scancode = key;
+  }
+  pump();
+  SDL_Event event{};
+  platform::ApplicationEventQueue::FrameBatch frame;
+  for (const auto key : {SDL_SCANCODE_S, SDL_SCANCODE_D}) {
+    require(PollIOSApplicationEvent(&event, &frame) && event.type == SDL_EVENT_KEY_DOWN &&
+            event.key.scancode == key, "lost key in initial chord");
+    // Main can publish more events each time the render owner handles one.
+    send(SDL_EVENT_KEY_UP);
+    nativeEvents.back().key.scancode = key;
+    pump();
+  }
+  require(!PollIOSApplicationEvent(&event, &frame), "new arrivals extended the current frame");
+  platform::ApplicationEventQueue::FrameBatch next;
+  for (const auto key : {SDL_SCANCODE_S, SDL_SCANCODE_D}) {
+    require(PollIOSApplicationEvent(&event, &next) && event.type == SDL_EVENT_KEY_UP &&
+            event.key.scancode == key, "next frame lost or reordered key releases");
+  }
+  require(!PollIOSApplicationEvent(&event, &next) && !currentRuntime()->events.takeOverflow(),
+          "refill duplicated events or triggered overflow");
+}
+
 int main() {
   IOSNormalizedSafeAreaInsets insets;
   require(!ReadIOSPublishedSafeArea(insets), "safe area reported before bootstrap");
@@ -75,6 +102,7 @@ int main() {
   updateViewport(*state, nullptr);
   publishRuntime(state);
   pump();
+  testKeyboardRefillDuringFrame();
   mainThread = false;
   require(GetIOSSafeAreaInsetsNormalized().top == 0.125f && safeAreaQueries == 1,
           "quiet pump must retain the safe area sampled at bootstrap");
