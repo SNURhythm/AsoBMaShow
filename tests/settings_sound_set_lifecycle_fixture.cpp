@@ -84,6 +84,7 @@ struct SettingsScene {
   int activeTab = 1, lastLaidOutTab = -1;
   bool previewActive = false, lastLaidOutPreviewActive = false;
   bool previewPanelFolded = false;
+  bool settingsScrollResetRequested = false;
   float lastLayoutScrollOffset = 0.0F;
   float lastTabRailScrollOffset = 0.0F;
   int previewPanelPage = 0, lastLaidOutPreviewPanelPage = 0;
