@@ -19,6 +19,7 @@ fixture = r'''
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -33,9 +34,23 @@ template<class... T> void SDL_LogWarn(int, const char *, T...) {}
 #define BGFX_STATE_WRITE_A 2
 #define BGFX_STATE_BLEND_ALPHA 4
 #define SHADER_TEXT "vs_text.bin", "fs_text.bin"
+using Uint32 = uint32_t;
+constexpr auto SDL_PIXELFORMAT_BGRA32 = 1;
+struct SDL_Surface { int w, h, pitch, format; void *pixels; };
+void SDL_Log(const char *) {}
 namespace bgfx {
 using ViewId = uint16_t;
 struct TextureHandle { uint16_t idx; };
+struct Memory { uint8_t *data; };
+enum class TextureFormat { BGRA8 };
+std::array<uint8_t, 16> uploaded{};
+const Memory *alloc(uint32_t size) {
+  static const Memory memory{uploaded.data()};
+  if (size != uploaded.size()) throw std::runtime_error("unexpected texture allocation");
+  return &memory;
+}
+TextureHandle createTexture2D(uint16_t, uint16_t, bool, int, TextureFormat, int,
+                              const Memory *) { return {1}; }
 struct UniformHandle { uint16_t idx; };
 struct ProgramHandle { uint16_t idx; };
 template<class T> bool isValid(T h) { return h.idx != UINT16_MAX; }
@@ -84,11 +99,10 @@ struct ShaderManager {
 };
 '''
 # Preserve declarations as well as function bodies, including newly shared
-# allocation guards; discard unrelated SDL texture upload and UI geometry.
+# allocation guards; discard unrelated UI geometry.
 fixture += header[header.index('bool createRect(') if 'bool createRect(' in header else header.index('void createRect('):]
 fixture += '\nnamespace rendering {\n'
-fixture += source[source.index('bool createRect(') if 'bool createRect(' in source else source.index('void createRect('):source.index('bgfx::TextureHandle sdlSurfaceToBgfxTexture(')]
-fixture += source[source.index('bool renderFullscreenTexture(') if 'bool renderFullscreenTexture(' in source else source.index('void renderFullscreenTexture('):]
+fixture += source[source.index('bool createRect('):]
 submission_header = (root / 'src/rendering/FrameSubmission.h').read_text()
 fixture += submission_header.replace('#pragma once', '')
 fixture += '\nnamespace rendering::detail { extern "C" bool asobmashow_bgfx_frame_draws_accepted() { return true; } }\n'
@@ -111,6 +125,32 @@ template<class F> bool invoke(F f) {
 }
 int main(int argc, char **argv) {
   const std::string scenario = argv[1];
+  if (scenario == "invalid-inputs") {
+    std::array<uint8_t, 24> pixels{};
+    std::fill_n(pixels.begin(), 8, 1);
+    std::fill_n(pixels.begin() + 12, 8, 2);
+    SDL_Surface surface{2, 2, 12, SDL_PIXELFORMAT_BGRA32, pixels.data()};
+    require(bgfx::isValid(rendering::sdlSurfaceToBgfxTexture(&surface)) &&
+            bgfx::uploaded[7] == 1 && bgfx::uploaded[8] == 2 && bgfx::uploaded[15] == 2,
+            "padded rows must be packed without copying padding");
+    surface.pitch = 4;
+    require(!bgfx::isValid(rendering::sdlSurfaceToBgfxTexture(&surface)),
+            "short source rows must be rejected");
+    surface.pitch = 8; surface.format = 0;
+    require(!bgfx::isValid(rendering::sdlSurfaceToBgfxTexture(&surface)),
+            "unsupported surface format was read as BGRA");
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const auto large = std::numeric_limits<float>::max();
+    require(!rendering::renderTextureRegionTint({1}, 0, 0, 0, 1, 1, nan) &&
+            !rendering::renderTextureRegion({1}, 0, nan, 0, 1, 1) &&
+            !rendering::renderTextureRegion({1}, 0, large, 0, large, 1),
+            "invalid region and tint must not reach bgfx");
+    rendering::window_width = 0;
+    require(!rendering::renderTextureRegion({1}, 0, 0, 0, 1, 1) &&
+            bgfx::allocations == 0 && bgfx::submissions == 0,
+            "missing viewport must fail before allocating a quad");
+    return 0;
+  }
   if (scenario == "legacy-batches") {
     rendering::SimpleBatchRenderer simple;
     rendering::TexBatchRenderer textured;
@@ -199,6 +239,6 @@ with tempfile.TemporaryDirectory(prefix='rendering-transient-boundary-') as dire
         print(error.stderr)
         raise
     # null-data case is safe only once the returned-size guards exist.
-    for scenario in ('vertex-preflight', 'index-preflight', 'vertex-short', 'index-short', 'null', 'success', 'legacy-batches'):
+    for scenario in ('vertex-preflight', 'index-preflight', 'vertex-short', 'index-short', 'null', 'success', 'legacy-batches', 'invalid-inputs'):
         subprocess.run([str(binary), scenario], check=True)
 print('Common transient allocation boundaries passed')
