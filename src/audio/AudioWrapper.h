@@ -130,7 +130,7 @@ struct UserData {
   std::atomic<int> *audioClockAnchorRatePercent;
   std::atomic<std::uint64_t> *audioClockAnchorSequence;
   std::atomic_flag *audioClockAnchorWriter;
-  std::atomic<int> *playbackRatePercent;
+  std::atomic<audio::PlaybackRate> *playbackRate;
   std::atomic<float> *bgmGain;
   std::atomic<float> *keysoundGain;
   std::atomic<float> *menuSfxGain = nullptr;
@@ -364,7 +364,9 @@ private:
   mutable std::atomic<long long> audioClockPublishedMicros{0};
   std::atomic<long long> audioClockFrozenMicros{0};
   std::atomic_bool audioClockFrozen{false};
-  std::atomic<int> playbackRatePercent{100};
+  // Publish mode and percent together to the callback and device snapshots.
+  static_assert(std::atomic<audio::PlaybackRate>::is_always_lock_free);
+  std::atomic<audio::PlaybackRate> activePlaybackRate{audio::PlaybackRate{}};
   std::atomic<float> bgmGain{1.0f};
   std::atomic<float> keysoundGain{1.0f};
   std::atomic<float> menuSfxGain{1.0f};

@@ -3064,8 +3064,8 @@ void MainMenuScene::updatePhonePanelLayout() {
   summary->setPadding(Edge::Bottom, 8);
   size_t cellIndex = 0;
   for (auto *cell : summary->getChildren()) {
-    // Keep Options, Gauge and Speed legible beside the pinned Play action.
-    const bool visible = portrait || cellIndex == 0 || cellIndex == 2 || cellIndex == 4;
+    // Keep playback assists visible alongside the separate scroll shortcut.
+    const bool visible = portrait || cellIndex <= 2 || cellIndex == 4;
     cell->setVisible(visible);
     cell->setDisplay(visible ? YGDisplayFlex : YGDisplayNone);
     cell->setHeight(portrait ? 72 : 80);
@@ -4805,6 +4805,7 @@ MainMenuScene::currentEffectivePlayOptionSelection() const {
     }
     selection.assistOption = assist_options::kOff;
     selection.assistOptionLocked = true;
+    selection.scrollSpeedLocked = constraintSettings.rules.noSpeed;
     return selection;
   }
 
@@ -4989,11 +4990,11 @@ void MainMenuScene::setPlaybackRateSelection(int percent) {
   refreshPlaybackSelectionControls();
 }
 
-void MainMenuScene::setPlaybackModeSelection(const std::string &mode) {
-  if (playbackSelectionLockedForCourse() || mode != "pitch-shift") {
+void MainMenuScene::setPlaybackModeSelection(audio::PlaybackMode mode) {
+  if (playbackSelectionLockedForCourse()) {
     return;
   }
-  context.settings.selectedPlaybackMode = audio::PlaybackMode::PitchShift;
+  context.settings.selectedPlaybackMode = mode;
   context.settings.sanitize();
   if (!context.saveSettings()) {
     SDL_Log("Failed to save playback mode selection");
@@ -5040,7 +5041,12 @@ void MainMenuScene::refreshPlayOptionsPanel() {
        .assistOption = effective.assistOption,
        .assistOptionLocked = effective.assistOptionLocked,
        .playbackRatePercent = playbackRate,
+       .playbackMode = playbackLocked ? course_rules::kRequiredPlaybackRate.mode : context.settings.selectedPlaybackMode,
        .playbackLocked = playbackLocked,
+       .visibleTimeDurationMilliseconds = context.settings.visibleTimeDurationMilliseconds,
+       .visibleTimeUseMilliseconds = context.settings.visibleTimeUseMilliseconds,
+       .fixedHiSpeed = context.settings.hispeedFixMode != AppSettings::HiSpeedFixMode::Off,
+       .scrollSpeedLocked = effective.scrollSpeedLocked,
        .clubMode = context.settings.gameplayClubModeEnabled,
        .quickRetryEnabled = context.settings.quickRetryEnabled,
        .quickRetryAllConditionsFail = context.settings.quickRetryAllConditionsFail,
@@ -5082,10 +5088,17 @@ void MainMenuScene::refreshReadySettingsSummary() {
   const EffectivePlayOptionSelection effective =
       currentEffectivePlayOptionSelection();
   if (readySpeedText) {
-    std::ostringstream rate;
-    rate << std::fixed << std::setprecision(2)
-         << (playbackSelectionLockedForCourse() ? 100 : context.settings.selectedPlaybackRatePercent) / 100.0 << "×";
-    readySpeedText->setText(rate.str());
+    if (effective.scrollSpeedLocked) {
+      readySpeedText->setText("HS 1.00");
+    } else if (context.settings.hispeedFixMode == AppSettings::HiSpeedFixMode::Off) {
+      std::ostringstream speed;
+      speed << "HS " << std::fixed << std::setprecision(2) << context.settings.gameplayHispeed;
+      readySpeedText->setText(speed.str());
+    } else {
+      readySpeedText->setText(context.settings.visibleTimeUseMilliseconds
+          ? std::to_string(context.settings.visibleTimeDurationMilliseconds) + " ms"
+          : std::to_string(context.settings.visibleTimeGreenNumber()) + " GN");
+    }
   }
   if (readyGaugeText != nullptr) {
     readyGaugeText->setText(gaugeButtonLabel(profileSelections.gaugeType,
@@ -5105,19 +5118,15 @@ void MainMenuScene::refreshReadySettingsSummary() {
     const bool optionEnabled =
         assist_options::isEnabled(effective.assistOption);
     if (!optionEnabled && percent == 100) {
-      readyAssistOptionText->setLocalizedText(i18n::message("menu.assist_off.label"));
+      readyAssistOptionText->setLocalizedText(i18n::message("settings.options.off.label"));
     } else {
       std::string reasons;
+      if (percent != 100) reasons = std::to_string(percent) + "%";
       if (optionEnabled) {
-        reasons = effective.assistOption;
+        if (!reasons.empty()) reasons += " / ";
+        reasons += effective.assistOption;
       }
-      if (percent != 100) {
-        if (!reasons.empty()) {
-          reasons += "/";
-        }
-        reasons += std::to_string(percent) + "%";
-      }
-      readyAssistOptionText->setText(i18n::tr("menu.assist.prefix") + reasons);
+      readyAssistOptionText->setText(reasons);
     }
     const bool customRules = profileSelections.ruleset != GameplayRuleset::LR2;
     const bool customLn = effective.longNoteMode != AppSettings::kDefaultLnMode;
@@ -7733,8 +7742,14 @@ void MainMenuScene::buildPlayOptionsModal() {
        .onPlaybackRateSelected = [this](int percent) {
          setPlaybackRateSelection(percent);
        },
-       .onPlaybackModeSelected = [this](const std::string &mode) {
+       .onPlaybackModeSelected = [this](audio::PlaybackMode mode) {
          setPlaybackModeSelection(mode);
+       },
+       .onVisibleTimeChanged = [this](int milliseconds) {
+         context.settings.visibleTimeDurationMilliseconds = milliseconds;
+         if (!context.saveSettings()) SDL_Log("Failed to save visible time");
+         refreshPlayOptionsPanel();
+         refreshReadySettingsSummary();
        },
        .onClubModeToggled = [this]() { toggleGameplayClubMode(); },
        .onQuickRetrySelected = [this](bool enabled) {

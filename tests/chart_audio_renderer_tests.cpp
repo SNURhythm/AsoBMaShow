@@ -26,12 +26,14 @@
 #include <iterator>
 #include <limits>
 #include <new>
+#include <numbers>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace audio_allocation_guard {
@@ -319,6 +321,47 @@ void testRateAndTailSemantics(const std::filesystem::path &root) {
              std::numeric_limits<long long>::max(), -1) ==
              std::numeric_limits<long long>::max(),
          "extreme replay offset subtraction saturates without signed overflow");
+}
+
+void testTimeStretchExport(const std::filesystem::path &root) {
+  auto chart = chartFixture(root, "time-stretch");
+  // A 600 ms tone at a non-native sample rate exercises both resampling stages.
+  std::vector<short> tone(28'800);
+  for (std::size_t i = 0; i < tone.size(); ++i)
+    tone[i] = static_cast<short>(12000 * std::cos(2 * std::numbers::pi * 440 * i / 48000));
+  const auto path = chart->Meta.Folder / "stretched.wav";
+  std::vector<short> fastMono;
+  for (const auto [percent, channels] : {std::pair{50, 1}, std::pair{200, 1}, std::pair{200, 3}}) {
+    std::vector<short> source(tone.size() * channels);
+    for (std::size_t i = 0; i < tone.size(); ++i)
+      source[i * channels + channels - 1] = tone[i];
+    replaceKeysound(*chart, 48000, channels, source);
+    const int voiceFrames = 26'460 * 100 / percent;
+    const chart_audio::RenderOptions options{
+        .playback = {.percent = percent, .mode = audio::PlaybackMode::TimeStretch},
+        .maxMixedFrames = static_cast<std::size_t>(voiceFrames)};
+    expect(guardedRender(*chart, path, options).success,
+           "time stretch respects the voice's exact rate-scaled mixing budget");
+    SF_INFO info{};
+    auto file = asobmashow::audio::openSoundFileHandle(path, SFM_READ, info);
+    std::vector<short> pcm((voiceFrames + 1) * 2);
+    expect(file && info.frames == 88'200 * 100 / percent &&
+               sf_readf_short(file.get(), pcm.data(), voiceFrames + 1) == voiceFrames + 1,
+           "stretched chart follows the same scaled frame grid as pitch shift");
+    int cycles = 0;
+    for (int frame = 2205; frame < 11025; ++frame)
+      if (pcm[frame * 2 - 2] < 0 && pcm[frame * 2] >= 0) ++cycles;
+    expect(std::abs(cycles - 88) <= 3, "200 ms of stretched output retains the 440 Hz pitch");
+    expect(pcm[0] > 11000 && pcm[voiceFrames * 2] == 0 && pcm.back() == 0,
+           "time stretch adds no preroll or trailing audio beyond the voice");
+    if (percent == 200 && channels == 1) fastMono = std::move(pcm);
+    if (channels == 3) {
+      bool identical = fastMono.size() == pcm.size();
+      for (int frame = 0; identical && frame < voiceFrames; ++frame)
+        identical = pcm[2 * frame] == fastMono[2 * frame] && pcm[2 * frame + 1] == 0;
+      expect(identical, "a solo third channel follows the exact mono splice sequence on the left");
+    }
+  }
 }
 
 void testDurationAdmission(const std::filesystem::path &root) {
@@ -1384,7 +1427,12 @@ void testFrameGridPhase(const std::filesystem::path &root) {
 }
 
 void testBmsonMultichannelRendering(const std::filesystem::path &root) {
-  struct Case { int channels, sourceRate, speed, isolatedChannel; long long origin; bool layers; };
+  struct Case {
+    int channels, sourceRate, speed, isolatedChannel;
+    long long origin;
+    bool layers;
+    audio::PlaybackMode mode = audio::PlaybackMode::PitchShift;
+  };
   const std::array cases{
       Case{1, 44100, 100, -1, 0, false},
       Case{2, 48000, 125, -1, -20, false},
@@ -1394,7 +1442,10 @@ void testBmsonMultichannelRendering(const std::filesystem::path &root) {
       Case{4, 48000, 195, 3, 160'030, true},
       Case{5, 32000, 155, -1, 230'100, true},
       Case{6, 48000, 65, -1, -20, true},
-      Case{6, 44100, 125, -1, 280'044, true}};
+      Case{6, 44100, 125, -1, 280'044, true},
+      Case{2, 44100, 75, -1, 120'023, true, audio::PlaybackMode::TimeStretch},
+      Case{4, 44100, 125, 3, 160'030, true, audio::PlaybackMode::TimeStretch},
+      Case{5, 48000, 155, -1, 230'100, true, audio::PlaybackMode::TimeStretch}};
   int index = 0;
   int maximumError = 0;
   std::size_t comparedSamples = 0;
@@ -1404,7 +1455,7 @@ void testBmsonMultichannelRendering(const std::filesystem::path &root) {
     const auto path = fixture.chart->Meta.Folder / "output.wav";
     chart_audio::RenderOptions options{
         .keySoundMode = chart_audio::KeySoundMode::ReplayTiming, .replay = &fixture.replay,
-        .playback = {.percent = c.speed}, .timelineStartMicros = c.origin};
+        .playback = {.percent = c.speed, .mode = c.mode}, .timelineStartMicros = c.origin};
     expect(guardedRender(*fixture.chart, path, options).success, "multichannel bmson exports");
     SF_INFO info{};
     auto file = asobmashow::audio::openSoundFileHandle(path, SFM_READ, info);
@@ -1414,7 +1465,7 @@ void testBmsonMultichannelRendering(const std::filesystem::path &root) {
       throw std::runtime_error("multichannel export truncated");
     const auto origin = BmsonPhaseFixture::frameAt(c.origin, c.speed);
     const auto mixed = fixture.continuous(fixture.replaySchedule(), c.speed,
-                                          std::max(0LL, origin) + info.frames);
+                                          std::max(0LL, origin) + info.frames, c.mode);
     int maximum = 0;
     bool audible = false;
     for (long long frame = 0; frame < info.frames; ++frame)
@@ -1496,6 +1547,7 @@ int main(int argc, char **argv) {
     testNormalDecodedRender(root);
     testUnicodeKeysoundReference(root);
     testRateAndTailSemantics(root);
+    testTimeStretchExport(root);
     testDurationAdmission(root);
     testSelectedLargeRender(root);
     testSelectedHighMixWork(root);

@@ -16,6 +16,7 @@
 #include "PrepMetronomeSound.h"
 #include "PcmResampler.h"
 #include "SoundFileIO.h"
+#include "TimeStretch.h"
 #include "decoder.h"
 
 #include <SDL3/SDL.h>
@@ -300,6 +301,12 @@ struct RenderBudget {
     return true;
   }
 
+  void reportMixProgress(std::size_t frames) {
+    if (frames < 4096 || reportedMixProgress) return;
+    reportedMixProgress = true;
+    logMessage(options, "Chart audio mix started: 4096 frames");
+  }
+
   bool admitFrames(long double frames) {
     if (!checkpoint()) return false;
     if (!std::isfinite(frames) || frames < 0 || frames > maxFrames) {
@@ -375,6 +382,56 @@ bool mixSoundAt(std::vector<float> &mix, const DecodedSound &sound,
   budget.remainingMixedFrames -= targetFrames;
   if (!ensureMixFrames(mix, startFrame + targetFrames + 1, budget)) return false;
   const auto channels = static_cast<std::size_t>(sound.info.channels);
+  if (playback.mode == audio::PlaybackMode::TimeStretch && !playback.neutral()) {
+    // One alignment per voice, shared by every output channel. Normalize only
+    // the frames requested by the splice search and its two read heads. A
+    // clipped start or gain change therefore needs no copy of the PCM prefix.
+    audio::pcm_resampling::Cursor native(normalization, sourceFrames);
+    const auto samplesAt = [&](std::size_t frame) {
+      if (!normalization.direct()) native.seek(frame);
+      const auto *left = sound.pcm.data() +
+          (range.start + (normalization.direct() ? frame : native.left())) * channels;
+      const auto *right = normalization.direct() ? left :
+          sound.pcm.data() + (range.start + native.right()) * channels;
+      return [left, right, phase = native](std::size_t channel) {
+        return left == right ? left[channel] : phase.interpolate(left[channel], right[channel]);
+      };
+    };
+    const auto analysis = [&](std::size_t frame) {
+      if (normalization.direct()) {
+        return audio::time_stretch::analysisSample(
+            sound.pcm.data() + (range.start + frame) * channels, sound.info.channels);
+      }
+      const auto samples = samplesAt(frame);
+      short strongest = samples(0);
+      for (std::size_t channel = 1; channel < channels; ++channel)
+        strongest = audio::time_stretch::analysisSample(strongest, samples(channel));
+      return strongest;
+    };
+    audio::time_stretch::Cursor cursor;
+    auto position = audio::frame_timing::positionAfter(skippedFrames, playback.percent);
+    const auto increment = audio::frame_timing::increment(playback.percent);
+    for (std::size_t begin = 0; begin < targetFrames; begin += 4096) {
+      if (!budget.checkpoint()) return false;
+      const auto end = std::min(begin + 4096, targetFrames);
+      for (auto frame = begin; frame < end; ++frame) {
+        const auto blend = cursor.at(position, increment, *preparedFrames, kOutputSampleRate, analysis);
+        const auto first = samplesAt(blend.first);
+        const auto second = blend.second == blend.first ? first : samplesAt(blend.second);
+        const auto output = (startFrame + frame) * kOutputChannels;
+        for (std::size_t channel = 0; channel < channels; ++channel) {
+          const float a = first(channel);
+          const float value = blend.second == blend.first ? a : a + (second(channel) - a) * blend.weight;
+          const float sample = value * (gain / 32768.0f);
+          mix[output + channel % kOutputChannels] += sample;
+          if (channels == 1) mix[output + 1] += sample;
+        }
+        position += increment;
+      }
+      budget.reportMixProgress(end);
+    }
+    return budget.checkpoint();
+  }
   // Fold channel pairs only after both resampling stages, matching the live
   // mixer's channel % 2 accumulation without clipping a summed int16 frame.
   // Reuse four stereo frames of scratch regardless of source length/channels.
@@ -430,10 +487,7 @@ bool mixSoundAt(std::vector<float> &mix, const DecodedSound &sound,
           position += increment;
         }
       }
-      if (end >= 4096 && !budget.reportedMixProgress) {
-        budget.reportedMixProgress = true;
-        logMessage(budget.options, "Chart audio mix started: 4096 frames");
-      }
+      budget.reportMixProgress(end);
     }
   }
   return budget.checkpoint();
@@ -687,12 +741,10 @@ CollectReplayTimedAudioEvents(const bms_parser::Chart &chart,
 RenderResult RenderChartAudioToWav(const bms_parser::Chart &chart,
                                    const std::filesystem::path &path,
                                    const RenderOptions &options) try {
-  if (!options.playback.valid() ||
-      options.playback.mode != audio::PlaybackMode::PitchShift) {
+  if (!options.playback.valid()) {
     return {.success = false,
             .outputPath = path,
-            .message = "Chart audio export requires a supported PitchShift "
-                       "playback rate"};
+            .message = "Chart audio export requires a valid playback rate and mode"};
   }
   if (options.keySoundMode == KeySoundMode::ReplayTiming &&
       options.replay == nullptr) {

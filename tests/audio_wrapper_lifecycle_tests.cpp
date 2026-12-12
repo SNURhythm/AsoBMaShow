@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
@@ -21,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1843,17 +1845,22 @@ void testConfigurableWrapperRestartsAndRestoresRetainedPcm() {
           "factory receives successful and failed transaction requests in order");
 }
 
-void testPlaybackRateRequiresStoppedPitchShiftAndScalesChartClock() {
-  for (const auto [percent, expectedMicros] :
-       std::array<std::pair<int, long long>, 2>{std::pair{50, 500'000LL},
-                                                std::pair{200, 2'000'000LL}}) {
+void testPlaybackModesScaleChartClockAndPreserveExpectedPitch() {
+  using enum audio::PlaybackMode;
+  std::vector<short> tone(96'000);
+  for (std::size_t i = 0; i < tone.size(); ++i)
+    tone[i] = static_cast<short>(8192 * std::sin(2 * std::numbers::pi * i / 100));
+  std::vector<std::int16_t> neutral;
+  for (const auto playback : std::array<audio::PlaybackRate, 6>{{
+           {50, PitchShift}, {200, PitchShift}, {100, PitchShift},
+           {50, TimeStretch}, {200, TimeStretch}, {100, TimeStretch}}}) {
     Stopwatch stopwatch;
     auto control = std::make_shared<FactoryControl>();
     AudioWrapper wrapper(&stopwatch,
                          std::make_unique<FakeConfigurableFactory>(control));
     std::string error;
 
-    require(!wrapper.setPlaybackRate({.percent = percent}, error) &&
+    require(!wrapper.setPlaybackRate(playback, error) &&
                 error.find("stopped") != std::string::npos,
             "playback-rate mutation rejects a running backend");
     require(wrapper.stopSounds().success,
@@ -1862,32 +1869,49 @@ void testPlaybackRateRequiresStoppedPitchShiftAndScalesChartClock() {
             "clock fixture starts a 48 kHz stream");
     require(wrapper.stopSounds().success,
             "clock fixture drains before rate mutation");
-    require(!wrapper.setPlaybackRate(
-                {.percent = percent, .mode = audio::PlaybackMode::TimeStretch},
-                error) &&
-                error.find("TimeStretch") != std::string::npos,
-            "time-stretch mode fails with an explicit unsupported error");
-    require(wrapper.setPlaybackRate({.percent = percent}, error) &&
-                wrapper.playbackRate() ==
-                    audio::PlaybackRate{.percent = percent},
-            "stopped pitch-shift rate mutation is retained");
+    require(wrapper.setPlaybackRate(playback, error) &&
+                wrapper.playbackRate() == playback,
+            "a stopped backend retains both playback mode and rate");
+    require(!wrapper.setPlaybackRate({.percent = 49, .mode = playback.mode}, error) &&
+                wrapper.playbackRate() == playback,
+            "invalid rates leave the current playback settings intact");
+    // A solo on channel three must drive alignment even with silent front L/R.
+    const int channels = playback.percent == 50 ? 3 : 1;
+    std::vector<short> source(tone.size() * channels);
+    for (std::size_t i = 0; i < tone.size(); ++i)
+      source[(i + 1) * channels - 1] = tone[i];
+    const auto path = PATH("rate-test-tone");
+    require(wrapper.loadGeneratedSound(path, std::move(source), channels, 48000) &&
+                wrapper.playSound(path, audio::Bus::Bgm),
+            "test tone enters the live chart mix");
 
     require(control->renderCallback != nullptr &&
                 control->renderUserData != nullptr,
             "configurable backend exposes the production render callback");
     stopwatch.start();
     std::vector<std::int16_t> output(48'000 * 2);
+    resampling_test::renderAllocations = 0;
+    resampling_test::countRenderAllocations = true;
     control->renderCallback(output.data(), 48'000, 2, control->renderUserData);
+    resampling_test::countRenderAllocations = false;
+    require(resampling_test::renderAllocations == 0,
+            "both playback modes mix the first callback without allocations");
     std::array<std::int16_t, 2> nextOutput{};
     control->renderCallback(nextOutput.data(), 1, 2, control->renderUserData);
     stopwatch.pause();
 
-    require(
-        wrapper.getTimeMicros() == expectedMicros,
-        percent == 50
-            ? "48,000 frames advance 500,000 chart microseconds at 50 percent"
-            : "48,000 frames advance 2,000,000 chart microseconds at 200 "
-              "percent");
+    require(wrapper.getTimeMicros() == playback.percent * 10'000LL,
+            "one output second advances the same chart time in both modes");
+    int cycles = 0;
+    for (std::size_t i = 2; i < output.size(); i += 2)
+      if (output[i - 2] <= 0 && output[i] > 0) ++cycles;
+    const int expected = playback.mode == TimeStretch ? 480 : 480 * playback.percent / 100;
+    require(std::abs(cycles - expected) <= 4,
+            "time stretch preserves the 480 Hz tone while pitch shift scales it");
+    if (playback.neutral()) {
+      if (playback.mode == PitchShift) neutral = output;
+      else require(output == neutral, "100 percent mode selection is bit transparent");
+    }
   }
 }
 
@@ -2242,7 +2266,7 @@ void testWallInterpolationUsesTheRatePublishedWithItsAnchor() {
   callbackData->audioClockAnchorEndMicros->store(2'000'000);
   callbackData->audioClockAnchorWallMicros->store(wallNow - 100'000);
   callbackData->audioClockAnchorRatePercent->store(50);
-  callbackData->playbackRatePercent->store(200);
+  callbackData->playbackRate->store({.percent = 200});
   stopwatch.start();
   const long long interpolated = wrapper.getTimeMicros();
   stopwatch.pause();
@@ -4025,7 +4049,7 @@ int main(int argc, char **argv) {
     testSeekTransitionSerializesConcurrentPlayAndStopEntry();
     testJukeboxProductionStateTransitionsFailClosed();
     testPlaybackSnapshotClockModesRestoreWithoutPrematureEligibility();
-    testPlaybackRateRequiresStoppedPitchShiftAndScalesChartClock();
+    testPlaybackModesScaleChartClockAndPreserveExpectedPitch();
     testPausedMidBufferRateTransitionPreservesPublishedPosition();
     testRunningMidBufferStopAndRateTransitionDoesNotJump();
     testSettingsToneIsAudibleWithoutStartingGameplayClock();

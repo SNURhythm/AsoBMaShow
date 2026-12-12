@@ -75,7 +75,7 @@ void require(bool condition, const char *message) {
   }
 }
 
-void click(Button &button) {
+void click(View &button) {
   SDL_Event down{};
   down.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
   down.button.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
@@ -550,7 +550,7 @@ void testPhoneOptionsReflowWithoutLosingSelection() {
       for (const auto &[section, name] : {
                std::pair{PlayOptionsSection::Target, "pacemaker-choice"},
                {PlayOptionsSection::Random, "play-option-choice"},
-               {PlayOptionsSection::Speed, "playback-rate-slider"},
+               {PlayOptionsSection::Speed, "visible-time-input"},
                {PlayOptionsSection::Assist, "assist-option-choice"},
                {PlayOptionsSection::Gauge, "gauge-choice"}}) {
         panel->scrollToSection(scroll, section);
@@ -689,7 +689,7 @@ void testPlayOptionsChoiceCallbacksLocksAndPopupClosure() {
        .isPlayOptionAllowed = [](const std::string &id) { return id != "RANDOM"; },
        .onLongNoteModeSelected = [&](const std::string &id) { selected.longNoteMode = id; changed(); },
        .onAssistOptionSelected = [&](const std::string &id) { selected.assistOption = id; changed(); },
-       .onPlaybackModeSelected = [&](const std::string &) { changed(); },
+       .onPlaybackModeSelected = [&](audio::PlaybackMode mode) { selected.playbackMode = mode; changed(); },
        .onClubModeToggled = [&] { selected.clubMode = !selected.clubMode; changed(); },
        .onPacemakerSelected = [&](const std::string &id) { selected.pacemakerTarget = id; changed(); }},
       {.width = 620}, &portal);
@@ -764,17 +764,18 @@ void testPlayOptionsChoiceCallbacksLocksAndPopupClosure() {
   require(changes == before && panelChoice(panel, "long-note-mode-choice").selectedId() == "HCN" &&
               panelChoice(panel, "assist-option-choice").selectedId() == "BPM-GUIDE",
           "locked choices retain their saved selections without callbacks");
-  auto *playback = dynamic_cast<DropdownView *>(panel.findViewByName("playback-mode-dropdown"));
-  require(playback && !playback->current.enabled && playback->current.selectedId == "pitch-shift" &&
-              playback->current.options.size() == 2 && !playback->current.options[1].available,
-          "playback lock preserves the visible unsupported time-stretch choice");
+  choosePanelOption(panel, "playback-mode-choice", "time-stretch");
+  require(changes == before && selected.playbackMode == audio::PlaybackMode::PitchShift,
+          "a locked course cannot change its playback mode");
   selected.playbackLocked = false;
   panel.refresh(selected);
   panel.applyYogaLayout();
-  click(*playback->triggerButton);
-  const int beforeUnsupported = changes;
-  click(*playback->optionButtons[1].button);
-  require(playback->current.selectedId == "pitch-shift" && changes == beforeUnsupported, "unsupported playback mode cannot replace pitch shift");
+  choosePanelOption(panel, "playback-mode-choice", "time-stretch");
+  require(selected.playbackMode == audio::PlaybackMode::TimeStretch && selected.playbackRatePercent == 100 &&
+              panelChoice(panel, "playback-mode-choice").selectedId() == "time-stretch",
+          "time stretch is selectable at normal speed independently of the assist choice lock");
+  choosePanelOption(panel, "playback-mode-choice", "pitch-shift");
+  require(selected.playbackMode == audio::PlaybackMode::PitchShift, "players can restore pitch shift");
   panel.closeDropdowns();
   for (const char *name : {"gauge-choice", "gauge-auto-shift-choice", "gauge-lower-bound-choice",
                            "play-option-choice", "pacemaker-choice"}) {
@@ -791,6 +792,63 @@ void testPlayOptionsChoiceCallbacksLocksAndPopupClosure() {
   panel.applyYogaLayout();
   require(!panel.findViewByName("gauge-auto-shift-bounds")->getVisible(),
           "leaving bounded auto-shift hides lower-bound controls");
+}
+
+void testVisibleTimeAndPlaybackAreIndependent() {
+  PlayOptionsPanelState state{.playbackRatePercent = 80,
+                              .playbackMode = audio::PlaybackMode::TimeStretch,
+                              .playbackLocked = true,
+                              .visibleTimeDurationMilliseconds = 501};
+  int saves = 0;
+  PlayOptionsPanelView panel({.onVisibleTimeChanged = [&](int milliseconds) {
+    state.visibleTimeDurationMilliseconds = milliseconds;
+    ++saves;
+  }}, {.width = 420}, nullptr);
+  panel.refresh(state);
+  panel.applyYogaLayout();
+  auto *group = panel.findViewByName("assist-playback");
+  auto *rate = dynamic_cast<SnappedSlider *>(group->findViewByName("playback-rate-slider"));
+  auto *input = dynamic_cast<TextInputBox *>(panel.findViewByName("visible-time-input"));
+  auto *row = panel.findViewByName("visible-time-controls");
+  auto *label = static_cast<TextView *>(panel.findViewByName("scroll-speed-label"));
+  require(rate && rate->value() == 80 && group->findViewByName("playback-mode-choice") &&
+              group->getY() >= panel.findViewByName("assist-option-choice")->getY() &&
+              input && row && input->getY() >= group->getY() + group->getHeight(),
+          "both playback controls belong under Assist and scroll speed has a separate row");
+  require(input->getText() == "300" && label->getText().contains(i18n::tr("settings.controls.green_number.label")),
+          "the compact editor inherits the Green Number unit from Settings");
+  input->onSelected();
+  input->endEditing();
+  require(saves == 0 && state.visibleTimeDurationMilliseconds == 501, "focus alone preserves exact milliseconds");
+  click(*row->getChildren().at(2));
+  require(saves == 1 && state.visibleTimeDurationMilliseconds == AppSettings::greenNumberToDurationMilliseconds(310) &&
+              input->getText() == "310", "the +10 button adjusts green numbers independently of playback locks");
+  state.visibleTimeUseMilliseconds = true;
+  panel.refresh(state);
+  require(input->getText() == "517" && label->getText().contains(i18n::tr("settings.controls.milliseconds.label")),
+          "a Settings unit change reuses the stored duration");
+  click(*row->getChildren().front());
+  require(input->getText() == "507", "the decrement now adjusts milliseconds");
+  const auto edit = [&](const char *value) {
+    input->onSelected();
+    input->setEditingText(value);
+    panel.closeDropdowns();
+  };
+  edit("647");
+  edit("invalid");
+  require(input->getText() == "647" && saves == 3, "closing commits valid input and restores invalid edits");
+  edit("20000");
+  require(state.visibleTimeDurationMilliseconds == AppSettings::kMaxVisibleTimeMs, "typed duration uses Settings limits");
+  click(*panel.findViewByName("visible-time-reset"));
+  require(state.visibleTimeDurationMilliseconds == AppSettings::greenNumberToDurationMilliseconds(400) &&
+              rate->value() == 80 && panelChoice(panel, "playback-mode-choice").selectedId() == "time-stretch",
+          "reset matches Settings and leaves song tempo and pitch mode alone");
+  state.scrollSpeedLocked = true;
+  panel.refresh(state);
+  require(!row->getVisible(), "a NO SPEED course keeps the profile speed editor out of reach");
+  state.scrollSpeedLocked = false;
+  panel.refresh(state);
+  require(row->getVisible() && input->getText() == "667", "leaving a locked course restores the saved duration");
 }
 
 void testViewerCanReselectRandomizedPlayOptions() {
@@ -1157,6 +1215,38 @@ void requireToggleForeground(View *view, const Color &expected) {
             "toggle caption, state, and icon share a contrasting foreground");
   }
   for (auto *child : view->getChildren()) requireToggleForeground(child, expected);
+}
+
+void testPracticePlaybackModes() {
+  int changes = 0;
+  practice::Configuration last;
+  PracticePanelView panel(10'000'000, {.onChanged = [&](const practice::Configuration &value) {
+    last = value;
+    ++changes;
+  }}, nullptr, {});
+  panel.setHeight(1600);
+  panel.refresh({}, {}, std::nullopt, practice::Marker::Start);
+  panel.applyYogaLayout();
+  ScrollView *scroll = nullptr;
+  for (auto *child : panel.getChildren()) {
+    if (auto *candidate = dynamic_cast<ScrollView *>(child)) scroll = candidate;
+  }
+  auto *content = scroll->getContentView();
+  auto *mode = static_cast<ChoiceControlView *>(content->findViewByName("practice-playback-mode-choice"));
+  require(mode && mode->findViewByName("choice-buttons")->getVisible(), "practice exposes both playback modes");
+  click(*mode->findViewByName("choice:stretch"));
+  click(*mode->findViewByName("choice:stretch"));
+  require(changes == 1 && last.playback.mode == audio::PlaybackMode::TimeStretch && last.playback.percent == 100,
+          "practice can select Time Stretch once without changing tempo");
+  click(*content->findViewByName("practice-rate-slider"));
+  const auto stretched = last;
+  require(stretched.playback.mode == audio::PlaybackMode::TimeStretch && stretched.playback.percent != 100,
+          "a practice rate edit retains the chosen playback mode");
+  click(*mode->findViewByName("choice:pitch"));
+  require(last.playback.mode == audio::PlaybackMode::PitchShift && last.playback.percent == stretched.playback.percent,
+          "switching back to Pitch Shift keeps the practice tempo");
+  panel.refresh(stretched, {}, std::nullopt, practice::Marker::Start);
+  require(mode->selectedId() == "stretch" && changes == 3, "loading a practice preset restores its mode silently");
 }
 
 void testPracticeMarkerSelectionIsVisible() {
@@ -1811,6 +1901,8 @@ int main() {
   testSettingsChoicePresentationAndSelection();
   testLocalizedFlickTapModesUseDirectSelection();
   testPracticeMarkerSelectionIsVisible();
+  testPracticePlaybackModes();
+  testVisibleTimeAndPlaybackAreIndependent();
   testToggleWidthsFollowContentAcrossLayouts();
   testToggleSemanticColorsAndGaugeBars();
   testTabsStayDistinctFromSettingChoices();

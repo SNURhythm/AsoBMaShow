@@ -4377,6 +4377,10 @@ PlayOptionsPanelState MusicSelectScene::playOptionsState() const {
       .longNoteMode = selections.longNoteMode,
       .assistOption = selections.assistOption,
       .playbackRatePercent = context.settings.selectedPlaybackRatePercent,
+      .playbackMode = context.settings.selectedPlaybackMode,
+      .visibleTimeDurationMilliseconds = context.settings.visibleTimeDurationMilliseconds,
+      .visibleTimeUseMilliseconds = context.settings.visibleTimeUseMilliseconds,
+      .fixedHiSpeed = context.settings.hispeedFixMode != AppSettings::HiSpeedFixMode::Off,
       .clubMode = context.settings.gameplayClubModeEnabled,
       .quickRetryEnabled = context.settings.quickRetryEnabled,
       .quickRetryAllConditionsFail = context.settings.quickRetryAllConditionsFail,
@@ -4481,13 +4485,17 @@ void MusicSelectScene::openPlayOptions() {
            }
            refreshPlayOptionsModal();
          },
-         .onPlaybackModeSelected = [this](const std::string &mode) {
-           if (mode != "pitch-shift") return;
-           context.settings.selectedPlaybackMode = audio::PlaybackMode::PitchShift;
+         .onPlaybackModeSelected = [this](audio::PlaybackMode mode) {
+           context.settings.selectedPlaybackMode = mode;
            context.settings.sanitize();
            if (!context.saveSettings()) {
              SDL_Log("Failed to save music-select playback mode");
            }
+           refreshPlayOptionsModal();
+         },
+         .onVisibleTimeChanged = [this](int milliseconds) {
+           context.settings.visibleTimeDurationMilliseconds = milliseconds;
+           if (!context.saveSettings()) SDL_Log("Failed to save music-select visible time");
            refreshPlayOptionsModal();
          },
          .onClubModeToggled = [this] {

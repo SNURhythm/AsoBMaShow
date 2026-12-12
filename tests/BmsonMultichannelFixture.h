@@ -107,7 +107,8 @@ struct BmsonMultichannelFixture {
   }
 
   std::vector<float> continuous(std::span<const ScheduledAudioEvent> schedule,
-                                 int speed, std::size_t frames) const {
+                                 int speed, std::size_t frames,
+                                 audio::PlaybackMode mode = audio::PlaybackMode::PitchShift) const {
     AudioCallbackState state;
     std::uint64_t sequence = 0;
     for (const auto &event : schedule)
@@ -120,7 +121,7 @@ struct BmsonMultichannelFixture {
       const auto count = static_cast<unsigned>(std::min<std::size_t>(257, frames - offset));
       audio::playback::ActivateScheduledSounds(state, 0, 44100, count, speed, offset);
       audio::playback::MixActiveSounds(state, std::span(pcm).subspan(offset * 2, count * 2),
-                                       count, 2, 1, 1, speed);
+                                       count, 2, 1, 1, {.percent = speed, .mode = mode}, 44100);
     }
     return pcm;
   }

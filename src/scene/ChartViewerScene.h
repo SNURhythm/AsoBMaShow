@@ -198,7 +198,7 @@ private:
   void setViewerAssistOption(const std::string &option);
   void setViewerLongNoteMode(const std::string &mode);
   void setViewerPlaybackRate(int percent);
-  void setViewerPlaybackMode(const std::string &mode);
+  void setViewerPlaybackMode(audio::PlaybackMode mode);
   void toggleViewerClubMode();
   void refreshViewerOptionControls();
   void setViewerLaneAssign(const std::string &notation);

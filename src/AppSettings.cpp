@@ -602,8 +602,8 @@ void AppSettings::sanitize() {
       ((std::clamp(selectedPlaybackRatePercent, 50, 200) + 2) / 5) * 5;
   switch (selectedPlaybackMode) {
   case audio::PlaybackMode::PitchShift:
-    break;
   case audio::PlaybackMode::TimeStretch:
+    break;
   default:
     selectedPlaybackMode = audio::PlaybackMode::PitchShift;
     break;

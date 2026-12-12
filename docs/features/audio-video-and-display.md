@@ -32,6 +32,15 @@ events. Equal-time events keep their authored order. A missing mapped sound
 or failed allocation leaves the previous schedule intact. The audio callback
 never opens chart files to play a note.
 
+Pitch Shift and Time Stretch share the same chart clock and voice lifetimes.
+Pitch Shift reads the prepared PCM at the selected rate. Time Stretch uses
+waveform-similarity overlap-add in `src/audio/TimeStretch.h`. Each chart voice
+starts on its scheduled frame, then crossfades aligned segments of the source
+at their original pitch. Channels share one set of splice points. The live
+mixer preallocates cursor storage and the offline renderer uses the same
+algorithm for replay audio, including seeks into a sounding voice. At 100%
+both modes use the original playback path.
+
 Gameplay and UI/skin sounds use independent submixes under `ApplicationAudio`.
 `Jukebox` borrows the gameplay processor; scenes obtain system playback through
 `context.systemAudio()`. Each processor owns its commands, voices, PCM and clock.

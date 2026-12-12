@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PagedPcmSound.h"
+#include "PlaybackRate.h"
 
 #include <atomic>
 #include <cstddef>
@@ -17,6 +18,8 @@ struct AudioSettings;
 }
 
 namespace audio {
+
+namespace time_stretch { class Cursor; }
 
 enum class Bus : std::uint8_t { Bgm, Keysound, System, MenuSfx, GameplaySfx };
 
@@ -197,8 +200,11 @@ private:
 
 struct AudioCallbackState {
   AudioCallbackState();
+  ~AudioCallbackState();
 
   std::unique_ptr<PlayingSound[]> playingSounds;
+  // Same slots as playingSounds, kept out of the preview preflight stack copy.
+  std::unique_ptr<audio::time_stretch::Cursor[]> stretchCursors;
   size_t playingSoundCount = 0;
   ScheduledSoundBuffer scheduledSounds;
   size_t scheduledSoundCapacity = kInitialScheduledSoundCapacity;
@@ -348,8 +354,16 @@ void ActivateScheduledSounds(AudioCallbackState &state,
 void MixActiveSounds(AudioCallbackState &state, std::span<float> mixBuffer,
                      std::uint32_t frameCount, int outputChannels,
                      float bgmGain, float keysoundGain,
-                     int playbackRatePercent,
+                     PlaybackRate playback, int sampleRate,
                      MixScope scope = MixScope::AllBuses,
                      float menuSfxGain = 1.0F, float gameplaySfxGain = 1.0F);
+inline void MixActiveSounds(AudioCallbackState &state, std::span<float> mixBuffer,
+                            std::uint32_t frameCount, int outputChannels,
+                            float bgmGain, float keysoundGain, int playbackRatePercent,
+                            MixScope scope = MixScope::AllBuses,
+                            float menuSfxGain = 1.0F, float gameplaySfxGain = 1.0F) {
+  MixActiveSounds(state, mixBuffer, frameCount, outputChannels, bgmGain, keysoundGain,
+                  PlaybackRate{.percent = playbackRatePercent}, 0, scope, menuSfxGain, gameplaySfxGain);
+}
 
 } // namespace audio::playback

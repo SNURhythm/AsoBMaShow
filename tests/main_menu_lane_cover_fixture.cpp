@@ -28,7 +28,7 @@ struct MainMenuPlayOptionsModal {
   void show(PlayOptionsSection target) { section = target; }
   void hide() {}
 };
-namespace course_rules { struct { int percent = 100; } kRequiredPlaybackRate; }
+namespace course_rules { constexpr audio::PlaybackRate kRequiredPlaybackRate{}; }
 inline void SDL_Log(const char *, ...) {}
 struct MainMenuScene {
   struct Context {
@@ -56,7 +56,8 @@ struct MainMenuScene {
   void setLongNoteModeSelection(const std::string &) {}
   void setAssistOptionSelection(const std::string &) {}
   void setPlaybackRateSelection(int) {}
-  void setPlaybackModeSelection(const std::string &) {}
+  void setPlaybackModeSelection(audio::PlaybackMode) {}
+  void refreshReadySettingsSummary() {}
   void toggleGameplayClubMode() {}
   void setPacemakerTargetSelection(const std::string &) {}
   std::string goalPacemakerLabel() const { return "AAA"; }
@@ -78,7 +79,12 @@ int main() {
   const lane_cover::State saved{.laneCoverPercent = 23.4F, .laneCoverEnabled = true,
       .liftEnabled = false, .liftRatio = 0.125F, .hiddenEnabled = true, .hiddenRatio = 0.456F};
   scene.context.settings.presentation().setLaneCoverState(saved);
+  scene.context.settings.selectedPlaybackMode = audio::PlaybackMode::TimeStretch;
+  scene.context.settings.selectedPlaybackRatePercent = 85;
+  scene.context.settings.visibleTimeDurationMilliseconds = 501;
   scene.buildPlayOptionsModal();
+  assert(scene.playOptionsPanel->state.playbackMode == audio::PlaybackMode::TimeStretch);
+  assert(scene.playOptionsPanel->state.visibleTimeDurationMilliseconds == 501);
   assert(scene.playOptionsPanel->state.laneCovers == saved && "opening Play Options loads personal lane covers");
   assert(scene.context.saves == 0);
   auto &change = scene.playOptionsModal->callbacks.onLaneCoversChanged;
@@ -95,6 +101,10 @@ int main() {
   scene.showPlayOptionsModal(PlayOptionsSection::Speed);
   assert(scene.playOptionsModal->section == PlayOptionsSection::Speed);
   assert(scene.playOptionsPanel->state.laneCovers == edited);
+  scene.playOptionsModal->callbacks.onVisibleTimeChanged(625);
+  assert(scene.context.saves == 2 && scene.context.persisted.visibleTimeDurationMilliseconds == 625);
+  assert(scene.context.persisted.selectedPlaybackMode == audio::PlaybackMode::TimeStretch);
+  assert(scene.context.persisted.selectedPlaybackRatePercent == 85);
   scene.hidePlayOptionsModal();
   scene.showPlayOptionsModal();
   assert(scene.playOptionsModal->section == PlayOptionsSection::Default);
@@ -102,6 +112,12 @@ int main() {
   MainMenuScene reopened;
   reopened.context.settings = scene.context.persisted;
   reopened.buildPlayOptionsModal();
+  assert(reopened.playOptionsPanel->state.visibleTimeDurationMilliseconds == 625);
+  reopened.context.settings.visibleTimeUseMilliseconds = true;
+  reopened.context.settings.visibleTimeDurationMilliseconds = 700;
+  reopened.showPlayOptionsModal();
+  assert(reopened.playOptionsPanel->state.visibleTimeUseMilliseconds);
+  assert(reopened.playOptionsPanel->state.visibleTimeDurationMilliseconds == 700);
   assert(reopened.playOptionsPanel->state.laneCovers == edited && "recreated scene uses saved values");
   // Changes from Settings (or another profile's settings) replace the visible values on open.
   reopened.context.settings.presentation().setLaneCoverState(saved);

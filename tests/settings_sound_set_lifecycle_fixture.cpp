@@ -93,6 +93,7 @@ struct SettingsScene {
   View *visibleTabRail = nullptr;
   int saves = 0;
   void persistSettings() { ++saves; }
+  void revealSettingsSearchResult() {} // No search is pending in the picker fixture.
   void initView() {
     visibleTabRail = nullptr;
     rootLayout = new View;

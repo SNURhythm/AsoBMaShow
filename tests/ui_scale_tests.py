@@ -540,7 +540,7 @@ int main() {
       scene.updateSearchFocus();
       assert(header.visible && dock.visible && details.visible && filter.visible && sort.visible);
       for (size_t i=0;i<summaryCells.size();++i) {
-        assert(summaryCells[i].visible==(i==0 || i==2 || i==4));
+        assert(summaryCells[i].visible==(i<=2 || i==4));
         if (!summaryCells[i].visible) continue;
         const auto cell=summaryCells[i].node;
         assert(YGNodeLayoutGetWidth(cell)>=120);

@@ -528,10 +528,9 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
   if (sampleRate <= 0) {
     sampleRate = 44100;
   }
-  const int playbackRatePercent =
-      userData->playbackRatePercent
-          ? userData->playbackRatePercent->load(std::memory_order_acquire)
-          : 100;
+  const auto playback = userData->playbackRate
+      ? userData->playbackRate->load(std::memory_order_acquire)
+      : audio::PlaybackRate{};
 
   long long bufferStartMicros = 0;
   std::int64_t bufferStartFrame = 0;
@@ -541,7 +540,7 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
   if (clockRunning) {
     userData->pendingRenderTiming = timing;
     bufferStartMicros = beginAudioClockBuffer(
-        userData, frameCount, sampleRate, playbackRatePercent, bufferStartFrame);
+        userData, frameCount, sampleRate, playback.percent, bufferStartFrame);
     userData->pendingRenderTiming = {};
   }
 
@@ -559,7 +558,7 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
     const ma_uint32 chunkFrames = std::min(scratchFrames, frameCount - offset);
     if (clockRunning) {
       audio::playback::ActivateScheduledSounds(state, bufferStartMicros,
-          sampleRate, chunkFrames, playbackRatePercent, offset, bufferStartFrame);
+          sampleRate, chunkFrames, playback.percent, offset, bufferStartFrame);
     }
     if (state.playingSoundCount == 0 && !state.scheduledMixPending) {
       fillSilence<Additive>(pOutput +
@@ -587,7 +586,7 @@ void mixAudio(Sample *pOutput, ma_uint32 frameCount, int outputChannels,
             : 1.0f;
     audio::playback::MixActiveSounds(
         state, std::span<float>(mixBuffer, requiredSamples), chunkFrames,
-        outputChannels, bgmGain, keysoundGain, playbackRatePercent, mixScope,
+        outputChannels, bgmGain, keysoundGain, playback, sampleRate, mixScope,
         userData->menuSfxGain ? userData->menuSfxGain->load(std::memory_order_acquire) : 1.0F,
         userData->gameplaySfxGain ? userData->gameplaySfxGain->load(std::memory_order_acquire) : 1.0F);
 
@@ -715,7 +714,7 @@ void AudioWrapper::initializeUserData() {
   userData.audioClockAnchorRatePercent = &audioClockAnchorRatePercent;
   userData.audioClockAnchorSequence = &audioClockAnchorSequence;
   userData.audioClockAnchorWriter = &audioClockAnchorWriter;
-  userData.playbackRatePercent = &playbackRatePercent;
+  userData.playbackRate = &activePlaybackRate;
   userData.bgmGain = &bgmGain;
   userData.keysoundGain = &keysoundGain;
   userData.menuSfxGain = &menuSfxGain;
@@ -740,7 +739,7 @@ void AudioWrapper::invalidateNativePresentationHistory() {
                           {.micros = position,
                            .wallMicros = 0,
                            .endMicros = position,
-                           .ratePercent = playbackRatePercent.load(std::memory_order_acquire)},
+                           .ratePercent = playbackRate().percent},
                           true);
   userData.audioClockTimelineGeneration.fetch_add(1, std::memory_order_release);
   audioClockPublishedMicros.store(position, std::memory_order_release);
@@ -914,7 +913,7 @@ void AudioWrapper::seekClock(long long micros) {
       {.micros = micros,
        .wallMicros = wallMicros,
        .endMicros = micros,
-       .ratePercent = playbackRatePercent.load(std::memory_order_acquire)},
+       .ratePercent = playbackRate().percent},
       true);
   userData.audioClockTimelineGeneration.fetch_add(1, std::memory_order_release);
   audioClockPublishedMicros.store(micros, std::memory_order_release);
@@ -924,13 +923,9 @@ void AudioWrapper::seekClock(long long micros) {
 bool AudioWrapper::setPlaybackRate(audio::PlaybackRate rate,
                                    std::string &errorMessage) {
   errorMessage.clear();
-  if (rate.mode == audio::PlaybackMode::TimeStretch) {
-    errorMessage = "TimeStretch playback mode is not supported";
-    return false;
-  }
   if (!rate.valid()) {
     errorMessage =
-        "Playback rate must be 50%-200% in five-percent PitchShift steps";
+        "Playback requires a supported mode and 50%-200% in five-percent steps";
     return false;
   }
 
@@ -962,7 +957,7 @@ bool AudioWrapper::setPlaybackRate(audio::PlaybackRate rate,
   userData.audioClockTimelineGeneration.fetch_add(1, std::memory_order_acq_rel);
   audioClockBaseMicros.store(rebasedMicros, std::memory_order_release);
   audioClockFrameCursor.store(0, std::memory_order_release);
-  playbackRatePercent.store(rate.percent, std::memory_order_release);
+  activePlaybackRate.store(rate, std::memory_order_release);
   publishAudioClockAnchor(&userData,
                           {.micros = rebasedMicros,
                            .wallMicros = wallMicros,
@@ -976,8 +971,7 @@ bool AudioWrapper::setPlaybackRate(audio::PlaybackRate rate,
 }
 
 audio::PlaybackRate AudioWrapper::playbackRate() const {
-  return {.percent = playbackRatePercent.load(std::memory_order_acquire),
-          .mode = audio::PlaybackMode::PitchShift};
+  return activePlaybackRate.load(std::memory_order_acquire);
 }
 
 std::shared_ptr<const audio::DecodedAssetCache::DecodedSound>
@@ -1260,7 +1254,7 @@ bool AudioWrapper::playSound(const path_t &path, audio::Bus bus,
     return false;
   }
   const int sampleRate = currentSampleRate.load(std::memory_order_acquire);
-  const int speed = playbackRatePercent.load(std::memory_order_acquire);
+  const int speed = playbackRate().percent;
   std::uint64_t position = 0;
   if (restore) {
     position = audio::frame_timing::restoredPosition(
@@ -1761,7 +1755,7 @@ bool AudioWrapper::canRestoreSound(const path_t &path, audio::VoiceRestorePositi
   const auto position = audio::frame_timing::restoredPosition(
       restore.triggerMicros, restore.originMicros,
       currentSampleRate.load(std::memory_order_acquire),
-      playbackRatePercent.load(std::memory_order_acquire));
+      playbackRate().percent);
   return (position >> 32) < sound->outputFrameCount;
 }
 

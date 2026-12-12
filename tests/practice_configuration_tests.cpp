@@ -689,8 +689,8 @@ void testSessionRetainsChartRangeDuringRateAdjustedAttempt() {
   practice::Session session(
       {.startMicros = 2'000'000,
        .endMicros = 9'000'000,
-       .playback = {.percent = 200,
-                    .mode = audio::PlaybackMode::PitchShift}});
+       .playback = {.percent = 195,
+                    .mode = audio::PlaybackMode::TimeStretch}});
   const practice::SkinMenuInputs inputs{
       .lastTimelineMicros = 90'000'000,
       .judgeRank = 100,
@@ -701,20 +701,24 @@ void testSessionRetainsChartRangeDuringRateAdjustedAttempt() {
       .doublePlay = 0,
   };
   session.configureSkinMenu(inputs);
+  expect(session.changeSkinMenuVisibleItem(7, true),
+         "a skin can adjust frequency on a time-stretched practice preset");
   const auto plan = session.beginSkinMenuAttempt();
   expect(plan.has_value() && plan->startMicros == 2'000'000 &&
              plan->endMicros == 9'000'000,
          "practice start returns the original chart-time range");
   expect(session.configuration().startMicros == 2'000'000 &&
              session.configuration().endMicros == 9'000'000 &&
-             session.configuration().playback.percent == 200,
-         "active practice runtime uses the original chart-time range");
+             session.configuration().playback.percent == 200 &&
+             session.configuration().playback.mode == audio::PlaybackMode::TimeStretch,
+         "active practice keeps the original chart range and playback mode");
 
   auto retry = session.freshForRetry();
   retry.configureSkinMenu(inputs);
   const auto retryPlan = retry.beginSkinMenuAttempt();
   expect(retryPlan.has_value() && retryPlan->startMicros == 2'000'000 &&
-             retryPlan->endMicros == 9'000'000,
+             retryPlan->endMicros == 9'000'000 &&
+             retryPlan->playback == session.configuration().playback,
          "fresh practice retry rebuilds the original range from the raw menu "
          "coordinates without changing note selection");
   expect(retry.configuration().startMicros == 2'000'000 &&
@@ -941,10 +945,18 @@ void testPlayabilityIssuesExplainBlockingConfiguration() {
              "Custom judge windows are not available.",
          "custom judge windows receive an availability explanation");
   input.judge.kind = practice::JudgeOverrideKind::Scale;
-  input.playback.mode = audio::PlaybackMode::TimeStretch;
+  input.playback = {.percent = 75, .mode = audio::PlaybackMode::TimeStretch};
+  const auto stretched = practice::sanitize(input, 8'000'000);
+  expect(!practice::firstPlayabilityIssue(input, 8'000'000) &&
+             stretched.playable() && stretched.diagnostics.empty() &&
+             stretched.configuration.playback == input.playback,
+         "time stretch can start practice without changing the saved mode");
+  input.playback.mode = static_cast<audio::PlaybackMode>(99);
+  const auto invalid = practice::sanitize(input, 8'000'000);
   expect(practice::firstPlayabilityIssue(input, 8'000'000) ==
-             "Time Stretch is not available.",
-         "time stretch receives an availability explanation");
+             "Playback mode is invalid." &&
+             !invalid.playable() && !invalid.diagnostics.empty(),
+         "an unknown playback mode still blocks practice");
   input.playback.mode = audio::PlaybackMode::PitchShift;
   input.playback.percent = 73;
   expect(practice::firstPlayabilityIssue(input, 8'000'000) ==

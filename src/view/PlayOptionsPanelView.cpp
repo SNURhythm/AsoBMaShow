@@ -3,6 +3,8 @@
 #include "LaneCoverControlsView.h"
 
 #include "../AssistOptionUtils.h"
+#include "../scene/SettingsSceneShared.h"
+#include "../settings/NumericInput.h"
 #include "../LongNoteModeUtils.h"
 #include "../scene/play/Pacemaker.h"
 #include "Button.h"
@@ -17,6 +19,7 @@
 #include "ScrollView.h"
 #include "SnappedSlider.h"
 #include "TextView.h"
+#include "ViewVisibility.h"
 #include "AppTheme.h"
 #include "../rendering/ResponsiveUi.h"
 
@@ -51,6 +54,30 @@ View *makeSectionHeader(TextView *label, uint32_t glyph, bool separator = true) 
   title->setHeight(28);
   header->addView(title);
   return header;
+}
+
+View *makeNestedControls(const char *name) {
+  auto *children = new View();
+  children->setName(name);
+  children->setFlexDirection(FlexDirection::Column)->setAlignItems(YGAlignStretch);
+  children->setMargin(Edge::Left, 12)->setPadding(Edge::Left, 16)->setGap(8);
+  auto *rule = new View();
+  rule->setPositionType(YGPositionTypeAbsolute);
+  rule->setPosition(Edge::Left, 0)->setPosition(Edge::Top, 0);
+  rule->setWidth(2);
+  YGNodeStyleSetHeightPercent(rule->getNode(), 100);
+  rule->setThemedBackgroundColor(app_theme::hairlineStrong);
+  children->addView(rule);
+  return children;
+}
+
+TextView *makeHelp(const i18n::Text &message) {
+  auto *text = new TextView(kFont, 17);
+  text->setLocalizedText(message);
+  text->setThemedColor(app_theme::textSecondary);
+  text->setWrap(true);
+  text->setWidthPercent(100);
+  return text;
 }
 
 View *makeRow(float height = 48.0f) {
@@ -235,18 +262,8 @@ PlayOptionsPanelView::PlayOptionsPanelView(
   assistOptionChoice->setName("assist-option-choice");
   addView(assistOptionChoice);
 
-  addView(makeSectionHeader(makeLabel(i18n::message("settings.lane.covers.title")), ui_icons::kBars));
-  laneCoverControls = new LaneCoverControlsView([this](const lane_cover::State &covers) {
-    state.laneCovers = covers;
-    if (callbacks.onLaneCoversChanged) callbacks.onLaneCoversChanged(covers);
-  });
-  addView(laneCoverControls);
-
-  auto *playbackGroup = new View();
-  playbackGroup->setFlexDirection(FlexDirection::Column)
-      ->setAlignItems(YGAlignStretch)
-      ->setGap(8);
-  playbackGroup->addView(makeSectionHeader(makeLabel(i18n::message("play_options.playback_rate.label")), ui_icons::kGauge));
+  auto *playbackGroup = makeNestedControls("assist-playback");
+  playbackGroup->addView(makeLabel(i18n::message("play_options.playback_rate.label")));
   auto *playbackRateRow = makeRow();
   playbackRateSlider = new SnappedSlider([this](int percent) {
     if (callbacks.onPlaybackRateSelected) {
@@ -254,7 +271,8 @@ PlayOptionsPanelView::PlayOptionsPanelView(
     }
   });
   playbackRateSlider->setName("playback-rate-slider");
-  playbackRateSlider->setFlex(1.0F)->setMinWidth(180);
+  playbackRateSlider->setFlex(1.0F)->setMinWidth(60);
+  playbackRateSlider->setHeight(rendering::compactMenuCanvasActive ? rendering::compactTouchTarget : 48);
   playbackRateRow->addView(playbackRateSlider);
   playbackRateText = new TextView(kFont, 22);
   playbackRateText->setAlign(TextView::RIGHT);
@@ -263,24 +281,60 @@ PlayOptionsPanelView::PlayOptionsPanelView(
   playbackRateText->setWidth(72);
   playbackRateRow->addView(playbackRateText);
   playbackGroup->addView(playbackRateRow);
-  playbackModeDropdown =
-      new DropdownView({.onOpenChanged =
-                            [this](bool open) {
-                              playbackModeDropdownOpen = open;
-                              refresh(state);
-                            },
-                        .onOptionSelected =
-                            [this](const std::string &mode) {
-                              playbackModeDropdownOpen = false;
-                              if (callbacks.onPlaybackModeSelected) {
-                                callbacks.onPlaybackModeSelected(mode);
-                              }
-                            }},
-                       overlayPortal);
-  playbackModeDropdown->setName("playback-mode-dropdown");
-  playbackModeDropdown->setWidthPercent(100.0f);
-  playbackGroup->addView(playbackModeDropdown);
-  addSection(PlayOptionsSection::Speed, playbackGroup);
+  playbackModeChoice = new ChoiceControlView([this](const std::string &id) {
+    if (state.playbackLocked) return false;
+    if (callbacks.onPlaybackModeSelected) {
+      callbacks.onPlaybackModeSelected(id == "time-stretch"
+          ? audio::PlaybackMode::TimeStretch : audio::PlaybackMode::PitchShift);
+    }
+    return true;
+  }, overlayPortal);
+  playbackModeChoice->setName("playback-mode-choice");
+  playbackGroup->addView(playbackModeChoice);
+  playbackGroup->addView(makeHelp(i18n::message("play_options.playback_rate.help")));
+  addView(playbackGroup);
+
+  scrollSpeedLabel = makeLabel("");
+  scrollSpeedLabel->setName("scroll-speed-label");
+  addSection(PlayOptionsSection::Speed, makeSectionHeader(scrollSpeedLabel, ui_icons::kGauge));
+  // Use the compact Settings stepper in the profile's current display unit.
+  const settings_scene::LayoutMetrics metrics{
+      .compact = true, .bodyTextSize = 18, .offsetButtonWidthSmall = 66,
+      .resetButtonWidth = 94,
+      .actionButtonHeight = rendering::compactMenuCanvasActive
+          ? static_cast<int>(rendering::compactTouchTarget) : 48};
+  visibleTimeInput = settings_scene::makeTextInput(metrics, 96);
+  visibleTimeInput->setName("visible-time-input");
+  visibleTimeInput->onEditingFinished([this](const std::string &text) {
+    const auto value = player_settings::parseInteger(text);
+    // Multiple millisecond durations can display the same green number.
+    const int current = state.visibleTimeDurationMilliseconds;
+    if (!value || text == settings_scene::formatVisibleTimeInputValue(current, state.visibleTimeUseMilliseconds)) {
+      changeVisibleTime(current);
+      return;
+    }
+    changeVisibleTime(state.visibleTimeUseMilliseconds
+        ? std::clamp(*value, AppSettings::kMinVisibleTimeMs, AppSettings::kMaxVisibleTimeMs)
+        : AppSettings::greenNumberToDurationMilliseconds(*value));
+  });
+  auto *reset = settings_scene::makeResetButton(metrics);
+  reset->setName("visible-time-reset");
+  reset->setOnClickListener([this] { changeVisibleTime(AppSettings::greenNumberToDurationMilliseconds(400)); });
+  speedRow = settings_scene::makeSteppedValueRow(metrics, visibleTimeInput, "10", [this](int direction) {
+    changeVisibleTime(settings_scene::adjustVisibleTimeDurationMilliseconds(
+        state.visibleTimeDurationMilliseconds, state.visibleTimeUseMilliseconds, direction * 10));
+  }, reset);
+  speedRow->setName("visible-time-controls");
+  addView(speedRow);
+  scrollSpeedHelp = makeHelp(i18n::message("play_options.scroll_speed.help"));
+  addView(scrollSpeedHelp);
+
+  addView(makeSectionHeader(makeLabel(i18n::message("settings.lane.covers.title")), ui_icons::kBars));
+  laneCoverControls = new LaneCoverControlsView([this](const lane_cover::State &covers) {
+    state.laneCovers = covers;
+    if (callbacks.onLaneCoversChanged) callbacks.onLaneCoversChanged(covers);
+  });
+  addView(laneCoverControls);
 
   addView(makeSectionHeader(makeLabel(i18n::message("play_options.club_mode.label")), ui_icons::kPlay));
   clubModeButtonContent = new ToggleButtonContent("", 18, 17);
@@ -303,17 +357,7 @@ PlayOptionsPanelView::PlayOptionsPanelView(
     }, overlayPortal, 18, 0, true, "on");
     quickRetryChoice->setName("quick-retry-choice");
     addView(quickRetryChoice);
-    auto *children = new View();
-    children->setName("quick-retry-children");
-    children->setFlexDirection(FlexDirection::Column)->setAlignItems(YGAlignStretch);
-    children->setMargin(Edge::Left, 12)->setPadding(Edge::Left, 16)->setGap(8);
-    auto *rule = new View();
-    rule->setPositionType(YGPositionTypeAbsolute);
-    rule->setPosition(Edge::Left, 0)->setPosition(Edge::Top, 0);
-    rule->setWidth(2);
-    YGNodeStyleSetHeightPercent(rule->getNode(), 100);
-    rule->setThemedBackgroundColor(app_theme::hairlineStrong);
-    children->addView(rule);
+    auto *children = makeNestedControls("quick-retry-children");
     const auto addChildLabel = [&](const char *key) {
       auto *label = new TextView(kFont, 16);
       label->setLocalizedText(i18n::message(key));
@@ -403,6 +447,9 @@ void PlayOptionsPanelView::refresh(const PlayOptionsPanelState &newState) {
       (state.profileId != newState.profileId || state.ruleset != newState.ruleset)) {
     playOptionSection->resetLaneOrderDraft();
   }
+  const bool resetVisibleTimeInput = state.profileId != newState.profileId ||
+      state.visibleTimeUseMilliseconds != newState.visibleTimeUseMilliseconds ||
+      state.visibleTimeDurationMilliseconds != newState.visibleTimeDurationMilliseconds;
   state = newState;
   rulesetChoice->refresh({.label = i18n::message("play_options.ruleset.label"),
       .selectedId = std::string(gameplayRulesetId(state.ruleset)),
@@ -474,16 +521,22 @@ void PlayOptionsPanelView::refresh(const PlayOptionsPanelState &newState) {
                                  .value = state.playbackRatePercent,
                                  .enabled = !state.playbackLocked});
   }
-  if (playbackModeDropdown != nullptr) {
-    playbackModeDropdown->refresh(
-        {.label = i18n::message("play_options.mode.label"),
-         .selectedId = "pitch-shift",
-         .options = {{.id = "pitch-shift", .label = i18n::message("play_options.pitch_shift.label")},
-                     {.id = "time-stretch",
-                      .label = i18n::message("play_options.time_stretch_unavailable.label"),
-                      .available = false}},
-         .open = playbackModeDropdownOpen,
-         .enabled = !state.playbackLocked});
+  playbackModeChoice->refresh({
+      .label = i18n::message("play_options.mode.label"),
+      .selectedId = state.playbackMode == audio::PlaybackMode::TimeStretch ? "time-stretch" : "pitch-shift",
+      .options = {{.id = "pitch-shift", .label = i18n::message("play_options.pitch_shift.label")},
+                  {.id = "time-stretch", .label = i18n::message("play_options.time_stretch.label")}},
+      .enabled = !state.playbackLocked});
+  scrollSpeedLabel->setLocalizedText(i18n::message("play_options.scroll_speed.label",
+      {{"unit", i18n::message(state.visibleTimeUseMilliseconds
+          ? "settings.controls.milliseconds.label" : "settings.controls.green_number.label")}}));
+  view_visibility::setLayoutVisible(speedRow, !state.scrollSpeedLocked);
+  scrollSpeedHelp->setLocalizedText(i18n::message(state.scrollSpeedLocked
+      ? "play_options.scroll_speed.course" : state.fixedHiSpeed
+      ? "play_options.scroll_speed.help" : "play_options.scroll_speed.off"));
+  if (!visibleTimeInput->getSelected() || resetVisibleTimeInput) {
+    visibleTimeInput->setEditingText(settings_scene::formatVisibleTimeInputValue(
+        state.visibleTimeDurationMilliseconds, state.visibleTimeUseMilliseconds));
   }
   if (clubModeButton != nullptr && clubModeButtonContent != nullptr) {
     clubModeButtonContent->setChecked(state.clubMode);
@@ -531,6 +584,14 @@ void PlayOptionsPanelView::refresh(const PlayOptionsPanelState &newState) {
   }
 }
 
+void PlayOptionsPanelView::changeVisibleTime(int milliseconds) {
+  visibleTimeInput->setEditingText(settings_scene::formatVisibleTimeInputValue(
+      milliseconds, state.visibleTimeUseMilliseconds));
+  if (state.scrollSpeedLocked || milliseconds == state.visibleTimeDurationMilliseconds) return;
+  state.visibleTimeDurationMilliseconds = milliseconds;
+  if (callbacks.onVisibleTimeChanged) callbacks.onVisibleTimeChanged(milliseconds);
+}
+
 void PlayOptionsPanelView::setLaneOrderMessage(std::string message,
                                                bool error) {
   if (playOptionSection != nullptr) {
@@ -541,11 +602,11 @@ void PlayOptionsPanelView::setLaneOrderMessage(std::string message,
 void PlayOptionsPanelView::closeDropdowns() {
   for (auto *choice : {rulesetChoice, gaugeChoice, gaugeAutoShiftChoice,
                       gaugeLowerBoundChoice, longNoteModeChoice,
-                      assistOptionChoice, quickRetryChoice, quickRetryFailurePolicyChoice,
+                      assistOptionChoice, playbackModeChoice, quickRetryChoice, quickRetryFailurePolicyChoice,
                       retryPatternChoice, pacemakerChoice, pacemakerDisplayChoice}) {
     if (choice) choice->closeMenu();
   }
   if (playOptionSection) playOptionSection->closeDropdowns();
-  playbackModeDropdownOpen = false;
+  visibleTimeInput->endEditing();
   refresh(state);
 }

@@ -1915,15 +1915,19 @@ void testIrDefaultsMigrationAndOriginSanitization() {
 void testPlaybackSelectionSanitizationAndLegacyDefaults() {
   AppSettings rounded;
   rounded.selectedPlaybackRatePercent = 73;
+  rounded.selectedPlaybackMode = audio::PlaybackMode::TimeStretch;
   rounded.sanitize();
-  expect(rounded.selectedPlaybackRatePercent == 75,
-         "normal-play rate rounds to the nearest supported step");
+  expect(rounded.selectedPlaybackRatePercent == 75 &&
+             rounded.selectedPlaybackMode == audio::PlaybackMode::TimeStretch,
+         "normal-play rate rounds without changing time stretch");
 
   AppSettings clamped;
   clamped.selectedPlaybackRatePercent = 250;
+  clamped.selectedPlaybackMode = static_cast<audio::PlaybackMode>(99);
   clamped.sanitize();
-  expect(clamped.selectedPlaybackRatePercent == 200,
-         "normal-play rate clamps to the supported maximum");
+  expect(clamped.selectedPlaybackRatePercent == 200 &&
+             clamped.selectedPlaybackMode == audio::PlaybackMode::PitchShift,
+         "normal play clamps excessive rates and resets unknown modes");
 
   AppSettings musicPlayerRounded;
   musicPlayerRounded.musicPlayerPlaybackRatePercent = 73;
@@ -1940,6 +1944,17 @@ void testPlaybackSelectionSanitizationAndLegacyDefaults() {
          "invalid music-player mode falls back to pitch shift");
 
   TempDirectory temp;
+  const auto stretchPath = temp.path() / "time-stretch-settings.json";
+  std::string error;
+  expect(AppSettingsStore::Save(stretchPath, rounded, error),
+         "time-stretch settings save");
+  const auto restored = AppSettingsStore::Load(stretchPath);
+  expect(restored.status == AppSettingsLoadStatus::Loaded &&
+             restored.settings.selectedPlaybackRatePercent == 75 &&
+             restored.settings.selectedPlaybackMode == audio::PlaybackMode::TimeStretch &&
+             restored.settings.musicPlayerPlaybackMode == audio::PlaybackMode::PitchShift,
+         "gameplay time stretch round-trips independently of music player mode");
+
   const auto path = temp.path() / "legacy-neutral-settings.json";
   writeFile(path, R"({"schemaVersion":1,"audioOffsetMs":12})");
   const auto legacy = AppSettingsStore::Load(path);

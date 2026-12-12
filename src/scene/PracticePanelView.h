@@ -11,6 +11,7 @@
 #include <vector>
 
 class Button;
+class ChoiceControlView;
 class DropdownView;
 class OverlayPortal;
 class SnappedSlider;
@@ -60,7 +61,6 @@ private:
     Gauge,
     GaugeAutoShift,
     GaugeLowerBound,
-    Mode,
     Count
   };
 
@@ -89,6 +89,7 @@ private:
   SnappedSlider *startingGaugeSlider = nullptr;
   SnappedSlider *judgeSlider = nullptr;
   SnappedSlider *rateSlider = nullptr;
+  ChoiceControlView *playbackModeChoice = nullptr;
   TextView *countInValueText = nullptr;
   TextView *startingGaugeValueText = nullptr;
   TextView *judgeValueText = nullptr;

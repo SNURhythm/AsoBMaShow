@@ -1,6 +1,7 @@
 #include "AudioMix.h"
 #include "AudioFrameTiming.h"
 #include "PcmResampler.h"
+#include "TimeStretch.h"
 #include "../settings/AudioVideoSettings.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 
 AudioCallbackState::AudioCallbackState()
     : playingSounds(std::make_unique<PlayingSound[]>(kMaxActiveSounds)),
+      stretchCursors(std::make_unique<audio::time_stretch::Cursor[]>(kMaxActiveSounds)),
       scheduledSounds(kInitialScheduledSoundCapacity),
       commandQueue(
           std::make_unique<AudioCommand[]>(kCombinedAudioCommandQueueSize)),
@@ -19,6 +21,8 @@ AudioCallbackState::AudioCallbackState()
   activeNonSystemVoices.store(0, std::memory_order_relaxed);
   scheduledNonSystemSounds.store(0, std::memory_order_relaxed);
 }
+
+AudioCallbackState::~AudioCallbackState() = default;
 
 namespace audio {
 namespace {
@@ -102,6 +106,7 @@ void removeActiveSoundAt(AudioCallbackState &state, size_t index) {
   --state.playingSoundCount;
   if (index < state.playingSoundCount) {
     state.playingSounds[index] = state.playingSounds[state.playingSoundCount];
+    state.stretchCursors[index] = state.stretchCursors[state.playingSoundCount];
   }
 }
 
@@ -530,6 +535,7 @@ void CommitOutputRateTransition(OutputRateTransition transition,
 
   for (size_t index = 0; index < state.playingSoundCount; ++index) {
     auto &playingSound = state.playingSounds[index];
+    state.stretchCursors[index] = {};
     playingSound.sourceFrameQ32 =
         remapQ32(playingSound.sourceFrameQ32, transition.previousSampleRate,
                  transition.targetSampleRate);
@@ -631,6 +637,7 @@ static bool appendActiveSound(AudioCallbackState &state, SoundData *soundData, B
     transferControl = false;
   }
   soundData->playing = true;
+  state.stretchCursors[state.playingSoundCount] = {};
   state.playingSounds[state.playingSoundCount++] = {
       .soundData = soundData,
       .bus = bus,
@@ -1155,7 +1162,7 @@ void ActivateScheduledSounds(AudioCallbackState &state,
 static void MixActiveSpan(AudioCallbackState &state, std::span<float> mixBuffer,
                      std::uint32_t frameCount, int outputChannels,
                      float bgmGain, float keysoundGain,
-                     int playbackRatePercent, MixScope scope,
+                     PlaybackRate playback, int sampleRate, MixScope scope,
                      float menuSfxGain, float gameplaySfxGain) {
   constexpr float kMixHeadroom = 0.9f;
   if (outputChannels <= 0 ||
@@ -1163,7 +1170,8 @@ static void MixActiveSpan(AudioCallbackState &state, std::span<float> mixBuffer,
     return;
   }
 
-  const std::uint64_t rateIncrement = rateIncrementQ32(playbackRatePercent);
+  const std::uint64_t rateIncrement = rateIncrementQ32(playback.percent);
+  const bool stretch = playback.mode == PlaybackMode::TimeStretch && !playback.neutral();
   size_t soundIndex = 0;
   while (soundIndex < state.playingSoundCount) {
     PlayingSound &playingSound = state.playingSounds[soundIndex];
@@ -1206,7 +1214,7 @@ static void MixActiveSpan(AudioCallbackState &state, std::span<float> mixBuffer,
     bool finished = false;
     // Select PCM storage once per voice; contiguous gameplay audio must not
     // pay page-publication branches for every interpolated sample.
-    const auto mixFrames = [&]<bool Paged>() {
+    const auto mixFrames = [&]<bool Paged, bool Stretch>() {
       size_t cachedPage = std::numeric_limits<size_t>::max();
       const short *cachedSamples = nullptr;
       const auto frameSamples = [&](size_t frame) {
@@ -1229,17 +1237,29 @@ static void MixActiveSpan(AudioCallbackState &state, std::span<float> mixBuffer,
         if (playingSound.loop && positionQ32 >= loopLengthQ32) {
           positionQ32 %= loopLengthQ32;
         }
-        const size_t leftFrame = static_cast<size_t>(positionQ32 >> 32);
+        size_t leftFrame = static_cast<size_t>(positionQ32 >> 32);
         if (leftFrame >= source.frameCount) {
           finished = true;
           break;
         }
-        const size_t rightFrame = leftFrame + 1 < source.frameCount
-                                      ? leftFrame + 1
-                                      : leftFrame;
-        const float fraction =
-            static_cast<float>(positionQ32 & kQ32FractionMask) /
-            static_cast<float>(kQ32One);
+        size_t rightFrame;
+        float fraction;
+        if constexpr (Stretch) {
+          // Chart time and voice lifetime still use the exact Q32 cursor. Only
+          // the PCM read heads change, with one shared blend for all channels.
+          const auto blend = state.stretchCursors[soundIndex].at(
+              positionQ32, rateIncrement, source.frameCount, sampleRate,
+              [&](size_t index) {
+                return time_stretch::analysisSample(frameSamples(index), channels);
+              });
+          leftFrame = blend.first;
+          rightFrame = blend.second;
+          fraction = blend.weight;
+        } else {
+          rightFrame = leftFrame + 1 < source.frameCount ? leftFrame + 1 : leftFrame;
+          fraction = static_cast<float>(positionQ32 & kQ32FractionMask) /
+                     static_cast<float>(kQ32One);
+        }
         const short *leftSamples = frameSamples(leftFrame);
         const short *rightSamples = frameSamples(rightFrame);
         // Paged callers preflight the whole block before activation. Guard direct
@@ -1289,9 +1309,13 @@ static void MixActiveSpan(AudioCallbackState &state, std::span<float> mixBuffer,
       }
       return true;
     };
+    // Paged sources belong to the neutral-rate preview stream. Only chart
+    // voices have fully resident PCM for time-stretch analysis.
     const bool mixed = source.paged != nullptr
-        ? mixFrames.template operator()<true>()
-        : mixFrames.template operator()<false>();
+        ? mixFrames.template operator()<true, false>()
+        : stretch && !IsSystemBus(playingSound.bus)
+            ? mixFrames.template operator()<false, true>()
+            : mixFrames.template operator()<false, false>();
     if (!mixed) return;
 
     playingSound.sourceFrameQ32 = positionQ32;
@@ -1310,7 +1334,7 @@ static void MixActiveSpan(AudioCallbackState &state, std::span<float> mixBuffer,
 void MixActiveSounds(AudioCallbackState &state, std::span<float> mixBuffer,
                      std::uint32_t frameCount, int outputChannels,
                      float bgmGain, float keysoundGain,
-                     int playbackRatePercent, MixScope scope,
+                     PlaybackRate playback, int sampleRate, MixScope scope,
                      float menuSfxGain, float gameplaySfxGain) {
   if (outputChannels <= 0 || mixBuffer.size() < static_cast<size_t>(frameCount) * outputChannels)
     return;
@@ -1324,7 +1348,7 @@ void MixActiveSounds(AudioCallbackState &state, std::span<float> mixBuffer,
     if (boundary > cursor) {
       MixActiveSpan(state, mixBuffer.subspan(static_cast<size_t>(cursor) * outputChannels),
                     boundary - cursor, outputChannels, bgmGain, keysoundGain,
-                    playbackRatePercent, scope, menuSfxGain, gameplaySfxGain);
+                    playback, sampleRate, scope, menuSfxGain, gameplaySfxGain);
       cursor = boundary;
     }
     if (!due || offset >= frameCount) break;

@@ -449,6 +449,7 @@ private:
     std::string assistOption = assist_options::kOff;
     bool longNoteModeLocked = false;
     bool assistOptionLocked = false;
+    bool scrollSpeedLocked = false;
   };
   int lastLayoutWidth = -1;
   int lastLayoutHeight = -1;
@@ -545,7 +546,7 @@ private:
   void setPacemakerTargetSelection(const std::string &target);
   void refreshPacemakerTargetButtons();
   void setPlaybackRateSelection(int percent);
-  void setPlaybackModeSelection(const std::string &mode);
+  void setPlaybackModeSelection(audio::PlaybackMode mode);
   void toggleGameplayClubMode();
   void refreshPlaybackSelectionControls();
   void refreshPlayOptionsPanel();
