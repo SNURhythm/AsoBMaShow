@@ -143,12 +143,36 @@ int main(int argc, char **argv) {
     const auto large = std::numeric_limits<float>::max();
     require(!rendering::renderTextureRegionTint({1}, 0, 0, 0, 1, 1, nan) &&
             !rendering::renderTextureRegion({1}, 0, nan, 0, 1, 1) &&
-            !rendering::renderTextureRegion({1}, 0, large, 0, large, 1),
-            "invalid region and tint must not reach bgfx");
+            !rendering::renderTextureRegion({1}, 0, large, 0, large, 1) &&
+            !rendering::bindTexturedQuad({0, 0, 1, 1}, {0, 0, nan, 0}),
+            "invalid region, UV or tint reached bgfx");
+    rendering::PosTexCoord0Vertex::ms_decl.stride = 16;
+    require(!rendering::screenSpaceQuad(), "mismatched vertex layout accepted");
     rendering::window_width = 0;
     require(!rendering::renderTextureRegion({1}, 0, 0, 0, 1, 1) &&
             bgfx::allocations == 0 && bgfx::submissions == 0,
             "missing viewport must fail before allocating a quad");
+    return 0;
+  }
+  if (scenario == "texture-coordinates") {
+    auto check = [](float left, float top, float right, float bottom,
+                    float u0, float v0, float u1, float v1) {
+      const rendering::PosTexCoord0Vertex expected[] = {
+          {left, bottom, 0, u0, v1}, {right, bottom, 0, u1, v1},
+          {left, top, 0, u0, v0}, {right, top, 0, u1, v0}};
+      const uint16_t indices[] = {0, 1, 2, 1, 3, 2};
+      require(std::memcmp(bgfx::vb.data(), expected, sizeof(expected)) == 0 &&
+              std::memcmp(bgfx::ib.data(), indices, sizeof(indices)) == 0,
+              "textured quad coordinates or winding changed");
+    };
+    require(rendering::screenSpaceQuad(), "clip-space quad failed");
+    check(-1, 1, 1, -1, 0, 0, 1, 1);
+    require(rendering::renderTextureRegion({1}, 0, 25, 0, 50, 25), "texture region failed");
+    check(25, 0, 75, 25, 0.25f, 0, 0.75f, 0.5f);
+    require(rendering::bindTexturedQuad({5, 10, 95, 40}), "letterboxed media failed");
+    check(5, 10, 95, 40, 0, 0, 1, 1);
+    require(rendering::bindTexturedQuad({0, 0, 2, 3}, {0, 4, 5, 0}), "tiled sprite failed");
+    check(0, 0, 2, 3, 0, 4, 5, 0);
     return 0;
   }
   if (scenario == "legacy-batches") {
@@ -239,6 +263,7 @@ with tempfile.TemporaryDirectory(prefix='rendering-transient-boundary-') as dire
         print(error.stderr)
         raise
     # null-data case is safe only once the returned-size guards exist.
-    for scenario in ('vertex-preflight', 'index-preflight', 'vertex-short', 'index-short', 'null', 'success', 'legacy-batches', 'invalid-inputs'):
+    for scenario in ('vertex-preflight', 'index-preflight', 'vertex-short', 'index-short', 'null',
+                     'success', 'legacy-batches', 'invalid-inputs', 'texture-coordinates'):
         subprocess.run([str(binary), scenario], check=True)
 print('Common transient allocation boundaries passed')

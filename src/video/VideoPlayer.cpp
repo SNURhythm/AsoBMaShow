@@ -555,8 +555,6 @@ bool VideoPlayer::renderFullscreen(
   if (!bgfx::isValid(program) || (brightness && !bgfx::isValid(fullscreenTint)) ||
       !std::isfinite(viewWidth) || !std::isfinite(viewHeight) ||
       viewWidth <= 0.0F || viewHeight <= 0.0F ||
-      bgfx::getAvailTransientVertexBuffer(4, rendering::PosTexCoord0Vertex::ms_decl) < 4 ||
-      bgfx::getAvailTransientIndexBuffer(6) < 6 ||
       !bgfx::isValid(s_texY) || !bgfx::isValid(s_texU) ||
       (presentingHardwareFrame
           ? (!bgfx::isValid(hardwareTextures.planes[0]) ||
@@ -568,55 +566,12 @@ bool VideoPlayer::renderFullscreen(
     return false;
   }
 
-  // Submit a quad with the video texture
-  bgfx::TransientVertexBuffer tvb{};
-  bgfx::TransientIndexBuffer tib{};
-
-  //  SDL_Log("Rendering video texture frame %d; time: %f", currentFrame,
-  //  currentFrame / 30.0f);
-
-  bgfx::VertexLayout &layout = rendering::PosTexCoord0Vertex::ms_decl;
-  bgfx::allocTransientVertexBuffer(&tvb, 4, layout);
-  bgfx::allocTransientIndexBuffer(&tib, 6);
-  auto *vertex = (rendering::PosTexCoord0Vertex *)tvb.data;
-
-  // Define quad vertices
-  vertex[0].x = viewX;
-  vertex[0].y = viewY + viewHeight;
-  vertex[0].z = 0.0f;
-  vertex[0].u = 0.0f;
-  vertex[0].v = 1.0f;
-
-  vertex[1].x = viewX + viewWidth;
-  vertex[1].y = viewY + viewHeight;
-  vertex[1].z = 0.0f;
-  vertex[1].u = 1.0f;
-  vertex[1].v = 1.0f;
-
-  vertex[2].x = viewX;
-  vertex[2].y = viewY;
-  vertex[2].z = 0.0f;
-  vertex[2].u = 0.0f;
-  vertex[2].v = 0.0f;
-
-  vertex[3].x = viewX + viewWidth;
-  vertex[3].y = viewY;
-  vertex[3].z = 0.0f;
-  vertex[3].u = 1.0f;
-  vertex[3].v = 0.0f;
-
-  // Define quad indices
-  auto *indices = (uint16_t *)tib.data;
-  indices[0] = 0;
-  indices[1] = 1;
-  indices[2] = 2;
-  indices[3] = 1;
-  indices[4] = 3;
-  indices[5] = 2;
+  if (!rendering::bindTexturedQuad(
+          {viewX, viewY, viewX + viewWidth, viewY + viewHeight})) {
+    return false;
+  }
   bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                  BGFX_STATE_BLEND_ALPHA);
-  bgfx::setVertexBuffer(0, &tvb);
-  bgfx::setIndexBuffer(&tib);
   if (presentingHardwareFrame) {
     bgfx::setTexture(0, s_texY, hardwareTextures.planes[0]);
     bgfx::setTexture(1, s_texU, hardwareTextures.planes[1]);

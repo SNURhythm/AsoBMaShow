@@ -87,34 +87,20 @@ bool renderFullscreenTextureTint(bgfx::TextureHandle texture,
 namespace {
 bool bindTextureRegion(bgfx::TextureHandle texture, float x, float y,
                        float width, float height) {
-  const float right = x + width;
-  const float bottom = y + height;
   if (!bgfx::isValid(texture) || window_width <= 0 || window_height <= 0 ||
-      width <= 0.0f || height <= 0.0f || !std::isfinite(x) ||
-      !std::isfinite(y) || !std::isfinite(right) || !std::isfinite(bottom)) {
+      width <= 0.0f || height <= 0.0f) {
     return false;
   }
+  const float right = x + width;
+  const float bottom = y + height;
   const float invW = 1.0f / static_cast<float>(window_width);
   const float invH = 1.0f / static_cast<float>(window_height);
-  const float u0 = x * invW;
-  const float v0 = y * invH;
-  const float u1 = right * invW;
-  const float v1 = bottom * invH;
-
-  bgfx::TransientVertexBuffer tvb{};
-  bgfx::TransientIndexBuffer tib{};
-
-  if (!allocateTransientQuad(tvb, tib, PosTexCoord0Vertex::ms_decl)) return false;
-  auto *vertex = reinterpret_cast<PosTexCoord0Vertex *>(tvb.data);
-  vertex[0] = {x, bottom, 0.0f, u0, v1};
-  vertex[1] = {right, bottom, 0.0f, u1, v1};
-  vertex[2] = {x, y, 0.0f, u0, v0};
-  vertex[3] = {right, y, 0.0f, u1, v0};
-  bx::memCopy(tib.data, s_quadIndices, sizeof(s_quadIndices));
+  if (!bindTexturedQuad({x, y, right, bottom},
+                        {x * invW, y * invH, right * invW, bottom * invH})) {
+    return false;
+  }
 
   const auto s_texColor = UniformCache::getInstance().getSampler("s_texColor");
-  bgfx::setVertexBuffer(0, &tvb);
-  bgfx::setIndexBuffer(&tib);
   bgfx::setTexture(0, s_texColor, texture);
   bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                  BGFX_STATE_BLEND_ALPHA);

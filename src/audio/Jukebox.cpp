@@ -4272,48 +4272,14 @@ bool Jukebox::renderImage(ImageData &image, int viewId,
   if (!bgfx::isValid(image.texture) || !bgfx::isValid(program) ||
       !bgfx::isValid(s_texColor) || image.width <= 0 || image.height <= 0 ||
       rendering::window_width <= 0 || rendering::window_height <= 0 ||
-      (directBrightness && !bgfx::isValid(bgaFullscreenTint)) ||
-      bgfx::getAvailTransientVertexBuffer(4, rendering::PosTexCoord0Vertex::ms_decl) < 4 ||
-      bgfx::getAvailTransientIndexBuffer(6) < 6) {
+      (directBrightness && !bgfx::isValid(bgaFullscreenTint))) {
     return false;
   }
-  bgfx::TransientVertexBuffer tvb{};
-  bgfx::TransientIndexBuffer tib{};
-
-  bgfx::allocTransientVertexBuffer(&tvb, 4,
-                                   rendering::PosTexCoord0Vertex::ms_decl);
-  bgfx::allocTransientIndexBuffer(&tib, 6);
-  auto *vertex = (rendering::PosTexCoord0Vertex *)tvb.data;
   const auto rect = calculateBgaRect(image.width, image.height);
-  vertex[0].x = rect.x;
-  vertex[0].y = rect.y + rect.height;
-  vertex[0].z = 0.0f;
-  vertex[0].u = 0.0f;
-  vertex[0].v = 1.0f;
-  vertex[1].x = rect.x + rect.width;
-  vertex[1].y = rect.y + rect.height;
-  vertex[1].z = 0.0f;
-  vertex[1].u = 1.0f;
-  vertex[1].v = 1.0f;
-  vertex[2].x = rect.x;
-  vertex[2].y = rect.y;
-  vertex[2].z = 0.0f;
-  vertex[2].u = 0.0f;
-  vertex[2].v = 0.0f;
-  vertex[3].x = rect.x + rect.width;
-  vertex[3].y = rect.y;
-  vertex[3].z = 0.0f;
-  vertex[3].u = 1.0f;
-  vertex[3].v = 0.0f;
-  auto *indices = (uint16_t *)tib.data;
-  indices[0] = 0;
-  indices[1] = 1;
-  indices[2] = 2;
-  indices[3] = 1;
-  indices[4] = 3;
-  indices[5] = 2;
-  bgfx::setVertexBuffer(0, &tvb);
-  bgfx::setIndexBuffer(&tib);
+  if (!rendering::bindTexturedQuad(
+          {rect.x, rect.y, rect.x + rect.width, rect.y + rect.height})) {
+    return false;
+  }
   bgfx::setTexture(0, s_texColor, image.texture);
   bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                  BGFX_STATE_BLEND_ALPHA);
