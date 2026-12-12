@@ -1,9 +1,9 @@
 #include "IrHttpClient.h"
 
 #include "../targets.h"
+#include "../utils/Ascii.h"
 
 #include <algorithm>
-#include <cctype>
 #include <limits>
 #include <mutex>
 #include <string_view>
@@ -25,13 +25,7 @@ constexpr std::size_t kMaximumHeaderValueBytes = 8 * 1024;
 constexpr std::size_t kMaximumSafeResponseHeaderBytes = 2 * 1024;
 constexpr std::size_t kMaximumDiagnosticBytes = 512;
 
-bool asciiCaseEqual(std::string_view first, std::string_view second) {
-  return first.size() == second.size() &&
-         std::ranges::equal(first, second, [](unsigned char left,
-                                             unsigned char right) {
-           return std::tolower(left) == std::tolower(right);
-         });
-}
+using asobmshow::ascii::equalsIgnoreCase;
 
 bool validHeaderName(std::string_view name) {
   if (name.empty() || name.size() > kMaximumHeaderNameBytes) {
@@ -39,7 +33,7 @@ bool validHeaderName(std::string_view name) {
   }
   constexpr std::string_view punctuation = "!#$%&'*+-.^_`|~";
   return std::ranges::all_of(name, [&](unsigned char character) {
-    return std::isalnum(character) != 0 ||
+    return asobmshow::ascii::isAlphanumeric(character) ||
            punctuation.find(static_cast<char>(character)) !=
                std::string_view::npos;
   });
@@ -67,7 +61,7 @@ std::optional<std::string> safeHeader(
     std::string_view expectedName) {
   std::optional<std::string> found;
   for (const auto &[name, value] : headers) {
-    if (!asciiCaseEqual(name, expectedName)) {
+    if (!equalsIgnoreCase(std::string_view(name), expectedName)) {
       continue;
     }
     if (found || !validHeaderValue(value, kMaximumSafeResponseHeaderBytes)) {
@@ -138,7 +132,8 @@ bool validateRequest(const IrHttpRequest &request, std::string &diagnostic) {
       diagnostic = "IR HTTP request header is invalid";
       return false;
     }
-    authenticated = authenticated || asciiCaseEqual(name, "Authorization");
+    authenticated = authenticated ||
+                    equalsIgnoreCase(std::string_view(name), "Authorization");
   }
   if (authenticated && !request.url.starts_with("https://")) {
     diagnostic = "authenticated IR HTTP requests require HTTPS";
@@ -218,7 +213,7 @@ std::size_t curlHeader(char *data, std::size_t size, std::size_t count,
   std::string_view line(data, bytes);
   const std::size_t colon = line.find(':');
   if (colon == std::string_view::npos ||
-      !asciiCaseEqual(line.substr(0, colon), "Retry-After")) {
+      !equalsIgnoreCase(line.substr(0, colon), "Retry-After")) {
     return bytes;
   }
   if (context->retryAfterSeen) {
