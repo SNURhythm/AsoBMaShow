@@ -1,21 +1,6 @@
 #include "Internal.h"
 
-#include "../ArchiveFile.h"
-#include "../BmsMetadataText.h"
-
 namespace asobmshow::bms_search {
-
-std::string trimCopy(const std::string &value) {
-  return asobmshow::bms_metadata::trimCopy(value);
-}
-
-std::string lowerCopy(std::string value) {
-  return asobmshow::bms_metadata::lowerCopy(std::move(value));
-}
-
-std::string normalizedHash(const std::string &value) {
-  return asobmshow::bms_metadata::normalizedHash(value);
-}
 
 bool hostMatches(const std::string &host, std::string_view domain) {
   return std::string_view(host) == domain ||
@@ -316,10 +301,6 @@ std::string displayFileNameFromUrl(const std::string &url) {
   return trimCopy(urlDecode(path.filename().string()));
 }
 
-std::string archiveExtensionFromName(std::string name) {
-  return archive_file::archiveExtensionFromName(name);
-}
-
 std::string stripArchiveExtension(std::string name) {
   const std::string extension = archiveExtensionFromName(name);
   if (!extension.empty() && name.size() >= extension.size()) {
@@ -442,10 +423,6 @@ std::string archiveExtensionFromUrl(const std::string &url) {
   return archiveExtensionFromName(fileNameFromUrl(url));
 }
 
-bool isRecognizedArchiveExtension(const std::string &extension) {
-  return archive_file::isRecognizedArchiveExtension(extension);
-}
-
 bool isSupportedArchiveExtension(const std::string &extension) {
   if (extension == ".zip") {
     return true;
@@ -471,14 +448,6 @@ bool isArchiveContentType(std::string contentType) {
          contentType == "application/x-gzip" ||
          contentType == "application/x-bzip2" ||
          contentType == "application/x-xz";
-}
-
-std::string normalizedSearchText(const std::string &value) {
-  return asobmshow::bms_metadata::normalizedSearchText(value);
-}
-
-std::vector<std::string> splitSearchTokens(const std::string &value) {
-  return asobmshow::bms_metadata::splitSearchTokens(value);
 }
 
 bool containsNonAscii(const std::string &value) {
@@ -529,46 +498,6 @@ bool normalizedHaystackMatchesTitle(const std::string &haystack,
 bool allowsRawSubstringTitleMatch(const std::string &normalizedTitle) {
   return !requiresExactTitleTokenMatch(normalizedTitle) &&
          (normalizedTitle.size() >= 4 || containsNonAscii(normalizedTitle));
-}
-
-bool isLooseQuerySeparator(char c) {
-  return asobmshow::bms_metadata::isLooseQuerySeparator(c);
-}
-
-std::string collapseWhitespaceCopy(const std::string &value) {
-  return asobmshow::bms_metadata::collapseWhitespaceCopy(value);
-}
-
-std::string cleanupDecoratedQueryText(std::string value) {
-  return asobmshow::bms_metadata::cleanupDecoratedQueryText(std::move(value));
-}
-
-bool looksLikeTitleDecoration(const std::string &value) {
-  return asobmshow::bms_metadata::looksLikeTitleDecoration(value);
-}
-
-bool looksLikeArtistDecoration(const std::string &value) {
-  return asobmshow::bms_metadata::looksLikeArtistDecoration(value);
-}
-
-std::string stripBracketedDecorations(
-    std::string value, char open, char close,
-    const std::function<bool(const std::string &)> &isDecoration) {
-  return asobmshow::bms_metadata::stripBracketedDecorations(
-      std::move(value), open, close, isDecoration);
-}
-
-std::string stripTrailingSquareBracketDecorations(std::string value) {
-  return asobmshow::bms_metadata::stripTrailingSquareBracketDecorations(
-      std::move(value));
-}
-
-std::string stripTitleDecorations(const std::string &title) {
-  return asobmshow::bms_metadata::stripTitleDecorations(title);
-}
-
-std::string stripArtistDecorations(const std::string &artist) {
-  return asobmshow::bms_metadata::stripArtistDecorations(artist);
 }
 
 std::string stripArtistAfterSlash(const std::string &artist) {
