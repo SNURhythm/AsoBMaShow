@@ -95,13 +95,13 @@ bms_parser::TimeLine *addTimeline(bms_parser::Measure &measure,
   return timeline;
 }
 
-gameplay::GameplayDefinition makeRapidDefinition() {
+gameplay::GameplayDefinition makeRapidDefinition(int lane = 1) {
   bms_parser::Chart chart;
   chart.Meta.TotalNotes = 2;
   chart.Meta.KeyMode = 7;
   auto *measure = new bms_parser::Measure();
-  addTimeline(*measure, 1'000'000)->SetNote(1, new bms_parser::Note(11));
-  addTimeline(*measure, 1'100'000)->SetNote(1, new bms_parser::Note(22));
+  addTimeline(*measure, 1'000'000)->SetNote(lane, new bms_parser::Note(11));
+  addTimeline(*measure, 1'100'000)->SetNote(lane, new bms_parser::Note(22));
   chart.Measures.push_back(measure);
   return gameplay::buildGameplayDefinition(chart, 0);
 }
@@ -1204,6 +1204,63 @@ void testLr2ScratchBatchKeepsLatestKeyAndProcessingDirection() {
   const auto raw = worker.copyAcceptedReplayInputWhileQuiescent();
   require(raw && raw->size() == 6,
           "scratch snapshot judgement retains the entire raw key history");
+}
+
+void testLr2ScratchHandoffKeepsBeamUntilFinalLift() {
+  for (bool preparation : {false, true}) {
+    FakeClock clock;
+    FakeAudio audio;
+    auto config = makeConfig(clock, audio);
+    config.simulation.judge = gameplay::CompiledGameplayJudge::from(
+        gameplay::compileGameplayJudgeRules(GameplayRuleset::LR2, 2));
+    if (preparation) config.activationSongTimeMicros = 800'000;
+    gameplay::RealtimeGameplayWorker worker(makeRapidDefinition(7), config);
+    const auto edge = [&](long long time, bool clockwise, bool pressed) {
+      require(worker.enqueueInput({.epoch = 7,
+          .type = pressed ? gameplay::RealtimeGameplayInputType::Press
+                          : gameplay::RealtimeGameplayInputType::Release,
+          .source = gameplay::RealtimeGameplayInputSource::Physical,
+          .lane = 7, .steadyTimestampMicros = time, .hasReplayControl = true,
+          .replayControl = {.kind = clockwise ? replay::LogicalControlKind::ScratchClockwise
+                                              : replay::LogicalControlKind::ScratchCounterClockwise,
+                            .player = 1}}), "scratch handoff edge enqueues");
+    };
+    // Holding left Shift and adding right Shift changes the active direction.
+    // The router emits both halves of that change with the same timestamp.
+    edge(500'000, false, true);
+    const auto handoff = preparation ? 700'000 : 1'000'000;
+    edge(handoff, false, false);
+    edge(handoff, true, true);
+    const auto initial = worker.acquireLatestSnapshot()->generation;
+    require(worker.start() && waitUntil([&] {
+      return worker.acquireLatestSnapshot()->generation > initial;
+    }), "scratch handoff settles in one worker pass");
+    {
+      const auto snapshot = worker.acquireLatestSnapshot();
+      bool lit = false;
+      for (std::size_t i = 0; i < snapshot->transactionCount; ++i) {
+        const auto &result = snapshot->transactions[i].result;
+        if (result.hasLaneVisual) {
+          lit = result.laneVisual.action == gameplay::LaneVisualAction::Press;
+        }
+      }
+      require(snapshot->lanePressed[7] && lit,
+              "scratch handoff keeps the beam lit while right Shift is held");
+      require(snapshot->attempt.judgeCounts[PGreat] == (preparation ? 0 : 1),
+              "only an active scratch press judges the note");
+      require(audio.commitCount.load() == (preparation ? 1 : 2),
+              "no duplicate keysound on the held preparation lane");
+    }
+    edge(1'200'000, true, false);
+    require(waitUntil([&] {
+      const auto snapshot = worker.acquireLatestSnapshot();
+      return !snapshot->lanePressed[7] && snapshot->latestTransaction.hasLaneVisual &&
+             snapshot->latestTransaction.laneVisual.action == gameplay::LaneVisualAction::Release;
+    }), "the final lift clears the beam after activation");
+    worker.stop();
+    const auto raw = worker.copyAcceptedReplayInputWhileQuiescent();
+    require(raw && raw->size() == 4, "scratch handoff preserves all four raw edges");
+  }
 }
 
 void testLr2SimultaneousInputsUseLaneOrderAndOneUpdate() {
@@ -3688,6 +3745,11 @@ void testWorkerBmsonReleaseAudio() {
     return snapshot && snapshot->noteStates[1].played;
   }), "opposite scratch key resolves the charge tail");
   worker.stop();
+  const auto snapshot = worker.acquireLatestSnapshot();
+  require(snapshot->lanePressed[7] && snapshot->latestTransaction.hasLaneVisual &&
+              snapshot->latestTransaction.laneVisual.action == gameplay::LaneVisualAction::Press &&
+              snapshot->latestTransaction.replayEvent.action == gameplay::GameplayReplayAction::Release,
+          "a backspin lights the new direction while preserving its judged release");
   require(worker.fault() == gameplay::RealtimeGameplayFault::None &&
               audio.commitCount.load() == 2 && audio.lastCommitted.load() == 1,
           "scratch reversal arriving as Press commits only its tail keysound");
@@ -3717,6 +3779,7 @@ int main() {
   testAndroidSyntheticMouseDoesNotStealPointerZero();
   testLr2SameKeyBatchUsesLatestEdgeAndRetainsReplayHistory();
   testLr2ScratchBatchKeepsLatestKeyAndProcessingDirection();
+  testLr2ScratchHandoffKeepsBeamUntilFinalLift();
   testLr2SimultaneousInputsUseLaneOrderAndOneUpdate();
   testProducerSuspensionProtectsHeldNotesDuringMainThreadStall();
   testPreparationSnapshotsDoNotVisitUnchangedLargeChart();

@@ -733,8 +733,9 @@ bool RealtimeGameplayWorker::processGameplayInput(
 
   if (input.type == RealtimeGameplayInputType::Release) {
     if (preparationInput) {
-      recordTransaction(
-          simulation_.releaseLaneForPreparation(input.lane, context));
+      recordTransaction(scratchKey
+          ? simulation_.applyScratchKeyForPreparation(input.lane, clockwise, false, context)
+          : simulation_.releaseLaneForPreparation(input.lane, context));
     } else {
       const auto batch =
           scratchKey ? simulation_.releaseScratchKey(input.lane, clockwise, context)
@@ -800,8 +801,9 @@ bool RealtimeGameplayWorker::processGameplayInput(
     }
   };
   if (preparationInput) {
-    const auto transaction = simulation_.pressLaneForPreparation(
-        input.lane, compensateLane, context);
+    const auto transaction = scratchKey
+        ? simulation_.applyScratchKeyForPreparation(input.lane, clockwise, true, context)
+        : simulation_.pressLaneForPreparation(input.lane, compensateLane, context);
     commitPreview(std::span(&transaction, 1));
     recordTransaction(transaction);
   } else {
