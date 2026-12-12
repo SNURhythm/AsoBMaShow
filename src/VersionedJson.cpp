@@ -9,12 +9,14 @@ LoadResult loadAndMigrate(const std::filesystem::path &path, int currentVersion,
                           std::span<const Migration> migrations) {
   LoadResult result;
   std::error_code ec;
-  if (!std::filesystem::exists(path, ec)) {
-    result.status = ec ? LoadStatus::IoError : LoadStatus::Missing;
-    if (ec) {
-      result.diagnostics.push_back("settings existence check failed: " +
-                                   ec.message());
-    }
+  const auto status = std::filesystem::status(path, ec);
+  if (status.type() == std::filesystem::file_type::not_found) {
+    return result;
+  }
+  if (ec || !std::filesystem::is_regular_file(status)) {
+    result.status = LoadStatus::IoError;
+    result.diagnostics.push_back(ec ? "settings path check failed: " + ec.message()
+                                    : "settings path must be a regular file");
     return result;
   }
 

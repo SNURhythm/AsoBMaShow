@@ -76,9 +76,10 @@ IrCredentialStore::load(const std::filesystem::path &path) {
     result.status = IrCredentialLoadStatus::Missing;
     return result;
   }
-  if (error || !std::filesystem::is_regular_file(status)) {
+  if (error || !std::filesystem::is_regular_file(status) ||
+      std::filesystem::hard_link_count(path, error) != 1) {
     result.status = IrCredentialLoadStatus::Invalid;
-    result.diagnostics.push_back("credential path must be a regular file");
+    result.diagnostics.push_back("credentials require a regular file with a single link");
     return result;
   }
   const auto size = std::filesystem::file_size(path, error);

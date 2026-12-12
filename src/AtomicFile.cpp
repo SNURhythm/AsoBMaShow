@@ -519,9 +519,11 @@ bool writeWithBackup(const std::filesystem::path &path,
     return false;
   }
   ec.clear();
-  const bool hadDestination = std::filesystem::exists(path, ec);
-  if (ec) {
-    errorMessage = "destination existence check failed: " + ec.message();
+  const auto destination = std::filesystem::symlink_status(path, ec);
+  const bool hadDestination = destination.type() != std::filesystem::file_type::not_found;
+  if (hadDestination && !std::filesystem::is_regular_file(destination)) {
+    errorMessage = ec ? "destination check failed: " + ec.message()
+                      : "backup source must be a regular file";
     ops.remove(temporary);
     return false;
   }

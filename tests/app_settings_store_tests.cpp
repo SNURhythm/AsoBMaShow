@@ -24,6 +24,9 @@
 #include <streambuf>
 #include <string>
 #include <system_error>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace {
 int failures = 0;
@@ -2194,6 +2197,26 @@ void testAtomicWritesPreserveRacingStagingEntries() {
   }
 }
 
+void testNonRegularSettingsFiles() {
+  TempDirectory temp;
+  const auto path = temp.path() / "settings.json";
+#ifdef _WIN32
+  std::filesystem::create_directory(path);
+#else
+  if (::mkfifo(path.c_str(), 0600) != 0) {
+    expect(false, "create settings FIFO fixture");
+    return;
+  }
+#endif
+  expect(versioned_json::loadAndMigrate(path, 0, {}).status ==
+             versioned_json::LoadStatus::IoError,
+         "settings load rejects non-regular entries before opening them");
+  std::string diagnostic;
+  expect(!atomic_file::writeWithBackup(path, {}, diagnostic) &&
+             !std::filesystem::exists(temp.path() / "settings.json.tmp"),
+         "backup never opens a special file or leaves a staging file");
+}
+
 void testAtomicFailureRestoresDestinationAndExistingBackup() {
   TempDirectory temp;
   const auto target = temp.path() / "settings.json";
@@ -3329,6 +3352,7 @@ int main() {
   testLegacyIoFailuresAreInvalid();
   testInvalidValuesAreSanitizedWithDiagnostics();
   testAtomicWritesPreserveRacingStagingEntries();
+  testNonRegularSettingsFiles();
   testAtomicFailureRestoresDestinationAndExistingBackup();
   testAtomicSuccessRotatesOneBackupGeneration();
   testAtomicFirstSaveCreatesNestedParents();

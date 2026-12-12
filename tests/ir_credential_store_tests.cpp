@@ -374,6 +374,8 @@ void testCredentialWritesUseOwnerOnlyPermissions() {
 
   const auto alias = temp.path() / "alias.json";
   std::filesystem::create_hard_link(path, alias);
+  expect(ir::IrCredentialStore::load(alias).status == ir::IrCredentialLoadStatus::Invalid,
+         "credential loading refuses a second link to another profile's keys");
   expect(::chmod(alias.c_str(), 0644) == 0,
          "linked file has distinct test permissions");
   expect(!ir::IrCredentialStore::replaceApiKey(path, "tachi", "new-key").succeeded,
