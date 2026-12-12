@@ -2163,6 +2163,37 @@ void testInvalidValuesAreSanitizedWithDiagnostics() {
   expect(!result.diagnostics.empty(), "invalid values produce diagnostics");
 }
 
+void testAtomicWritesPreserveRacingStagingEntries() {
+  for (const bool withBackup : {false, true}) {
+    TempDirectory temp;
+    const auto target = temp.path() / "settings.json";
+    const auto staging = temp.path() / (withBackup ? "settings.json.bak.pending"
+                                                   : "settings.json.tmp");
+    const auto other = temp.path() / "other";
+    writeFile(target, "current");
+    writeFile(other, "unrelated");
+    auto operations = withBackup ? atomic_file::defaultOperations()
+                                 : atomic_file::privateFileOperations();
+    const auto create = operations.writeAndSync;
+    operations.writeAndSync = [&](const auto &path, auto bytes, auto &error) {
+      if (path == staging) {
+        std::filesystem::create_hard_link(other, staging);
+      }
+      return create(path, bytes, error);
+    };
+    const std::string replacement = "replacement";
+    const auto bytes = std::as_bytes(std::span(replacement));
+    std::string error;
+    const bool saved = withBackup
+                           ? atomic_file::writeWithBackup(target, bytes, error, &operations)
+                           : atomic_file::writeWithoutBackup(target, bytes, error, &operations);
+    expect(!saved && !error.empty() && readFile(target) == "current",
+           "a collision during staging fails before replacing the destination");
+    expect(readFile(other) == "unrelated" && readFile(staging) == "unrelated",
+           "failed staging neither truncates nor deletes a racing hard link");
+  }
+}
+
 void testAtomicFailureRestoresDestinationAndExistingBackup() {
   TempDirectory temp;
   const auto target = temp.path() / "settings.json";
@@ -2259,11 +2290,13 @@ void testAtomicUnicodeBackupLifecycle() {
            "atomic Unicode replacement removes staging files");
     writeFile(pending, "pending");
     writeFile(previous, "previous");
+    writeFile(temporary, "interrupted");
     const bool cleaned = atomic_file::removeBackupArtifacts(target, error);
     expect(cleaned, "atomic Unicode backup cleanup succeeds: " + error);
     expect(!std::filesystem::exists(backup) &&
                !std::filesystem::exists(pending) &&
-               !std::filesystem::exists(previous),
+               !std::filesystem::exists(previous) &&
+               !std::filesystem::exists(temporary),
            "atomic Unicode cleanup removes every backup artifact");
     expect(readFile(target) == "third",
            "atomic Unicode backup cleanup preserves the destination");
@@ -3295,6 +3328,7 @@ int main() {
   testOversizedVersionsAndSettingsFailClosed();
   testLegacyIoFailuresAreInvalid();
   testInvalidValuesAreSanitizedWithDiagnostics();
+  testAtomicWritesPreserveRacingStagingEntries();
   testAtomicFailureRestoresDestinationAndExistingBackup();
   testAtomicSuccessRotatesOneBackupGeneration();
   testAtomicFirstSaveCreatesNestedParents();
