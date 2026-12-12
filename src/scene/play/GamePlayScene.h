@@ -11,6 +11,9 @@
 #include "../../ThreadCompat.h"
 #include "../../audio/PlaybackRate.h"
 #include "../../audio/AudioWrapper.h"
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+#include "../../audio/IOSGameplayAudioRecovery.h"
+#endif
 #include "../../math/Vector3.h"
 #include "GamePlayStartOptions.h"
 #include "BeatorajaHiSpeed.h"
@@ -202,6 +205,7 @@ private:
                                    bool practiceCountInActive,
                                    bool selectedSkinActive);
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  audio::IOSGameplayAudioProgress iosAudioProgress;
   bool recoverInterruptedAudio(bool playerRequested);
 #endif
   void showPauseMenu(bool pausePlayback);

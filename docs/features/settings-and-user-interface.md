@@ -283,6 +283,13 @@ throughput. Buffer count is not a user setting.
   request or entry while active.
   A missing ordinary-frame display callback is retried after one second, with
   obsolete callbacks ignored.
+  During active rendering the game periodically checks that display-link frames
+  reach the screen. If a check goes unconfirmed for 500 ms, the game switches
+  to timer pacing. It retries the link once after an ordinary frame reaches the
+  screen and at least one second has passed. A second such stall keeps timer
+  pacing until a new scene or an explicit recovery request such as Resume or
+  Retry. The saved preference stays unchanged. An isolated missed display-link
+  callback does not count toward this limit.
   The Simulator uses the ordinary path because it lacks that display callback.
   Some iPads use Composited presentation with this option enabled. The game cannot
   query Direct/Composited through a documented public API; the Metal HUD remains

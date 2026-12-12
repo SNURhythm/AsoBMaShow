@@ -77,7 +77,7 @@
 #endif
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
 #include "../../iOSNatives.hpp"
-#include "../../audio/IOSGameplayAudioRecovery.h"
+#include "../../platform/IOSApplicationRuntime.h"
 #endif
 #include "../../view/Button.h"
 #include "../../view/UiTheme.h"
@@ -2537,13 +2537,7 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
     }
   }
 
-  const std::size_t automaticCapacity =
-      std::max<std::size_t>(4096, definition.noteCount() * 3 + 1024);
-  const std::size_t gaugeHistoryCapacity = std::max(
-      automaticCapacity,
-      skinGameplayGaugeHistoryCapacityHint(
-          definition.metadata().finalTimelineTimeMicros));
-  const std::size_t replayCapacity = gameplay::realtimeGameplayReplayCapacity(
+  const auto capacities = gameplay::realtimeGameplayCapacities(
       definition.noteCount(), definition.metadata().finalTimelineTimeMicros);
   gameplay::GameplaySimulationConfig simulationConfig{
       .judge = rulesetPolicyBuild.policy->judge,
@@ -2561,9 +2555,9 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
               .assistClearMark = state->assistClearMark,
               .lightAssistClearMark = state->lightAssistClearMark,
               .autoPlay = options.autoPlay,
-              .replayCapacity = replayCapacity,
-              .automaticResultCapacity = automaticCapacity,
-              .gaugeHistoryCapacity = gaugeHistoryCapacity,
+              .replayCapacity = capacities.replayEvents,
+              .automaticResultCapacity = capacities.automaticResults,
+              .gaugeHistoryCapacity = capacities.gaugeHistory,
           },
   };
   simulationConfig.allowedNoteRange = policy.allowedNoteRange;
@@ -7689,11 +7683,15 @@ void GamePlayScene::update(float dt) {
     return;
   }
 
-#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  if (!context.appInBackground.load(std::memory_order_acquire) && !context.jukebox.isPaused())
-    recoverInterruptedAudio(false);
-#endif
   const long long rawSongTimeMicros = context.jukebox.getTimeMicros();
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  const bool audioShouldPlay = !context.appInBackground.load(std::memory_order_acquire) &&
+                               !context.jukebox.isPaused();
+  if (audioShouldPlay) recoverInterruptedAudio(false);
+  if (iosAudioProgress.shouldCheckOutput(audioShouldPlay, rawSongTimeMicros, SDL_GetTicks()) &&
+      IOSApplicationActive())
+    context.applicationAudio.recoverStalledGameplayOutput();
+#endif
   long long gameplayTimeMicros = getGameplayTimeMicros(rawSongTimeMicros);
   bool practiceSectionComplete = false;
   if (options.practiceSession != nullptr) {

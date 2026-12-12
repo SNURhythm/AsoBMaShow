@@ -2,6 +2,7 @@
 
 #include "GameplaySimulation.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -66,7 +67,13 @@ shouldRetryRealtimeGameplayAuthorityAfterSkinFrame(
   return awaitingSkinGeometry && skinLaneGeometryPublished;
 }
 
-[[nodiscard]] constexpr std::size_t realtimeGameplayReplayCapacity(
+struct RealtimeGameplayCapacities {
+  std::size_t replayEvents;
+  std::size_t automaticResults;
+  std::size_t gaugeHistory;
+};
+
+[[nodiscard]] constexpr RealtimeGameplayCapacities realtimeGameplayCapacities(
     std::size_t noteCount,
     std::int64_t finalTimelineTimeMicros) noexcept {
   constexpr std::size_t baseCapacity = 4096;
@@ -91,7 +98,13 @@ shouldRetryRealtimeGameplayAuthorityAfterSkinFrame(
           : static_cast<std::size_t>(durationSeconds);
   const std::size_t durationCapacity =
       baseCapacity + boundedDurationSeconds * eventsPerSecond;
-  return noteCapacity > durationCapacity ? noteCapacity : durationCapacity;
+  // Repeated KPoor judgements can each update the gauge for the same note.
+  // Allow one history entry per replay event. Score history grows on demand
+  // and the skin graph keeps its separate sample cap.
+  const auto replayEvents = std::max(noteCapacity, durationCapacity);
+  return {.replayEvents = replayEvents,
+          .automaticResults = std::max(baseCapacity, noteCapacity),
+          .gaugeHistory = replayEvents};
 }
 
 [[nodiscard]] RealtimeGameplayTerminalAction

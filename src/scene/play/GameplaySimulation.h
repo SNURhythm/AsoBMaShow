@@ -239,6 +239,8 @@ public:
       const GameplayInputContext &context);
   GameplayInputResult releaseLaneForPreparation(
       int lane, const GameplayInputContext &context);
+  GameplayInputResult applyScratchKeyForPreparation(
+      int lane, bool clockwise, bool pressed, const GameplayInputContext &context);
   GameplayAdvanceResult advanceTo(std::int64_t songTimeMicros,
                                   std::int64_t visualTimeMicros);
   // LR2 updates pass notes/mines and HCN before input, then resolve held LN
@@ -311,6 +313,10 @@ private:
     std::array<bool, 2> scratchKeysPressed{};
     bool scratchKeysKnown = false;
     int scratchProcessingKey = -1;
+
+    [[nodiscard]] bool scratchHeld() const noexcept {
+      return scratchKeysPressed[0] || scratchKeysPressed[1];
+    }
   };
 
   [[nodiscard]] NoteId passingHellChargeHead(int lane, std::int64_t time) const;

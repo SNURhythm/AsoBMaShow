@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the real iOS export boundaries and producer pump without UIKit."""
+"""Exercise the real iOS export boundaries and viewport producer pump without UIKit."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -24,13 +24,23 @@ def generate(source):
     runtime = source[source.index("struct Runtime {"):source.index("bool SDLCALL lifecycleWatch")]
     pump_start = source.index("const auto pumpGeneration =")
     pump = source[pump_start:source.index("WaitIOSMainRunLoopForMicros(", pump_start)]
+    snapshots = "\n".join(function((root / path).read_text(), signature) + ";"
+                          for path, signature in (
+                              ("src/platform/IOSApplicationRuntime.h", "struct IOSWindowSnapshot {"),
+                              ("src/iOSNatives.hpp", "struct IOSNormalizedSafeAreaInsets {"),
+                          ))
     methods = "\n".join(function(source, signature) for signature in (
+        "void updateViewport(", "bool ReadIOSPublishedSafeArea(",
         "void BeginIOSReplayExport(", "void EndIOSReplayExport(",
         "void ResumeIOSGameplayTouchInput(", "bool PollIOSApplicationEvent(",
         "void SetIOSApplicationInputSuppressed(",
     ))
+    getter = function((root / "src/iOSNatives.mm").read_text(),
+                      "IOSNormalizedSafeAreaInsets GetIOSSafeAreaInsetsNormalized()")
     fixture = (root / "tests/ios_export_input_suppression_fixture.cpp").read_text()
-    return fixture.replace("RUNTIME_DEFINITIONS", runtime).replace("RUNTIME_METHODS", methods).replace("PRODUCER_PUMP", pump)
+    return (fixture.replace("SNAPSHOT_TYPES", snapshots).replace("RUNTIME_DEFINITIONS", runtime)
+            .replace("RUNTIME_METHODS", methods).replace("SAFE_AREA_GETTER", getter)
+            .replace("PRODUCER_PUMP", pump))
 
 
 def run(source):

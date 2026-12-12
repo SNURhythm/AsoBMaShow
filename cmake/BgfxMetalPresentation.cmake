@@ -15,6 +15,29 @@ function(asobmashow_patch_bgfx_metal_presentation content_variable)
     string(REPLACE "${drawable_count}" "m_metalLayer->setMaximumDrawableCount(3);" source "${source}")
     set(include_anchor "#include \"renderer_mtl.h\"")
     set(include_fixed "#include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/BgfxMetalDrawableProvider.cpp\"\n${include_anchor}")
+    set(retain_anchor "retain(m_activeCommandBuffer);")
+    set(retain_fixed "if (NULL != m_activeCommandBuffer) retain(m_activeCommandBuffer);")
+    set(submit_anchor [=[m_cmd.finish(false);
+
+		m_colorPalette = _render->m_colorPalette;
+
+		if (NULL == m_commandBuffer)
+		{
+			m_commandBuffer = m_cmd.alloc();
+		}]=])
+    set(submit_fixed [=[// Metal can return nil. Only consume an in-flight slot and advance
+		// deferred releases once a command buffer can signal completion.
+		if (NULL == m_commandBuffer)
+		{
+			m_commandBuffer = m_cmd.alloc();
+			if (NULL == m_commandBuffer)
+			{
+				return;
+			}
+		}
+
+		m_cmd.finish(false);
+		m_colorPalette = _render->m_colorPalette;]=])
     set(acquire_anchor "\t\t\tm_drawable = occluded ? NULL : m_metalLayer->nextDrawable();")
     set(acquire_fixed [=[
             // Renderer-owned dimensions stay stable throughout encoding, even
@@ -60,12 +83,13 @@ function(asobmashow_patch_bgfx_metal_presentation content_variable)
         m_height = _height;
 		m_pixelFormatHash = m_swapChain->resize(_width, _height, _format, _depthFormat);]=])
     set(present_anchor "presentCommandBuffer->presentDrawable( (MTL::Drawable*)frameBuffer.m_swapChain->m_drawable);")
-    set(present_fixed [=[if (asobmashowMetalShouldPresent(frameBuffer.m_swapChain->m_metalLayer,
+    set(present_fixed [=[if (NULL != presentCommandBuffer
+                        && asobmashowMetalShouldPresent(frameBuffer.m_swapChain->m_metalLayer,
                             frameBuffer.m_swapChain->m_drawable))
                         {
                             presentCommandBuffer->presentDrawable( (MTL::Drawable*)frameBuffer.m_swapChain->m_drawable);
                         }]=])
-    foreach(hook include acquire fallback extent present)
+    foreach(hook include retain submit acquire fallback extent present)
         string(FIND "${source}" "${${hook}_anchor}" offset)
         if(offset EQUAL -1)
             message(FATAL_ERROR "bgfx Metal presentation ${hook} changed; review display-link integration")

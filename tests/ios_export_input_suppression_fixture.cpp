@@ -10,7 +10,7 @@
 #include <mutex>
 #include <utility>
 
-struct IOSWindowSnapshot {};
+SNAPSHOT_TYPES
 RUNTIME_DEFINITIONS
 
 void require(bool value, const char *message) {
@@ -21,7 +21,27 @@ void RunIOSMainThread(std::function<void()> operation) { operation(); }
 void SetIOSGameplayTouchInputEnabled(bool enabled) { touchEnabled = enabled; }
 void ShowIOSReplayExportProgress(std::function<void()>) {}
 void HideIOSReplayExportProgress() {}
-void updateViewport(Runtime &, SDL_Window *) {}
+SDL_WindowID SDLCALL SDL_GetWindowID(SDL_Window *) { return 1; }
+bool SDLCALL SDL_GetWindowSize(SDL_Window *, int *w, int *h) { *w = 800; *h = 600; return true; }
+bool SDLCALL SDL_GetWindowSizeInPixels(SDL_Window *window, int *w, int *h) { return SDL_GetWindowSize(window, w, h); }
+SDL_DisplayID SDLCALL SDL_GetDisplayForWindow(SDL_Window *) { return 1; }
+const SDL_DisplayMode *SDLCALL SDL_GetCurrentDisplayMode(SDL_DisplayID) { return nullptr; }
+IOSNormalizedSafeAreaInsets nativeSafeArea;
+int safeAreaQueries = 0;
+bool mainThread = true;
+namespace platform {
+bool isMainThread() { return mainThread; }
+IOSNormalizedSafeAreaInsets onMain(IOSNormalizedSafeAreaInsets (*)()) {
+  std::cerr << "gameplay safe-area read dispatched to UIKit\n";
+  std::exit(1);
+}
+}
+IOSNormalizedSafeAreaInsets ReadUIKitSafeAreaInsets() {
+  ++safeAreaQueries;
+  return nativeSafeArea;
+}
+bool ReadIOSPublishedSafeArea(IOSNormalizedSafeAreaInsets &insets);
+SAFE_AREA_GETTER
 
 std::deque<SDL_Event> nativeEvents;
 std::function<void()> beforeNativePoll;
@@ -33,6 +53,7 @@ bool SDLCALL SDL_PollEvent(SDL_Event *event) {
   return true;
 }
 
+bool PollIOSApplicationEvent(SDL_Event *, platform::ApplicationEventQueue::FrameBatch * = nullptr);
 RUNTIME_METHODS
 
 void pump() {
@@ -47,9 +68,56 @@ void send(Uint32 type) {
   nativeEvents.push_back(event);
 }
 
+void testKeyboardRefillDuringFrame() {
+  for (const auto key : {SDL_SCANCODE_S, SDL_SCANCODE_D}) {
+    send(SDL_EVENT_KEY_DOWN);
+    nativeEvents.back().key.scancode = key;
+  }
+  pump();
+  SDL_Event event{};
+  platform::ApplicationEventQueue::FrameBatch frame;
+  for (const auto key : {SDL_SCANCODE_S, SDL_SCANCODE_D}) {
+    require(PollIOSApplicationEvent(&event, &frame) && event.type == SDL_EVENT_KEY_DOWN &&
+            event.key.scancode == key, "lost key in initial chord");
+    // Main can publish more events each time the render owner handles one.
+    send(SDL_EVENT_KEY_UP);
+    nativeEvents.back().key.scancode = key;
+    pump();
+  }
+  require(!PollIOSApplicationEvent(&event, &frame), "new arrivals extended the current frame");
+  platform::ApplicationEventQueue::FrameBatch next;
+  for (const auto key : {SDL_SCANCODE_S, SDL_SCANCODE_D}) {
+    require(PollIOSApplicationEvent(&event, &next) && event.type == SDL_EVENT_KEY_UP &&
+            event.key.scancode == key, "next frame lost or reordered key releases");
+  }
+  require(!PollIOSApplicationEvent(&event, &next) && !currentRuntime()->events.takeOverflow(),
+          "refill duplicated events or triggered overflow");
+}
+
 int main() {
+  IOSNormalizedSafeAreaInsets insets;
+  require(!ReadIOSPublishedSafeArea(insets), "safe area reported before bootstrap");
   const auto state = std::make_shared<Runtime>();
+  nativeSafeArea.top = 0.125f;
+  updateViewport(*state, nullptr);
   publishRuntime(state);
+  pump();
+  testKeyboardRefillDuringFrame();
+  mainThread = false;
+  require(GetIOSSafeAreaInsetsNormalized().top == 0.125f && safeAreaQueries == 1,
+          "quiet pump must retain the safe area sampled at bootstrap");
+  mainThread = true;
+  nativeSafeArea.top = 0.0f;
+  nativeSafeArea.left = 0.25f;
+  send(SDL_EVENT_WINDOW_SAFE_AREA_CHANGED);
+  pump();
+  SDL_Event event{};
+  mainThread = false;
+  insets = GetIOSSafeAreaInsetsNormalized();
+  require(PollIOSApplicationEvent(&event) && event.type == SDL_EVENT_WINDOW_SAFE_AREA_CHANGED &&
+          insets.top == 0.0f && insets.left == 0.25f &&
+          safeAreaQueries == 2, "safe area change at the same window size must reach the owner");
+  mainThread = true;
   int discarded = 0;
   state->discardEvent = [&](const SDL_Event &event) {
     if (event.type == SDL_EVENT_KEY_DOWN) ++discarded;
@@ -73,7 +141,6 @@ int main() {
   };
   pump();
   require(discarded == 3, "iOS export completion admitted its native input tail");
-  SDL_Event event{};
   bool device = false, lowMemory = false;
   while (PollIOSApplicationEvent(&event)) {
     require(event.type != SDL_EVENT_KEY_DOWN, "iOS export replayed user input");

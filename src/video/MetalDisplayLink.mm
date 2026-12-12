@@ -25,17 +25,27 @@ struct MetalDisplayLinkState {
   MetalDisplayLinkFrame frame;
   std::function<bool()> isCurrent;
   std::function<void(bool)> attachmentChanged;
+  std::function<void()> displayStalled;
   bool notifiedAttached = false;
   std::uint64_t generation = 0;
   float rate = 0;
   double retryAfter = 0;
   bool claimed = false, scheduled = false;
   std::shared_ptr<MetalDisplayLinkWarmup> warmup;
+  std::shared_ptr<MetalDisplayLinkProgress> progress;
   CGSize drawableSize = CGSizeZero;
   CGRect bounds = CGRectZero;
   MTLPixelFormat pixelFormat = MTLPixelFormatInvalid;
   std::uint64_t geometryGeneration = 0;
 };
+
+static bool drawableMatchesLayer(id<CAMetalDrawable> drawable, CAMetalLayer *layer) {
+  if (drawable == nil || drawable.layer != layer) return false;
+  const auto texture = drawable.texture;
+  const auto size = layer.drawableSize;
+  return texture != nil && texture.width == size.width && texture.height == size.height &&
+         texture.pixelFormat == layer.pixelFormat;
+}
 }
 
 API_AVAILABLE(macos(14.0), ios(17.0))
@@ -48,10 +58,13 @@ API_AVAILABLE(macos(14.0), ios(17.0))
 @implementation AsoMetalDisplayLinkDelegate
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link
             needsUpdate:(CAMetalDisplayLinkUpdate *)update {
-  if (state->link == link && state->isCurrent && state->isCurrent() &&
-      update.drawable != nil &&
+  if (state->link != link || !state->isCurrent || !state->isCurrent()) return;
+  // An on-time update can still supply an old-sized texture. Leave the wait
+  // running so a usable update can win or the existing timeout can detach.
+  const auto drawable = update.drawable;
+  if (video::drawableMatchesLayer(drawable, state->layer) &&
       state->frame.receive(CACurrentMediaTime(), update.targetTimestamp)) {
-    state->drawable = update.drawable;
+    state->drawable = drawable;
     CFRunLoopStop(CFRunLoopGetCurrent());
   }
 }
@@ -83,19 +96,12 @@ void invalidate(MetalDisplayLinkState &state) {
   state.delegate = nil;
   state.layer = nil;
   state.warmup.reset();
+  state.progress.reset();
   state.rate = 0;
   if (state.notifiedAttached) {
     state.notifiedAttached = false;
     if (state.attachmentChanged) state.attachmentChanged(false);
   }
-}
-bool geometryMatches(const MetalDisplayLinkState &state, void *layer) {
-  if (layer != (__bridge void *)state.layer || state.drawable == nil ||
-      state.drawable.layer != state.layer) return false;
-  const auto texture = state.drawable.texture;
-  const auto size = state.layer.drawableSize;
-  return texture.width == size.width && texture.height == size.height &&
-         texture.pixelFormat == state.layer.pixelFormat;
 }
 bool acquireDrawable(void *layer, void **drawable) {
   // The attachment owns the layer even between leases and after rejection.
@@ -103,8 +109,8 @@ bool acquireDrawable(void *layer, void **drawable) {
   if (current == nullptr || current->link == nil ||
       layer != (__bridge void *)current->layer) return false;
   auto &state = *current;
-  const bool claimed = state.frame.claim(state.isCurrent && state.isCurrent(),
-                                         state.generation, geometryMatches(state, layer));
+  const bool claimed = state.frame.claim(state.isCurrent && state.isCurrent(), state.generation,
+                                         drawableMatchesLayer(state.drawable, state.layer));
   state.claimed = state.claimed || claimed;
   *drawable = claimed ? (__bridge void *)state.drawable : nullptr;
   return true;
@@ -138,18 +144,31 @@ bool shouldPresent(void *layer, void *drawable) {
       layer != (__bridge void *)current->layer) return true;
   auto &state = *current;
   const bool allowed = state.claimed && !state.scheduled &&
-      drawable == (__bridge void *)state.drawable && geometryMatches(state, layer) &&
-      state.isCurrent && state.isCurrent();
-  state.scheduled = state.scheduled || allowed;
+      drawable == (__bridge void *)state.drawable &&
+      drawableMatchesLayer(state.drawable, state.layer) && state.isCurrent && state.isCurrent();
+  if (allowed) {
+    state.scheduled = true;
+#if !TARGET_OS_SIMULATOR
+    const double submittedAt = CACurrentMediaTime();
+    if (state.progress->recordAttempt(submittedAt)) {
+      auto progress = state.progress;
+      [state.drawable addPresentedHandler:^(id<MTLDrawable> presented) {
+        if (presented.presentedTime > 0) progress->displayed(submittedAt);
+      }];
+    }
+#endif
+  }
   return allowed;
 }
 const MetalDrawableProvider provider{acquireDrawable, shouldPresent};
 }
 
-MetalDisplayLink::MetalDisplayLink(std::function<void(bool)> attachmentChanged)
+MetalDisplayLink::MetalDisplayLink(std::function<void(bool)> attachmentChanged,
+                                   std::function<void()> displayStalled)
     : state_(std::make_unique<MetalDisplayLinkState>()) {
   assert(current == nullptr);
   state_->attachmentChanged = std::move(attachmentChanged);
+  state_->displayStalled = std::move(displayStalled);
   current = state_.get();
   asobmashowMetalSetDrawableProvider(&provider);
 }
@@ -177,13 +196,20 @@ bool MetalDisplayLink::beginFrame(void *nativeLayer, float refreshRate,
 #endif
   if (@available(macOS 14.0, iOS 17.0, *)) {
     @autoreleasepool {
-      if (CACurrentMediaTime() < state.retryAfter) return false;
       auto *layer = (__bridge CAMetalLayer *)nativeLayer;
       if (state.layer != layer || state.generation != generation ||
           state.geometryGeneration != geometryGeneration ||
           !CGSizeEqualToSize(state.drawableSize, layer.drawableSize) ||
           !CGRectEqualToRect(state.bounds, layer.bounds) ||
           state.pixelFormat != layer.pixelFormat) invalidate(state);
+      const double now = CACurrentMediaTime();
+      if (state.progress && state.progress->stalled(now)) {
+        // Fresh drawables can keep arriving while none reach the display.
+        // Release the layer and request an ordinary frame on this iteration.
+        invalidate(state);
+        state.retryAfter = now + 1.0;
+        if (state.displayStalled) state.displayStalled();
+      }
       if (!state.warmup) {
         state.layer = layer;
         state.generation = generation;
@@ -200,7 +226,8 @@ bool MetalDisplayLink::beginFrame(void *nativeLayer, float refreshRate,
         // its token so a late completion cannot authorize the replacement.
         state.warmup = std::make_shared<MetalDisplayLinkWarmup>();
       }
-      if (state.warmup->phase.load(std::memory_order_acquire) != MetalDisplayLinkWarmup::Displayed) {
+      if (state.warmup->phase.load(std::memory_order_acquire) != MetalDisplayLinkWarmup::Displayed ||
+          now < state.retryAfter) {
         state.isCurrent = std::move(isCurrent);
         return false;
       }
@@ -216,6 +243,7 @@ bool MetalDisplayLink::beginFrame(void *nativeLayer, float refreshRate,
           state.retryAfter = CACurrentMediaTime() + 1.0;
           return false;
         }
+        state.progress = std::make_shared<MetalDisplayLinkProgress>();
         link.delegate = delegate;
         link.preferredFrameLatency = 1.0F;
         link.paused = YES;
@@ -257,7 +285,14 @@ bool MetalDisplayLink::needsOrdinaryFrame() const {
   return state_->warmup && state_->warmup->phase.load(std::memory_order_acquire) ==
       MetalDisplayLinkWarmup::NeedsFrame;
 }
-bool MetalDisplayLink::didSchedulePresent() const { return state_->scheduled; }
+bool MetalDisplayLink::finishSubmission() {
+  // A missing render or presentation command buffer bypasses shouldPresent.
+  // Keep the same recovery deadline even if valid callbacks keep arriving.
+  if (!state_->scheduled && state_->frame.managed() && state_->progress) {
+    state_->progress->recordAttempt(CACurrentMediaTime());
+  }
+  return state_->scheduled;
+}
 void MetalDisplayLink::endFrame() { video::endFrame(*state_); }
 // Merely setting paused leaves the layer owned by CAMetalDisplayLink, which
 // forbids nextDrawable. Detach before timer fallback or export takes ownership.

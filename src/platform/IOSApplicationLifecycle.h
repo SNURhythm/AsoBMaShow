@@ -19,16 +19,25 @@ public:
   void setSceneActive(bool active, IOSPresentationState state) {
     if (active == sceneActive) return;
     sceneActive = active;
-    entryState = state;
+    requestRecovery(state);
   }
   void requestRecovery(IOSPresentationState state) {
-    if (sceneActive) entryState = state;
+    if (!sceneActive) return;
+    entryState = state;
+    displayStalls = 0;
+  }
+  // An ordinary frame can display successfully even if the next Metal link
+  // fails again. Allow one automatic retry per uninterrupted play span.
+  void displayStalled() {
+    if (sceneActive && displayStalls < kDisplayStallLimit) ++displayStalls;
   }
   bool allows(IOSPresentationState state) const {
-    return sceneActive && entryState.active && state.active &&
+    return sceneActive && displayStalls < kDisplayStallLimit && entryState.active && state.active &&
            entryState.generation == state.generation;
   }
 private:
+  static constexpr unsigned kDisplayStallLimit = 2;
+  unsigned displayStalls = 0;
   bool sceneActive = false;
   IOSPresentationState entryState;
 };

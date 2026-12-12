@@ -1,5 +1,6 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 #include "video/MetalDrawableProvider.h"
 #include "../src/video/MetalDisplayLink.mm"
 #include <bgfx/bgfx.h>
@@ -27,6 +28,13 @@
 - (void)addPresentedHandler:(void (^)(id<MTLDrawable>))handler { self.handler = handler; }
 @end
 
+@interface AsoUpdateProbe : NSObject
+@property(nonatomic, strong) id<CAMetalDrawable> drawable;
+@property(nonatomic) CFTimeInterval targetTimestamp;
+@end
+@implementation AsoUpdateProbe
+@end
+
 namespace {
 void require(bool value, const char *message) {
   if (!value) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
@@ -45,6 +53,47 @@ bool present(void *, void *drawable) {
   return allowPresentation;
 }
 const video::MetalDrawableProvider provider{acquire, present};
+
+IMP originalCommandBuffer = nullptr;
+thread_local unsigned rejectAllocation = 0;
+id<MTLCommandBuffer> allocateCommandBuffer(id queue, SEL selector) {
+  if (rejectAllocation && --rejectAllocation == 0) return nil;
+  using Allocate = id<MTLCommandBuffer> (*)(id, SEL);
+  return reinterpret_cast<Allocate>(originalCommandBuffer)(queue, selector);
+}
+
+void renderWithShortage(id<MTLDevice> device, unsigned reject) {
+  // Only fail the selected allocation on the single-threaded renderer.
+  auto queue = [device newCommandQueue];
+  auto method = class_getInstanceMethod(object_getClass(queue), @selector(commandBuffer));
+  require(method != nullptr, "Metal queue exposes command buffer allocation");
+  originalCommandBuffer = method_getImplementation(method);
+  method_setImplementation(method, reinterpret_cast<IMP>(allocateCommandBuffer));
+  rejectAllocation = reject;
+  bgfx::touch(0);
+  bgfx::frame();
+  method_setImplementation(method, originalCommandBuffer);
+  require(!rejectAllocation, "the requested Metal allocation was exercised");
+}
+
+void testCommandBufferShortage(id<MTLDevice> device) {
+  // Each lost completion used to permanently consume a frame slot, even
+  // with successful frames between failures. Exceed the three-slot limit.
+  for (unsigned i = 0; i < 4; ++i) {
+    const auto acquired = providerCalls;
+    const auto presented = presentationCalls;
+    renderWithShortage(device, 1);
+    require(providerCalls == acquired && presentationCalls == presented,
+            "a failed render allocation must skip drawable acquisition");
+    renderWithShortage(device, 2);
+    require(providerCalls == acquired + 1 && presentationCalls == presented,
+            "a failed flip allocation must not signal presentation");
+    bgfx::touch(0);
+    bgfx::frame();
+    require(providerCalls == acquired + 2 && presentationCalls == presented + 1,
+            "an available command buffer resumes drawing after allocation failure");
+  }
+}
 }
 
 int main() {
@@ -78,10 +127,14 @@ int main() {
     require(providerCalls == 2 && presentationCalls == 1 &&
                 layer.acquisitions == acquired,
             "borrowed drawable is checked at presentation without reacquisition");
+    testCommandBufferShortage(layer.device);
+    const auto beforePresentation = providerCalls;
+    const auto beforeSchedule = presentationCalls;
     allowPresentation = true;
     bgfx::touch(0);
     bgfx::frame();
-    require(providerCalls == 3 && presentationCalls == 2 && layer.acquisitions == acquired,
+    require(providerCalls == beforePresentation + 1 && presentationCalls == beforeSchedule + 1 &&
+                layer.acquisitions == acquired,
             "valid borrowed provider drawable uses ordinary command-buffer presentation");
     supplied = nullptr;
     drawable = nil;
@@ -93,7 +146,9 @@ int main() {
             "removing provider restores native drawable acquisition");
     if (@available(macOS 14.0, iOS 17.0, *)) {
       std::vector<bool> attachmentChanges;
-      video::MetalDisplayLink link([&](bool attached) { attachmentChanges.push_back(attached); });
+      unsigned displayStalls = 0;
+      video::MetalDisplayLink link([&](bool attached) { attachmentChanges.push_back(attached); },
+                                   [&] { ++displayStalls; });
       require(attachmentChanges.empty(), "inactive link leaves the fallback refresh clock alone");
       // White-box native fixture: use a real attached CAMetalDisplayLink and
       // real drawable, but seed the lease deterministically. No claim of native
@@ -135,24 +190,38 @@ int main() {
       require(state.link == nil, "submission alone does not attach the link");
       probe.handler((id<MTLDrawable>)probe);
       require(!link.needsOrdinaryFrame(), "displayed ordinary frame completes handoff");
-      CFRunLoopTimerRef wake = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault,
-          CFAbsoluteTimeGetCurrent(), 0, 0, 0, ^(CFRunLoopTimerRef) {
-        const double now = CACurrentMediaTime();
-        if (owner->frame.receive(now, now + 1.0)) owner->drawable = leased;
-      });
-      CFRunLoopAddTimer(CFRunLoopGetCurrent(), wake, kCFRunLoopDefaultMode);
-      const bool attached = link.beginFrame((__bridge void *)layer, 120, 0, 8,
-                                            [&] { return active; });
-      CFRunLoopTimerInvalidate(wake);
-      CFRelease(wake);
+      auto attachWithValidUpdate = [&](id<CAMetalDrawable> drawable, double delay = 0.0) {
+        CFRunLoopTimerRef wake = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault,
+            CFAbsoluteTimeGetCurrent() + delay, 0, 0, 0, ^(CFRunLoopTimerRef) {
+          auto *validUpdate = [AsoUpdateProbe new];
+          validUpdate.drawable = drawable;
+          validUpdate.targetTimestamp = CACurrentMediaTime() + 1.0;
+          auto *nativeLink = (CAMetalDisplayLink *)owner->link;
+          [(AsoMetalDisplayLinkDelegate *)owner->delegate metalDisplayLink:nativeLink
+              needsUpdate:(CAMetalDisplayLinkUpdate *)validUpdate];
+        });
+        CFRunLoopAddTimer(CFRunLoopGetCurrent(), wake, kCFRunLoopDefaultMode);
+        const bool managed = link.beginFrame((__bridge void *)layer, 120, 0, 8,
+                                             [&] { return active; });
+        CFRunLoopTimerInvalidate(wake);
+        CFRelease(wake);
+        return managed;
+      };
+      const bool attached = attachWithValidUpdate(leased);
       require(attached && attachmentChanges == std::vector<bool>{true},
               "displayed ordinary frame permits native link attachment");
       const auto attachedAcquisitions = layer.acquisitions;
       const auto render = [] { bgfx::touch(0); bgfx::frame(); };
+      require(!state.progress->stalled(CACurrentMediaTime() + 1.0),
+              "a callback alone does not start the presentation timeout");
+      renderWithShortage(layer.device, 1);
+      require(!link.finishSubmission() && !state.progress->stalled(CACurrentMediaTime()) &&
+                  state.progress->stalled(CACurrentMediaTime() + 1.0),
+              "a failed render must start a bounded wait even before drawable acquisition");
       // A link attached between iterations still owns acquisition.
       link.endFrame();
       render();
-      require(layer.acquisitions == attachedAcquisitions && !link.didSchedulePresent(),
+      require(layer.acquisitions == attachedAcquisitions && !link.finishSubmission(),
               "attached idle lease must return handled nil without nextDrawable");
       state.generation = 7;
       state.isCurrent = [&] { return active; };
@@ -160,7 +229,7 @@ int main() {
       require(state.frame.receive(10.0, 10.008), "synthetic fresh callback seeds lease");
       state.drawable = leased;
       render();
-      require(link.didSchedulePresent() && layer.acquisitions == attachedAcquisitions,
+      require(link.finishSubmission() && layer.acquisitions == attachedAcquisitions,
               "accepted lease presents normally without reacquiring");
       render();
       require(layer.acquisitions == attachedAcquisitions,
@@ -169,7 +238,7 @@ int main() {
       require(attachmentChanges == std::vector<bool>{true},
               "ending a frame retains Metal refresh ownership");
       render();
-      require(layer.acquisitions == attachedAcquisitions && !link.didSchedulePresent(),
+      require(layer.acquisitions == attachedAcquisitions && !link.finishSubmission(),
               "endFrame must preserve attached layer ownership");
       state.generation = 8;
       state.isCurrent = [&] { return active; };
@@ -178,7 +247,7 @@ int main() {
       state.drawable = leased;
       active = false;
       render();
-      require(layer.acquisitions == attachedAcquisitions && !link.didSchedulePresent(),
+      require(layer.acquisitions == attachedAcquisitions && !link.finishSubmission(),
               "lifecycle rejection must not fall through to nextDrawable");
       require(!link.beginFrame((__bridge void *)layer, 120, 0, 8,
                                [] { return true; }, 1, true) && state.link == nil,
@@ -211,6 +280,85 @@ int main() {
       render();
       require(layer.acquisitions == attachedAcquisitions + 2,
               "timer fallback leaves layer unmanaged");
+      active = true;
+      require(!link.beginFrame((__bridge void *)layer, 120, 0, 8, [&] { return active; }) &&
+                  link.needsOrdinaryFrame(), "new run requests a displayed ordinary frame");
+      video::shouldPresent((__bridge void *)layer, (__bridge void *)probe);
+      probe.handler((id<MTLDrawable>)probe);
+      require(attachWithValidUpdate(leased), "new run attaches with a compatible drawable");
+      const auto beforeRejection = layer.acquisitions;
+      // Keep the foreground, layer and settings stable while the link offers
+      // only old-sized textures. Their timestamps are fresh on every callback.
+      auto *oldSize = [AsoPresentedProbe new];
+      oldSize.layer = layer;
+      oldSize.texture = [layer.device newTextureWithDescriptor:
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:leased.texture.pixelFormat
+              width:8 height:16 mipmapped:NO]];
+      require(oldSize.texture != nil, "old-size Metal test texture allocated");
+      auto *update = [AsoUpdateProbe new];
+      update.drawable = (id<CAMetalDrawable>)oldSize;
+      auto *nativeLink = (CAMetalDisplayLink *)state.link;
+      auto *delegate = nativeLink.delegate;
+      nativeLink.delegate = nil; // Drive the actual delegate only from the test timer.
+      __block unsigned callbacks = 0;
+      auto staleUpdates = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault,
+          CFAbsoluteTimeGetCurrent(), 0.001, 0, 0, ^(CFRunLoopTimerRef) {
+        ++callbacks;
+        update.targetTimestamp = CACurrentMediaTime() + 0.016;
+        [delegate metalDisplayLink:nativeLink needsUpdate:(CAMetalDisplayLinkUpdate *)update];
+      });
+      CFRunLoopAddTimer(CFRunLoopGetCurrent(), staleUpdates, kCFRunLoopDefaultMode);
+      const double waitStarted = CACurrentMediaTime();
+      const bool managed = link.beginFrame((__bridge void *)layer, 120, 0, 8, [] { return true; });
+      CFRunLoopTimerInvalidate(staleUpdates);
+      CFRelease(staleUpdates);
+      require(callbacks > 0 && !managed && state.link == nil && state.retryAfter > waitStarted,
+              "fresh callbacks with incompatible textures must time out to ordinary pacing");
+      require(displayStalls == 0, "pauses and callback timeouts do not count as display loss");
+      render();
+      require(layer.acquisitions == beforeRejection + 1,
+              "fallback must reacquire an ordinary drawable after rejected callbacks");
+
+      state.retryAfter = 0; // Advance past the incompatible-drawable retry delay.
+      require(!link.beginFrame((__bridge void *)layer, 120, 0, 8, [] { return true; }),
+              "retry starts with ordinary presentation");
+      probe.presentedTime = CACurrentMediaTime();
+      video::shouldPresent((__bridge void *)layer, (__bridge void *)probe);
+      probe.handler((id<MTLDrawable>)probe);
+      probe.handler = nil;
+      require(attachWithValidUpdate(leased), "recovered surface attaches before the display-loss test");
+      ((CAMetalDisplayLink *)state.link).delegate = nil;
+      const auto probeDrawable = (id<CAMetalDrawable>)probe;
+      const auto started = CACurrentMediaTime();
+      unsigned submitted = 0;
+      void (^lateManagedHandler)(id<MTLDrawable>) = nil;
+      while (CACurrentMediaTime() - started < 1.5 && attachWithValidUpdate(probeDrawable, 0.008)) {
+        void *claimed = nullptr;
+        require(video::acquireDrawable((__bridge void *)layer, &claimed) &&
+                    claimed == (__bridge void *)probe &&
+                    video::shouldPresent((__bridge void *)layer, claimed),
+                "compatible managed drawables continue to reach command-buffer submission");
+        ++submitted;
+        // Metal can report a dropped drawable or never deliver its handler.
+        if (submitted % 2 == 0 && probe.handler) {
+          probe.presentedTime = 0;
+          probe.handler(probeDrawable);
+        } else if (probe.handler) {
+          lateManagedHandler = probe.handler;
+        }
+        probe.handler = nil;
+      }
+      require(submitted > 1 && state.link == nil && state.retryAfter > CACurrentMediaTime(),
+              "continued submissions without a displayed frame must detach to timer pacing");
+      require(displayStalls == 1, "the owner learns of display loss once per stalled link");
+      require(lateManagedHandler != nil, "a managed display observer was left outstanding");
+      probe.presentedTime = CACurrentMediaTime();
+      lateManagedHandler(probeDrawable);
+      require(link.needsOrdinaryFrame(), "late managed feedback cannot authorize the recovery handoff");
+      const auto beforeRecovery = layer.acquisitions;
+      render();
+      require(layer.acquisitions == beforeRecovery + 1,
+              "the first recovery frame acquires an ordinary drawable");
       std::puts("deterministic native attachment/lease checks passed (callbacks were seeded)");
     } else {
       std::puts("native attachment checks unavailable before macOS 14/iOS 17; provider checks passed");

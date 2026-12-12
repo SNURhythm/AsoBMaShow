@@ -11,8 +11,9 @@ struct MetalDisplayLinkState;
 // wait on this object's run loop. Native API availability is checked at runtime.
 class MetalDisplayLink {
 public:
-  // Notify the owner when the Metal link takes or releases the refresh clock.
-  explicit MetalDisplayLink(std::function<void(bool)> attachmentChanged = {});
+  // Display stalls are reported separately from routine refresh clock changes.
+  explicit MetalDisplayLink(std::function<void(bool)> attachmentChanged = {},
+                            std::function<void()> displayStalled = {});
   ~MetalDisplayLink();
   MetalDisplayLink(const MetalDisplayLink &) = delete;
   MetalDisplayLink &operator=(const MetalDisplayLink &) = delete;
@@ -22,7 +23,9 @@ public:
                   std::uint64_t geometryGeneration = 0, bool geometryChanging = false);
   bool needsOrdinaryFrame() const;
   bool hasFrame() const;
-  bool didSchedulePresent() const;
+  // Call after a managed bgfx submission, never for a skipped idle frame.
+  // Returns whether Metal scheduled a present for this frame.
+  bool finishSubmission();
   void endFrame();
   void pause();
   static void pauseCurrent();

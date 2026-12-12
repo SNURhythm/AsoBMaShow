@@ -395,18 +395,22 @@ void testDiscardCallbacksRunUnlockedForEverySuppressedOrLostEvent() {
 
 void testRealFocusLossRemainsDeliverableDuringRecovery() {
   platform::ApplicationEventQueue queue(1);
+  platform::ApplicationEventQueue::FrameBatch frame;
+  platform::OwnedApplicationEvent owned;
   SDL_Event event{};
+  event.type = SDL_EVENT_KEY_DOWN;
+  queue.push(event);
+  require(queue.poll(owned, &frame), "fixture exhausts the frame's initial backlog");
   event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
   event.window.timestamp = 77;
   event.window.windowID = 3;
   queue.push(event);
   event.type = SDL_EVENT_KEY_UP;
   require(!queue.push(event), "fixture overflows after native focus loss");
-  platform::OwnedApplicationEvent owned;
-  require(queue.poll(owned) && owned.event().type == SDL_EVENT_WINDOW_FOCUS_LOST &&
+  require(queue.poll(owned, &frame) && owned.event().type == SDL_EVENT_WINDOW_FOCUS_LOST &&
           owned.event().window.timestamp == 77 && owned.event().window.windowID == 3,
-          "recovery must retain actual OS focus loss");
-  require(!queue.poll(owned), "recovery manufactured another focus event");
+          "overflow must deliver actual OS focus loss even after the frame's last event");
+  require(!queue.poll(owned, &frame) && queue.takeOverflow(), "recovery did not finish");
 }
 
 void testExportStartDiscardsBufferedInputAndRetainsSystemState() {

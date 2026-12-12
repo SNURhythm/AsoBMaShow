@@ -638,7 +638,7 @@ bool GameplaySimulation::lanePressedForAudio(int lane, bool fallback) const noex
   }
   const auto *state = findLane(lane);
   return state != nullptr && state->scratchKeysKnown
-             ? state->scratchKeysPressed[0] || state->scratchKeysPressed[1]
+             ? state->scratchHeld()
              : fallback;
 }
 
@@ -1880,6 +1880,19 @@ GameplayInputResult GameplaySimulation::releaseLaneForPreparation(
   return result;
 }
 
+GameplayInputResult GameplaySimulation::applyScratchKeyForPreparation(
+    int lane, bool clockwise, bool pressed, const GameplayInputContext &context) {
+  auto *state = findLane(lane);
+  if (!state) return {};
+  // Keep both keys across activation. LR2 can process the new direction's
+  // press before the old direction's release at the same timestamp.
+  state->scratchKeysKnown = true;
+  state->scratchKeysPressed[clockwise ? 0 : 1] = pressed;
+  if (pressed) return pressLaneForPreparation(lane, lane, context);
+  if (state->scratchHeld()) return {};
+  return releaseLaneForPreparation(lane, context);
+}
+
 NoteId GameplaySimulation::previewPressSoundNote(
     int mainLane, int compensateLane, const GameplayInputContext &context) {
   if (terminalReason_ == GameplayTerminalReason::ChartComplete)
@@ -1945,7 +1958,7 @@ GameplayInputBatch GameplaySimulation::pressScratchKey(
   if (held == kInvalidNoteId && state->heldTailId != kInvalidNoteId) {
     state->scratchProcessingKey = key;
   }
-  state->pressed = state->scratchKeysPressed[0] || state->scratchKeysPressed[1];
+  state->pressed = state->scratchHeld();
   return result;
 }
 
@@ -1972,20 +1985,20 @@ GameplayInputBatch GameplaySimulation::releaseScratchKey(
   const int key = clockwise ? 0 : 1;
   state->scratchKeysKnown = true;
   state->scratchKeysPressed[key] = false;
-  if (terminalReason_ == GameplayTerminalReason::ChartComplete &&
-      (state->scratchKeysPressed[0] || state->scratchKeysPressed[1])) return {};
+  if (terminalReason_ == GameplayTerminalReason::ChartComplete && state->scratchHeld()) return {};
   const NoteId held = selectReleaseCandidate(lane, inputTime(context));
   if (held != kInvalidNoteId && state->scratchProcessingKey >= 0 &&
       state->scratchProcessingKey != key) {
     inputTransactions_.clear();
-    const auto result = releaseLaneForPreparation(lane, context);
-    state->pressed = state->scratchKeysPressed[0] || state->scratchKeysPressed[1];
+    auto result = releaseLaneForPreparation(lane, context);
+    state->pressed = state->scratchHeld();
+    if (state->pressed) result.hasLaneVisual = false;
     inputTransactions_.push_back(result);
     return inputBatch(result);
   }
   state->pressed = true;
   const auto result = releaseLane(lane, context);
-  state->pressed = state->scratchKeysPressed[0] || state->scratchKeysPressed[1];
+  state->pressed = state->scratchHeld();
   if (state->heldTailId == kInvalidNoteId) state->scratchProcessingKey = -1;
   return result;
 }
@@ -2220,8 +2233,11 @@ GameplaySimulation::releaseLane(int lane, const GameplayInputContext &context,
   laneState->pressed = false;
   const std::int64_t judgedTime = inputTime(context);
   updateHellChargeVoice(result, lane, judgedTime, lanePressedForAudio(lane, isBackSpin));
-  result.hasLaneVisual = true;
-  result.laneVisual = {LaneVisualAction::Release, lane,
+  // A directional lift can resolve a tail without lifting the shared beam.
+  // A backspin resolves as a release but is physically a new key press.
+  const bool scratchHeld = laneState->scratchHeld();
+  result.hasLaneVisual = !scratchHeld || isBackSpin;
+  result.laneVisual = {scratchHeld ? LaneVisualAction::Press : LaneVisualAction::Release, lane,
                        judgedTime, context.laneBeamTimeMicros,
                        JudgeResult(None, 0)};
 

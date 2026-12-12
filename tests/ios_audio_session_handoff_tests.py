@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production device constructor/destructor at the miniaudio boundary."""
+"""Exercise iOS session handoff and gameplay output recovery policy."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -22,12 +22,15 @@ def method(source, signature):
 
 
 class IOSAudioSessionHandoffTests(unittest.TestCase):
-    def test_retiring_preview_keeps_retained_gameplay_session_active(self):
+    def test_retained_gameplay_output(self):
         source = (ROOT / "src/audio/AudioBackend.cpp").read_text()
         constructor = method(source, "  MiniaudioStream(const StreamRequest &request,")
         destructor = method(source, "  ~MiniaudioStream() override").replace(" override", "")
+        recovery = (ROOT / "src/audio/IOSGameplayAudioRecovery.mm").read_text()
+        progress = method(recovery, "bool IOSGameplayAudioProgress::shouldCheckOutput(")
         fixture = r'''
 #include "audio/AudioBackend.h"
+#include "audio/IOSGameplayAudioRecovery.h"
 #include <cassert>
 #include <memory>
 #include <string>
@@ -92,6 +95,11 @@ private:
   audio::RuntimeState state_;
   bool initialized_ = false;
 };
+namespace audio {
+enum class Resume { None, Player, Automatic };
+std::atomic<Resume> pending{Resume::None};
+PROGRESS
+}
 int main() {
   std::string error;
   MiniaudioStream gameplay({}, nullptr, nullptr, error);
@@ -100,8 +108,21 @@ int main() {
     assert(sharedSessionActive);
   }
   assert(sharedSessionActive && "retiring preview must preserve retained gameplay session");
+  audio::IOSGameplayAudioProgress progress;
+  assert(!progress.shouldCheckOutput(true, 0, 0));
+  assert(!progress.shouldCheckOutput(true, 750000, 1000));
+  assert(!progress.shouldCheckOutput(true, 750000, 1999));
+  assert(progress.shouldCheckOutput(true, 750000, 2000));
+  assert(!progress.shouldCheckOutput(true, 750000, 2001));
+  assert(!progress.shouldCheckOutput(false, 750000, 3000));
+  assert(!progress.shouldCheckOutput(true, 750000, 4000));
+  audio::pending = audio::Resume::Player;
+  assert(!progress.shouldCheckOutput(true, 750000, 5000));
+  audio::pending = audio::Resume::None;
+  assert(!progress.shouldCheckOutput(true, 750000, 6000));
+  assert(progress.shouldCheckOutput(true, 750000, 7000));
 }
-'''.replace("CONSTRUCTOR", constructor).replace("DESTRUCTOR", destructor)
+'''.replace("CONSTRUCTOR", constructor).replace("DESTRUCTOR", destructor).replace("PROGRESS", progress)
         compiler = FixtureCompiler.from_environment()
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)

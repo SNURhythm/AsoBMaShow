@@ -709,6 +709,9 @@ int main(int argv, char **args) {
   bgfx_init.platformData = pd;
   rendering::applyBgfxTransientBufferLimits(bgfx_init.limits);
 #if TARGET_OS_IPHONE
+  // Our 2D passes use view and submission order. Avoid a full-resolution
+  // depth/stencil attachment that would also be multisampled during play.
+  bgfx_init.resolution.formatDepthStencil = bgfx::TextureFormat::Count;
   const int appExitCode = RunIOSApplication(win, [bgfx_init] {
     // Both the bgfx API and Metal submission belong to this application worker.
     // Only layer configuration crosses synchronously to UIKit's main thread.
@@ -1044,7 +1047,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
   FramePacer iosPresentationPacer;
   video::MetalDisplayLink iosDisplayLink([](bool attached) {
     SetIOSSDLRefreshClockEnabled(s_window, !attached);
-  });
+  }, [&iosSceneMetal] { iosSceneMetal.displayStalled(); });
   platform::IOSPreparedFrame iosPreparedFrame;
   std::uint64_t lastUiPresentationGeneration = 0;
   bool iosViewportRestorePending = false;
@@ -1546,7 +1549,10 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
     };
 
 #if TARGET_OS_IPHONE
-    const auto pollApplicationEvent = PollIOSApplicationEvent;
+    platform::ApplicationEventQueue::FrameBatch frameEvents;
+    const auto pollApplicationEvent = [&](SDL_Event *event) {
+      return PollIOSApplicationEvent(event, &frameEvents);
+    };
 #else
     const auto pollApplicationEvent = platform::pollApplicationEvent;
 #endif
@@ -1766,7 +1772,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
 #if TARGET_OS_IPHONE
         if (!iosPreparedFrame.finish(GetIOSPresentationState(), submitIOSFrame))
           continue;
-        if (iosDisplayLinkFrame && !iosDisplayLink.didSchedulePresent()) {
+        if (iosDisplayLinkFrame && !iosDisplayLink.finishSubmission()) {
           context.uiBatchRenderer.invalidateFrame();
           uiPresentationSchedule.invalidate();
           continue;
@@ -1932,7 +1938,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
             context.uiBatchRenderer.invalidateFrame();
             continue;
           }
-          if (iosDisplayLinkFrame && !iosDisplayLink.didSchedulePresent()) {
+          if (iosDisplayLinkFrame && !iosDisplayLink.finishSubmission()) {
             s_fullscreenBgaCache.invalidate();
             context.uiBatchRenderer.invalidateFrame();
             uiPresentationSchedule.invalidate();

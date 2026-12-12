@@ -14,6 +14,7 @@
 #if TARGET_OS_IPHONE
 #include <SDL3/SDL.h>
 #include "../ThreadCompat.h"
+#include "ApplicationEventQueue.h"
 #include "IOSApplicationLifecycle.h"
 #include <string>
 
@@ -33,11 +34,14 @@ struct IOSWindowSnapshot {
 int RunIOSApplication(SDL_Window *window, std::function<int()> application);
 void RunIOSMainThread(std::function<void()> operation);
 bool IsIOSMainThread();
-bool PollIOSApplicationEvent(SDL_Event *event);
+bool PollIOSApplicationEvent(SDL_Event *event,
+                             platform::ApplicationEventQueue::FrameBatch *batch = nullptr);
 bool WaitIOSApplicationEvent(SDL_Event *event, int timeoutMs);
 bool IOSApplicationActive();
 platform::IOSPresentationState GetIOSPresentationState();
 std::optional<IOSWindowSnapshot> GetIOSWindowSnapshot(SDL_Window *window);
+struct IOSNormalizedSafeAreaInsets;
+bool ReadIOSPublishedSafeArea(IOSNormalizedSafeAreaInsets &insets);
 std::uint64_t GetIOSCompletedPumpLifecycleGeneration();
 void ResumeIOSGameplayTouchInput(std::uint64_t expectedGeneration);
 bool TakeIOSApplicationOverflow();

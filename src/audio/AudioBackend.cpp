@@ -6,6 +6,9 @@
 
 #include <miniaudio.h>
 #if TARGET_OS_IPHONE
+#include <AudioToolbox/AudioToolbox.h>
+#include <os/log.h>
+#include <pthread.h>
 #include "../input/AppleInputTimestamp.h"
 #include "../iOSNatives.hpp"
 #endif
@@ -230,6 +233,27 @@ public:
   }
 
   [[nodiscard]] bool valid() const { return initialized_; }
+
+#if TARGET_OS_IPHONE
+  void recoverStalledOutput() override {
+    if (!initialized_ || device_.pContext->backend != ma_backend_coreaudio) return;
+    // Defer while miniaudio is changing state. Its iOS start/stop lock is a
+    // pthread mutex, also held by its audio-session interruption handler.
+    if (pthread_mutex_trylock(&device_.startStopLock) != 0) return;
+    bool restarted = false;
+    if (ma_device_get_state(&device_) == ma_device_state_started) {
+      const auto unit = static_cast<AudioUnit>(device_.coreaudio.audioUnitPlayback);
+      UInt32 running = 0, size = sizeof(running);
+      if (unit && AudioUnitGetProperty(unit, kAudioOutputUnitProperty_IsRunning,
+              kAudioUnitScope_Global, 0, &running, &size) == noErr && running == 0) {
+        // ma_device_start would return immediately for this logical state.
+        restarted = AudioOutputUnitStart(unit) == noErr;
+      }
+    }
+    pthread_mutex_unlock(&device_.startStopLock);
+    if (restarted) os_log(OS_LOG_DEFAULT, "Restarted stopped gameplay audio output");
+  }
+#endif
 
   bool start(std::string &errorMessage) override {
     if (!initialized_) {
