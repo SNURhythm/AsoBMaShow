@@ -8630,6 +8630,86 @@ void testDecideSessionUsesChartArtworkAndSceneTimers() {
          "a skin locking input for the full scene still advances after its zero-length fade");
 }
 
+void testDecideRefreshesPreparedBranchInPlace() {
+  ActivationFixture fixture({
+      .skinType = 6, .resourceBearing = true,
+      .customObjectCallbacks = R"lua(
+        font = {{id = "font", path = "resources/fixture.ttf", type = 0}},
+        text = {{id = "title", font = "font", size = 16, ref = 10},
+                {id = "artist", font = "font", size = 16, ref = 14}},
+        customTimers = {{id = 10000, timer = function()
+          frames = frames + 1
+          assert(main_state.time() == frames * 100000)
+          assert(main_state.timer(1) == 50000)
+          return frames
+        end}},
+        destination = {
+          {id = "title", dst = {{x = 0, y = 0, w = 500, h = 30}}},
+          {id = "artist", dst = {{x = 0, y = 30, w = 500, h = 30}}},
+          {id = -100, op = {191}, dst = {{x = 0, y = 60, w = 200, h = 100}}},
+          {id = -111, op = {193}, dst = {{x = 0, y = 160, w = 50, h = 50}}}
+        })lua"});
+  if (!fixture.ready()) return;
+  bms_parser::ChartMeta meta{.BmsPath = "song/chart.bms", .Artist = "B",
+                             .Title = "A", .StageFile = "first.ppm"};
+  ResultSkinData data{.meta = &meta, .decide = true};
+  data.decideStartInputMicros = 50'000;
+  SessionQuadBackend backend;
+  backend.captureVertices = true;
+  image_decode::DecodedImageCache cache(128);
+  cache.put("song/banner.ppm", {.width = 1, .height = 1,
+      .rgba = std::make_shared<std::vector<unsigned char>>(4, 255)});
+  auto context = fixture.resultContext(data);
+  context.expectedSkinType = 6;
+  context.quadBackend = &backend;
+  context.builtinImageCache = &cache;
+  context.builtinImageCacheKey = [](const fs::path &path) { return path.generic_string(); };
+  int reads = 0;
+  context.builtinImageReader = [&](const fs::path &path, std::vector<unsigned char> &bytes,
+                                   std::size_t, std::string *, std::stop_token) {
+    ++reads;
+    if (path != "song/first.ppm" && path != "song/second.ppm") return false;
+    const std::string_view pixels = path == "song/first.ppm" ? "P6\n1 1\n255\nabc"
+                                                             : "P6\n1 1\n255\ndef";
+    bytes.assign(pixels.begin(), pixels.end());
+    return true;
+  };
+  auto created = ResultSkinSession::create(fixture.takeActivation(), std::move(context));
+  expect(created.session != nullptr, "Decide branch fixture creates");
+  if (!created.session) return;
+  RenderContext frame;
+  const auto renders = [&](int serial, std::size_t quads) {
+    backend.submittedVertices.clear();
+    return created.session->render(frame, data, serial, serial * 100) &&
+           created.session->takeLastDiagnostics().empty() &&
+           backend.submittedVertices.size() == quads * 4;
+  };
+  const auto initialUploads = fixture.device()->createCalls;
+  expect(renders(1, 3) && created.session->refreshDecideResources(data) &&
+             fixture.device()->createCalls == initialUploads && reads == 1,
+         "matching Decide metadata leaves the prepared catalog alone");
+
+  meta.StageFile = "second.ppm";
+  meta.Banner = "banner.ppm";
+  expect(created.session->refreshDecideResources(data) && renders(2, 4) && reads == 2 &&
+             std::ranges::any_of(fixture.device()->createdImages, [](const auto &image) {
+               return image.firstPixels == std::vector<std::uint8_t>{'d', 'e', 'f', 255};
+             }),
+         "an artwork-only branch replaces the stage and probes the cached banner used only by op");
+  meta.Title = "ΩΩ";
+  meta.Artist = "Ж";
+  expect(created.session->refreshDecideResources(data) &&
+             !created.session->requiresRuntimeStringRefresh(data) && renders(3, 5) && reads == 2,
+         "new title and artist glyphs render without restarting Lua or rereading the stage");
+  meta.StageFile.clear();
+  meta.Banner.clear();
+  fixture.device()->failNextCreate();
+  expect(!created.session->refreshDecideResources(data),
+         "a failed upload does not mark the new branch as prepared");
+  expect(created.session->refreshDecideResources(data) && renders(4, 3),
+         "retrying the branch clears both removed textures and availability flags");
+}
+
 void testCourseResultLuaLogsAchievementAndGaugeDuringLoad() {
   for (const int skinType : {7, 15}) {
     ActivationFixture fixture({.skinType = skinType, .courseResultLog = true});
@@ -11891,6 +11971,7 @@ int main(int argc, char **argv) {
   testLegacyRendererAdapterBeginsInternallyAndRejectsDoubleBegin();
   testPassivePointerPositionControlsMouseRectAcrossFrames();
   testDecideSessionUsesChartArtworkAndSceneTimers();
+  testDecideRefreshesPreparedBranchInPlace();
   testCourseResultLuaLogsAchievementAndGaugeDuringLoad();
   testResultLuaSessionBindsMainStateDuringConfiguredLoad();
   testConfiguredPlayVolumeWritesPublishOnceAfterSubmission();

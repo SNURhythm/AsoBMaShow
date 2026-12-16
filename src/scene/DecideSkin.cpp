@@ -164,9 +164,14 @@ public:
   void prepared(const bms_parser::Chart &chart, const StartOptions &options) override {
     if (!session_) return;
     // The worker has handed off its final #RANDOM branch and lane options.
-    // Keep the same Lua instance and timer origin while updating the graph.
+    // Keep the same Lua instance and timer origin while updating the song.
     meta_ = chart.Meta;
     updateDecideSong(data_, meta_, options);
+    if (!session_->refreshDecideResources(data_)) {
+      reportDiagnostics();
+      session_.reset();
+      return;
+    }
     auto model = buildPlayfieldChartVisualModel(
         chart, options.longNoteMode, resolveEffectiveGaugeTotal(options.ruleset, meta_));
     data_.gameplayGraph.chart = std::make_shared<const SkinGameplayChartGraphState>(
@@ -238,11 +243,7 @@ public:
     data_.decideStartInputMicros = timeline_.inputStartMicros();
     data_.decideFadeoutMicros = timeline_.fadeStartMicros();
     const bool rendered = session_->render(renderContext, data_, ++frame_, elapsed_);
-    for (auto &diagnostic : session_->takeLastDiagnostics()) {
-      if (!reported_.insert(diagnostic.code).second) continue;
-      recordDiagnostic(context, entry_, revision_, configuration_,
-                       std::move(diagnostic), frame_);
-    }
+    reportDiagnostics();
     if (!rendered) {
       session_.reset();
       return;
@@ -271,6 +272,14 @@ public:
   }
 
 private:
+  void reportDiagnostics() {
+    for (auto &diagnostic : session_->takeLastDiagnostics()) {
+      if (!reported_.insert(diagnostic.code).second) continue;
+      recordDiagnostic(context, entry_, revision_, configuration_,
+                       std::move(diagnostic), frame_);
+    }
+  }
+
   void pointer(SDL_FingerID id, float x, float y, bool down) {
     UiLogicalPoint point;
     if (id == sdl_pointer_event::kMouseFingerId)

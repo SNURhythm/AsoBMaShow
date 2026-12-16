@@ -198,7 +198,7 @@ resultBuiltinImagePaths(const ResultSkinData &data) {
 }
 
 std::optional<image_decode::DecodedImageData> probeDecideArtwork(
-    const ResultSkinSessionContext &context, const std::filesystem::path &path) {
+    const auto &context, const std::filesystem::path &path) {
   if (context.stop.stop_requested()) return std::nullopt;
   const auto options = skinChartImageDecodeOptions(context.stop);
   std::optional<image_decode::DecodedImageData> pixels;
@@ -355,10 +355,11 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
       // MusicDecide has chart artwork before Lua and LR2 choose their
       // branches. Probe on demand, including failures, at most once per ID.
       artworkProbe = [&](int reference) {
-        const auto path = artworkPaths.find(reference);
-        if (path == artworkPaths.end()) return false;
         auto [found, first] = probed.try_emplace(reference);
-        if (first) found->second = probeDecideArtwork(context, path->second);
+        const auto path = artworkPaths.find(reference);
+        if (first && path != artworkPaths.end()) {
+          found->second = probeDecideArtwork(context, path->second);
+        }
         return found->second.has_value();
       };
       decideState.emplace(context.initialData, 1, 0);
@@ -431,8 +432,8 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
     resourceData.skinName = document.model.model.header.name;
     resourceData.skinAuthor = document.model.model.header.author;
     auto runtimeStrings = resultRuntimeStrings(resourceData);
-    std::array<bool, 3> artworkAvailable{};
-    if (decideState && !artworkPaths.empty()) {
+    std::array<std::optional<bool>, 3> artworkAvailable{};
+    if (decideState) {
       // A plain op can test an image without using it as a destination.
       // Scripted draw predicates can query arbitrary IDs. Resolve these
       // before rendering so no frame performs file I/O.
@@ -440,7 +441,7 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
         if (const auto *selector = std::get_if<SkinBuiltinPropertySelector>(&binding.source)) {
           (void)decideState->booleanProperty(*selector);
         } else {
-          for (const auto &item : artworkPaths) (void)artworkProbe(item.first);
+          for (const int reference : {100, 101, 102}) (void)artworkProbe(reference);
           break;
         }
       }
@@ -453,7 +454,7 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
          .fileSystem = *resourceFiles.fileSystem, .model = document.model,
          .configuration = document.configuration,
          .requiredRuntimeStrings = runtimeStrings,
-         .builtinImagePaths = std::move(artworkPaths),
+         .builtinImagePaths = artworkPaths,
          .builtinImageReader = context.builtinImageReader,
          .builtinImageCache = context.builtinImageCache,
          .builtinImageCacheKey = context.builtinImageCacheKey,
@@ -516,7 +517,12 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
           std::make_unique<rendering::SkinQuadBatchRenderer>(*context.quadBackend);
     }
     result.session->queuedAudioVolumeWrites_ = std::move(initialAudioVolumeWrites);
-    result.session->decideArtworkAvailable_ = artworkAvailable;
+    if (decideState) {
+      result.session->builtinImageCache_ = context.builtinImageCache;
+      result.session->builtinImageCacheKey_ = std::move(context.builtinImageCacheKey);
+      result.session->preparedDecideArtworkPaths_ = std::move(artworkPaths);
+      result.session->decideArtworkAvailable_ = artworkAvailable;
+    }
     result.session->captureLegacyInputGeneration_ =
         std::move(context.captureLegacyInputGeneration);
   } catch (...) {
@@ -596,9 +602,13 @@ bool ResultSkinSession::render(RenderContext &renderContext,
   ResultSkinData skinData = data;
   skinData.skinName = model_.model.header.name;
   skinData.skinAuthor = model_.model.header.author;
-  skinData.stageFileAvailable = decideArtworkAvailable_[0] || resources_->builtinImageResource(100);
-  skinData.bannerAvailable = decideArtworkAvailable_[2] || resources_->builtinImageResource(102);
-  skinData.backBmpAvailable = decideArtworkAvailable_[1] || resources_->builtinImageResource(101);
+  const auto artworkAvailable = [this](int reference) {
+    return decideArtworkAvailable_[reference - 100].value_or(false) ||
+           resources_->builtinImageResource(reference);
+  };
+  skinData.stageFileAvailable = artworkAvailable(100);
+  skinData.backBmpAvailable = artworkAvailable(101);
+  skinData.bannerAvailable = artworkAvailable(102);
   // Photo evaluation may initialize active timers, but must not advance the
   // live session's timer-gated events. Video export owns a separate session.
   std::unordered_map<int, std::int64_t> exportTimerValues;
@@ -1120,9 +1130,21 @@ bool ResultSkinSession::requiresRuntimeStringRefresh(
   });
 }
 
+bool ResultSkinSession::refreshDecideResources(const ResultSkinData &data) {
+  if (resultBuiltinImagePaths(data) != preparedDecideArtworkPaths_) {
+    return rebuildResources(data);
+  }
+  return refreshRuntimeStrings(data);
+}
+
 bool ResultSkinSession::refreshRuntimeStrings(const ResultSkinData &data) {
+  if (requiresRuntimeStringRefresh(data)) return rebuildResources(data);
   lastDiagnostics_.clear();
-  if (!requiresRuntimeStringRefresh(data)) return true;
+  return true;
+}
+
+bool ResultSkinSession::rebuildResources(const ResultSkinData &data) {
+  lastDiagnostics_.clear();
   if (resourcePreparation_ == nullptr || !textureDevice_ ||
       !liveResourceCounters_) {
     lastDiagnostics_.push_back(failure(
@@ -1146,12 +1168,27 @@ bool ResultSkinSession::refreshRuntimeStrings(const ResultSkinData &data) {
     resourceData.skinName = model_.model.header.name;
     resourceData.skinAuthor = model_.model.header.author;
     auto runtimeStrings = resultRuntimeStrings(resourceData);
-    auto planned = resourcePreparation_->decodeAndPlan(
-        {.revision = revision_.clone(), .entry = entry_,
-         .fileSystem = *resourceFiles.fileSystem, .model = model_,
-         .configuration = configuration_, .requiredRuntimeStrings = runtimeStrings,
-         .builtinImagePaths = resultBuiltinImagePaths(data),
-         .builtinImageReader = builtinImageReader_, .safetyPolicy = safetyPolicy_});
+    auto paths = resultBuiltinImagePaths(data);
+    SkinResourcePreparationInputs inputs{
+        .revision = revision_.clone(), .entry = entry_,
+        .fileSystem = *resourceFiles.fileSystem, .model = model_,
+        .configuration = configuration_, .requiredRuntimeStrings = runtimeStrings,
+        .builtinImagePaths = paths, .builtinImageReader = builtinImageReader_,
+        .builtinImageCache = builtinImageCache_, .builtinImageCacheKey = builtinImageCacheKey_,
+        .safetyPolicy = safetyPolicy_};
+    // Recheck options that queried an image even if it had no path at
+    // configuration time. Publish their values only after a successful upload.
+    auto available = decideArtworkAvailable_;
+    for (const int reference : {100, 101, 102}) {
+      auto &flag = available[reference - 100];
+      if (!flag.has_value()) continue;
+      auto &pixels = inputs.probedBuiltinImages[reference];
+      if (const auto path = paths.find(reference); path != paths.end()) {
+        pixels = probeDecideArtwork(inputs, path->second);
+      }
+      flag = pixels.has_value();
+    }
+    auto planned = resourcePreparation_->decodeAndPlan(std::move(inputs));
     lastDiagnostics_.insert(lastDiagnostics_.end(),
                             std::make_move_iterator(planned.diagnostics.begin()),
                             std::make_move_iterator(planned.diagnostics.end()));
@@ -1167,11 +1204,15 @@ bool ResultSkinSession::refreshRuntimeStrings(const ResultSkinData &data) {
     uploaded.catalog->enterRenderPhase();
     resources_ = std::move(uploaded.catalog);
     preparedRuntimeStrings_ = std::move(runtimeStrings);
+    if (data.decide) {
+      preparedDecideArtworkPaths_ = std::move(paths);
+      decideArtworkAvailable_ = available;
+    }
     return true;
   } catch (...) {
     lastDiagnostics_.push_back(failure(
         "skin.result_session.refresh_failed",
-        "Result skin text resources could not be refreshed."));
+        "Result skin resources could not be refreshed."));
     return false;
   }
 }
