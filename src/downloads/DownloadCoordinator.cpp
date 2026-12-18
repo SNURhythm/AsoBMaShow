@@ -12,7 +12,7 @@ bool completeFile(const std::filesystem::path &path) {
 }
 }
 DownloadCoordinator::DownloadCoordinator(std::filesystem::path root, CoordinatorHooks hooks)
-    : store_(std::move(root)), hooks_(std::move(hooks)) {
+    : store_(std::move(root), std::move(hooks.cleanup)), hooks_(std::move(hooks)) {
   for (auto job : store_.jobs()) {
     // Only acceptFile can move an OS-completed file to this attempt's path.
     // A process death after rename but before the manifest write needs no scan.
@@ -228,9 +228,6 @@ bool DownloadCoordinator::forget(const std::string &id) {
     failedHandoffs_.erase(id);
     if (failedHandoffs_.empty()) persistenceError_.clear();
   }
-  if (!job || !terminal(job->state) || job->publicationPrepared ||
-      (job->state == State::Complete && !job->libraryAcknowledged)) return false;
-  if (hooks_.cleanup) hooks_.cleanup(*job);
   return store_.forget(id);
 }
 bool DownloadCoordinator::isCurrentTransfer(const std::string &id, std::uint64_t attempt) const {

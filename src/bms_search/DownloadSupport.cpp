@@ -635,7 +635,7 @@ static bool downloadAndExtractArchiveAttempt(
     const BmsSearchDownloadOptions &options,
     BmsSearchResult &result, const std::string &suggestedArchiveName,
     const std::string &storageIdentity,
-    bool *downloadedArchive) {
+    bool *downloadedArchive, bool &retryable) {
   result.presentationMessage = {};
   result.downloadHttpStatus = 0;
   if (downloadedArchive != nullptr) {
@@ -682,6 +682,13 @@ static bool downloadAndExtractArchiveAttempt(
     request.storagePolicy = options.storagePolicy;
     try {
       result.queuedDownloadId = options.enqueueDownload(request);
+    } catch (const downloads::HistoryFull &) {
+      // The player needs access to Tasks before trying this download again.
+      retryable = false;
+      result.status = BmsSearchResult::Status::DownloadFailed;
+      result.presentationMessage = i18n::message("downloads.ui.history_full");
+      result.message = result.presentationMessage.resolve();
+      return false;
     } catch (const std::exception &) {
       result.status = BmsSearchResult::Status::DownloadFailed;
       result.message = "Could not save the download. Check available storage and retry.";
@@ -816,11 +823,12 @@ bool downloadAndExtractArchive(
     const std::string &storageIdentity, bool *downloadedArchive) {
   const BmsSearchResult lookupContext = result;
   for (;;) {
+    bool retryable = true;
     const bool finished = downloadAndExtractArchiveAttempt(
         downloadUrl, displayUrl, archiveKey, libraryRoot, cancelled,
         progressCallback, options, result, suggestedArchiveName,
-        storageIdentity, downloadedArchive);
-    if (finished || cancelled.load() || result.pendingArtifact ||
+        storageIdentity, downloadedArchive, retryable);
+    if (finished || !retryable || cancelled.load() || result.pendingArtifact ||
         (result.downloadHttpStatus >= 400 && result.downloadHttpStatus < 500) ||
         !options.requestRetry) {
       return finished;

@@ -3,6 +3,7 @@
 #include "DownloadPathCodec.h"
 #include "../AtomicFile.h"
 #include "../ArchiveFile.h"
+#include "../RAII.h"
 #include "../../yoga/lib/nlohmann/json.hpp"
 #include <algorithm>
 #include <fstream>
@@ -27,6 +28,10 @@ void mapJobPaths(json &record, const DownloadPathCodec &codec, bool encode) {
 }
 constexpr std::uintmax_t maxManifestBytes = 4 * 1024 * 1024;
 constexpr std::size_t maxJobs = 256;
+bool canRetire(const Job &job) {
+  return job.state == State::Complete && job.libraryAcknowledged && job.libraryError.empty() &&
+      !job.publicationPrepared && !job.decision && !(job.result && job.result->pendingArtifact);
+}
 bool validId(const std::string &id) {
   return id.size() == 32 && std::all_of(id.begin(), id.end(), [](char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
@@ -237,7 +242,8 @@ const char *stateName(State state) {
   }
   return "Unknown";
 }
-JobStore::JobStore(std::filesystem::path root) : root_(std::move(root)) {
+JobStore::JobStore(std::filesystem::path root, std::function<void(const Job &)> cleanup)
+    : root_(std::move(root)), cleanup_(std::move(cleanup)) {
   if (!root_.is_absolute()) throw std::runtime_error("Download storage must be an absolute private path.");
   std::filesystem::create_directories(root_);
   if (std::filesystem::is_symlink(std::filesystem::symlink_status(root_)))
@@ -273,16 +279,35 @@ JobStore::JobStore(std::filesystem::path root) : root_(std::move(root)) {
       throw std::runtime_error("Could not recover the retained archive name.");
   }
 }
-void JobStore::save(const std::vector<Job> &jobs) const {
-  json records = json::array();
+void JobStore::save(std::vector<Job> &next, std::optional<std::size_t> changed) const {
   const DownloadPathCodec codec(root_);
-  for (const auto &j : jobs) {
+  json document{{"version", codec.portable() ? 2 : 1}, {"jobs", json::array()}};
+  auto &records = document.at("jobs");
+  for (const auto &j : next) {
     auto record = jobJson(j);
     mapJobPaths(record, codec, true);
     records.push_back(std::move(record));
   }
-  const auto text = json{{"version", codec.portable() ? 2 : 1}, {"jobs", records}}.dump();
-  if (text.size() > maxManifestBytes) throw std::runtime_error("Download history is full; remove completed entries.");
+  auto text = document.dump();
+  if (next.size() > maxJobs || text.size() > maxManifestBytes) {
+    // Plan the entire retirement before deleting anything. Jobs are in submission
+    // order, and the record being saved must survive its own state transition.
+    if (!changed) throw HistoryFull{};
+    auto bytes = text.size();
+    std::vector<std::size_t> retired;
+    for (std::size_t i = 0; i < jobs_.size(); ++i) {
+      if (i == *changed || !canRetire(jobs_[i])) continue;
+      retired.push_back(i);
+      // The changed record remains, so every removed record also drops a comma.
+      bytes -= records.at(i).dump().size() + 1;
+      if (next.size() - retired.size() <= maxJobs && bytes <= maxManifestBytes) break;
+    }
+    if (next.size() - retired.size() > maxJobs || bytes > maxManifestBytes) throw HistoryFull{};
+    for (auto i = retired.rbegin(); i != retired.rend(); ++i) records.erase(*i);
+    text = document.dump();
+    removeFiles(retired);
+    for (auto i = retired.rbegin(); i != retired.rend(); ++i) next.erase(next.begin() + *i);
+  }
   const auto operations = atomic_file::privateFileOperations();
   std::string error;
   if (!atomic_file::writeWithoutBackup(root_ / "jobs.json",
@@ -292,19 +317,24 @@ void JobStore::save(const std::vector<Job> &jobs) const {
 Job JobStore::submit(Request request) {
   if (!validRequest(request)) throw std::runtime_error("Invalid download request.");
   std::lock_guard lock(mutex_);
-  if (jobs_.size() >= maxJobs) throw std::runtime_error("Download history is full; remove completed entries.");
   Job job;
   do { job.id = newId(); } while (std::any_of(jobs_.begin(), jobs_.end(), [&](const auto &j) { return j.id == job.id; }));
   if (!jobs_.empty() && jobs_.back().order == std::numeric_limits<std::uint64_t>::max())
     throw std::runtime_error("Download sequence exhausted.");
   job.order = jobs_.empty() ? 1 : jobs_.back().order + 1;
   job.request = std::move(request);
-  std::filesystem::create_directory(jobPath(job.id));
-  std::filesystem::permissions(jobPath(job.id), std::filesystem::perms::owner_all);
+  const auto directory = jobPath(job.id);
+  if (!std::filesystem::create_directory(directory)) throw std::runtime_error("Download directory already exists.");
+  auto rollback = makeScopeExit([&] {
+    std::error_code ignored;
+    std::filesystem::remove(directory, ignored);
+  });
+  std::filesystem::permissions(directory, std::filesystem::perms::owner_all);
   auto next = jobs_;
   next.push_back(job);
-  save(next);
+  save(next, next.size() - 1);
   jobs_.swap(next);
+  rollback.dismiss();
   return job;
 }
 std::vector<Job> JobStore::jobs() const { std::lock_guard lock(mutex_); return jobs_; }
@@ -320,10 +350,25 @@ bool JobStore::update(Job job) {
       job.message.size() > 16384 || job.revision == std::numeric_limits<std::uint64_t>::max()) return false;
   ++job.revision;
   auto next = jobs_;
-  next[found - jobs_.begin()] = std::move(job);
-  save(next);
+  const std::size_t index = found - jobs_.begin();
+  next[index] = std::move(job);
+  save(next, index);
   jobs_.swap(next);
   return true;
+}
+void JobStore::removeFiles(const std::vector<std::size_t> &indices) const {
+  // Keep the rows until deletion is durable. After a crash or cleanup failure,
+  // removal can be retried even if some directories are already gone.
+  for (const auto index : indices) {
+    const auto &job = jobs_.at(index);
+    if (cleanup_) cleanup_(job);
+    std::error_code error;
+    std::filesystem::remove_all(jobPath(job.id), error);
+    if (error) throw std::runtime_error("Could not remove retained download: " + error.message());
+  }
+  std::string error;
+  if (!atomic_file::syncDirectory(root_, error))
+    throw std::runtime_error("Could not remove retained download: " + error);
 }
 bool JobStore::forget(const std::string &id) {
   std::lock_guard lock(mutex_);
@@ -332,16 +377,10 @@ bool JobStore::forget(const std::string &id) {
       found->publicationPrepared ||
       (found->result && found->result->pendingArtifact) ||
       (found->state == State::Complete && !found->libraryAcknowledged)) return false;
-  // Keep the visible row until archive deletion is durable. After a crash or
-  // cleanup failure, Remove can retry even if the directory is already gone.
-  std::error_code removalError;
-  std::filesystem::remove_all(jobPath(id), removalError);
-  std::string error;
-  if (removalError || !atomic_file::syncDirectory(root_, error))
-    throw std::runtime_error("Could not remove retained download: " +
-        (removalError ? removalError.message() : error));
+  const std::size_t index = found - jobs_.begin();
+  removeFiles({index});
   auto next = jobs_;
-  next.erase(next.begin() + (found - jobs_.begin()));
+  next.erase(next.begin() + index);
   save(next);
   jobs_.swap(next);
   return true;

@@ -104,3 +104,19 @@ void testGingerRushQueuedTransfer() {
   assert(providerLookups == std::vector<std::string>{"https://gingerrush.com/download/package/" + std::string(32, 'a')});
   downloadFixtureFailure = {};
 }
+
+void testFullDownloadHistoryExplainsHowToMakeRoom() {
+  using namespace asobmshow::bms_search;
+  providerBody = R"({"downloadUrl":"/files/package.zip","fileName":"package.zip"})";
+  BmsSearchDownloadOptions options;
+  options.enqueueDownload = [](const downloads::Request &) -> std::string { throw downloads::HistoryFull{}; };
+  bool prompted = false;
+  options.requestRetry = [&](const auto &, bool) { prompted = true; return false; };
+  std::atomic_bool cancelled{false};
+  const auto result = BmsSearchService().findAndDownload("", std::string(32, 'a'), {}, cancelled, {}, {}, {}, options);
+  assert(result.status == BmsSearchResult::Status::DownloadFailed && result.queuedDownloadId.empty());
+  assert(!prompted && !cancelled);
+  assert(result.presentationMessage.isLocalized());
+  const auto detail = findBmsDownloadFailureDetail(result);
+  assert(detail.find("history") != std::string::npos && detail.find("Tasks") != std::string::npos);
+}

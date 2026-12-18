@@ -1,5 +1,6 @@
 #include "downloads/DownloadCoordinator.h"
 #include "downloads/DownloadLibraryDelivery.h"
+#include "../yoga/lib/nlohmann/json.hpp"
 #include <cassert>
 #include <condition_variable>
 #include <fstream>
@@ -15,9 +16,88 @@ static Request request(const std::filesystem::path &root) {
   r.libraryRoot = root / "library";
   return r;
 }
+
+static void testRetireOldestIndexedDownload(const std::filesystem::path &root) {
+  const auto directory = root / "history";
+  const auto installed = root / "library/song.bms";
+  std::filesystem::create_directories(installed.parent_path());
+  std::ofstream(installed) << "installed";
+  {
+    JobStore store(directory);
+    auto job = store.submit(request(root));
+    for (const auto state : {State::Transferring, State::Downloaded, State::Importing, State::Complete}) {
+      job.state = state;
+      if (state == State::Complete) {
+        job.result = BmsSearchResult{.status = BmsSearchResult::Status::Downloaded, .outputPath = installed};
+        job.libraryAcknowledged = true;
+      }
+      assert(store.update(job));
+      job = *store.get(job.id);
+    }
+  }
+  // Seed a nearly full history in one write, including older protected jobs.
+  const auto manifest = directory / "jobs.json";
+  auto document = nlohmann::json::parse(std::ifstream(manifest));
+  auto &rows = document.at("jobs");
+  const auto seed = rows.front();
+  const auto id = [](int order) { return std::to_string(1000 + order) + std::string(28, '0'); };
+  rows.clear();
+  for (int i = 1; i <= 255; ++i) {
+    auto row = seed;
+    row["id"] = id(i);
+    row["order"] = i;
+    if (i == 1) row["libraryAcknowledged"] = false;
+    if (i == 2) row["state"] = State::Failed;
+    if (i == 3) row["state"] = State::Cancelled;
+    if (i == 4) row["state"] = State::NeedsAttention;
+    if (i == 5) row["publicationPrepared"] = true;
+    if (i == 6) row["decision"] = BmsSearchPendingArtifactDecision::Keep;
+    if (i == 7) row["libraryError"] = "indexing failed";
+    rows.push_back(std::move(row));
+  }
+  std::swap(rows.at(7), rows.at(8)); // Order of submission survives a shuffled manifest.
+  std::ofstream(manifest) << document.dump();
+  const auto old = directory / id(8);
+  std::filesystem::rename(directory / seed.at("id").get<std::string>(), old);
+  std::ofstream(old / "archive.zip") << "private copy";
+  const auto staging = directory / "imports" / id(8);
+  std::filesystem::create_directories(staging);
+  bool failCleanup = true;
+  CoordinatorHooks hooks;
+  hooks.cleanup = [&](const Job &job) {
+    assert(job.id == id(8));
+    if (failCleanup) throw std::runtime_error("staging busy");
+    std::filesystem::remove_all(staging);
+  };
+  {
+    DownloadCoordinator service(directory, hooks);
+    service.submit(request(root));
+    assert(service.jobs().size() == 256 && service.get(id(8)));
+    assert(importedLibraryPath(*service.get(id(8))) == installed);
+    const auto entries = std::distance(std::filesystem::directory_iterator(directory), {});
+    bool rejected = false;
+    try { service.submit(request(root)); } catch (const std::runtime_error &) { rejected = true; }
+    assert(rejected && service.get(id(8)) && std::filesystem::exists(old / "archive.zip"));
+    assert(std::distance(std::filesystem::directory_iterator(directory), {}) == entries);
+    failCleanup = false;
+    const auto next = service.submit(request(root));
+    assert(next.order == 257 && service.jobs().size() == 256);
+    assert(!service.get(id(8)) && !std::filesystem::exists(old) && !std::filesystem::exists(staging));
+    assert(std::filesystem::exists(installed));
+    const std::byte token[]{std::byte{1}};
+    assert(!service.saveResumeData(id(8), 0, token) && !std::filesystem::exists(old));
+  }
+  JobStore restarted(directory);
+  for (int i = 1; i <= 9; ++i) assert(restarted.get(id(i)).has_value() == (i != 8));
+  assert(restarted.jobs().back().order == 257);
+  assert(restarted.submit(request(root)).order == 258);
+  assert(!restarted.get(id(9)) && restarted.get(id(10)) && std::filesystem::exists(installed));
+}
+
 int main() {
   const auto root = std::filesystem::temp_directory_path() /
       ("asobms-download-coordinator-" + std::to_string(std::random_device{}()));
+  testRetireOldestIndexedDownload(root);
   std::vector<std::string> started, stopped;
   CoordinatorHooks hooks;
   hooks.startTransfer = [&](const Job &job, const auto &) {

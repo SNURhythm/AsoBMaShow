@@ -19,6 +19,14 @@ iOS invalidates the old background session and cancels old continued-processing
 requests. These paths never resume pre-retirement jobs or read their saved URLs.
 Completed chart libraries, scores, profiles and legacy private staging are preserved.
 
+Each device keeps up to 256 mobile download records in a 4 MiB history file.
+If adding or updating a job would exceed either limit, the app removes just
+enough completed records, oldest submission first. It waits for library
+acknowledgement and skips anything awaiting a decision or recovery. Removal
+cleans up private staging and retained downloads. Installed charts stay in
+the library. If no eligible records can make enough room for a new job, open
+**Tasks → Downloads** to finish pending work or remove old entries manually.
+
 Android publication keeps temporary commit trees and rollback backups in the
 app's `.asobmashow-download-transactions` directory beside `Documents`, using
 the external-files container or its internal-files fallback. Recovery derives

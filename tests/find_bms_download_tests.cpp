@@ -1723,6 +1723,7 @@ int main(int argc, char **argv) {
   testRunningDetailFollowsProgress();
   testGingerRushOnlyLookupAndDownload();
   testGingerRushQueuedTransfer();
+  testFullDownloadHistoryExplainsHowToMakeRoom();
   testExtractionLimitsAndCancellation();
 #if ASOBMSHOW_HAS_LIBARCHIVE
   testUnknownSizeStreamIsBounded();
