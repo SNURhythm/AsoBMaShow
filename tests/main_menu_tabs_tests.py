@@ -960,13 +960,15 @@ int main() {
         fixture = (root / "tests/main_menu_hidden_selector_fixture.cpp").read_text()
         methods = "\n".join(extract(production, signature) for signature in (
             "void MainMenuScene::update(float dt)",
+            "void MainMenuScene::resetStartLoadingUi()",
             "void MainMenuScene::applyPendingUiUpdates()",
             "void MainMenuScene::refreshScoreClearRanksIfNeeded()"))
         with tempfile.TemporaryDirectory(prefix="asobmashow-hidden-selector-") as directory:
             cpp = Path(directory) / "hidden.cpp"
             binary = Path(directory) / "hidden"
             cpp.write_text(fixture.replace("SCENE_METHODS", methods))
-            FixtureCompiler.from_environment(shared_headers=True).build([cpp], binary, cpp.parent)
+            FixtureCompiler.from_environment(shared_headers=True).build(
+                [cpp], binary, cpp.parent, includes=[root / "src"])
             subprocess.run([str(binary)], check=True, timeout=5)
 
 

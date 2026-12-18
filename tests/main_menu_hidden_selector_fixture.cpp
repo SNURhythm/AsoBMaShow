@@ -1,5 +1,6 @@
 // Production update/invalidations with controlled repository, media and view boundaries.
 
+#include "scene/DecideTimeline.h"
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -34,9 +35,20 @@ struct View {
  void resize(int,int){}
 };
 struct ImageView { static inline int drops=0; static void dropAllCache(){++drops;} };
+struct DecideOverlay {
+ bool visible = true;
+ struct Skin { DecideTimeline::Action action = DecideTimeline::Action::Wait; } currentSkin;
+ bool getVisible() const { return visible; }
+ bool ready() const { return false; }
+ Skin *skin() { return &currentSkin; }
+ DecideTimeline::Action updateSkin() { return currentSkin.action; }
+ void dismiss() { visible = false; }
+};
 struct Completion {std::filesystem::path chartPath;int targetIdentity=0,selectionGeneration=0;};
 struct Tasks {std::vector<Completion> completions; std::vector<Completion> takeDownloadedIndexCompletions(){auto r=std::move(completions);completions.clear();return r;}};
 struct Context {
+ std::atomic_bool appInBackground = false;
+ struct Jukebox { int stops = 0; void stop() { ++stops; } } jukebox;
  void refreshAudioTimingProfile() {}
  std::string pendingKomboNotificationProfile;
  struct ProfileManager {struct Profile {std::string id="active";} profile;const Profile& activeProfile() const{return profile;}} profileManager;
@@ -56,6 +68,17 @@ struct MainMenuScene {
  View *chartDetailsView_=nullptr,*irTab_=nullptr,*musicTab_=nullptr,*komboTab_=nullptr,*rootLayout=nullptr;
  View *archiveUnzipModal_=nullptr,*recordsModal_=nullptr,*parseLogModalRoot=nullptr,*musicModalRoot=nullptr,*tasksModalRoot=nullptr,*rankingsModal=nullptr,*readmeModal_=nullptr;
  std::atomic_bool tasksModalOpenRequested=false;
+ DecideOverlay *decideOverlay_ = nullptr;
+ std::atomic_bool willStart = false;
+ struct ReplayLoadTask {
+  bool running = false;
+  bool active() const { return running; }
+ } replayLoadTask_;
+ int reselections = 0;
+ void stopReplayLoadWorker() { replayLoadTask_.running = false; }
+ void reselectCurrentChart() { ++reselections; }
+ void resetStartLoadingUi();
+ void refreshStartButtonForActiveFolder() {}
  bool chartSession=true;
  struct PendingFindBmsSelectionHandoff {std::filesystem::path chartPath;int targetIdentity,selectionGeneration;};
  std::optional<PendingFindBmsSelectionHandoff> pendingFindBmsSelectionHandoff;
@@ -88,6 +111,32 @@ struct MainMenuScene {
  void refreshTasksModal(){}void updatePanelLayout(){}
 };
 SCENE_METHODS
+void testDecideDefersSelectorRefresh() {
+ MainMenuScene scene;
+ DecideOverlay overlay;
+ scene.activeTab_ = MainMenuScene::Tab::Play;
+ scene.decideOverlay_ = &overlay;
+ scene.replayLoadTask_.running = true;
+ scene.requestLibraryReload(true);
+ scene.update(0);
+ assert(scene.willStart && scene.folderReloads == 0 && scene.chartReloads == 0);
+
+ overlay.currentSkin.action = DecideTimeline::Action::Cancel;
+ scene.context.appInBackground = true;
+ scene.update(0);
+ assert(overlay.visible && scene.replayLoadTask_.active());
+ scene.context.appInBackground = false;
+ scene.update(0);
+ assert(!overlay.visible && !scene.willStart && !scene.replayLoadTask_.active());
+ assert(scene.context.jukebox.stops == 1 && scene.reselections == 1);
+ assert(scene.folderReloads == 0 && scene.chartReloads == 0);
+
+ scene.update(0);
+ assert(scene.folderReloads == 1 && scene.chartReloads == 1);
+ scene.update(0);
+ assert(scene.folderReloads == 1 && scene.chartReloads == 1);
+}
+
 int main(){
  MainMenuScene unavailable;
  unavailable.chartSession=false;unavailable.activeTab_=MainMenuScene::Tab::Play;
@@ -132,4 +181,5 @@ int main(){
  completion.activeTab_=MainMenuScene::Tab::Play;completion.update(0);
  assert(completion.handoffs==2&&!completion.pendingSelectChartPath&&!completion.pendingFindBmsSelectionHandoff);
  std::cout<<"Background completion obligations: taskModal="<<completion.taskShows<<" selectionHandoffs="<<completion.handoffs<<'\n';
+ testDecideDefersSelectorRefresh();
 }

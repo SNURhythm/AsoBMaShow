@@ -202,7 +202,24 @@ PLAYER_METHODS
 class MainMenuScene {
 public:
   MusicPlayerScene *musicTab_ = nullptr;
-  struct Worker { void stop() {} void cancelAndWait() {} };
+  struct DecideSkin {
+    std::vector<bool> backgroundChanges;
+    void backgroundChanged(bool background) { backgroundChanges.push_back(background); }
+  };
+  struct DecideOverlay {
+    DecideSkin *currentSkin = nullptr;
+    DecideSkin *skin() const { return currentSkin; }
+  };
+  DecideOverlay *decideOverlay_ = nullptr;
+  struct ReplayLoadTask {
+    bool running = false;
+    bool active() const { return running; }
+  } replayLoadTask_;
+  struct Worker {
+    int stops = 0;
+    void stop() { ++stops; }
+    void cancelAndWait() {}
+  };
   Worker *previewWorker_ = nullptr, *archiveUnzipModal_ = nullptr;
   std::atomic_bool willStart = false;
   bool selectorTabActive() const { return false; }
@@ -210,6 +227,29 @@ public:
   void onApplicationBackgroundChanged(bool background);
 };
 MENU_BACKGROUND_METHOD
+
+void testBackgroundDuringDecide() {
+  MainMenuScene menu;
+  MainMenuScene::DecideSkin skin;
+  MainMenuScene::DecideOverlay overlay{&skin};
+  MainMenuScene::Worker preview;
+  menu.decideOverlay_ = &overlay;
+  menu.previewWorker_ = &preview;
+  menu.replayLoadTask_.running = true;
+  menu.onApplicationBackgroundChanged(true);
+  menu.onApplicationBackgroundChanged(false);
+  assert((skin.backgroundChanges == std::vector<bool>{true, false}));
+  assert(preview.stops == 0);
+
+  overlay.currentSkin = nullptr;
+  menu.onApplicationBackgroundChanged(true);
+  assert(preview.stops == 0);
+  menu.onApplicationBackgroundChanged(false);
+  menu.replayLoadTask_.running = false;
+  menu.onApplicationBackgroundChanged(true);
+  assert(preview.stops == 1);
+  assert(skin.backgroundChanges.size() == 2);
+}
 
 void testBackgroundRateCompletion(bool embedded, bool touch, bool saveFails,
                                   bool changedProfile) {
@@ -426,6 +466,7 @@ void testRatePersistence() {
   assert(context.saves == 7 && context.savedPercent == 180);
 }
 int main() {
+  testBackgroundDuringDecide();
   for (bool embedded : {false, true})
     for (bool touch : {false, true})
       for (bool saveFails : {false, true})
