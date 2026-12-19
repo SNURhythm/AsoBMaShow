@@ -11,6 +11,15 @@ bool completeFile(const std::filesystem::path &path) {
   std::error_code error;
   return std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error)) && !error;
 }
+void markCancelled(Job &job) {
+  job.state = State::Cancelled;
+  job.result.reset();
+  job.decision.reset();
+  job.message.clear();
+  // Like a completed deletion, cancellation has no library delivery pending.
+  // In a full legacy manifest, true also frees the byte a new revision digit needs.
+  job.libraryAcknowledged = true;
+}
 std::string persistenceMessage(std::exception_ptr error, const char *fallback) {
   try {
     std::rethrow_exception(error);
@@ -162,9 +171,7 @@ bool DownloadCoordinator::cancel(const std::string &id) {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
     if (!job || job->state == State::Cancelled || job->state == State::Complete || job->publicationPrepared) return false;
-    job->state = State::Cancelled;
-    job->result.reset();
-    job->decision.reset();
+    markCancelled(*job);
     job->message = "Download cancelled.";
     try {
       if (!store_.update(*job)) return false;
@@ -274,8 +281,7 @@ bool DownloadCoordinator::forget(const std::string &id) {
     if (activeImport_ == id) return false;
     auto job = store_.get(id);
     if (job && job->state == State::Transferring && persistenceErrors_.contains(id)) {
-      job->state = State::Cancelled;
-      job->message.clear();
+      markCancelled(*job);
       if (!store_.update(*job)) return false;
       persistenceErrors_.erase(id);
     }

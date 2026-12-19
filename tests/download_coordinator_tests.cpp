@@ -105,6 +105,7 @@ static void testFullHistoryCallbacks(const std::filesystem::path &directory, nlo
   indexed["result"]["outputPath"] = indexed["result"]["artifact"]["destinationPath"];
   indexed["result"]["artifact"] = nullptr;
   active["state"] = State::Transferring;
+  active["revision"] = 9; // The next checkpoint needs another digit.
   active["result"] = nullptr;
   active.erase("publicationPrepared");
   constexpr auto limit = 4 * 1024 * 1024;
@@ -136,7 +137,15 @@ static void testFullHistoryCallbacks(const std::filesystem::path &directory, nlo
   {
     DownloadCoordinator service(directory, {});
     assert(service.cancel(transfer));
-    assert(JobStore(directory).get(transfer)->state == State::Cancelled);
+    const auto saved = JobStore(directory).get(transfer);
+    assert(saved && saved->state == State::Cancelled && saved->revision == 10);
+  }
+  std::ofstream(directory / "jobs.json") << document.dump();
+  {
+    DownloadCoordinator service(directory, {});
+    service.interrupt(transfer, 0, "Runtime expired");
+    assert(!service.error().empty() && service.forget(transfer));
+    assert(!JobStore(directory).get(transfer));
   }
   std::ofstream(directory / "jobs.json") << document.dump();
 
