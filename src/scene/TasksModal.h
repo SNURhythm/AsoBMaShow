@@ -13,6 +13,7 @@ class TextView;
 class Button;
 class BlockingOverlayView;
 namespace downloads { class DownloadCoordinator; }
+namespace i18n { class Text; }
 
 class TasksModal final {
 public:
@@ -34,6 +35,7 @@ private:
   void refresh();
   void selectTab(Tab tab);
   void refreshBadges();
+  void showActionError(const i18n::Text &message);
   BlockingOverlayView *root_ = nullptr;
   View *panel_ = nullptr, *downloadsContent_ = nullptr;
   ScrollView *libraryScroll_ = nullptr;
@@ -48,7 +50,7 @@ private:
   TextView *error_ = nullptr;
   std::shared_ptr<downloads::DownloadCoordinator> owner_;
   std::function<bool(const std::filesystem::path &)> locate_;
-  bool locateFailed_ = false;
+  bool actionFailed_ = false;
   std::uint64_t nextRefresh_ = 0;
   std::string snapshot_;
 };

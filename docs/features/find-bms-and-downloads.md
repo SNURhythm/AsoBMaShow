@@ -29,8 +29,9 @@ the library. If no eligible records can make enough room for a new job, open
 **Tasks → Downloads** to finish pending work or remove old entries manually.
 If an older history is already full, the same list stays available after
 restart. Progress can continue in memory until a checkpoint fits. Free space
-in the list and retry to reuse a retained archive. For a chart already
-installed, Retry repeats only library indexing.
+in the list and retry to reuse a retained archive. If Retry runs out of
+history space, the warning stays visible as the list refreshes. For a
+chart already installed, Retry repeats only library indexing.
 
 Android publication keeps temporary commit trees and rollback backups in the
 app's `.asobmashow-download-transactions` directory beside `Documents`, using
