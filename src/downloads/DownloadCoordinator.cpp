@@ -139,16 +139,22 @@ void DownloadCoordinator::releaseMaintenance() {
   }
   changed_.notify_all();
 }
-void DownloadCoordinator::setContinuedProcessing(const std::string &id, bool permitted) {
+bool DownloadCoordinator::setContinuedProcessing(const std::string &id, std::uint64_t attempt, bool permitted) {
   {
     std::lock_guard lock(mutex_);
-    if (permitted) continued_.insert(id);
-    else {
+    const auto job = store_.get(id);
+    if (!job || job->attempt != attempt) return false;
+    if (permitted) {
+      if (terminal(job->state) || job->state == State::NeedsAttention ||
+          persistenceErrors_.contains(id)) return false;
+      continued_.insert(id);
+    } else {
       continued_.erase(id);
       if (!foreground_ && activeImport_ == id) interrupted_ = true;
     }
   }
   changed_.notify_all();
+  return true;
 }
 bool DownloadCoordinator::cancel(const std::string &id) {
   Job cancelled;
@@ -179,12 +185,12 @@ bool DownloadCoordinator::cancel(const std::string &id) {
   pumpTransfers();
   return true;
 }
-void DownloadCoordinator::interrupt(const std::string &id, const std::string &message) {
+void DownloadCoordinator::interrupt(const std::string &id, std::uint64_t attempt, const std::string &message) {
   std::optional<Job> interrupted;
   {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
-    if (!job || terminal(job->state) || persistenceErrors_.contains(id)) return;
+    if (!job || job->attempt != attempt || terminal(job->state) || persistenceErrors_.contains(id)) return;
     continued_.erase(id);
     explicitlyInterrupted_.insert(id);
     if (activeImport_ == id) interrupted_ = true;
@@ -242,6 +248,7 @@ bool DownloadCoordinator::retry(const std::string &id) {
     job->message.clear();
     if (!store_.update(*job)) return false;
     persistenceErrors_.erase(id);
+    continued_.erase(id);
     explicitlyInterrupted_.erase(id);
   }
   changed_.notify_all();

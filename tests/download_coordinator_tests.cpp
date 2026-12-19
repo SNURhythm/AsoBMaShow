@@ -123,7 +123,7 @@ static void testFullHistoryCallbacks(const std::filesystem::path &directory, nlo
     };
     DownloadCoordinator service(directory, expiry);
     service.setForeground(true);
-    service.interrupt(transfer, "Paused in background. Retry when the app is open.");
+    service.interrupt(transfer, 0, "Paused in background. Retry when the app is open.");
     assert(cancelled == 1 && finished == 1 && !service.isCurrentTransfer(transfer, 0));
     service.transferFailed(transfer, 0, "Late cancellation callback");
     assert(finished == 1 && service.get(transfer)->state == State::Failed);
@@ -358,8 +358,9 @@ int main() {
     const auto job = service.submit(request(root));
     const auto queued = service.submit(request(root));
     assert(service.get(queued.id)->state == State::Queued);
-    service.interrupt(job.id, "Runtime expired");
+    service.interrupt(job.id, job.attempt, "Runtime expired");
     assert(service.get(job.id)->state == State::Failed);
+    assert(!service.setContinuedProcessing(job.id, job.attempt, true));
     assert(!service.isCurrentTransfer(job.id, job.attempt));
     assert(service.get(queued.id)->state == State::Transferring);
     service.transferFailed(job.id, job.attempt, "Late cancellation callback");
@@ -367,6 +368,14 @@ int main() {
     service.cancel(queued.id);
     assert(service.retry(job.id));
     assert(service.get(job.id)->attempt == job.attempt + 1);
+    // A delayed iOS task enumeration can deliver the old attempt after Retry.
+    const auto stopCount = stopped.size();
+    assert(!service.setContinuedProcessing(job.id, job.attempt, true));
+    assert(service.setContinuedProcessing(job.id, job.attempt + 1, true));
+    assert(!service.setContinuedProcessing(job.id, job.attempt, false));
+    service.interrupt(job.id, job.attempt, "Previous runtime expired");
+    assert(service.isCurrentTransfer(job.id, job.attempt + 1));
+    assert(stopped.size() == stopCount);
     service.cancel(job.id);
   }
   {
@@ -386,7 +395,7 @@ int main() {
     service.acceptFile(job.id, job.attempt, file);
     service.enableImports(true);
     assert(entered.get_future().wait_for(5s) == std::future_status::ready);
-    service.interrupt(job.id, "Runtime expired");
+    service.interrupt(job.id, job.attempt, "Runtime expired");
     released.set_value();
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (service.get(job.id)->state == State::Importing && std::chrono::steady_clock::now() < deadline)
