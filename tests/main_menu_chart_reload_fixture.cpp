@@ -191,7 +191,11 @@ struct MainMenuScene {
   std::uint64_t chartSelectionGeneration=0, findBmsSelectionGenerationAtDownloadStart=0;
   struct { bool inProgress() const { return false; } } replayExportJob_;
   bool archiveUnzipInProgress() const { return false; }
-  std::filesystem::path playedPath, previewPath;
+  std::filesystem::path playedPath, previewPath, artworkForChart;
+  bool loadChartArtworkIfAllowed(const bms_parser::ChartMeta &meta) {
+    artworkForChart=meta.BmsPath;
+    return true;
+  }
   struct Records { std::filesystem::path path;
     void showChart(const ChartMetaRecord &record) { path=record.meta.BmsPath; }
   } records;
@@ -270,6 +274,7 @@ void checkDownloadReload() {
           scene.chartSelectionGeneration, scene.selectedChartRecord, record);
       scene.selectedChartRecord=record;
       scene.previewPath=record.meta.BmsPath;
+      scene.loadChartArtworkIfAllowed(record.meta);
       scene.refreshSelectedChartActionState();
     };
     const auto select=[&](int index) {
@@ -317,15 +322,18 @@ void checkDownloadReload() {
     scene.applyPendingUiUpdates();
     if (move==Move::ToPlayable) {
       assert(scene.list.selectedIndex==available+2 && scene.details.path=="147.bms");
+      assert(scene.artworkForChart=="147.bms");
       assert(!scene.downloadVisible && scene.playable && scene.previewPath.empty());
     } else if (move==Move::ToMissing) {
       assert(scene.list.selectedIndex==available+3 && scene.selectedChartRecord->meta.MD5==other.meta.MD5);
+      assert(scene.artworkForChart.empty());
       assert(scene.downloadVisible && !scene.playable && scene.previewPath.empty());
     } else {
       const int expectedIndex=move==Move::FilteredOut ? -1 : 4;
       assert(scene.list.selectedIndex==expectedIndex && scene.list.boundSelection==expectedIndex);
       assert(scene.selectedChartRecord->meta.Title=="Installed");
       assert(scene.details.path=="installed.bms" && !scene.downloadVisible && scene.playable);
+      assert(scene.artworkForChart=="installed.bms");
       if (move==Move::None) {
         assert(scene.list.scrollOffset==300 && scene.previewPath=="installed.bms");
       } else if (move==Move::FilteredOut) {

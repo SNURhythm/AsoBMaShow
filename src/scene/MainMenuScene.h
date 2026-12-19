@@ -556,6 +556,7 @@ private:
   bool currentAssistOptionSelectionAllowed(const std::string &option) const;
   std::optional<ChartMetaRecord> selectedRecordSnapshot() const;
   void refreshSelectedChartActionState();
+  bool loadChartArtworkIfAllowed(const bms_parser::ChartMeta &meta);
   void refreshRankingsButton();
   void openRankingsForSelection();
   EffectivePlayOptionSelection currentEffectivePlayOptionSelection() const;

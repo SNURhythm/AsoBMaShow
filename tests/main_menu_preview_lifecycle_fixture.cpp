@@ -24,8 +24,9 @@ std::string formatFindBmsBytes(std::uint64_t) { return {}; }
 struct View {
   virtual ~View() = default;
   void onSelected() {}
-  void freeImage() {}
-  void setImageAsync(const std::filesystem::path &, bool) {}
+  std::filesystem::path artwork;
+  void freeImage() { artwork.clear(); }
+  void setImageAsync(const std::filesystem::path &path, bool) { artwork = path; }
   void setText(const std::string &) {}
   void setLocalizedText(const i18n::Text &) {}
 };
@@ -83,6 +84,7 @@ struct MainMenuScene {
   void setFindBmsButtonVisible(bool) {}
   void refreshStartButtonForActiveFolder() {}
   void clearSelectedChart() { selected = false; }
+  bool loadChartArtworkIfAllowed(const bms_parser::ChartMeta &meta) ARTWORK_METHOD
   void stopAndClearSelectedChart() {
     concurrentCleanup = active.load();
     cleanupOnSelectionThread = std::this_thread::get_id() == selectionThread;
@@ -147,6 +149,8 @@ void exerciseSelection(int kind, bool blocked) {
   }
   ChartMetaRecord selected;
   selected.meta.BmsPath = "/songs/new.bms";
+  selected.meta.Folder = "/songs";
+  selected.meta.StageFile = "cover.png";
   selected.unavailable = kind == 0;
   selected.solidArchive = kind == 1;
   selected.courseStart = kind == 2;
@@ -167,6 +171,8 @@ void exerciseSelection(int kind, bool blocked) {
   }
   cv.notify_all();
   selection.get();
+  expect(scene.view.artwork == (kind >= 5 ? "/songs/cover.png" : ""),
+         "artwork follows the selected chart and archive preview setting");
   expect(prompt, "selection must not wait for archive loading, kind=" +
                      std::to_string(kind));
   {

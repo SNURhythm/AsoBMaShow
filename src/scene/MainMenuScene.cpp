@@ -1654,34 +1654,10 @@ void MainMenuScene::initView(ApplicationContext &context) {
           " estimatedUnpacked=" + std::to_string(item.archiveUncompressedSize));
       return;
     }
-    bool archiveVirtualPath = archive_file::isVirtualPath(meta.BmsPath);
-#if TARGET_OS_ANDROID
-    if (archiveVirtualPath && IsAndroidTreePath(meta.BmsPath)) {
-      archiveVirtualPath = false;
-    }
-#endif
-    if (archiveVirtualPath && !context.settings.archiveChartPreviewEnabled) {
-      jacketView->freeImage();
-      archive_file::appendDebugLogLine(
-          "Preview skipped by archive chart preview setting: " +
-          fspath_to_utf8(meta.BmsPath));
-      return;
-    }
-    bool suppressPreview = false;
-    if (suppressPreviewForChartPath.has_value()) {
-      const path_t suppressPath =
-          fspath_to_path_t(suppressPreviewForChartPath.value());
-      suppressPreview = suppressPath == fspath_to_path_t(meta.BmsPath);
-    }
-    if (suppressPreview) {
+    if (!loadChartArtworkIfAllowed(meta)) return;
+    if (suppressPreviewForChartPath &&
+        fspath_to_path_t(*suppressPreviewForChartPath) == fspath_to_path_t(meta.BmsPath)) {
       suppressPreviewForChartPath.reset();
-    }
-    if (!meta.StageFile.empty()) {
-      jacketView->setImageAsync(meta.Folder / meta.StageFile, true);
-    } else {
-      jacketView->freeImage();
-    }
-    if (suppressPreview) {
       archive_file::appendDebugLogLine(
           "Preview suppressed for auto-selected unzipped chart: " +
           fspath_to_utf8(meta.BmsPath));
@@ -4313,6 +4289,9 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   recyclerView->selectedIndex = restoredSelectedIndex;
   if (followDownload && recyclerView->onSelected) {
     recyclerView->onSelected(*selectedChartRecord, restoredSelectedIndex);
+  } else if (becamePlayable) {
+    // Update the cover without reselecting the row or restarting audio.
+    loadChartArtworkIfAllowed(selectedChartRecord->meta);
   }
   refreshPlayOptionButtons();
   refreshLongNoteModeButtons();
@@ -4726,6 +4705,29 @@ std::optional<ChartMetaRecord> MainMenuScene::selectedRecordSnapshot() const {
     return std::nullopt;
   }
   return recyclerView->get(recyclerView->selectedIndex);
+}
+
+// The archive preview preference gates both cover reads and audio playback.
+bool MainMenuScene::loadChartArtworkIfAllowed(const bms_parser::ChartMeta &meta) {
+  bool archiveVirtualPath = archive_file::isVirtualPath(meta.BmsPath);
+#if TARGET_OS_ANDROID
+  if (archiveVirtualPath && IsAndroidTreePath(meta.BmsPath)) {
+    archiveVirtualPath = false;
+  }
+#endif
+  if (archiveVirtualPath && !context.settings.archiveChartPreviewEnabled) {
+    jacketView->freeImage();
+    archive_file::appendDebugLogLine(
+        "Preview skipped by archive chart preview setting: " +
+        fspath_to_utf8(meta.BmsPath));
+    return false;
+  }
+  if (!meta.StageFile.empty()) {
+    jacketView->setImageAsync(meta.Folder / meta.StageFile, true);
+  } else {
+    jacketView->freeImage();
+  }
+  return true;
 }
 
 void MainMenuScene::refreshSelectedChartActionState() {
