@@ -1,4 +1,5 @@
 #include "../src/repositories/ChartRepository.h"
+#include "../src/repositories/ScoreRepository.h"
 #include "../src/repositories/SqliteRAII.h"
 #include "../src/music_select/MusicSelectRepositoryProjection.h"
 #include "../src/music_select/MusicSelectSongIndex.h"
@@ -62,6 +63,7 @@ struct Fixture {
       ("selector-sql-" + std::to_string(
           std::chrono::steady_clock::now().time_since_epoch().count()));
   ChartRepository repository{root / "charts.db"};
+  std::optional<ScoreRepository> scores{std::in_place, root / "score.db"};
   std::optional<ChartRepository::Session> session;
   repository_test::Database database;
   sqlite3 *sessionDatabase = nullptr;
@@ -69,6 +71,8 @@ struct Fixture {
   Fixture() {
     std::filesystem::create_directories(root);
     assert(repository.EnsureReady());
+    scores->SetChartDatabasePath(repository.DatabasePath());
+    assert(scores->EnsureSchema());
     reopen();
     std::string error;
     database = repository_test::openDatabase(root / "charts.db", error);
@@ -79,7 +83,7 @@ struct Fixture {
     session.reset();
     openingSession = &sessionDatabase;
     assert(sqlite3_auto_extension(reinterpret_cast<void (*)()>(captureConnection)) == SQLITE_OK);
-    session = repository.OpenSession();
+    session = repository.OpenSession(&*scores);
     sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(captureConnection));
     openingSession = nullptr;
     assert(session && sessionDatabase);
@@ -94,6 +98,7 @@ struct Fixture {
   ~Fixture() {
     database.reset();
     session.reset();
+    scores.reset();
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);
   }
@@ -354,6 +359,49 @@ void builtInKeyModeQueries() {
     }
     fixture.trace(nullptr);
     assert(trace.richRows == 0);
+  }
+}
+
+void missingChartSelectionAcrossIndexing() {
+  Fixture fixture;
+  fixture.execute("INSERT INTO difficulty_tables(id,name,symbol) VALUES(1,'Selection','S');"
+      "INSERT INTO difficulty_table_entries(table_id,level,md5,title,sort_order) VALUES"
+      "(1,'1',printf('%032x',1),'Same title',1),(1,'1',printf('%032x',2),'Same title',2),"
+      "(1,'1',printf('%032x',3),'Same title',3);"
+      "INSERT INTO difficulty_courses(id,table_id,name,course_key) VALUES(1,1,'Course','test');"
+      "INSERT INTO difficulty_course_entries(course_id,md5,sort_order) "
+      "SELECT 1,md5,sort_order FROM difficulty_table_entries");
+  const auto hash = [](int value) { return std::string(31,'0') + std::to_string(value); };
+  const auto check = [&](ChartMetaQuery query) {
+    std::vector<ChartMetaRecord> rows;
+    fixture.session->QueryChartMeta(query, rows);
+    assert(rows.size() == 3);
+    query.offset = 10;
+    query.limit = 1;
+    QueryTrace trace;
+    fixture.trace(&trace);
+    for (int i = 0; i < 3; ++i) {
+      assert(fixture.session->FindDifficultyEntryIndex(query, rows[i].meta.MD5) == i);
+    }
+    fixture.trace(nullptr);
+    assert(trace.richRows == 0);
+  };
+  const ChartMetaQuery table{.tableId = 1, .tableLevel = "1"};
+  check(table);
+  assert(fixture.session->FindDifficultyEntryIndex(table, hash(3)) == 2);
+  fixture.execute("INSERT INTO chart_meta(path,folder,sha256,md5,title) VALUES"
+      "('songs/new.bms','songs',printf('%064x',3),printf('%032x',3),'Installed')");
+  assert(fixture.session->FindDifficultyEntryIndex(table, hash(3)) == 0);
+  assert(fixture.session->FindDifficultyEntryIndex(table, hash(2)) == 2);
+  assert(fixture.session->FindDifficultyEntryIndex(table, std::string(63,'0')+"3") == 0);
+  assert(fixture.session->FindDifficultyEntryIndex({.keyword="Same", .tableId=1}, hash(3)) == -1);
+  assert(fixture.session->FindDifficultyEntryIndex(table, "") == -1);
+  assert(fixture.session->FindDifficultyEntryIndex(table, "Same title") == -1);
+  assert(fixture.session->FindDifficultyEntryIndex({}, hash(3)) == -1);
+  for (auto sort : {ChartRecordSortCriterion::Default, ChartRecordSortCriterion::Title,
+                    ChartRecordSortCriterion::Rate, ChartRecordSortCriterion::ClearMark}) {
+    check({.tableId = 1, .sortCriterion = sort});
+    check({.courseId = 1, .sortCriterion = sort});
   }
 }
 
@@ -1035,6 +1083,7 @@ int main(int argc, char **argv) {
   }
   scoreFilteredRandomQueries();
   builtInKeyModeQueries();
+  missingChartSelectionAcrossIndexing();
   builtInRandomQueries();
   differentialQueries();
   durationOverflowCompatibility();

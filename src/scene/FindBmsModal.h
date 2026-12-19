@@ -85,6 +85,7 @@ private:
   TextView *findBmsOpenButtonText = nullptr;
   TextView *findBmsRefreshButtonText = nullptr;
   bool queuedDownloadRunning_ = false, queuedDownloadRetry_ = false;
+  bool queuedDownloadAwaitingIndex_ = false;
   std::chrono::steady_clock::time_point queuedDownloadUpdateAt_{};
   std::string queuedDownloadSnapshot_;
   bool findBmsAwaitingConfirmation = false;

@@ -278,6 +278,7 @@ struct MainMenuScene : Scene {
   void openDifficultyTable(const std::string &);
   bool hasChartFilters() const { return false; }
   void reloadChartListForFolderSelection() { reloadChartList(); }
+  int restoreMissingChartSelection(const ChartMetaQuery &, ChartMetaRecord &) { return -1; }
   int clearRankForFolder(const std::string&) const { return kNoClearTypeRank; }
   bool chartFilterPanelVisible=false, chartKeyModeDropdownOpen=false;
   void setChartFilterPanelVisible(bool visible) {
@@ -773,19 +774,28 @@ int main(int argc,char **argv) {
         path.write_text(source)
         FixtureCompiler.from_environment(shared_headers=True).build([path], cls.binary, path.parent)
 
-    def test_score_reorder_preserves_chart_after_page_release(self):
+    def test_chart_reload_preserves_selection_after_download_or_score_reorder(self):
         root = Path(__file__).resolve().parents[1]
         production = (root / "src/scene/MainMenuScene.cpp").read_text()
         header = (root / "src/scene/MainMenuScene.h").read_text()
         library = (root / "src/scene/MainMenuLibrary.cpp").read_text()
         helpers = "\n".join(extract(library, signature) for signature in (
             "std::optional<ChartMetaRecord> chartSelectionRecordForReload(",
+            "bool identityMatches(",
+            "bool findBmsSelectionHandoffAllowed(",
+            "bool sameChartSelection(",
+            "std::uint64_t chartSelectionGenerationAfter(",
+            "float centeredScrollOffsetForItem(",
             "std::filesystem::path chartSelectionPathForReload("))
         methods = "\n".join(extract(production, signature) for signature in (
             "void MainMenuScene::ChartListPageCache::reset(",
             "void MainMenuScene::ChartListPageCache::releasePages()",
             "void MainMenuScene::ChartListPageCache::clear()",
             "const ChartMetaRecord &MainMenuScene::ChartListPageCache::get(",
+            "int MainMenuScene::restoreMissingChartSelection(",
+            "void MainMenuScene::requestLibraryReload(bool includeFolders)",
+            "void MainMenuScene::applyPendingUiUpdates()",
+            "void MainMenuScene::openFindBmsForSelection()",
             "void MainMenuScene::reloadChartList(",
             "void MainMenuScene::selectFolder(",
             "std::optional<ChartMetaRecord> MainMenuScene::selectedRecordSnapshot() const",
@@ -794,8 +804,13 @@ int main(int argc,char **argv) {
             "void MainMenuScene::startSelectedChart()",
             "void MainMenuScene::startRandomChart(",
             "void MainMenuScene::refreshLongNoteModeClearRankViews()",
+            "void MainMenuScene::refreshSelectedChartActionState()",
             "void MainMenuScene::refreshSelectedChartDetails()"))
         fixture = (root / "tests/main_menu_chart_reload_fixture.cpp").read_text()
+        fixture = fixture.replace("// IDENTITY_HELPERS", extract(
+            (root / "src/scene/MainMenuLibrary.h").read_text(), "struct FindBmsChartIdentity {") +
+            ";\nFindBmsChartIdentity findBmsChartIdentity(const bms_parser::ChartMeta &meta) {"
+            "return {meta.SHA256,meta.MD5}; }")  # Fixture inputs are canonical.
         play_click = extract(production, "startButton->setOnClickListener([this]()")
         fixture = fixture.replace("PLAY_BUTTON_CALLBACK", play_click[play_click.index("{"):])
         fixture = fixture.replace("// AVAILABILITY_CACHE", extract(

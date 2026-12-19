@@ -417,9 +417,16 @@ void FindBmsModal::show(const ChartMetaRecord &record, bool requireConfirmation)
   requireConfirmation = true;
 #endif
   if (findBmsModalRoot == nullptr) return;
-  if (inProgress() || findBmsResult.pendingArtifact) {
-    // A retained scene may hide the dialog while a keep/delete decision is
-    // pending. Reopen that decision without replacing its staged download.
+  const bool sameJob = !findBmsResult.queuedDownloadId.empty() &&
+      !record.meta.MD5.empty() && record.meta.MD5 == findBmsModalChart.meta.MD5 &&
+      record.meta.SHA256 == findBmsModalChart.meta.SHA256;
+  if (sameJob && !inProgress() && !findBmsResult.pendingArtifact) {
+    updateQueuedDownload(true);
+  }
+  if (inProgress() || findBmsResult.pendingArtifact ||
+      (sameJob && queuedDownloadAwaitingIndex_)) {
+    // Keep staged decisions intact. A finished mobile transfer also owns
+    // this chart until the library has indexed it.
     findBmsModalRoot->setVisible(true);
     refresh();
     return;
@@ -427,7 +434,7 @@ void FindBmsModal::show(const ChartMetaRecord &record, bool requireConfirmation)
 
   findBmsModalChart = record;
   findBmsResult = {};
-  queuedDownloadRunning_ = false; queuedDownloadRetry_ = false;
+  queuedDownloadRunning_ = queuedDownloadRetry_ = queuedDownloadAwaitingIndex_ = false;
   queuedDownloadSnapshot_.clear(); queuedDownloadUpdateAt_ = {};
   findBmsPendingDecision.reset();
   findBmsAwaitingConfirmation = true;
@@ -853,7 +860,7 @@ bool FindBmsModal::updateQueuedDownload(bool force) {
   try {
     const auto job = callbacks_.readDownload(id);
     if (!job) {
-      queuedDownloadRunning_ = queuedDownloadRetry_ = false;
+      queuedDownloadRunning_ = queuedDownloadRetry_ = queuedDownloadAwaitingIndex_ = false;
       findBmsResult.status = BmsSearchResult::Status::DownloadFailed;
       findBmsResult.pendingArtifact.reset();
       findBmsResult.presentationMessage = {};
@@ -866,6 +873,9 @@ bool FindBmsModal::updateQueuedDownload(bool force) {
     if (!force && snapshot == queuedDownloadSnapshot_) return false;
     queuedDownloadSnapshot_ = snapshot;
     using downloads::State;
+    queuedDownloadAwaitingIndex_ = job->state == State::Complete &&
+        !job->libraryAcknowledged && job->result && !job->result->outputPath.empty() &&
+        job->result->status == BmsSearchResult::Status::Downloaded;
     queuedDownloadRunning_ = !job->persistenceBlocked && (job->state == State::Queued || job->state == State::Transferring ||
         job->state == State::Downloaded || job->state == State::Importing);
     queuedDownloadRetry_ = job->persistenceBlocked || job->state == State::Failed || !job->libraryError.empty() ||
@@ -896,7 +906,7 @@ bool FindBmsModal::updateQueuedDownload(bool force) {
     }
     return true;
   } catch (...) {
-    queuedDownloadRunning_ = queuedDownloadRetry_ = false;
+    queuedDownloadRunning_ = queuedDownloadRetry_ = queuedDownloadAwaitingIndex_ = false;
     findBmsResult.status = BmsSearchResult::Status::DownloadFailed;
     findBmsResult.pendingArtifact.reset();
     findBmsResult.presentationMessage = {};

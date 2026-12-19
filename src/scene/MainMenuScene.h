@@ -502,6 +502,8 @@ private:
   void setChartSortCriterion(ChartRecordSortCriterion criterion);
   void prepareAssignmentChartQuery();
   void reloadChartList(bool preserveViewState = false);
+  int restoreMissingChartSelection(const ChartMetaQuery &query,
+                                   ChartMetaRecord &selection);
   void reloadChartListForFolderSelection();
   std::optional<std::string> reloadScoreClearRanks();
   std::optional<std::string> prepareScoreQueryDatabase();
