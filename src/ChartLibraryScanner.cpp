@@ -1749,6 +1749,28 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   storedByFolder.clear();
   ordinaryCharts.clear();
   storedChartIdentities.clear();
+  // A ZIP with no recognized charts has no chart rows to reconcile. Once a
+  // scan observes its removal, a later file with the same name, size and
+  // timestamp must not inherit the old zero-chart result.
+  std::vector<std::filesystem::path> staleArchiveCaches;
+  for (const auto &[key, cache] : archiveCacheByPath) {
+    if (!discoveryRunning()) return {};
+    if (cache->solid || scannedArchivePaths.contains(key) ||
+        archive_source::isReference(cache->path)) {
+      continue;
+    }
+    const std::filesystem::path path(key);
+    if (std::ranges::none_of(folderScanRoots, [&](const auto &root) {
+          const auto relative = path.lexically_relative(root);
+          return !relative.empty() && *relative.begin() != "..";
+        })) {
+      continue;
+    }
+    std::error_code error;
+    if (!std::filesystem::exists(path, error) && !error) {
+      staleArchiveCaches.push_back(path);
+    }
+  }
   // Only archive ordering depends on the complete index set. Drain loose
   // charts independently while any slow index is still outstanding.
   const int indexCount = static_cast<int>(archiveIndexes.size());
@@ -1918,8 +1940,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       !scanBatch && ordinaryCount == 0 &&
       cachedSourcePreferenceUpdates.empty() && solidArchiveDiffs.empty() &&
       archiveCacheDiffs.empty() && pendingArchiveCacheDiffs.empty() &&
-      staleSolidArchives.empty() && reindexedArchives.empty() &&
-      folderScanNodes.empty();
+      staleSolidArchives.empty() && staleArchiveCaches.empty() &&
+      reindexedArchives.empty() && folderScanNodes.empty();
   if (noScanWork) {
     entityScheduler.finish();
     for (const auto &exception : entityScheduler.takeExceptions()) {
@@ -2292,6 +2314,10 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       break;
     }
     recordStorageResult(scanBatch->DeleteSolidArchive(path));
+    recordStorageResult(scanBatch->DeleteArchiveCache(path));
+  }
+  for (const auto &path : staleArchiveCaches) {
+    if (shouldStop()) break;
     recordStorageResult(scanBatch->DeleteArchiveCache(path));
   }
   scanPhaseEnd("loop-stale-solid-archives", loopStaleSolidArchivesStart);
