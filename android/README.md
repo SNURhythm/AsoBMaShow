@@ -15,8 +15,9 @@ Tasks shows discovery, copied files/bytes, source removal and library indexing.
 If a move is interrupted or source deletion fails, completed destination copies
 remain in BMS and remaining source content is kept; the task reports the failure.
 
-**Open in Files** always uses the system Files browser, opening Documents/BMS.
-Navigate up to reach the Documents root. Documents/Skins is created when missing.
+**Open in Files** opens the Documents root in the system Files browser.
+Select BMS to see charts. The app creates Documents/Skins at startup if the
+name is free and preserves an existing file with that name.
 The AsoBMaShow root exposes the entire Documents directory, including
 BMS, databases, Skins and other user files. Files-aware apps can browse, copy and
 export these files through Android's permission grants. The db and profiles
@@ -296,7 +297,9 @@ modified. The runner checks HTTP table/archive reads, HTTP-to-HTTPS upgrades,
 HTTPS-to-HTTP rejection, and that the rejected destination receives no request.
 Host-JVM lifecycle and copy regressions run through the existing Python tests.
 
-For the native chart source reader, run the matching instrumentation APK with
+For the native chart source reader, first launch the app and dismiss Android's
+full-screen tip if shown. The clipboard check needs the app window to have focus.
+Run the matching instrumentation APK with
 `adb shell am instrument -w -e mode native-document
 com.snurhythm.asobmashow.test/com.snurhythm.asobmashow.PlatformBoundaryInstrumentation`.
 This opens a temporary overlay with roughly one million UTF-16 units and checks
@@ -333,7 +336,7 @@ root/path protection. It removes only its uniquely named fixture folder and
 cache sentinel. Mode `documents-refresh` runs those checks, launches the app and
 also waits for the native library refresh to complete and clear the persisted
 pending-change flag. These checks also cover SAF folder Copy/Move and the system
-Files launch intent. Mode `documents-open-files` opens the production BMS link
+Files launch intent. Mode `documents-open-files` opens the production Documents root
 in system Files for manual navigation checks. Run
 `python3 tests/android_folder_import_tests.py` for incremental move, interruption,
 source-change, deletion-failure and progress cases without a device.
