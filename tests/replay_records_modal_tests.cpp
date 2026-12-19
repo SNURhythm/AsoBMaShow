@@ -477,6 +477,7 @@ int main() {
     replay->playOptionSeed = 123;
     replay->playOption2 = "MIRROR";
     replay->playOption2Seed = 456;
+    replay->provenance.doublePlayFlip = true;
     replay->chartMeta.LnMode = 2;
     replay->assistOption = "LEGACY";
     replay->initialGaugeType = GaugeType::Normal;
@@ -497,6 +498,7 @@ int main() {
                options.playOptionSeed == replay->playOptionSeed &&
                options.playOption2 == replay->playOption2 &&
                options.playOption2Seed == replay->playOption2Seed &&
+               options.doublePlayFlip &&
                options.longNoteMode == 2 &&
                options.assistOption == replay->assistOption &&
                options.pacemakerTarget == pacemaker::kTargetOff &&

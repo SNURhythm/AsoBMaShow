@@ -144,8 +144,7 @@ private:
   void stopPreloadWorker();
   void suspendForDecide();
   void showDecideOverlay(const ChartMetaRecord &record, bool autoplay,
-                         const std::shared_ptr<CoursePlaySession> &course = {},
-                         bool useBuiltin = true);
+                         const std::shared_ptr<CoursePlaySession> &course = {});
   void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options);
   bool advanceDecideOverlay();
   void cancelDecideLaunch();

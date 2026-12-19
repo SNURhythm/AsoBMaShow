@@ -159,6 +159,9 @@ class MusicSelectSceneBehaviorTests(unittest.TestCase):
         methods.append("void MusicSelectScene::update(float) " + update[:update.index("  tryCompletePendingPreloadLaunch();")] + "}")
         methods = "\n".join(methods)
         fixture = (ROOT / "tests/music_select_scene_replay_audio_fixture.cpp").read_text()
+        decide = (ROOT / "src/scene/DecideSkin.cpp").read_text()
+        fixture = fixture.replace("REPLAY_DECIDE", function_body(decide, "StartOptions replayDecideOptions("))
+        fixture = fixture.replace("COURSE_DECIDE", function_body(decide, "void showCourseReplayDecide("))
         callback = function_body(source, "callbacks.watchAutoPlay =")
         for path in paths:
             with self.subTest(path=path):

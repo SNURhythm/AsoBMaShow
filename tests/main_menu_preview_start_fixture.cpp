@@ -18,7 +18,7 @@ struct Chart {
 };
 }
 struct ChartMetaRecord {
-  struct { std::filesystem::path BmsPath = "chart.bms"; int LnMode = 0; } meta;
+  struct { std::filesystem::path BmsPath = "chart.bms"; int LnMode = 0; bool IsDP = false; } meta;
   bool solidArchive = false, unavailable = false;
 };
 namespace audio { struct PlaybackRate { int percent, mode; }; }
@@ -80,11 +80,13 @@ struct Label { void setLocalizedText(std::string) {} };
 struct Overlay {
   bool selected = false, visible = false;
   int builtinBinds = 0;
+  std::optional<StartOptions> initialDecide;
   bool skin() { return selected; }
   void setChart(const ChartMetaRecord &) { ++builtinBinds; }
   void setVisible(bool value) { visible = value; }
 };
-bool showSelectedDecide(auto &, Overlay *overlay, const auto &, const StartOptions &) {
+bool showSelectedDecide(auto &, Overlay *overlay, const auto &, const StartOptions &options) {
+  if (overlay->selected) overlay->initialDecide = options;
   overlay->visible = overlay->selected;
   return overlay->selected;
 }
@@ -168,7 +170,12 @@ int main() {
       Overlay overlay{.selected = custom};
       scene.decideOverlay_ = &overlay;
       scene.selectedChartMediaReady = false;
-      scene.startChartDirect({});
+      scene.profileSelections.playOption = "RANDOM";
+      ChartMetaRecord record;
+      record.meta.IsDP = true;
+      scene.startChartDirect(record);
+      require(!custom || (overlay.initialDecide && overlay.initialDecide->playOption2 == "RANDOM"),
+              "native DP Decide must start with the option applied to both sides");
       require(overlay.visible && overlay.builtinBinds == (custom ? 0 : 1),
               "only the selected Decide presentation should be bound before loading");
       require(!scene.launched && scene.context.jukebox.loads == 0 && scene.pendingLoad,

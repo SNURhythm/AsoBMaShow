@@ -2239,7 +2239,7 @@ void MusicSelectScene::suspendForDecide() {
 
 void MusicSelectScene::showDecideOverlay(
     const ChartMetaRecord &record, bool autoplay,
-    const std::shared_ptr<CoursePlaySession> &course, bool useBuiltin) {
+    const std::shared_ptr<CoursePlaySession> &course) {
   if (!decideOverlay_) return;
   const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
@@ -2256,10 +2256,8 @@ void MusicSelectScene::showDecideOverlay(
       .courseSession = course};
   if (showSelectedDecide(context, decideOverlay_, record.meta, options,
                          [this] { suspendForDecide(); })) return;
-  if (useBuiltin) {
-    decideOverlay_->setChart(record);
-    decideOverlay_->setVisible(true);
-  }
+  decideOverlay_->setChart(record);
+  decideOverlay_->setVisible(true);
 }
 
 void MusicSelectScene::hideDecideOverlay() {

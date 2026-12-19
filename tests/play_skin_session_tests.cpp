@@ -8571,6 +8571,10 @@ void testDecideSessionUsesChartArtworkAndSceneTimers() {
         .configuredCode = R"lua(
           assert(main_state.text(12) == "Chart Mix")
           assert(main_state.option(153))
+          assert(main_state.event_index(40) == 3)
+          assert(main_state.event_index(42) == 1)
+          assert(main_state.event_index(43) == 4)
+          assert(main_state.event_index(54) == 1)
           assert(main_state.option(191) == (main_state.text(13) == "with stage"))
           assert(main_state.option(190) ~= main_state.option(191))
           assert(main_state.option(193) and not main_state.option(192))
@@ -8584,7 +8588,10 @@ void testDecideSessionUsesChartArtworkAndSceneTimers() {
                                .Banner = "banner.ppm", .StageFile = "stage.ppm",
                                .BackBmp = "unused.ppm",
                                .Difficulty = 3};
-    ResultSkinData data{.meta = &meta, .decide = true};
+    ResultSkinData data{.meta = &meta,
+                        .gaugeTypeOverride = GaugeType::Hard,
+                        .replayRandomOption1P = 1, .replayRandomOption2P = 4,
+                        .replayDoublePlayOption = 1, .decide = true};
     SessionQuadBackend backend;
     backend.captureVertices = true;
     auto context = fixture.resultContext(data);

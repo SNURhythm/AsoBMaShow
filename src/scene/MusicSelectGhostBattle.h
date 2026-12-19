@@ -21,6 +21,7 @@ inline StartOptions musicSelectGhostBattleOptions(
       .playOptionSeed = replay->playOptionSeed,
       .playOption2 = replay->playOption2,
       .playOption2Seed = replay->playOption2Seed,
+      .doublePlayFlip = replay->provenance.doublePlayFlip,
       .longNoteMode = normalizeChartLongNoteModeValue(replay->chartMeta.LnMode),
       .assistOption = replay->assistOption,
       .pacemakerTarget = pacemaker::kTargetOff,

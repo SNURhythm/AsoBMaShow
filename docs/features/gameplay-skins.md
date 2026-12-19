@@ -32,6 +32,8 @@ as the chart is ready.
 
 In both selectors the selected Decide skin replaces the built-in loading
 screen. Its timer runs while the chart and audio load, including for replays.
+Watch shows the recorded gauge, lane options and DP flip from the first
+frame. G-Battle uses the recorded lanes with your current gauge.
 If you skip or the timer expires before loading finishes, the skin keeps
 animating until gameplay is ready, then fades out. Courses show Decide once.
 Folder autoplay shows it for each song.

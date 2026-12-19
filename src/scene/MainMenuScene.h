@@ -579,7 +579,6 @@ private:
   void changeToGameplayScene(bms_parser::Chart *chart, StartOptions options);
   void startSelectedChart();
   void startRandomChart(const ChartMetaRecord &record);
-  void showRecordsDecide(const ChartMetaRecord &record, bool autoplay);
   void startChartDirect(const ChartMetaRecord &record);
   const CourseValidationCache &courseValidationForActiveFolder();
   [[nodiscard]] std::optional<CurrentCourseSelection>

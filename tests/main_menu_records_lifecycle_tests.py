@@ -35,6 +35,12 @@ def records_fixture():
         "void MainMenuScene::onResume()",
         "void MainMenuScene::queueSelectedSkinHandoff()",
     )]
+    decide = (ROOT / "src/scene/DecideSkin.cpp").read_text()
+    methods.insert(0, method(decide, "StartOptions replayDecideOptions("))
+    # Capture what Lua sees at configuration time, before either worker runs.
+    for signature in ("void MainMenuScene::startModernReplayPlayback(",
+                      "void MainMenuScene::startModernGBattlePlayback("):
+        methods.append(method(source, signature).split("startReplayLoadWorker(", 1)[0] + "}")
     for signature, success, prepared in (
         ("void MainMenuScene::startModernReplayResultRecall(",
          "queueReplayLoadCompletion([this, completion]() mutable",

@@ -161,9 +161,14 @@ void MusicSelectScene::launchChartReplay(
       !beginRecordsOperation(false)) {
     return;
   }
-  showDecideOverlay(record, false, {}, false);
   const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
+  auto decideOptions = replayDecideOptions(modern.result.score.provenance);
+  if (ghostBattle) decideOptions.gaugeType = selections.gaugeType;
+  decideOptions.tableName = table.name;
+  decideOptions.tableLevel = table.level;
+  showSelectedDecide(context, decideOverlay_, record.meta, decideOptions,
+                     [this] { suspendForDecide(); });
   const bool autoKeySound = !context.settings.inputKeysoundEnabled;
   const bool clubMode = context.settings.gameplayClubModeEnabled;
   const audio::PlaybackRate playback{
@@ -196,8 +201,6 @@ void MusicSelectScene::launchChartReplay(
             .gaugeAutoShift = loaded.replayData->gaugeAutoShift,
             .replayData = loaded.replayData,
             .pacemakerTarget = selections.pacemakerTarget,
-            .tableName = table.name,
-            .tableLevel = table.level,
             .returnScene = this,
             .touchVisualizationEnabled = renderTouchPoints,
             .replayGhostRenderingEnabled = renderGhosts,
@@ -210,6 +213,8 @@ void MusicSelectScene::launchChartReplay(
         } else {
           applyReplayProvenanceToStartOptions(options, *loaded.replayData);
         }
+        options.tableName = table.name;
+        options.tableLevel = table.level;
         auto prepared = std::make_shared<decltype(loaded)>(std::move(loaded));
         recordsTask_.publish([this, prepared, options = std::move(options)]() mutable {
           finishRecordsLoading();
@@ -271,10 +276,10 @@ void MusicSelectScene::launchCourseReplay(
     return;
   }
   if (!beginRecordsOperation(false)) return;
-  showCourseReplayDecide(context, decideOverlay_, recordsCourse_->courseCharts, modern.result,
-                         [this] { suspendForDecide(); });
   const auto pacemaker = context.settings.selectedPacemakerTarget;
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
+  showCourseReplayDecide(context, decideOverlay_, recordsCourse_->courseCharts, modern.result,
+                         &table, [this] { suspendForDecide(); });
   const bool replayAutoKeySound = recordsModal_ && recordsModal_->autoKeySound();
   const bool renderTouchPoints = recordsModal_ && recordsModal_->renderTouchPoints();
   const bool renderGhosts = !recordsModal_ || recordsModal_->renderReplayGhosts();
@@ -372,8 +377,15 @@ void MusicSelectScene::recallCourseResult(
 void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
   if (record.courseStart || record.unavailable || record.solidArchive ||
       record.meta.BmsPath.empty() || !beginRecordsOperation(false)) return;
-  showDecideOverlay(record, true, {}, false);
   const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
+  const auto table = musicSelectTableContextForLaunch(bars_.readView());
+  showSelectedDecide(context, decideOverlay_, record.meta, {
+      .autoPlay = true,
+      .gaugeType = selections.gaugeType,
+      .playOption = selections.playOption,
+      .playOption2 = record.meta.IsDP ? selections.playOption : "NORMAL",
+      .tableName = table.name,
+      .tableLevel = table.level}, [this] { suspendForDecide(); });
   const audio::PlaybackRate playback{.percent = context.settings.selectedPlaybackRatePercent,
                                      .mode = context.settings.selectedPlaybackMode};
   const bool clubMode = context.settings.gameplayClubModeEnabled;
@@ -392,7 +404,7 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
       meta.RandomValues = preloadedChart_->Meta.RandomValues;
     }
   }
-  startRecordsWork([this, meta = std::move(meta), selections, playback, clubMode](std::shared_ptr<std::atomic_bool> cancelled) {
+  startRecordsWork([this, meta = std::move(meta), selections, table, playback, clubMode](std::shared_ptr<std::atomic_bool> cancelled) {
     auto chart = play_options::parseChart(meta, *cancelled, "autoplay");
     if (cancelled->load()) return;
     if (!chart) {
@@ -418,6 +430,8 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
         .longNoteMode = long_note_mode::valueFromId(selections.longNoteMode),
         .assistOption = selections.assistOption,
         .pacemakerTarget = pacemaker::kTargetOff,
+        .tableName = table.name,
+        .tableLevel = table.level,
         .playback = playback,
         .clubMode = clubMode,
         .returnScene = this,

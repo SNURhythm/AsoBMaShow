@@ -5647,6 +5647,7 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
       .gaugeAutoShift = gaugeAutoShift,
       .gaugeAutoShiftLowerBound = gaugeAutoShiftLowerBound,
       .playOption = playOption,
+      .playOption2 = record.meta.IsDP ? playOption : "NORMAL",
       .longNoteMode = selectedLongNoteMode,
       .assistOption = assistOption,
       .pacemakerTarget = pacemakerTarget,
@@ -7946,13 +7947,6 @@ bool MainMenuScene::prepareAutoPlayChartForRecord(
   return true;
 }
 
-void MainMenuScene::showRecordsDecide(const ChartMetaRecord &record, bool autoplay) {
-  showSelectedDecide(context, decideOverlay_, record.meta, {
-      .autoPlay = autoplay,
-      .gaugeType = profileSelections.gaugeType,
-      .playOption = profileSelections.playOption});
-}
-
 void MainMenuScene::startAutoPlayPlayback(const ChartMetaRecord &record) {
   if (context.storageMaintenanceActive) return;
   if (record.courseStart || willStart.load()) return;
@@ -7965,7 +7959,11 @@ void MainMenuScene::startAutoPlayPlayback(const ChartMetaRecord &record) {
       .percent = context.settings.selectedPlaybackRatePercent,
       .mode = context.settings.selectedPlaybackMode};
   const auto autoPlayRuleset = selections.ruleset;
-  showRecordsDecide(record, true);
+  showSelectedDecide(context, decideOverlay_, record.meta, {
+      .autoPlay = true,
+      .gaugeType = selections.gaugeType,
+      .playOption = selections.playOption,
+      .playOption2 = record.meta.IsDP ? selections.playOption : "NORMAL"});
   startReplayLoadWorker([this, record, selections, randomInfo, autoPlayPlayback,
                          autoPlayRuleset](std::shared_ptr<std::atomic_bool> cancelled) {
     if (previewWorker_) previewWorker_->stop();
@@ -8044,7 +8042,8 @@ void MainMenuScene::startModernReplayPlayback(
   if (previewWorker_ != nullptr) {
     previewWorker_->cancelAndReleaseWhenIdle();
   }
-  showRecordsDecide(record, false);
+  showSelectedDecide(context, decideOverlay_, record.meta,
+                     replayDecideOptions(modern.result.score.provenance));
   startReplayLoadWorker(
       [this, record, modern = std::move(modern), pacemakerTarget,
        renderTouchPoints,
@@ -8153,7 +8152,9 @@ void MainMenuScene::startModernGBattlePlayback(
   if (previewWorker_ != nullptr) {
     previewWorker_->cancelAndReleaseWhenIdle();
   }
-  showRecordsDecide(record, false);
+  auto decideOptions = replayDecideOptions(modern.result.score.provenance);
+  decideOptions.gaugeType = gaugeType;
+  showSelectedDecide(context, decideOverlay_, record.meta, decideOptions);
   startReplayLoadWorker(
       [this, record, modern = std::move(modern), gaugeType, gaugeAutoShift,
        gaugeAutoShiftLowerBound, autoKeySound, ruleset,
@@ -8229,6 +8230,7 @@ void MainMenuScene::startModernGBattlePlayback(
                                .playOptionSeed = recordData->playOptionSeed,
                                .playOption2 = recordData->playOption2,
                                .playOption2Seed = recordData->playOption2Seed,
+                               .doublePlayFlip = recordData->provenance.doublePlayFlip,
                                .longNoteMode = normalizeChartLongNoteModeValue(
                                    recordData->chartMeta.LnMode),
                                .assistOption = recordData->assistOption,

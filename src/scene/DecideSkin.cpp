@@ -3,6 +3,7 @@
 
 #include "play/GamePlayScene.h"
 #include "SceneManager.h"
+#include "../music_select/MusicSelectBarManager.h"
 
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
 #include "DecideInput.h"
@@ -379,9 +380,17 @@ bool showSelectedDecide(ApplicationContext &context, DecideLoadingOverlay *overl
 #endif
 }
 
+StartOptions replayDecideOptions(const ScoreProvenance &recorded) {
+  return {.gaugeType = recorded.gaugeType,
+          .playOption = recorded.player1.option,
+          .playOption2 = recorded.player2.option,
+          .doublePlayFlip = recorded.doublePlayFlip};
+}
+
 void showCourseReplayDecide(ApplicationContext &context, DecideLoadingOverlay *overlay,
                             std::span<const ChartMetaRecord> charts,
                             const result_persistence::ModernCourseResult &result,
+                            const MusicSelectTableContext *table,
                             const std::function<void()> &beforeShow) {
   if (charts.empty() || !context.settings.presentation().skin.selectedSkinEntries.contains(6))
     return;
@@ -391,10 +400,13 @@ void showCourseReplayDecide(ApplicationContext &context, DecideLoadingOverlay *o
   course->courseName = result.courseName;
   course->entries.reserve(charts.size());
   for (const auto &chart : charts) course->entries.push_back({.meta = chart.meta});
-  showSelectedDecide(context, overlay, charts.front().meta, {
-      .gaugeType = result.initialGaugeType,
-      .playOption = result.requestedPlayOption,
-      .courseSession = std::move(course)}, beforeShow);
+  auto options = replayDecideOptions(result.provenance);
+  if (table) {
+    options.tableName = table->name;
+    options.tableLevel = table->level;
+  }
+  options.courseSession = std::move(course);
+  showSelectedDecide(context, overlay, charts.front().meta, options, beforeShow);
 }
 
 void startPreparedGameplay(ApplicationContext &context, DecideLoadingOverlay *overlay,
