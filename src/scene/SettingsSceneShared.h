@@ -7,6 +7,7 @@
 #include "../context.h"
 #include "../path.h"
 #include "../rendering/Color.h"
+#include "../settings/NumericInput.h"
 #include "../view/Button.h"
 #include "../view/ChoiceControlView.h"
 #include "../view/ToggleButtonContent.h"
@@ -696,6 +697,21 @@ inline int judgementIndicatorWidthScaleToPercent(float value) {
 inline float judgementIndicatorWidthPercentToScale(int percent) {
   return clampJudgementIndicatorWidthScale(static_cast<float>(percent) /
                                            100.0f);
+}
+
+inline int editedVisibleTimeMilliseconds(std::string_view text, int currentMilliseconds,
+                                        bool useMilliseconds) {
+  const auto value = player_settings::parseInteger(text);
+  if (!value) return currentMilliseconds;
+  if (useMilliseconds) {
+    return std::clamp(*value, AppSettings::kMinVisibleTimeMs, AppSettings::kMaxVisibleTimeMs);
+  }
+  // Multiple durations can display the same Green Number. Finishing an
+  // unchanged edit must preserve the exact millisecond value.
+  if (*value == AppSettings::durationMillisecondsToGreenNumber(currentMilliseconds)) {
+    return currentMilliseconds;
+  }
+  return AppSettings::greenNumberToDurationMilliseconds(*value);
 }
 
 inline int adjustVisibleTimeDurationMilliseconds(int currentMilliseconds,

@@ -949,13 +949,11 @@ void SettingsScene::commitVisualOffsetInput() {
 
 void SettingsScene::commitVisibleTimeInput() {
   if (!visibleTimeInput) return;
-  if (const auto value = player_settings::parseInteger(visibleTimeInput->getText())) {
-    if (context.settings.visibleTimeUseMilliseconds) {
-      context.settings.visibleTimeDurationMilliseconds = std::clamp(
-          *value, AppSettings::kMinVisibleTimeMs, AppSettings::kMaxVisibleTimeMs);
-    } else {
-      context.settings.setVisibleTimeGreenNumber(*value);
-    }
+  auto &current = context.settings.visibleTimeDurationMilliseconds;
+  const int edited = editedVisibleTimeMilliseconds(
+      visibleTimeInput->getText(), current, context.settings.visibleTimeUseMilliseconds);
+  if (edited != current) {
+    current = edited;
     persistSettings();
   }
   syncVisibleTimeInputText(true);

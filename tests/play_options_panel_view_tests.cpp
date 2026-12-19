@@ -865,6 +865,11 @@ void testVisibleTimeAndPlaybackAreIndependent() {
   input->onSelected();
   input->endEditing();
   require(saves == 0 && state.visibleTimeDurationMilliseconds == 501, "focus alone preserves exact milliseconds");
+  input->onSelected();
+  input->setEditingText("+0300");
+  input->endEditing();
+  require(saves == 0 && state.visibleTimeDurationMilliseconds == 501 && input->getText() == "300",
+          "retyping the same Green Number preserves the exact duration and restores canonical text");
   click(*row->getChildren().at(2));
   require(saves == 1 && state.visibleTimeDurationMilliseconds == AppSettings::greenNumberToDurationMilliseconds(310) &&
               input->getText() == "310", "the +10 button adjusts green numbers independently of playback locks");
