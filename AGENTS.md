@@ -3,7 +3,8 @@
 - Unless asked otherwise, commit and push verified task changes to the current branch’s upstream. Leave unrelated changes alone.
 - Work in the supplied checkout. Create worktrees under `.worktrees/` only on explicit request. Avoid files under parallel review.
 - Format only changed lines. Never run a whole-file formatter.
-- Deploy only on explicit request, including Firebase, TestFlight and Play drafts. Keep credentials and real env files out of Git.
+- Opening or updating a PR from this repository into `develop` may trigger [automatic internal iOS distribution through Firebase](.github/workflows/mobile-beta-deploy.yml) without separate approval.
+- All other deployments, including manual Firebase uploads, TestFlight and Play drafts, require an explicit request. Keep credentials and real env files out of Git.
 
 ## Build and test
 
