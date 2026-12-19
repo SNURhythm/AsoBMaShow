@@ -2814,16 +2814,20 @@ void testIosUpdateRepairsPersistedChartPaths() {
       "INSERT INTO archive_scan_cache(path,chart_count) VALUES('" + old + "/a.zip',1);"
       "INSERT INTO chart_favorites(chart_path) VALUES('" + old + "/a.zip/song.bms');"
       "INSERT INTO archive_unzip_recovery VALUES('" + old + "/a','" + old + "/a.zip','identity',0);"
+      "INSERT INTO archive_unzip_recovery VALUES"
+      "('Documents/BMS/b','Documents/BMS/old.zip','superseded',0),"
+      "('" + old + "/b','" + old + "/b.zip','current',1);"
       "INSERT INTO chart_scan_checkpoint(id,last_path) VALUES(1,'" + old + "/a.zip');"
       "INSERT INTO chart_scan_completed_archive(archive_path) VALUES('" + old + "/a.zip');"
       "CREATE TABLE chart_meta_rebuild_add_dates(path TEXT PRIMARY KEY,add_date INTEGER) WITHOUT ROWID;"
       "INSERT INTO chart_meta_rebuild_add_dates VALUES('" + old + "/song.bms',789);"
-      "CREATE TRIGGER interrupt BEFORE UPDATE ON archive_scan_cache "
+      "CREATE TRIGGER interrupt BEFORE UPDATE ON archive_unzip_recovery "
       "BEGIN SELECT RAISE(ABORT,'interrupted'); END;"));
 
   using chart_repository_detail::MigrateIOSDocumentsPaths;
   assert(!MigrateIOSDocumentsPaths(db.get()));
   assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_meta WHERE path LIKE '/var/%'") == 2);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_unzip_recovery") == 3);
   assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_scan_checkpoint") == 1);
   assert(execute(db.get(), "DROP TRIGGER interrupt"));
   assert(MigrateIOSDocumentsPaths(db.get()));
@@ -2849,6 +2853,10 @@ void testIosUpdateRepairsPersistedChartPaths() {
   assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_unzip_recovery "
                   "WHERE output_folder='Documents/BMS/a' AND archive_path='Documents/BMS/a.zip' "
                   "AND archive_key='identity'") == 1);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_unzip_recovery") == 2);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_unzip_recovery "
+                  "WHERE output_folder='Documents/BMS/b' AND archive_path='Documents/BMS/b.zip' "
+                  "AND archive_key='current' AND delete_original=1") == 1);
   assert(queryInt(db.get(), "SELECT add_date FROM chart_meta_rebuild_add_dates "
                   "WHERE path='Documents/BMS/song.bms'") == 789);
 }

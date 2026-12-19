@@ -1801,10 +1801,15 @@ bool chart_repository_detail::MigrateIOSDocumentsPaths(sqlite3 *db) {
       return false;
     }
   }
-  // The journal's source identity must still match its original marker.
+  // SaveUnzipRecovery replaces the claim for a folder as one unit. An app
+  // container change could instead insert a new row under a different UUID.
+  // Keep the last insertion, including its exact marker key and delete flag.
   bool exists = false;
   if (!sqliteTableExists(db, "archive_unzip_recovery", exists, "checking unzip journal") ||
-      (exists && !execSql(db, "UPDATE archive_unzip_recovery SET "
+      (exists && !execSql(db,
+          "DELETE FROM archive_unzip_recovery WHERE rowid NOT IN ("
+          "SELECT MAX(rowid) FROM archive_unzip_recovery GROUP BY ios_path(output_folder));"
+          "UPDATE archive_unzip_recovery SET "
           "output_folder=ios_path(output_folder),archive_path=ios_path(archive_path)",
           "repairing iOS unzip paths"))) {
     return false;
