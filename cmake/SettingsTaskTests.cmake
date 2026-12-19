@@ -80,7 +80,7 @@ target_include_directories(settings_preview_chart_tests PRIVATE ${CMAKE_SOURCE_D
 target_compile_features(settings_preview_chart_tests PRIVATE cxx_std_23)
 asobmashow_register_test(settings_preview_chart_tests)
 
-# Retained audio/display status presentation across language changes.
+# Pending audio edits and retained status presentation across language changes.
 set(settings_audio_video_scene_source
     ${CMAKE_CURRENT_BINARY_DIR}/generated/settings_audio_video_scene_tests.cpp)
 add_custom_command(
@@ -91,7 +91,7 @@ add_custom_command(
     DEPENDS tests/settings_audio_video_scene_extract.py
             tests/settings_audio_video_scene_fixture.cpp
             tests/gameplay_terminal_scene_extract.py
-            src/scene/SettingsScene.h src/scene/SettingsSceneAudioVideo.cpp
+            src/scene/SettingsScene.h src/scene/SettingsSceneAudioVideo.cpp src/audio/AudioMix.cpp
     VERBATIM
 )
 add_executable(settings_audio_video_scene_tests ${settings_audio_video_scene_source}
