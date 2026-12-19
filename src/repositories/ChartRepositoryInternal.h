@@ -40,6 +40,7 @@ struct ChartRepository::Session::Impl {
 namespace chart_repository_detail {
 
 bool EnsureCoreSchema(sqlite3 *database);
+bool MigrateIOSDocumentsPaths(sqlite3 *database);
 bool EnsureDifficultySchema(sqlite3 *database);
 void BumpLibraryRevision(const std::vector<std::filesystem::path> &roots = {});
 void SelectAllChartMeta(sqlite3 *database,

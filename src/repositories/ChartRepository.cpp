@@ -31,7 +31,7 @@
 #endif
 
 namespace {
-constexpr int kChartDatabaseSchemaVersion = 17;
+constexpr int kChartDatabaseSchemaVersion = 18;
 
 std::string columnString(sqlite3_stmt *stmt, int idx);
 
@@ -838,6 +838,11 @@ bool migrateChartDatabaseSchema(sqlite3 *db) {
          if (changed) chart_repository_detail::BumpLibraryRevision();
          completed = true;
          return true;
+       }},
+      {18, "stabilize iOS Documents keys", [](sqlite3 *db, bool &completed) {
+         completed = !(TARGET_OS_IOS || TARGET_OS_SIMULATOR) ||
+                     chart_repository_detail::MigrateIOSDocumentsPaths(db);
+         return completed;
        }},
   };
   return runChartDatabaseMigrationPasses(
@@ -1698,6 +1703,117 @@ static bool createEntriesTable(sqlite3 *db) {
           "migrating primary chart storage selection")) {
     return false;
   }
+  return true;
+}
+
+bool chart_repository_detail::MigrateIOSDocumentsPaths(sqlite3 *db) {
+  // Old iOS installations stored the container UUID in primary keys. A read
+  // could rebase those paths, but deletes and rescans used the new UUID.
+  // Convert in SQLite so a large library needn't be copied into memory.
+  const auto storedPath = [](sqlite3_context *context, int, sqlite3_value **args) {
+    const auto *text = reinterpret_cast<const char *>(sqlite3_value_text(args[0]));
+    if (!text || text[0] != '/' ||
+        std::string_view(text).size() !=
+            static_cast<std::size_t>(sqlite3_value_bytes(args[0]))) {
+      sqlite3_result_value(context, args[0]);
+      return;
+    }
+    try {
+      const auto stored = chart_storage_identity::RebaseLegacyIOSDocumentsPath(
+          std::filesystem::path(utf8_to_path_t(text)), "Documents");
+      if (stored) {
+        const auto key = fspath_to_utf8(*stored);
+        sqlite3_result_text(context, key.c_str(), -1, SQLITE_TRANSIENT);
+      } else {
+        sqlite3_result_value(context, args[0]);
+      }
+    } catch (...) {
+      sqlite3_result_error(context, "invalid iOS Documents path", -1);
+    }
+  };
+  std::string error;
+  SqliteTransactionHandle transaction(db, "SAVEPOINT ios_documents", error,
+      "RELEASE ios_documents", "ROLLBACK TO ios_documents; RELEASE ios_documents");
+  if (!transaction.active() || !createEntriesTable(db) ||
+      sqlite3_create_function_v2(db, "ios_path", 1,
+          SQLITE_UTF8 | SQLITE_DETERMINISTIC | SQLITE_DIRECTONLY, nullptr,
+          storedPath, nullptr, nullptr, nullptr) != SQLITE_OK) {
+    return false;
+  }
+  const auto unregister = makeScopeExit([&] {
+    sqlite3_create_function_v2(db, "ios_path", 1, SQLITE_UTF8, nullptr,
+                               nullptr, nullptr, nullptr, nullptr);
+  });
+
+  // A previous update may already have inserted another spelling of a key.
+  // Keep the canonical row, merging any user choices before removing aliases.
+  struct PathTable {
+    const char *table;
+    const char *key = "path";
+    const char *added = nullptr;
+  };
+  const PathTable paths[] = {
+      {"chart_meta", "path", "add_date"},
+      {"folder", "path", "adddate"},
+      {"chart_favorites", "chart_path"},
+      {"solid_archives"},
+      {"archive_scan_cache"},
+      {"chart_meta_rebuild_add_dates", "path", "add_date"},
+      {"entries"},
+  };
+  const std::string legacy = " GLOB '/*/Containers/Data/Application/*/Documents*'";
+  for (const auto &[table, key, added] : paths) {
+    bool exists = false;
+    if (!sqliteTableExists(db, table, exists, "checking iOS path table")) {
+      return false;
+    }
+    if (!exists) continue;
+    const std::string name(table);
+    const std::string column(key);
+    std::string sql = "UPDATE OR IGNORE " + name + " SET " + column +
+                      "=ios_path(" + column + ")";
+    if (name == "chart_meta") sql += ", folder=ios_path(folder)";
+    sql += " WHERE " + column + legacy;
+    if (name == "chart_meta") sql += " OR folder" + legacy;
+    sql += ";";
+    // After UPDATE OR IGNORE, only aliases whose target already exists
+    // need their original added date or bookmark merged into that target.
+    if (added) {
+      const std::string date(added);
+      sql += "UPDATE " + name + " AS dest SET " + date + "=old.first_added "
+             "FROM (SELECT ios_path(path) AS key, MIN(" + date + ") AS first_added "
+             "FROM " + name + " WHERE path" + legacy + " AND " + date + ">0 "
+             "GROUP BY ios_path(path)) AS old WHERE dest.path=old.key AND "
+             "(dest." + date + "=0 OR dest." + date + ">old.first_added);";
+    } else if (name == "entries") {
+      sql += "UPDATE entries AS e SET "
+             "primary_storage_folder=MAX(e.primary_storage_folder,old.selected),"
+             "ios_bookmark=COALESCE(NULLIF(e.ios_bookmark,''),old.bookmark,'') "
+             "FROM (SELECT ios_path(path) AS key, MAX(primary_storage_folder) AS selected,"
+             "MAX(ios_bookmark) AS bookmark FROM entries GROUP BY ios_path(path) "
+             "HAVING COUNT(*)>1) AS old WHERE e.path=old.key;";
+    }
+    sql += "DELETE FROM " + name + " AS old WHERE " + column + legacy +
+           " AND old." + column + " != ios_path(old." + column + ") AND EXISTS("
+           "SELECT 1 FROM " + name + " AS current WHERE current." + column +
+           "=ios_path(old." + column + "))";
+    if (!execSql(db, sql.c_str(), "repairing iOS Documents keys")) {
+      return false;
+    }
+  }
+  // The journal's source identity must still match its original marker.
+  bool exists = false;
+  if (!sqliteTableExists(db, "archive_unzip_recovery", exists, "checking unzip journal") ||
+      (exists && !execSql(db, "UPDATE archive_unzip_recovery SET "
+          "output_folder=ios_path(output_folder),archive_path=ios_path(archive_path)",
+          "repairing iOS unzip paths"))) {
+    return false;
+  }
+  // The checkpoint signature covers the old root names.
+  if (!clearChartScanCheckpoint(db) || !transaction.commit(error)) {
+    return false;
+  }
+  BumpLibraryRevision();
   return true;
 }
 

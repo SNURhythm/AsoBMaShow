@@ -29,37 +29,6 @@ bool isUuidPathComponent(const std::string &value) {
 
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
 std::optional<std::filesystem::path>
-relativeToCurrentDocumentsPath(const std::filesystem::path &path) {
-  if (path.empty() || !path.is_absolute()) {
-    return std::nullopt;
-  }
-
-  const std::filesystem::path documentsRoot =
-      Utils::GetDocumentsPath().lexically_normal();
-  const std::filesystem::path normalizedPath = path.lexically_normal();
-  const std::string rootText = documentsRoot.generic_string();
-  const std::string pathText = normalizedPath.generic_string();
-  const std::string rootPrefix = rootText + "/";
-
-  if (pathText == rootText) {
-    return std::filesystem::path();
-  }
-  if (pathText.starts_with(rootPrefix)) {
-    return std::filesystem::path(pathText.substr(rootPrefix.size()));
-  }
-  return std::nullopt;
-}
-
-std::filesystem::path
-storedDocumentsPath(const std::filesystem::path &relativeToDocuments) {
-  std::filesystem::path stored("Documents");
-  if (!relativeToDocuments.empty()) {
-    stored /= relativeToDocuments;
-  }
-  return stored;
-}
-
-std::optional<std::filesystem::path>
 relativeFromStoredDocumentsPath(const std::filesystem::path &path) {
   if (path.empty() || path.is_absolute()) {
     return std::nullopt;
@@ -114,6 +83,23 @@ std::optional<std::filesystem::path> RebaseLegacyIOSDocumentsPath(
   return std::nullopt;
 }
 
+std::optional<std::filesystem::path> StoredIOSDocumentsPath(
+    const std::filesystem::path &path,
+    const std::filesystem::path &currentDocumentsRoot) {
+  if (!path.is_absolute() || !currentDocumentsRoot.is_absolute()) {
+    return std::nullopt;
+  }
+  // GetDocumentsPath() may end in a separator. Compare path components so
+  // the container UUID never becomes part of a stored Documents key.
+  const auto relative = path.lexically_normal().lexically_relative(
+      currentDocumentsRoot.lexically_normal());
+  const std::filesystem::path documents("Documents");
+  if (!relative.empty() && *relative.begin() != "..") {
+    return relative == "." ? documents : documents / relative;
+  }
+  return RebaseLegacyIOSDocumentsPath(path, documents);
+}
+
 std::string StoredPathText(std::filesystem::path path) {
   if (path.empty()) {
     return "";
@@ -141,13 +127,8 @@ void ToRelativePath([[maybe_unused]] std::filesystem::path &path) {
     return;
   }
 
-  if (auto relative = relativeToCurrentDocumentsPath(path)) {
-    path = storedDocumentsPath(*relative);
-  } else if (auto rebased =
-                 RebaseLegacyIOSDocumentsPath(path, Utils::GetDocumentsPath())) {
-    if (auto relative = relativeToCurrentDocumentsPath(*rebased)) {
-      path = storedDocumentsPath(*relative);
-    }
+  if (auto stored = StoredIOSDocumentsPath(path, Utils::GetDocumentsPath())) {
+    path = *stored;
   }
 #endif
 }
@@ -159,10 +140,8 @@ void ToAbsolutePath([[maybe_unused]] std::filesystem::path &path) {
   }
 
   if (path.is_absolute()) {
-    if (auto relative = relativeToCurrentDocumentsPath(path)) {
-      path = Utils::GetDocumentsPath() / *relative;
-    } else if (auto rebased = RebaseLegacyIOSDocumentsPath(
-                   path, Utils::GetDocumentsPath())) {
+    if (auto rebased = RebaseLegacyIOSDocumentsPath(
+            path, Utils::GetDocumentsPath())) {
       path = *rebased;
     }
     return;
