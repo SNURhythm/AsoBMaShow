@@ -3,6 +3,7 @@
 #include "ChartRepository.h"
 #include "../archive/ArchiveSourceAccess.h"
 #include "ChartRepositoryInternal.h"
+#include "ChartSqlExpressions.h"
 #include "ChartStorageIdentity.h"
 #include "../ArchiveFile.h"
 #include "../LongNoteModeUtils.h"
@@ -512,13 +513,9 @@ bool normalizeExistingChartTableHashes(sqlite3 *db, const char *table,
   if (!exists) {
     return true;
   }
-  // Match normalizedHash's ASCII whitespace handling. Check both hashes
-  // in one table scan and leave canonical rows untouched.
-  const auto normalize = [](const char *column) {
-    return std::string("lower(trim(") + column + ", char(9,10,11,12,13,32)))";
-  };
-  const auto md5 = normalize(md5Column);
-  const auto sha256 = normalize(sha256Column);
+  // Check both hashes in one table scan and leave canonical rows untouched.
+  const auto md5 = asobmshow::chart_sql::normalizedSqlHash(md5Column);
+  const auto sha256 = asobmshow::chart_sql::normalizedSqlHash(sha256Column);
   const std::string query = std::string("UPDATE ") + table + " SET " +
       md5Column + " = " + md5 + ", " + sha256Column + " = " + sha256 +
       " WHERE " + md5Column + " != " + md5 + " OR " + sha256Column + " != " + sha256;

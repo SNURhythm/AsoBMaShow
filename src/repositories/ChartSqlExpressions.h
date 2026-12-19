@@ -103,12 +103,18 @@ inline std::string chartArtworkOrderBy(std::string_view alias) {
          aliasText + ".banner), '') IS NOT NULL THEN 1 ELSE 2 END";
 }
 
+// Match normalizedHash on imported text. SQLite's default trim only removes
+// spaces, leaving tabs and line endings in otherwise identical chart IDs.
+inline std::string trimmedSqlText(std::string_view expression) {
+  return "trim(" + std::string(expression) + ", char(9,10,11,12,13,32))";
+}
+
 inline std::string normalizedSqlHash(std::string_view expression) {
-  return "lower(trim(" + std::string(expression) + "))";
+  return "lower(" + trimmedSqlText(expression) + ")";
 }
 
 inline std::string sqlTextHasValue(std::string_view expression) {
-  return "NULLIF(TRIM(" + std::string(expression) + "), '') IS NOT NULL";
+  return "NULLIF(" + trimmedSqlText(expression) + ", '') IS NOT NULL";
 }
 
 inline std::string legacyBmsRelativePathExpr(std::string_view expression) {

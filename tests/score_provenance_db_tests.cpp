@@ -782,7 +782,9 @@ void testLegacyScoreUpgradeReusesChartAttachment(
       if (version == 1) {
         execOrAbort(scores.get(),
                     "ALTER TABLE scores ADD COLUMN ln_mode INTEGER "
-                    "NOT NULL DEFAULT 0; PRAGMA user_version = 1");
+                    "NOT NULL DEFAULT 0; PRAGMA user_version = 1;"
+                    "UPDATE scores SET chart_sha256 = "
+                    "char(9) || upper(chart_sha256) || char(13,10)");
       }
     }
     {
@@ -828,6 +830,7 @@ void testLegacyScoreUpgradeReusesChartAttachment(
              (version >= 0 ? 1 : 0));
       if (version >= 0) {
         assert(queryInt(scores.get(), "SELECT ln_mode FROM scores") == 1);
+        assert(queryText(scores.get(), "SELECT chart_sha256 FROM scores") == kShaA);
         assert(queryInt(scores.get(),
                         "SELECT play_duration_seconds FROM scores") == 12);
         assert(queryInt(scores.get(),
