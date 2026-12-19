@@ -32,8 +32,9 @@ scenes do not retain stale profile-owned resources.
 Profile validation rejects links to metadata, settings, input bindings,
 databases, credentials and the IR cache. If startup finds an interrupted
 overwrite and cannot safely inspect one of these files, it retains both
-directories. A confirmed missing required file allows recovery from a valid
-backup.
+directories. This includes settings and input files that cannot be opened and
+databases locked by another connection. A confirmed missing required file,
+empty database or database corruption allows recovery from a valid backup.
 
 When chart metadata needs rebuilding, score migration defers filling missing
 play durations until the rebuild finishes. The retry preserves durations

@@ -440,7 +440,7 @@ InputProfileStore::load(const std::filesystem::path &path) {
   std::error_code filesystemError;
   const bool exists = std::filesystem::exists(path, filesystemError);
   if (filesystemError) {
-    return defaultsResult(InputProfileLoadStatus::InvalidDocument,
+    return defaultsResult(InputProfileLoadStatus::IoError,
                           "Unable to inspect input profile: " +
                               filesystemError.message());
   }
@@ -449,14 +449,17 @@ InputProfileStore::load(const std::filesystem::path &path) {
                           "Input profile is missing; using defaults.");
   }
 
+  std::ifstream input(path, std::ios::binary);
+  if (!input.is_open()) {
+    return defaultsResult(InputProfileLoadStatus::IoError,
+                          "Unable to open input profile.");
+  }
   try {
-    std::ifstream input(path, std::ios::binary);
-    if (!input.is_open()) {
-      return defaultsResult(InputProfileLoadStatus::InvalidDocument,
-                            "Unable to open input profile.");
-    }
-
     const Json document = Json::parse(input);
+    if (input.bad()) {
+      return defaultsResult(InputProfileLoadStatus::IoError,
+                            "Unable to read input profile.");
+    }
     if (!document.is_object()) {
       return defaultsResult(InputProfileLoadStatus::InvalidDocument,
                             "Input profile root must be an object.");
@@ -562,7 +565,8 @@ InputProfileStore::load(const std::filesystem::path &path) {
     result.profile.sanitize(result.diagnostics);
     return result;
   } catch (const std::exception &error) {
-    return defaultsResult(InputProfileLoadStatus::InvalidDocument,
+    return defaultsResult(input.bad() ? InputProfileLoadStatus::IoError
+                                      : InputProfileLoadStatus::InvalidDocument,
                           "Invalid input profile: " +
                               std::string(error.what()));
   }

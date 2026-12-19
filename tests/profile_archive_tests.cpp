@@ -3184,6 +3184,50 @@ void testStartupRecoversInterruptedProfileOverwrite() {
   {
     Fixture fixture;
     const auto target = fixture.manager.pathsFor(fixture.targetId);
+    const auto backup = target.root.parent_path() / (".backup-" + fixture.targetId);
+    std::filesystem::copy(target.root, backup, std::filesystem::copy_options::recursive);
+    const auto sentinel = target.root / "newer-data";
+    writeFile(sentinel, "destination only");
+    const auto expectRetained = [&](std::string_view component) {
+      PlayerProfileManager recovered(fixture.temp.path());
+      expect(recovered.Initialize().error == ProfileError::IoFailure &&
+                 std::filesystem::exists(backup / "scores.db") &&
+                 std::filesystem::exists(sentinel),
+             "a temporary read failure must preserve both profiles: " + std::string(component));
+    };
+    {
+      auto database = openDatabase(target.scoresDb);
+      expect(execute(database.get(), "PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE"),
+             "hold an exclusive lock during recovery");
+      expectRetained("locked scores");
+    }
+#ifndef _WIN32
+    for (const auto &file : {target.settingsJson, target.inputJson, target.replaysDb}) {
+      const auto permissions = std::filesystem::status(file).permissions();
+      std::filesystem::permissions(file, std::filesystem::perms::none);
+      if (!std::ifstream(file)) expectRetained(file.filename().string());
+      std::filesystem::permissions(file, permissions);
+    }
+#endif
+    PlayerProfileManager recovered(fixture.temp.path());
+    expect(recovered.Initialize().ok() && !std::filesystem::exists(backup) &&
+               readFile(sentinel) == "destination only",
+           "startup accepts the newer profile when its files become accessible");
+  }
+  for (const auto *contents : {"", "not a SQLite database"}) {
+    Fixture fixture;
+    const auto target = fixture.manager.pathsFor(fixture.targetId);
+    const auto backup = target.root.parent_path() / (".backup-" + fixture.targetId);
+    std::filesystem::copy(target.root, backup, std::filesystem::copy_options::recursive);
+    writeFile(target.scoresDb, contents);
+    PlayerProfileManager recovered(fixture.temp.path());
+    expect(recovered.Initialize().ok() && std::filesystem::file_size(target.scoresDb) > 0 &&
+               scalarText(target.scoresDb, "SELECT value FROM archive_marker") == "score-target",
+           "an empty or corrupt database must not displace the only complete backup");
+  }
+  {
+    Fixture fixture;
+    const auto target = fixture.manager.pathsFor(fixture.targetId);
     const auto backup =
         fixture.temp.path() / "profiles" / (".backup-" + fixture.targetId);
     std::filesystem::rename(target.root, backup);

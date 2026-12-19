@@ -14,7 +14,8 @@ enum class InputProfileLoadStatus {
   Loaded,
   MissingDefaults,
   InvalidDocument,
-  FutureVersion
+  FutureVersion,
+  IoError
 };
 
 struct InputProfileLoadResult {

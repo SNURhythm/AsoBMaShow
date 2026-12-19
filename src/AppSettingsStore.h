@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-enum class AppSettingsLoadStatus { Loaded, Missing, Invalid, FutureVersion };
+enum class AppSettingsLoadStatus { Loaded, Missing, Invalid, FutureVersion, IoError };
 
 struct AppSettingsLoadResult {
   AppSettings settings;

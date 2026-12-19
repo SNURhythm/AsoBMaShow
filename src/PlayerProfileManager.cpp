@@ -762,7 +762,8 @@ ProfileResult validateProfileFiles(const std::filesystem::path &applicationRoot,
                    "profile settings are newer than supported");
   }
   if (settings.status != AppSettingsLoadStatus::Loaded) {
-    return failure(ProfileError::IntegrityFailure,
+    return failure(settings.status == AppSettingsLoadStatus::Invalid
+                       ? ProfileError::IntegrityFailure : policy.unsafeFileError,
                    "profile settings are invalid");
   }
   const auto input = InputProfileStore::load(paths.inputJson);
@@ -771,33 +772,42 @@ ProfileResult validateProfileFiles(const std::filesystem::path &applicationRoot,
                    "profile input data is newer than supported");
   }
   if (input.status != InputProfileLoadStatus::Loaded) {
-    return failure(ProfileError::IntegrityFailure,
+    return failure(input.status == InputProfileLoadStatus::InvalidDocument
+                       ? ProfileError::IntegrityFailure : policy.unsafeFileError,
                    "profile input data is invalid");
   }
 
   std::string errorMessage;
-  const auto scoreVersion =
-      sqliteDatabaseUserVersion(paths.scoresDb, errorMessage);
-  const auto replayVersion =
-      sqliteDatabaseUserVersion(paths.replaysDb, errorMessage);
-  if (!scoreVersion || !replayVersion) {
-    return failure(ProfileError::IntegrityFailure, errorMessage);
-  }
-  if (*scoreVersion > ScoreRepository::kCurrentSchemaVersion ||
-      *replayVersion > ReplayRepository::kCurrentSchemaVersion) {
-    return failure(ProfileError::FutureVersion,
-                   "profile database is newer than supported");
-  }
-  if (!policy.allowSupportedOlderDatabases &&
-      (*scoreVersion != ScoreRepository::kCurrentSchemaVersion ||
-       *replayVersion != ReplayRepository::kCurrentSchemaVersion)) {
-    return failure(ProfileError::IntegrityFailure,
-                   "profile database schema is not current");
+  bool confirmedCorrupt = false;
+  const auto databaseFailure = [&] {
+    return failure(confirmedCorrupt ? ProfileError::IntegrityFailure
+                                    : policy.unsafeFileError, errorMessage);
+  };
+  for (const auto &[file, currentVersion] : {
+           std::pair{paths.scoresDb, ScoreRepository::kCurrentSchemaVersion},
+           std::pair{paths.replaysDb, ReplayRepository::kCurrentSchemaVersion}}) {
+    const auto version = sqliteDatabaseUserVersion(file, errorMessage, &confirmedCorrupt);
+    if (!version) return databaseFailure();
+    if (*version > currentVersion) {
+      return failure(ProfileError::FutureVersion,
+                     "profile database is newer than supported");
+    }
+    if (!policy.allowSupportedOlderDatabases && *version != currentVersion) {
+      return failure(ProfileError::IntegrityFailure,
+                     "profile database schema is not current");
+    }
+    // SQLite reports version zero and a successful integrity_check for an
+    // empty file. A profile database always has an initialized schema.
+    if (*version == 0) {
+      const auto size = std::filesystem::file_size(file, error);
+      if (error) return failure(policy.unsafeFileError, error.message());
+      if (size == 0) return failure(ProfileError::IntegrityFailure, "empty profile database");
+    }
   }
   if (policy.deep &&
-      (!sqliteIntegrityCheck(paths.scoresDb, errorMessage) ||
-       !sqliteIntegrityCheck(paths.replaysDb, errorMessage))) {
-    return failure(ProfileError::IntegrityFailure, errorMessage);
+      (!sqliteIntegrityCheck(paths.scoresDb, errorMessage, &confirmedCorrupt) ||
+       !sqliteIntegrityCheck(paths.replaysDb, errorMessage, &confirmedCorrupt))) {
+    return databaseFailure();
   }
   return metadata;
 }
