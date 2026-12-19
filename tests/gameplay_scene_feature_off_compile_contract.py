@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile gameplay and its settings with Lua gameplay skins disabled."""
+"""Compile the selectors, gameplay, results and settings with Lua skins disabled."""
 
 import argparse
 import json
@@ -9,7 +9,17 @@ import subprocess
 import sys
 
 
-SOURCE_SUFFIX = "/src/scene/play/GamePlayScene.cpp"
+SCENE_SOURCES = (
+    "src/scene/play/GamePlayScene.cpp",
+    "src/scene/DecideSkin.cpp",
+    "src/scene/MainMenuScene.cpp",
+    "src/scene/MusicSelectScene.cpp",
+    "src/scene/MusicSelectSceneRecords.cpp",
+    "src/scene/ResultScene.cpp",
+    "src/scene/SettingsSceneControls.cpp",
+    "src/scene/SettingsSceneSkins.cpp",
+    "src/scene/SettingsSceneSkinsUnavailable.cpp",
+)
 FEATURE = "ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS"
 
 
@@ -31,7 +41,7 @@ def feature_off(arguments: list[str]) -> list[str]:
             rewritten.append(argument)
     if found != 1:
         raise RuntimeError(
-            f"expected one {FEATURE} definition in the GamePlayScene compile command, found {found}"
+            f"expected one {FEATURE} definition in the compile command, found {found}"
         )
     return rewritten
 
@@ -76,8 +86,7 @@ def main() -> int:
     arguments = parser.parse_args()
     database_path = arguments.build_dir / "compile_commands.json"
     database = json.loads(database_path.read_text(encoding="utf-8"))
-    for source in (SOURCE_SUFFIX, "src/scene/SettingsSceneControls.cpp",
-                   "src/scene/SettingsSceneSkins.cpp", "src/scene/SettingsSceneSkinsUnavailable.cpp"):
+    for source in SCENE_SOURCES:
         matches = [entry for entry in database
                    if Path(entry["file"]).as_posix().endswith(source)]
         if len(matches) != 1:

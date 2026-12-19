@@ -73,6 +73,8 @@ public:
   static ResultSkinSessionCreateResult create(ValidatedSkinActivation,
                                               ResultSkinSessionContext);
   ~ResultSkinSession();
+  void suspendAudio() noexcept;
+  void resumeAudio() noexcept;
   void setPointerPosition(UiLogicalPoint) noexcept;
 
   ResultSkinSession(const ResultSkinSession &) = delete;

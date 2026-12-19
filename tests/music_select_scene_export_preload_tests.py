@@ -215,6 +215,20 @@ int main() {
   }
   runRandomSelectCase(false, false, "action:random-select", true);
   runVolumeCases();
+  {
+    MusicSelectScene loading;
+    PublishedActions batch;
+    loading.skinSession_ = &batch;
+    loading.context.settings.skin.selectedSkinEntries.emplace(6, 1);
+    batch.actions = {skin::Action{}, {skin::MusicSelectSkinActionKind::FloatWriter, 17, 0.5},
+                     skin::Action{}};
+    loading.consumeActions();
+    if (loading.launchThread_.joinable()) loading.launchThread_.join();
+    expect(loading.launching_ && loading.eventsDispatched == 1 && batch.actions.empty() &&
+               loading.context.settings.audioVideo.audio.masterVolume == 1.0 &&
+               loading.context.savedAudio.empty(),
+           "asynchronous Play must stop the same batch before trailing writes or navigation");
+  }
   MusicSelectScene scene;
   SceneManager manager;
   scene.context.sceneManager = &manager;
@@ -235,6 +249,14 @@ int main() {
   expect(scene.eventsDispatched == 0 && published.actions.empty(),
          "published skin navigation cannot bypass a visible Records modal");
   scene.recordsModal_ = nullptr;
+  scene.launching_ = true;
+  published.actions = {{skin::MusicSelectSkinActionKind::FloatWriter, 17, 0.5}, skin::Action{}};
+  scene.consumeActions();
+  expect(scene.eventsDispatched == 0 && published.actions.empty() &&
+             scene.context.settings.audioVideo.audio.masterVolume == 1.0 &&
+             scene.context.savedAudio.empty(),
+         "a pending Decide handoff discards trailing selector actions and settings writes");
+  scene.launching_ = false;
   scene.preloadedChart_ = std::make_unique<bms_parser::Chart>();
   scene.preloadedPath_ = scene.preloadedChart_->Meta.BmsPath;
   published.actions = {skin::Action{}, skin::Action{}};

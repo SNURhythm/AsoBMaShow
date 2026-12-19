@@ -2224,6 +2224,19 @@ void MusicSelectScene::stopPreloadWorker() {
   preloadedPath_.clear();
 }
 
+void MusicSelectScene::suspendForDecide() {
+  resetLogicalInput();
+#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
+  skinTouchGesture_.cancel();
+  if (skinSession_) {
+    skinSession_->discardPendingInput();
+    skinSession_->suspendAudio();
+  }
+#endif
+  previewController_.reset();
+  if (previewAudio_) previewAudio_->silence();
+}
+
 void MusicSelectScene::showDecideOverlay(
     const ChartMetaRecord &record, bool autoplay,
     const std::shared_ptr<CoursePlaySession> &course, bool useBuiltin) {
@@ -2241,11 +2254,8 @@ void MusicSelectScene::showDecideOverlay(
       .tableName = table.name,
       .tableLevel = table.level,
       .courseSession = course};
-  if (showSelectedDecide(context, decideOverlay_, record.meta, options)) {
-    resetLogicalInput();
-    if (previewAudio_) previewAudio_->silence();
-    return;
-  }
+  if (showSelectedDecide(context, decideOverlay_, record.meta, options,
+                         [this] { suspendForDecide(); })) return;
   if (useBuiltin) {
     decideOverlay_->setChart(record);
     decideOverlay_->setVisible(true);
@@ -2264,6 +2274,8 @@ void MusicSelectScene::startPreparedChart(std::unique_ptr<bms_parser::Chart> cha
 
 bool MusicSelectScene::advanceDecideOverlay() {
   if (!decideOverlay_ || !decideOverlay_->skin()) return false;
+  if (modalLayer_) modalLayer_->setSize(rendering::window_width, rendering::window_height);
+  if (modalOverlayPortal_) modalOverlayPortal_->setSize(rendering::window_width, rendering::window_height);
   decideOverlay_->setSize(rendering::window_width, rendering::window_height);
   const auto action = decideOverlay_->updateSkin();
   if (action == DecideTimeline::Action::Cancel) cancelDecideLaunch();
@@ -2427,10 +2439,11 @@ void MusicSelectScene::resetFailedLaunch(std::uint64_t generation) {
   launching_ = false;
   hideDecideOverlay();
   // Both rejected worker starts and deferred failures recover on the UI thread.
-  if (previewAudio_ &&
-      !context.appInBackground.load(std::memory_order_acquire)) {
-    previewAudio_->resumeDefaultBgm();
-  }
+  if (context.appInBackground.load(std::memory_order_acquire)) return;
+#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
+  if (skinSession_ && !context.storageMaintenanceActive) skinSession_->resumeAudio();
+#endif
+  if (previewAudio_) previewAudio_->resumeDefaultBgm();
 }
 
 void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
@@ -2575,91 +2588,98 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
             return true;
           });
         };
-        auto &cancelled = launchCancelled_;
-        auto chart = play_options::parseChart(record.meta, cancelled,
-                                              "music-select start");
-        if (!chart || cancelled) {
-          resetLaunching();
-          return;
-        }
-        play_options::PlayOptionReplayInfo playInfo;
-        if (doublePlayFlip) {
-          applyDoublePlayFlipToChart(*chart);
-        }
-        if (!play_options::applyPlayOptionModifier(
-                *chart, selections.playOption, std::nullopt, 0,
-                playInfo.option, playInfo.seed, "music-select")) {
-          resetLaunching();
-          return;
-        }
-        if (chart->Meta.IsDP) {
-          if (!player2PlayOption ||
-              !play_options::applyPlayOptionModifier(
-                  *chart, std::string(*player2PlayOption), std::nullopt, 1,
-                  playInfo.option2, playInfo.seed2, "music-select")) {
+        try {
+          auto &cancelled = launchCancelled_;
+          auto chart = play_options::parseChart(record.meta, cancelled,
+                                                "music-select start");
+          if (!chart || cancelled) {
             resetLaunching();
             return;
           }
-        }
-        int lnMode = normalizeChartLongNoteModeValue(record.meta.LnMode);
-        if (lnMode == 0) {
-          lnMode = long_note_mode::valueFromId(selections.longNoteMode);
-        }
-        applyEffectiveLongNoteModeToChart(*chart, lnMode);
-        // The jukebox load (archive extraction + audio/BGA decode) is the
-        // chart-dependent cost and can take seconds for a heavy chart. Run it
-        // off the UI thread like the parse; the selector's only jukebox use
-        // during launching_ is this load (preview uses its own audio
-        // service), so it cannot race the UI thread.
-        context.jukebox.stop();
-        const auto loaded = context.jukebox.loadChart(*chart, true, cancelled);
-        if (!loaded.success || cancelled) {
-          resetLaunching();
-          return;
-        }
-        postDeferred(
-            [this,
-             preparedChart =
-                 std::make_shared<std::unique_ptr<bms_parser::Chart>>(
-                     std::move(chart)),
-             playInfo = std::move(playInfo), lnMode, selections, autoKeySound,
-             doublePlayFlip, playback, clubMode, practice, autoplay,
-             tableContext, generation]() mutable {
-              if (!launching_ || !sceneActive_ || failed_ ||
-                  generation != launchGeneration_ ||
-                  launchCancelled_.load(std::memory_order_acquire)) {
+          play_options::PlayOptionReplayInfo playInfo;
+          if (doublePlayFlip) {
+            applyDoublePlayFlipToChart(*chart);
+          }
+          if (!play_options::applyPlayOptionModifier(
+                  *chart, selections.playOption, std::nullopt, 0,
+                  playInfo.option, playInfo.seed, "music-select")) {
+            resetLaunching();
+            return;
+          }
+          if (chart->Meta.IsDP) {
+            if (!player2PlayOption ||
+                !play_options::applyPlayOptionModifier(
+                    *chart, std::string(*player2PlayOption), std::nullopt, 1,
+                    playInfo.option2, playInfo.seed2, "music-select")) {
+              resetLaunching();
+              return;
+            }
+          }
+          int lnMode = normalizeChartLongNoteModeValue(record.meta.LnMode);
+          if (lnMode == 0) {
+            lnMode = long_note_mode::valueFromId(selections.longNoteMode);
+          }
+          applyEffectiveLongNoteModeToChart(*chart, lnMode);
+          // The jukebox load (archive extraction + audio/BGA decode) is the
+          // chart-dependent cost and can take seconds for a heavy chart. Run it
+          // off the UI thread like the parse; the selector's only jukebox use
+          // during launching_ is this load (preview uses its own audio
+          // service), so it cannot race the UI thread.
+          context.jukebox.stop();
+          const auto loaded = context.jukebox.loadChart(*chart, true, cancelled);
+          if (!loaded.success || cancelled) {
+            resetLaunching();
+            return;
+          }
+          postDeferred(
+              [this,
+               preparedChart =
+                   std::make_shared<std::unique_ptr<bms_parser::Chart>>(
+                       std::move(chart)),
+               playInfo = std::move(playInfo), lnMode, selections, autoKeySound,
+               doublePlayFlip, playback, clubMode, practice, autoplay,
+               tableContext, generation]() mutable {
+                if (!launching_ || !sceneActive_ || failed_ ||
+                    generation != launchGeneration_ ||
+                    launchCancelled_.load(std::memory_order_acquire)) {
+                  return true;
+                }
+                StartOptions options{
+                    .startPosition = 0,
+                    .autoKeySound = autoKeySound,
+                    .autoPlay = autoplay,
+                    .gaugeType = selections.gaugeType,
+                    .gaugeAutoShift = selections.gaugeAutoShift,
+                    .gaugeAutoShiftLowerBound =
+                        selections.gaugeAutoShiftLowerBound,
+                    .playOption = playInfo.option,
+                    .playOptionSeed = playInfo.seed,
+                    .playOption2 = playInfo.option2,
+                    .playOption2Seed = playInfo.seed2,
+                    .doublePlayFlip = doublePlayFlip,
+                    .longNoteMode = lnMode,
+                    .assistOption = selections.assistOption,
+                    .pacemakerTarget = selections.pacemakerTarget,
+                    .tableName = tableContext.name,
+                    .tableLevel = tableContext.level,
+                    .practiceMode = practice,
+                    .playback = playback,
+                    .clubMode = clubMode,
+                    .returnScene = this,
+                    .ruleset = selections.ruleset};
+                startPreparedChart(std::move(*preparedChart), std::move(options));
                 return true;
-              }
-              StartOptions options{
-                  .startPosition = 0,
-                  .autoKeySound = autoKeySound,
-                  .autoPlay = autoplay,
-                  .gaugeType = selections.gaugeType,
-                  .gaugeAutoShift = selections.gaugeAutoShift,
-                  .gaugeAutoShiftLowerBound =
-                      selections.gaugeAutoShiftLowerBound,
-                  .playOption = playInfo.option,
-                  .playOptionSeed = playInfo.seed,
-                  .playOption2 = playInfo.option2,
-                  .playOption2Seed = playInfo.seed2,
-                  .doublePlayFlip = doublePlayFlip,
-                  .longNoteMode = lnMode,
-                  .assistOption = selections.assistOption,
-                  .pacemakerTarget = selections.pacemakerTarget,
-                  .tableName = tableContext.name,
-                  .tableLevel = tableContext.level,
-                  .practiceMode = practice,
-                  .playback = playback,
-                  .clubMode = clubMode,
-                  .returnScene = this,
-                  .ruleset = selections.ruleset};
-              startPreparedChart(std::move(*preparedChart), std::move(options));
-              return true;
-            });
+              });
+        } catch (const std::exception &error) {
+          SDL_Log("Chart preparation failed: %s", error.what());
+          resetLaunching();
+        } catch (...) {
+          resetLaunching();
+        }
       });
   } catch (...) {
+    SDL_Log("Could not start chart preparation worker.");
     resetFailedLaunch(generation);
-    throw;
   }
 }
 
@@ -2742,74 +2762,81 @@ void MusicSelectScene::launchCourseStage(std::shared_ptr<CoursePlaySession> sess
             return true;
           });
         };
-        auto &cancelled = launchCancelled_;
-        auto chart = play_options::parseChart(session->currentMeta()->BmsPath,
-                                              cancelled, "music-select course");
-        if (!chart || cancelled) {
-          resetLaunching();
-          return;
-        }
-        applyCourseConstraintsToChart(*chart, session->constraints);
-        const auto playInfo = play_options::applySelectedPlayOptions(
-            *chart, session->requestedPlayOption, session->requestedPlayOption2,
-            session->doublePlayFlip);
-        applyEffectiveLongNoteModeToChart(*chart, session->longNoteMode);
-        session->playOption = playInfo.option;
-        session->playOptionSeed = playInfo.seed;
-        session->playOption2 = playInfo.option2;
-        session->playOption2Seed = playInfo.seed2;
+        try {
+          auto &cancelled = launchCancelled_;
+          auto chart = play_options::parseChart(session->currentMeta()->BmsPath,
+                                                cancelled, "music-select course");
+          if (!chart || cancelled) {
+            resetLaunching();
+            return;
+          }
+          applyCourseConstraintsToChart(*chart, session->constraints);
+          const auto playInfo = play_options::applySelectedPlayOptions(
+              *chart, session->requestedPlayOption, session->requestedPlayOption2,
+              session->doublePlayFlip);
+          applyEffectiveLongNoteModeToChart(*chart, session->longNoteMode);
+          session->playOption = playInfo.option;
+          session->playOptionSeed = playInfo.seed;
+          session->playOption2 = playInfo.option2;
+          session->playOption2Seed = playInfo.seed2;
 
-        context.jukebox.stop();
-        const auto loaded = context.jukebox.loadChart(*chart, true, cancelled);
-        if (!loaded.success || cancelled) {
-          resetLaunching();
-          return;
-        }
-        postDeferred(
-            [this, session = std::move(session),
-             preparedChart =
-                 std::make_shared<std::unique_ptr<bms_parser::Chart>>(
-                     std::move(chart)),
-             playInfo, tableContext, clubMode, autoplay, reminderSkipped, generation]() mutable {
-              if (!launching_ || !sceneActive_ || failed_ ||
-                  generation != launchGeneration_ ||
-                  launchCancelled_.load(std::memory_order_acquire)) {
+          context.jukebox.stop();
+          const auto loaded = context.jukebox.loadChart(*chart, true, cancelled);
+          if (!loaded.success || cancelled) {
+            resetLaunching();
+            return;
+          }
+          postDeferred(
+              [this, session = std::move(session),
+               preparedChart =
+                   std::make_shared<std::unique_ptr<bms_parser::Chart>>(
+                       std::move(chart)),
+               playInfo, tableContext, clubMode, autoplay, reminderSkipped, generation]() mutable {
+                if (!launching_ || !sceneActive_ || failed_ ||
+                    generation != launchGeneration_ ||
+                    launchCancelled_.load(std::memory_order_acquire)) {
+                  return true;
+                }
+                StartOptions options{
+                    .startPosition = 0,
+                    .autoKeySound = session->autoKeySound,
+                    .autoPlay = autoplay,
+                    .gaugeType = session->gaugeType,
+                    .gaugeProfile = session->gaugeProfile,
+                    .gaugeAutoShift = session->gaugeAutoShift,
+                    .gaugeAutoShiftLowerBound = session->gaugeAutoShiftLowerBound,
+                    .playOption = playInfo.option,
+                    .playOptionSeed = playInfo.seed,
+                    .playOption2 = playInfo.option2,
+                    .playOption2Seed = playInfo.seed2,
+                    .doublePlayFlip = session->doublePlayFlip,
+                    .longNoteMode = session->longNoteMode,
+                    .assistOption = session->assistOption,
+                    .tableName = tableContext.name,
+                    .tableLevel = tableContext.level,
+                    .courseSession = session,
+                    .courseConstraints = session->constraints,
+                    .ownsChart = true,
+                    .playback = course_rules::kRequiredPlaybackRate,
+                    .clubMode = clubMode,
+                    .returnScene = this,
+                    .ruleset = session->ruleset,
+                    .requiredRulesetDescriptor = session->rulesetDescriptor,
+                    .guidedAccessReminderSkipped = reminderSkipped,
+                };
+                startPreparedChart(std::move(*preparedChart), std::move(options));
                 return true;
-              }
-              StartOptions options{
-                  .startPosition = 0,
-                  .autoKeySound = session->autoKeySound,
-                  .autoPlay = autoplay,
-                  .gaugeType = session->gaugeType,
-                  .gaugeProfile = session->gaugeProfile,
-                  .gaugeAutoShift = session->gaugeAutoShift,
-                  .gaugeAutoShiftLowerBound = session->gaugeAutoShiftLowerBound,
-                  .playOption = playInfo.option,
-                  .playOptionSeed = playInfo.seed,
-                  .playOption2 = playInfo.option2,
-                  .playOption2Seed = playInfo.seed2,
-                  .doublePlayFlip = session->doublePlayFlip,
-                  .longNoteMode = session->longNoteMode,
-                  .assistOption = session->assistOption,
-                  .tableName = tableContext.name,
-                  .tableLevel = tableContext.level,
-                  .courseSession = session,
-                  .courseConstraints = session->constraints,
-                  .ownsChart = true,
-                  .playback = course_rules::kRequiredPlaybackRate,
-                  .clubMode = clubMode,
-                  .returnScene = this,
-                  .ruleset = session->ruleset,
-                  .requiredRulesetDescriptor = session->rulesetDescriptor,
-                  .guidedAccessReminderSkipped = reminderSkipped,
-              };
-              startPreparedChart(std::move(*preparedChart), std::move(options));
-              return true;
-            });
+              });
+        } catch (const std::exception &error) {
+          SDL_Log("Chart preparation failed: %s", error.what());
+          resetLaunching();
+        } catch (...) {
+          resetLaunching();
+        }
       });
   } catch (...) {
+    SDL_Log("Could not start course preparation worker.");
     resetFailedLaunch(generation);
-    throw;
   }
 }
 
@@ -2990,6 +3017,7 @@ void MusicSelectScene::consumeActions() {
   for (const auto &action : skinSession_->takePublishedActions()) {
     if (!sceneActive_ || failed_ ||
         context.appInBackground.load(std::memory_order_acquire)) return;
+    if (launching_) break;
     if (readmeModal_ && readmeModal_->isVisible()) break;
     if (archiveUnzipModal_ && archiveUnzipModal_->isVisible()) break;
     if (recordsExportJob_.inProgress() || recordsTask_.active() ||
@@ -3471,7 +3499,9 @@ void MusicSelectScene::update(float) {
     }
   }
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
-  if (presentationSkinRefreshPending &&
+  // Rebuilding the selector can start Lua audio or switch scenes. Defer it
+  // until the active launch has handed off or returned to selection.
+  if (!launching_ && presentationSkinRefreshPending &&
       (!context.gameplaySkinLifecycle || context.gameplaySkinLifecycle->presentationReady())) {
     presentationSkinRefreshPending = false;
     if (reactivateSkinOnResume_) {
@@ -3589,7 +3619,7 @@ void MusicSelectScene::update(float) {
   consumeLogicalInput();
   if (!sceneActive_) return;
   consumeActions();
-  if (!sceneActive_) return;
+  if (!sceneActive_ || launching_) return;
   applyDirectoryLoads();
   if (folderStatusLoader_) {
     for (const auto &result : folderStatusLoader_->takeResults()) {
@@ -4321,7 +4351,11 @@ void MusicSelectScene::openDownload() {
 void MusicSelectScene::refreshTaskNotifications() {
   if (tasksDialog_) {
 #if TARGET_OS_IPHONE || TARGET_OS_ANDROID
-    if (downloads::takeDownloadsPresentation()) showTasksModal(true);
+    // Taking the notification consumes it. Leave it pending while Decide
+    // owns the screen and continue refreshing the toolbar count below.
+    if (sceneActive_ && !failed_ && !launching_ && !context.appInBackground.load() &&
+        (!decideOverlay_ || !decideOverlay_->getVisible()) && downloads::takeDownloadsPresentation())
+      showTasksModal(true);
 #endif
     tasksDialog_->setLibraryCount(context.chartLibraryTasks ? context.chartLibraryTasks->snapshot().activeCount : 0);
     tasksDialog_->resize(rendering::window_width, rendering::window_height);

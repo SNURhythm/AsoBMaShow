@@ -189,6 +189,7 @@ public:
   requiresResourceRefresh(const MusicSelectSkinFrame &) const;
   void suspendAudio() noexcept;
   void resumeAudio() noexcept;
+  void discardPendingInput() noexcept;
   [[nodiscard]] MusicSelectSkinPointerTarget
   pointerTargetAt(UiLogicalPoint) const noexcept;
   [[nodiscard]] MusicSelectSkinPointerResult

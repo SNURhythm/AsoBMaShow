@@ -1,4 +1,5 @@
 #include "../src/scene/DecideLoadingOverlay.h"
+#include "../src/scene/DecideInput.h"
 #include "../src/view/OverlayPortal.h"
 #include "../src/view/UiTheme.h"
 #include "../src/view/ImageView.h"
@@ -70,6 +71,61 @@ struct TestDecideSkin final : DecideSkin {
     return action;
   }
 };
+
+void testDecideInputBetweenFrames() {
+  DecideInput input;
+  const auto key = [&](SDL_Keycode code, bool down, bool repeat = false) {
+    SDL_KeyboardEvent event{};
+    event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    event.key = code;
+    event.repeat = repeat;
+    input.handleKey(event);
+  };
+  for (auto code : {SDLK_RETURN, SDLK_KP_ENTER, SDLK_ESCAPE, SDLK_AC_BACK}) {
+    key(code, true);
+    key(code, false);
+    const bool skip = code == SDLK_RETURN || code == SDLK_KP_ENTER;
+    const auto press = input.takeFrame({});
+    expect(press.skip == skip && press.cancel == !skip, "same-frame keyboard taps survive key up");
+    key(code, true, true);
+    const auto released = input.takeFrame({});
+    expect(!released.skip && !released.cancel, "the edge is consumed once and repeats are ignored");
+  }
+  key(SDLK_RETURN, true);
+  const auto early = input.takeFrame({});
+  DecideTimeline timeline(10, 1000, 0);
+  (void)timeline.advance(10, early.skip, early.cancel);
+  expect(!timeline.fadeStartMicros(), "early input respects the skin gate");
+  key(SDLK_KP_ENTER, true);
+  key(SDLK_KP_ENTER, false);
+  (void)input.takeFrame({});
+  const auto held = input.takeFrame({});
+  (void)timeline.advance(11, held.skip, held.cancel);
+  expect(timeline.fadeStartMicros() == 11000, "releasing keypad Enter preserves held Return");
+  key(SDLK_AC_BACK, true);
+  input.tap();
+  input = {};
+  const auto reset = input.takeFrame({});
+  expect(!reset.skip && !reset.cancel, "reset drops both presses and held input");
+  MusicSelectLogicalInput pad;
+  pad.start = true;
+  input.observeChord(pad);
+  expect(!input.takeFrame(pad).cancel, "Start alone does not cancel");
+  pad.select = true;
+  input.observeChord(pad);
+  pad.select = false;
+  input.observeChord(pad);
+  expect(input.takeFrame(pad).cancel && !input.takeFrame(pad).cancel,
+         "a short Start + Select chord cancels exactly once");
+  pad.keys.resize(9);
+  pad.changed.resize(9);
+  for (int i = 0; i < 9; ++i) {
+    pad.changed[i] = true;
+    expect(input.takeFrame(pad).skip == (i < 7 && i % 2 == 0),
+           "only skip lanes accept a controller press released before the frame");
+    pad.changed[i] = false;
+  }
+}
 
 void testCustomDecideDuringLoading() {
   using Action = DecideTimeline::Action;
@@ -231,6 +287,7 @@ int main() {
   }
   ui_theme::setActiveMode(ui_theme::ThemeMode::Dark);
 
+  testDecideInputBetweenFrames();
   testCustomDecideDuringLoading();
   testOverlayBindsChartMetadata();
   testOverlayBlocksInput();

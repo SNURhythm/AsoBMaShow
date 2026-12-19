@@ -5,6 +5,7 @@
 #include <cassert>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,7 +36,9 @@ struct Gate {
   void reset() { entered = released = observedCancellation = false; block = false; }
 };
 Gate parseGate, audioGate;
+void SDL_Log(const char *, ...) {}
 bool parseSuccess = true;
+bool throwDuringParse = false;
 
 namespace bms_parser {
 struct ChartMeta { std::string BmsPath; };
@@ -127,6 +130,7 @@ struct PlayOptionReplayInfo {
 std::unique_ptr<bms_parser::Chart> parseChart(
     const std::string &path, std::atomic_bool &cancelled, const char *) {
   parseGate.run(cancelled);
+  if (throwDuringParse) throw std::runtime_error("course chart read error");
   if (!parseSuccess) return nullptr;
   return std::make_unique<bms_parser::Chart>(path);
 }
@@ -475,6 +479,12 @@ void testAsyncCourseOptionsAndParseRetry() {
   assert(!scene.launching_ && !scene.overlayVisible && scene.context.jukebox.loads == 0);
   assert(scene.previewAudio_->resumes == 1 && bms_parser::Chart::alive == 0);
   parseSuccess = true;
+  throwDuringParse = true;
+  scene.launchCourse(course, true);
+  scene.finish();
+  assert(!scene.launching_ && !scene.overlayVisible && scene.context.jukebox.loads == 0);
+  assert(scene.previewAudio_->resumes == 2 && bms_parser::Chart::alive == 0);
+  throwDuringParse = false;
   parseGate.reset();
   parseGate.block = true;
   scene.context.jukebox.success = true;
@@ -550,12 +560,10 @@ void testCourseWorkerAdmissionFailure() {
         scene.context.appInBackground = background;
         failure.emplace(index);
       };
-      bool threw = false;
-      try { scene.launchCourse(course, false); }
-      catch (const std::bad_alloc &) { threw = true; }
+      scene.launchCourse(course, false);
       failure.reset();
       scene.beforeLaunchWorker = {};
-      if (!threw) {
+      if (scene.launchThread_.joinable()) {
         scene.context.appInBackground = false;
         scene.finish();
         assert(scene.manager.transitions == 1);

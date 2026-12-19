@@ -1,6 +1,7 @@
 #include "REPOSITORY_ROOT/src/audio/AudioMix.h"
 #include "REPOSITORY_ROOT/src/audio/PlaybackRate.h"
 #include "REPOSITORY_ROOT/src/scene/ReplayRecordTask.h"
+#include "REPOSITORY_ROOT/tests/support/AllocationFailure.h"
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -248,7 +249,8 @@ struct MusicSelectScene {
   } *decideOverlay_ = nullptr;
   bool advanceDecideOverlay() { return false; }
   void showDecideOverlay(const ChartMetaRecord &, bool, std::nullptr_t, bool) {}
-  void showCourseReplayDecide(auto &, auto *, const auto &, const auto &) {}
+  void suspendForDecide() {}
+  void showCourseReplayDecide(auto &, auto *, const auto &, const auto &, auto) {}
   void hideDecideOverlay() {}
   void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options) {
     context.sceneManager->changeScene(
@@ -343,6 +345,23 @@ struct MusicSelectScene {
 };
 
 SCENE_METHODS
+
+void testRecordsStartupFailure() {
+  MusicSelectScene scene;
+  assert(scene.beginRecordsOperation(false));
+  ReplayRecordTask::Work work = [](auto) { assert(false); };
+  std::string fallback = "Preparation failed";
+  {
+    const test_support::FailNextAllocation failure;
+    scene.startRecordsWork(std::move(work), std::move(fallback));
+  }
+  assert(!scene.launching_ && !scene.modal.loading && !scene.recordsTask_.active());
+  assert(scene.soundResumes == 1 && !scene.modal.status.empty());
+  assert(scene.beginRecordsOperation(false));
+  scene.startRecordsWork([](auto) {}, "unused");
+  scene.drainRecords();
+  assert(!scene.launching_ && !scene.modal.loading);
+}
 
 void testReplayAudio(int path) {
   std::ofstream("slot.json") << "fixture";
@@ -486,7 +505,10 @@ void testUploadAudio() {
 int main(int argc, char **argv) {
   if (argc != 2) return 2;
   const std::string test = argv[1];
-  if (test == "0") testReplayAudio(0);
+  if (test == "0") {
+    testRecordsStartupFailure();
+    testReplayAudio(0);
+  }
   else if (test == "1") testReplayAudio(1);
   else if (test == "2") testReplayAudio(2);
   else if (test == "3") testReplayAudio(3);

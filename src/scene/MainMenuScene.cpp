@@ -8453,8 +8453,7 @@ bool MainMenuScene::finishReplayLoadFailure(const char *action,
 
 void MainMenuScene::startReplayLoadWorker(
     std::function<void(std::shared_ptr<std::atomic_bool>)> work) {
-  if (context.storageMaintenanceActive) return;
-  replayLoadTask_.start([this, work = std::move(work)](std::shared_ptr<std::atomic_bool> cancelled) {
+  auto prepare = [this, work = std::move(work)](std::shared_ptr<std::atomic_bool> cancelled) {
     try {
       work(cancelled);
     } catch (const std::exception &error) {
@@ -8467,7 +8466,21 @@ void MainMenuScene::startReplayLoadWorker(
         (void)finishReplayLoadFailure("preparation failed", {}, i18n::tr("menu.records_preparation_failed.message"));
       });
     }
-  });
+  };
+  if (!context.storageMaintenanceActive) {
+    try {
+      replayLoadTask_.start(std::move(prepare));
+      return;
+    } catch (...) {
+      // No worker was admitted, so there will be no completion to consume.
+    }
+  }
+  stopReplayLoadWorker();
+  resetStartLoadingUi();
+  (void)finishReplayLoadFailure("preparation failed", {}, i18n::tr("menu.records_preparation_failed.message"));
+  if (!context.storageMaintenanceActive && !context.appInBackground.load() && selectorTabActive()) {
+    reselectCurrentChart();
+  }
 }
 
 void MainMenuScene::queueReplayLoadCompletion(

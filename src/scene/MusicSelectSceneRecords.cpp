@@ -98,19 +98,24 @@ bool MusicSelectScene::beginRecordsOperation(bool resultRecall) {
 
 void MusicSelectScene::startRecordsWork(ReplayRecordTask::Work work,
                                         std::string fallback) {
-  recordsTask_.start(
-      [this, work = std::move(work), fallback = std::move(fallback)](
-          std::shared_ptr<std::atomic_bool> cancelled) {
-        try {
-          stopPreloadWorker();
-          if (!cancelled->load()) work(cancelled);
-        } catch (const std::exception &error) {
-          const auto diagnostic = replay_records::diagnosticOr(error.what(), fallback);
-          recordsTask_.publish([this, diagnostic] { finishRecordsFailure(diagnostic); });
-        } catch (...) {
-          recordsTask_.publish([this, fallback] { finishRecordsFailure(fallback); });
-        }
-      });
+  try {
+    recordsTask_.start(
+        [this, work = std::move(work), fallback](std::shared_ptr<std::atomic_bool> cancelled) {
+          try {
+            stopPreloadWorker();
+            if (!cancelled->load()) work(cancelled);
+          } catch (const std::exception &error) {
+            const auto diagnostic = replay_records::diagnosticOr(error.what(), fallback);
+            recordsTask_.publish([this, diagnostic] { finishRecordsFailure(diagnostic); });
+          } catch (...) {
+            recordsTask_.publish([this, fallback] { finishRecordsFailure(fallback); });
+          }
+        });
+  } catch (...) {
+    // Startup failed on the UI thread before the usual completion could run.
+    finishRecordsFailure(fallback);
+    onApplicationBackgroundChanged(false);
+  }
 }
 
 void MusicSelectScene::finishRecordsLoading() {
@@ -266,7 +271,8 @@ void MusicSelectScene::launchCourseReplay(
     return;
   }
   if (!beginRecordsOperation(false)) return;
-  showCourseReplayDecide(context, decideOverlay_, recordsCourse_->courseCharts, modern.result);
+  showCourseReplayDecide(context, decideOverlay_, recordsCourse_->courseCharts, modern.result,
+                         [this] { suspendForDecide(); });
   const auto pacemaker = context.settings.selectedPacemakerTarget;
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
   const bool replayAutoKeySound = recordsModal_ && recordsModal_->autoKeySound();

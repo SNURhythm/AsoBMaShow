@@ -299,6 +299,8 @@ struct MainMenuScene {
     return true;
   }
   void showRecordsDecide(const ChartMetaRecord &, bool) {}
+  bool deciding = false;
+  void resetStartLoadingUi() { deciding = false; willStart = false; }
   void startAutoPlayPlayback(const ChartMetaRecord &);
   void resetReplayWatchLoadingUi();
   void startModernReplayResultRecall(const ChartMetaRecord &, ModernChartResultRecord);
@@ -326,6 +328,23 @@ int failures = 0;
 void expect(bool condition, const char *message) {
   if (!condition) { ++failures; std::cerr << message << '\n'; }
 }
+void testLaunchStartupFailure() {
+  MainMenuScene scene;
+  scene.deciding = true;
+  scene.willStart = true;
+  scene.modal.setLoadInProgress(true);
+  ReplayRecordTask::Work work = [](auto) { assert(false); };
+  {
+    const test_support::FailNextAllocation failure;
+    scene.startReplayLoadWorker(std::move(work));
+  }
+  expect(!scene.replayLoadTask_.active() && !scene.willStart && !scene.deciding &&
+             !scene.modal.operationInProgress() && scene.manager.transitions == 0,
+         "worker startup failure must release Decide and Records before retry");
+  scene.startReplayLoadWorker([](auto) {});
+  while (scene.replayLoadTask_.active()) { scene.applyReplayLoadCompletion(); std::this_thread::yield(); }
+}
+
 void testAutoPlay() {
   for (int outcome = 0; outcome < 4; ++outcome) {
     MainMenuScene scene;
@@ -495,6 +514,7 @@ int main() {
   }
 
   testExportStartupFailureRestoresRecordsAndPreview();
+  testLaunchStartupFailure();
   testAutoPlay();
   testRecall();
   testExport();

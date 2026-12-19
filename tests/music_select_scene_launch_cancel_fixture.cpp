@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -35,6 +36,7 @@ struct LoadGate {
 };
 LoadGate parseGate;
 LoadGate audioGate;
+void SDL_Log(const char *, ...) {}
 std::function<void()> beforeLaunchWorker;
 const auto uiThread = std::this_thread::get_id();
 
@@ -95,9 +97,11 @@ struct SceneManager {
 struct Jukebox {
   struct Result { bool success; };
   bool success = true;
+  bool throwDuringLoad = false;
   void stop() {}
   Result loadChart(bms_parser::Chart &, bool, std::atomic_bool &cancelled) {
     audioGate.run(cancelled);
+    if (throwDuringLoad) throw std::runtime_error("chart audio read error");
     return {success};
   }
 };
@@ -225,6 +229,14 @@ void testActiveCompletionAndFailure() {
   scene.drain();
   assert(scene.manager.launches == 1 && !scene.launching_ && !scene.overlayVisible);
   assert(scene.previewAudio_->resumes == 1);
+  scene.launching_ = scene.overlayVisible = true;
+  scene.context.jukebox.throwDuringLoad = true;
+  scene.launch();
+  scene.launchThread_.join();
+  assert(scene.launching_ && scene.overlayVisible);
+  scene.drain();
+  assert(scene.manager.launches == 1 && !scene.launching_ && !scene.overlayVisible);
+  assert(scene.previewAudio_->resumes == 2);
 }
 
 void testQueuedCompletionAfterResume(bool oldSuccess) {
@@ -287,12 +299,10 @@ void testWorkerAdmissionFailure() {
         scene.context.appInBackground = background;
         failure.emplace(index);
       };
-      bool threw = false;
-      try { scene.launch(); }
-      catch (const std::bad_alloc &) { threw = true; }
+      scene.launch(); // The UI event loop cannot handle worker startup exceptions.
       failure.reset();
       beforeLaunchWorker = {};
-      if (!threw) {
+      if (scene.launchThread_.joinable()) {
         scene.context.appInBackground = false;
         scene.launchThread_.join();
         scene.drain();

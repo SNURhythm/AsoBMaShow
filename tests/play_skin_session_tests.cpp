@@ -3808,6 +3808,21 @@ void testMusicSelectPublishesPointerCapturesAndTextFocus() {
              actions[2].stringValue == "replacement",
          "music-select pointer Down and drag publish the topmost slider "
          "writer, and editable text exposes its exact overlay state");
+
+  // A launch can arrive after a frame publishes one input and before the
+  // next frame consumes a second one. Neither may fire on return from Decide.
+  secondFrame.serial = 3;
+  expect(created.session->queuePointerDrag({.x = 270.0F, .y = 915.0F}, 4) &&
+             created.session->render(renderContext, secondFrame) &&
+             text.focusedStringWriter &&
+             created.session->queueStringWrite(text.focusedStringWriter->writer, "stale"),
+         "selector queues inputs on either side of a rendered frame");
+  created.session->discardPendingInput();
+  secondFrame.serial = 4;
+  expect(created.session->takePublishedActions().empty() &&
+             created.session->render(renderContext, secondFrame) &&
+             created.session->takePublishedActions().empty(),
+         "returning from Decide discards published and unrendered selector input");
 }
 
 void testMusicSelectDuplicateSongListDestinationsRenderBothConditions() {
@@ -8630,6 +8645,70 @@ void testDecideSessionUsesChartArtworkAndSceneTimers() {
          "a skin locking input for the full scene still advances after its zero-length fade");
 }
 
+void testDecideSuspendsLuaLoops() {
+  ActivationFixture fixture({
+      .skinType = 6, .audioBearing = true,
+      .customObjectCallbacks = "destination = {{id = -111, dst = {{x = 0, y = 0, w = 50, h = 50}}}}"});
+  if (!fixture.ready()) return;
+  ResultSkinData data{.decide = true};
+  auto context = fixture.resultContext(data);
+  context.expectedSkinType = 6;
+  auto created = ResultSkinSession::create(fixture.takeActivation(), std::move(context));
+  const auto &audio = *fixture.audioState();
+  const auto initialCalls = audio.plays.size();
+  expect(created.session && initialCalls == 3, "Decide configures preload, play and loop on the mock backend");
+  if (!created.session) return;
+  created.session->suspendAudio();
+  created.session->suspendAudio();
+  expect(audio.stops.size() == 1, "backgrounding stops the active Decide loop once");
+  created.session->resumeAudio();
+  created.session->resumeAudio();
+  expect(audio.plays.size() == initialCalls + 1, "foregrounding only resumes the Decide loop once");
+}
+
+void testDecideTimerCanQueryUndrawnArtwork() {
+  ActivationFixture fixture({
+      .skinType = 6,
+      .customObjectCallbacks = R"lua(
+        customTimers = {{id = 10000, timer = function()
+          frames = frames + 1
+          assert(main_state.option(191) == (frames == 1))
+          assert(main_state.option(195) == (frames == 2))
+          assert(main_state.option(192))
+          return frames
+        end}},
+        destination = {{id = -111, dst = {{x = 0, y = 0, w = 50, h = 50}}}}
+      )lua"});
+  if (!fixture.ready()) return;
+  bms_parser::ChartMeta meta{.BmsPath = "song/chart.bms", .StageFile = "stage.ppm"};
+  ResultSkinData data{.meta = &meta, .decide = true};
+  SessionQuadBackend backend;
+  auto context = fixture.resultContext(data);
+  context.expectedSkinType = 6;
+  context.quadBackend = &backend;
+  int reads = 0;
+  context.builtinImageReader = [&](const fs::path &path, std::vector<unsigned char> &bytes,
+                                   std::size_t, std::string *, std::stop_token) {
+    ++reads;
+    if (path != "song/stage.ppm" && path != "song/back.ppm") return false;
+    const std::string_view pixels = "P6\n1 1\n255\nabc";
+    bytes.assign(pixels.begin(), pixels.end());
+    return true;
+  };
+  auto created = ResultSkinSession::create(fixture.takeActivation(), std::move(context));
+  expect(created.session != nullptr, "Decide with only a timer callback creates");
+  if (!created.session) return;
+  RenderContext frame;
+  expect(reads == 1, "Decide probes callback artwork before rendering");
+  expect(created.session->render(frame, data, 1, 100) && reads == 1,
+         "a custom timer sees stage artwork without a destination or draw predicate");
+  meta.StageFile.clear();
+  meta.BackBmp = "back.ppm";
+  expect(created.session->refreshDecideResources(data) && reads == 2 &&
+             created.session->render(frame, data, 2, 200) && reads == 2,
+         "the same timer sees changed artwork without reading files in a frame");
+}
+
 void testDecideRefreshesPreparedBranchInPlace() {
   ActivationFixture fixture({
       .skinType = 6, .resourceBearing = true,
@@ -11971,6 +12050,8 @@ int main(int argc, char **argv) {
   testLegacyRendererAdapterBeginsInternallyAndRejectsDoubleBegin();
   testPassivePointerPositionControlsMouseRectAcrossFrames();
   testDecideSessionUsesChartArtworkAndSceneTimers();
+  testDecideSuspendsLuaLoops();
+  testDecideTimerCanQueryUndrawnArtwork();
   testDecideRefreshesPreparedBranchInPlace();
   testCourseResultLuaLogsAchievementAndGaugeDuringLoad();
   testResultLuaSessionBindsMainStateDuringConfiguredLoad();

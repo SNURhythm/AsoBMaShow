@@ -5,6 +5,7 @@
 #include "SceneManager.h"
 
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
+#include "DecideInput.h"
 #include "DecideTimeline.h"
 #include "MusicSelectSoundRoots.h"
 #include "../ArchiveFile.h"
@@ -106,11 +107,16 @@ void recordDiagnostic(ApplicationContext &context, const skin::SkinEntryId &entr
 
 class SelectedDecideSkin final : public DecideSkin {
 public:
+  SelectedDecideSkin(ApplicationContext &context, const bms_parser::ChartMeta &meta)
+      : context(context), meta_(meta), input_(context.inputProfile,
+            musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput)) {}
+
+  // Complete the basic object before registering callbacks that capture this.
+  // If setup throws, the delegating constructor runs our unsubscribe logic.
   SelectedDecideSkin(ApplicationContext &context, const bms_parser::ChartMeta &meta,
                      const StartOptions &options,
                      std::optional<skin::GameplaySkinActivationRequest> request)
-      : context(context), meta_(meta), input_(context.inputProfile,
-            musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput)) {
+      : SelectedDecideSkin(context, meta) {
     if (!request) return;
     data_ = decideData(context, meta_, options);
     auto &activation = request->activation;
@@ -148,7 +154,10 @@ public:
     timeline_ = DecideTimeline(session_->inputMillis(), session_->sceneMillis(),
                                session_->fadeoutMillis());
     inputSubscription_ = context.inputDeviceRegistry.subscribeInput(
-        [this](const input::PhysicalInputEvent &event) { input_.consume(event); });
+        [this](const input::PhysicalInputEvent &event) {
+          input_.consume(event);
+          decideInput_.observeChord(input_.state());
+        });
     deviceSubscription_ = context.inputDeviceRegistry.subscribeDevices(
         [this](const input::InputDeviceSnapshot &device) {
           if (!device.connected) input_.disconnectDevice(device.stableId);
@@ -181,17 +190,19 @@ public:
   void resetInput() override {
     input_.reset();
     captures_.clear();
-    enterHeld_ = escapeHeld_ = tap_ = false;
+    decideInput_ = {};
   }
 
   void backgroundChanged(bool background) override {
     resetInput();
     if (background) {
       if (!pausedAt_) pausedAt_ = SDL_GetTicks();
+      if (session_) session_->suspendAudio();
       sound_.reset();
     } else if (pausedAt_) {
       started_ += SDL_GetTicks() - *pausedAt_;
       pausedAt_.reset();
+      if (session_) session_->resumeAudio();
     }
   }
 
@@ -199,12 +210,8 @@ public:
     if (!session_ || pausedAt_ || timeline_.fadeStartMicros() ||
         sdl_pointer_event::isTouchSynthesizedMouse(event) ||
         sdl_pointer_event::isMouseSynthesizedTouch(event)) return;
-    if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
-        !event.key.repeat) {
-      const auto key = event.key.key;
-      const bool pressed = event.type == SDL_EVENT_KEY_DOWN;
-      if (key == SDLK_RETURN || key == SDLK_KP_ENTER) enterHeld_ = pressed;
-      if (key == SDLK_ESCAPE || key == SDLK_AC_BACK) escapeHeld_ = pressed;
+    if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
+      decideInput_.handleKey(event.key);
     } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
       if (event.button.button == SDL_BUTTON_LEFT)
         pointer(sdl_pointer_event::kMouseFingerId, event.button.x, event.button.y, true);
@@ -227,12 +234,7 @@ public:
       if (timeline_.cancelled()) return Action::Cancel;
       return ready ? Action::Play : Action::Wait;
     }
-    const auto &keys = input_.state();
-    bool skip = std::exchange(tap_, false) || enterHeld_;
-    for (std::size_t index : {0, 2, 4, 6}) {
-      if (index < keys.keys.size()) skip |= keys.keys[index];
-    }
-    const bool cancel = escapeHeld_ || (keys.start && keys.select);
+    const auto [skip, cancel] = decideInput_.takeFrame(input_.state());
     elapsed_ = SDL_GetTicks() - started_;
     input_.clearFrameEdges();
     return timeline_.advance(elapsed_, skip, cancel, ready);
@@ -294,7 +296,7 @@ private:
       if (!session_->queuePointerDown(point, micros, &hit)) {
         // Desktop clicks belong to the skin. Touch-only devices also need
         // an Enter equivalent when the skin has no interactive control.
-        if (id != sdl_pointer_event::kMouseFingerId) tap_ = true;
+        if (id != sdl_pointer_event::kMouseFingerId) decideInput_.tap();
       } else if (hit.kind == PresentationUiControlKind::Slider ||
                  hit.kind == PresentationUiControlKind::LaneCover) {
         captures_.insert_or_assign(id, hit);
@@ -320,7 +322,7 @@ private:
   std::optional<Uint64> pausedAt_;
   std::int64_t elapsed_ = 0;
   std::uint64_t frame_ = 0;
-  bool enterHeld_ = false, escapeHeld_ = false, tap_ = false;
+  DecideInput decideInput_;
 };
 #endif
 
@@ -340,11 +342,13 @@ void handoff(ApplicationContext &context, DecideLoadingOverlay *overlay,
 } // namespace
 
 bool showSelectedDecide(ApplicationContext &context, DecideLoadingOverlay *overlay,
-                        const bms_parser::ChartMeta &meta, const StartOptions &options) {
+                        const bms_parser::ChartMeta &meta, const StartOptions &options,
+                        const std::function<void()> &beforeShow) {
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
   if (!overlay || !context.settings.presentation().skin.selectedSkinEntries.contains(6))
     return false;
   if (overlay->skin()) return true; // Preload fallback keeps the same clock.
+  if (beforeShow) beforeShow();
   skin::GameplaySkinAcquisition acquired;
   if (context.gameplaySkinLifecycle && context.skinStorageRoots &&
       context.skinResourcePreparationService && context.skinLiveResourceCounters) {
@@ -356,10 +360,19 @@ bool showSelectedDecide(ApplicationContext &context, DecideLoadingOverlay *overl
                        std::move(failure.diagnostic));
     }
   }
-  // Even on acquisition failure, keep input blocked and skip the built-in
+  // Even on acquisition or setup failure, keep input blocked and skip the built-in
   // panel. A missing session hands off immediately once loading finishes.
-  overlay->showSkin(std::make_unique<SelectedDecideSkin>(
-      context, meta, options, std::move(acquired.request)));
+  std::unique_ptr<SelectedDecideSkin> selected;
+  try {
+    selected = std::make_unique<SelectedDecideSkin>(
+        context, meta, options, std::move(acquired.request));
+  } catch (...) {
+    recordDiagnostic(context, context.settings.presentation().skin.selectedSkinEntries.at(6),
+                     {}, {}, {.code = "skin.decide.setup_failed",
+                              .message = "Decide skin setup failed."});
+    selected = std::make_unique<SelectedDecideSkin>(context, meta);
+  }
+  overlay->showSkin(std::move(selected));
   return true;
 #else
   return false;
@@ -368,7 +381,8 @@ bool showSelectedDecide(ApplicationContext &context, DecideLoadingOverlay *overl
 
 void showCourseReplayDecide(ApplicationContext &context, DecideLoadingOverlay *overlay,
                             std::span<const ChartMetaRecord> charts,
-                            const result_persistence::ModernCourseResult &result) {
+                            const result_persistence::ModernCourseResult &result,
+                            const std::function<void()> &beforeShow) {
   if (charts.empty() || !context.settings.presentation().skin.selectedSkinEntries.contains(6))
     return;
   // Course replay loading supplies the authoritative session later. The
@@ -380,7 +394,7 @@ void showCourseReplayDecide(ApplicationContext &context, DecideLoadingOverlay *o
   showSelectedDecide(context, overlay, charts.front().meta, {
       .gaugeType = result.initialGaugeType,
       .playOption = result.requestedPlayOption,
-      .courseSession = std::move(course)});
+      .courseSession = std::move(course)}, beforeShow);
 }
 
 void startPreparedGameplay(ApplicationContext &context, DecideLoadingOverlay *overlay,

@@ -301,6 +301,14 @@ void ResultSkinSession::setPointerPosition(UiLogicalPoint point) noexcept {
 
 ResultSkinSession::~ResultSkinSession() = default;
 
+void ResultSkinSession::suspendAudio() noexcept {
+  if (runtime_) runtime_->suspendAudio();
+}
+
+void ResultSkinSession::resumeAudio() noexcept {
+  if (runtime_) runtime_->resumeAudio();
+}
+
 ResultSkinSessionCreateResult ResultSkinSession::create(
     ValidatedSkinActivation activation, ResultSkinSessionContext context) {
   ResultSkinSessionCreateResult result;
@@ -434,15 +442,14 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
     auto runtimeStrings = resultRuntimeStrings(resourceData);
     std::array<std::optional<bool>, 3> artworkAvailable{};
     if (decideState) {
-      // A plain op can test an image without using it as a destination.
-      // Scripted draw predicates can query arbitrary IDs. Resolve these
-      // before rendering so no frame performs file I/O.
-      for (const auto &binding : document.model.model.booleanProperties) {
-        if (const auto *selector = std::get_if<SkinBuiltinPropertySelector>(&binding.source)) {
-          (void)decideState->booleanProperty(*selector);
-        } else {
-          for (const int reference : {100, 101, 102}) (void)artworkProbe(reference);
-          break;
+      // Any runtime callback, including a timer or event, can query arbitrary
+      // options. Resolve them before rendering, even without an image destination.
+      if (document.luaRuntime && !document.luaRuntime->callbackLiveness().empty()) {
+        for (const int reference : {100, 101, 102}) (void)artworkProbe(reference);
+      } else {
+        for (const auto &binding : document.model.model.booleanProperties) {
+          if (const auto *selector = std::get_if<SkinBuiltinPropertySelector>(&binding.source))
+            (void)decideState->booleanProperty(*selector);
         }
       }
       for (const auto &[reference, pixels] : probed) {

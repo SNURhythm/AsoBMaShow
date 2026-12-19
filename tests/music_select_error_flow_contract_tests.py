@@ -165,7 +165,8 @@ class MusicSelectSceneBehaviorTests(unittest.TestCase):
                 self.compile_and_run(fixture.replace("REPOSITORY_ROOT", ROOT.as_posix())
                                      .replace("SCENE_METHODS", methods)
                                      .replace("AUTOPLAY_CALLBACK", callback),
-                                     [ROOT / "src/scene/ReplayRecordTask.cpp"],
+                                     [ROOT / "src/scene/ReplayRecordTask.cpp",
+                                      ROOT / "tests/support/AllocationFailure.cpp"],
                                      arguments=[str(path)])
 
     def test_folder_statistics_prioritize_selection_and_survive_navigation(self):
@@ -630,7 +631,10 @@ int main() {
     def test_background_audio_resumes_only_for_active_foreground_selector(self):
         source = read_music_select_scene()
         signatures = ["void MusicSelectScene::onPause()",
-                      "void MusicSelectScene::onResume()"]
+                      "void MusicSelectScene::onResume()",
+                      "void MusicSelectScene::suspendForDecide()",
+                      "void MusicSelectScene::resetFailedLaunch(std::uint64_t generation)",
+                      "void MusicSelectScene::refreshTaskNotifications()"]
         methods = "\n".join(signature + function_body(source, signature)
                             for signature in signatures)
         background = "void MusicSelectScene::onApplicationBackgroundChanged(bool background)"

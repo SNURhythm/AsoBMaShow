@@ -301,6 +301,11 @@ end}
                scene.presentationSkinRefreshPending,
            "resume during orientation revalidation waits without consuming activation or entering error");
     lifecycle.ready = true;
+    scene.launching_ = true;
+    scene.update(0);
+    expect(lifecycle.calls == 0 && scene.presentationSkinRefreshPending && scene.launching_,
+           "orientation revalidation must not replace the selector underneath Decide");
+    scene.launching_ = false;
     scene.update(0);
     expect(!scene.presentationSkinRefreshPending && !scene.reactivateSkinOnResume_,
            "ready resume consumes pending orientation refresh exactly once");

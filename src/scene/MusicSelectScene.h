@@ -39,9 +39,8 @@
 #include "../repositories/ScoreRepositoryModels.h"
 #include "../skin/GameplaySkinActivationRequest.h"
 
-#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
+// Frame and event value types are shared with the non-Lua selector code.
 #include "../skin/beatoraja/MusicSelectSkinSession.h"
-#endif
 
 #include <chrono>
 #include <array>
@@ -143,6 +142,7 @@ private:
   void launchSelectedDirectoryAutoplay();
   void startPreloadForSelection();
   void stopPreloadWorker();
+  void suspendForDecide();
   void showDecideOverlay(const ChartMetaRecord &record, bool autoplay,
                          const std::shared_ptr<CoursePlaySession> &course = {},
                          bool useBuiltin = true);
