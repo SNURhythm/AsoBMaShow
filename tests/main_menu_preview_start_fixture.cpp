@@ -22,6 +22,13 @@ struct ChartMetaRecord {
   struct { std::filesystem::path BmsPath = "chart.bms"; int LnMode = 0; bool IsDP = false; } meta;
   bool solidArchive = false, unavailable = false;
 };
+struct CoursePlaySession {
+  ChartMetaRecord first;
+  int gaugeType = 0;
+  std::string requestedPlayOption = "MIRROR", requestedPlayOption2 = "RANDOM";
+  bool doublePlayFlip = true;
+  const auto *currentMeta() const { return &first.meta; }
+};
 namespace audio { struct PlaybackRate { int percent, mode; }; }
 namespace i18n { std::string message(const char *text) { return text; } }
 namespace archive_file { void appendDebugLogLine(std::string) {} }
@@ -66,10 +73,12 @@ struct StartOptions {
   std::optional<long long> playOptionSeed;
   std::optional<std::string> playOption2;
   std::optional<long long> playOption2Seed;
+  bool doublePlayFlip = false;
   int longNoteMode = 0;
   std::string assistOption, pacemakerTarget, tableName, tableLevel;
   audio::PlaybackRate playback{};
   int ruleset = 0;
+  std::shared_ptr<CoursePlaySession> courseSession;
 };
 struct LibraryFolderItem {
   enum class Type { Folder, DifficultyTable, DifficultyLevel, DifficultyClearMark };
@@ -84,8 +93,9 @@ struct Overlay {
   bool selected = false, visible = false;
   int builtinBinds = 0;
   std::optional<StartOptions> initialDecide;
+  std::filesystem::path builtinPath;
   bool skin() { return selected; }
-  void setChart(const ChartMetaRecord &) { ++builtinBinds; }
+  void setChart(const ChartMetaRecord &record) { ++builtinBinds; builtinPath = record.meta.BmsPath; }
   void setVisible(bool value) { visible = value; }
 };
 bool showSelectedDecide(auto &, Overlay *overlay, const auto &, const StartOptions &options) {
@@ -146,6 +156,7 @@ struct Scene {
   }
   void queueReplayLoadCompletion(auto completion) { completion(); }
   void startChartDirect(const ChartMetaRecord &record) START_METHOD
+  void presentCourse(std::shared_ptr<CoursePlaySession> session) { COURSE_PRESENTATION }
 };
 void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 int main() {
@@ -189,6 +200,22 @@ int main() {
       scene.pendingLoad();
       require(scene.context.jukebox.loads == 1 && scene.launched && scene.willStart == custom,
               "only a custom Decide should hold the prepared launch for its fade");
+    }
+
+    for (const bool custom : {false, true}) {
+      Scene scene;
+      Overlay overlay{.selected = custom};
+      scene.decideOverlay_ = &overlay;
+      auto session = std::make_shared<CoursePlaySession>();
+      session->first.meta.BmsPath = "first-stage.bms";
+      session->first.meta.IsDP = true;
+      scene.presentCourse(session);
+      require(overlay.visible, "course loading must block selector input before starting its worker");
+      require(custom ? overlay.builtinBinds == 0 && overlay.initialDecide &&
+                           overlay.initialDecide->courseSession == session &&
+                           overlay.initialDecide->playOption2 == "RANDOM"
+                     : overlay.builtinBinds == 1 && overlay.builtinPath == session->first.meta.BmsPath,
+              "course startup must present the first stage exactly once");
     }
 
     Scene partial;

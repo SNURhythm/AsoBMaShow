@@ -28,6 +28,9 @@ class MainMenuPreviewLifecycleTests(unittest.TestCase):
         fixture = (ROOT / "tests/main_menu_preview_start_fixture.cpp").read_text()
         fixture = fixture.replace("START_METHOD", callback_body(
             source, "void MainMenuScene::startChartDirect(const ChartMetaRecord &record)"))
+        course = callback_body(source, "void MainMenuScene::startCourseDirect(")
+        fixture = fixture.replace("COURSE_PRESENTATION", course[
+            course.index("const auto *firstMeta"):course.index("startReplayLoadWorker(")])
         compiler = FixtureCompiler.from_environment(shared_headers=True)
         with tempfile.TemporaryDirectory() as directory:
             program = Path(directory) / "start.cpp"

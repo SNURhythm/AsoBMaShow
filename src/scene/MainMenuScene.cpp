@@ -5456,14 +5456,17 @@ void MainMenuScene::startCourseDirect(
     resetStartLoadingUi();
     return;
   }
-  showSelectedDecide(context, decideOverlay_, *firstMeta, {
+  if (decideOverlay_ && !showSelectedDecide(context, decideOverlay_, *firstMeta, {
       .gaugeType = session->gaugeType,
       .playOption = session->requestedPlayOption,
       .playOption2 = play_options::usesSeparatePlayer2Option(
                          firstMeta->IsDP, session->requestedPlayOption)
                          ? session->requestedPlayOption2 : "NORMAL",
       .doublePlayFlip = firstMeta->IsDP && session->doublePlayFlip,
-      .courseSession = session});
+      .courseSession = session})) {
+    decideOverlay_->setChart({.meta = *firstMeta});
+    decideOverlay_->setVisible(true);
+  }
   startReplayLoadWorker(
       [this, session, selectedLongNoteMode](std::shared_ptr<std::atomic_bool> cancelled) {
         if (previewWorker_) previewWorker_->stop();
