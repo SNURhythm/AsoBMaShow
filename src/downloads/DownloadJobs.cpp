@@ -380,7 +380,7 @@ bool JobStore::update(Job job) {
   std::lock_guard lock(mutex_);
   const auto found = std::find_if(jobs_.begin(), jobs_.end(), [&](const auto &j) { return j.id == job.id; });
   if (found == jobs_.end() || found->revision != job.revision || !transition(*found, job) ||
-      job.message.size() > 16384 || job.revision == std::numeric_limits<std::uint64_t>::max()) return false;
+      job.message.size() > maxJobMessageBytes || job.revision == std::numeric_limits<std::uint64_t>::max()) return false;
   ++job.revision;
   auto next = jobs_;
   const std::size_t index = found - jobs_.begin();

@@ -266,11 +266,51 @@ static void testFullHistoryRecovery(const std::filesystem::path &root) {
   assert(job.result->pendingArtifact->destinationPath == root / "library/song.zip");
 }
 
+static void testLongDiagnostics(const std::filesystem::path &root) {
+  const auto directory = root / "long-diagnostics";
+  const std::string prefix(8191, 'x');
+  const std::string message = prefix + "曲" + prefix + "曲";
+  std::string imported, failed;
+  {
+    std::promise<bool> finished;
+    auto completion = finished.get_future();
+    CoordinatorHooks hooks;
+    hooks.startTransfer = [](const Job &, const auto &) { return std::string{}; };
+    hooks.importArchive = [&](const Job &, const auto &, auto &, auto, auto) {
+      return BmsSearchResult{.status = BmsSearchResult::Status::Downloaded,
+                             .message = message, .outputPath = root / "library/song"};
+    };
+    hooks.finishActivity = [&](const Job &job, bool success) {
+      if (job.id == imported) finished.set_value(success);
+    };
+    DownloadCoordinator service(directory, hooks);
+    service.setForeground(true);
+    service.enableImports(true);
+    imported = service.submit(request(root)).id;
+    const auto file = root / "completed";
+    std::ofstream(file) << "archive";
+    assert(service.acceptFile(imported, 0, file));
+    assert(completion.wait_for(5s) == std::future_status::ready && completion.get());
+    assert(service.get(imported)->state == State::Complete);
+    assert(service.setLibraryError(imported, message));
+    failed = service.submit(request(root)).id;
+    service.transferFailed(failed, 0, message);
+    assert(service.error().empty());
+  }
+  DownloadCoordinator reopened(directory, {});
+  const auto job = reopened.get(imported);
+  assert(job && job->state == State::Complete && job->result && job->libraryError == prefix);
+  assert(!job->message.empty() && job->message.size() <= 16384 &&
+         job->message == job->result->message && message.starts_with(job->message));
+  assert(reopened.get(failed)->state == State::Failed && reopened.get(failed)->message == prefix);
+}
+
 int main() {
   const auto root = std::filesystem::temp_directory_path() /
       ("asobms-download-coordinator-" + std::to_string(std::random_device{}()));
   testRetireOldestIndexedDownload(root);
   testFullHistoryRecovery(root);
+  testLongDiagnostics(root);
   std::vector<std::string> started, stopped;
   CoordinatorHooks hooks;
   hooks.startTransfer = [&](const Job &job, const auto &) {

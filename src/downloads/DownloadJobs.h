@@ -15,6 +15,7 @@ namespace downloads {
 
 enum class State { Queued, Transferring, Downloaded, Importing, NeedsAttention,
                    Complete, Cancelled, Failed };
+inline constexpr std::size_t maxJobMessageBytes = 16 * 1024;
 inline constexpr char interruptedImportMessage[] = "Import interrupted. Retry to continue from the downloaded archive.";
 
 // Values captured at the user's action. Never retain a scene or callback here.
