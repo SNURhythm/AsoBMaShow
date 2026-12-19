@@ -111,6 +111,35 @@ static void testFullHistoryCallbacks(const std::filesystem::path &directory, nlo
   rows.back()["message"].get_ref<std::string &>().append(limit - document.dump().size(), 'x');
   std::ofstream(directory / "jobs.json") << document.dump();
 
+  {
+    // Background expiration stops the native task even if its message does
+    // not fit. Late callbacks must not bring that attempt back to life.
+    int cancelled = 0, finished = 0;
+    CoordinatorHooks expiry;
+    expiry.cancelTransfer = [&](const Job &job) { assert(job.id == transfer); ++cancelled; };
+    expiry.finishActivity = [&](const Job &job, bool success) {
+      assert(job.id == transfer && !success);
+      ++finished;
+    };
+    DownloadCoordinator service(directory, expiry);
+    service.setForeground(true);
+    service.interrupt(transfer, "Paused in background. Retry when the app is open.");
+    assert(cancelled == 1 && finished == 1 && !service.isCurrentTransfer(transfer, 0));
+    service.transferFailed(transfer, 0, "Late cancellation callback");
+    assert(finished == 1 && service.get(transfer)->state == State::Failed);
+    assert(!service.error().empty());
+    assert(service.forget(rows.back().at("id").get<std::string>()));
+    assert(service.retry(transfer) && service.error().empty());
+    assert(service.get(transfer)->attempt == 1);
+  }
+  std::ofstream(directory / "jobs.json") << document.dump();
+  {
+    DownloadCoordinator service(directory, {});
+    assert(service.cancel(transfer));
+    assert(JobStore(directory).get(transfer)->state == State::Cancelled);
+  }
+  std::ofstream(directory / "jobs.json") << document.dump();
+
   int reports = 0;
   CoordinatorHooks hooks;
   hooks.reportProgress = [&](const Job &) { ++reports; };

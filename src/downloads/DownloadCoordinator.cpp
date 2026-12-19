@@ -160,7 +160,14 @@ bool DownloadCoordinator::cancel(const std::string &id) {
     job->result.reset();
     job->decision.reset();
     job->message = "Download cancelled.";
-    if (!store_.update(*job)) return false;
+    try {
+      if (!store_.update(*job)) return false;
+    } catch (const HistoryFull &) {
+      // The state alone is enough to show cancellation and allow removal
+      // when a legacy history has no room for the optional message.
+      job->message.clear();
+      if (!store_.update(*job)) return false;
+    }
     persistenceErrors_.erase(id);
     cancelled = *job;
     if (activeImport_ == id) interrupted_ = true;
@@ -183,7 +190,16 @@ void DownloadCoordinator::interrupt(const std::string &id, const std::string &me
     if (activeImport_ == id) interrupted_ = true;
     else job->state = job->state == State::Transferring ? State::Failed : State::NeedsAttention;
     job->message = message;
-    if (store_.update(*job)) interrupted = *job;
+    try {
+      if (store_.update(*job)) interrupted = *job;
+    } catch (...) {
+      // Expiration still has to stop the native task. An active import saves
+      // its final state in importLoop once the worker observes interruption.
+      if (activeImport_ != id)
+        persistenceErrors_[id] = persistenceMessage(std::current_exception(),
+            "Could not save interrupted download state. Free storage and retry.");
+      interrupted = *job;
+    }
   }
   if (interrupted) {
     if (hooks_.cancelTransfer) hooks_.cancelTransfer(*interrupted);
