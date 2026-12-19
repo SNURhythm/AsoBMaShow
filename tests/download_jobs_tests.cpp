@@ -350,6 +350,14 @@ int main() {
     job["request"]["storagePolicy"]["bga"] = (1ULL << 32) + 2;
     reject(damaged.dump());
     reject(saved.dump() + '\0' + "trailing");
+    job = saved.at("jobs").front();
+    job["revision"] = std::numeric_limits<std::uint64_t>::max();
+    reject(damaged.dump());
+    job["revision"] = std::numeric_limits<std::uint64_t>::max() - 1;
+    std::ofstream(manifest) << damaged.dump();
+    JobStore exhausted(root);
+    assert(!exhausted.update(exhausted.jobs().front()));
+    assert(JobStore(root).jobs().size() == saved.at("jobs").size());
   }
   {
     std::ofstream huge(root / "jobs.json", std::ios::binary | std::ios::trunc);

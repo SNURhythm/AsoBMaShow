@@ -14,6 +14,9 @@
 namespace downloads {
 namespace {
 using json = nlohmann::json;
+// The manifest reserves UINT64_MAX. A write must leave a readable revision.
+constexpr auto maxRevision = std::numeric_limits<std::uint64_t>::max() - 1;
+
 // The JSON converter narrows numbers before enum validation. Check the
 // original value first, especially for retirement and publication decisions.
 template <class T>
@@ -192,7 +195,7 @@ Job readJob(const json &j) {
   }
   if (!j.at("result").is_null()) result.result = readResult(j.at("result"));
   if (!validId(result.id) || result.state < State::Queued || result.state > State::Failed ||
-      result.revision == std::numeric_limits<std::uint64_t>::max())
+      result.revision > maxRevision)
     throw std::runtime_error("Invalid saved download state.");
   return result;
 }
@@ -397,7 +400,7 @@ bool JobStore::update(Job job) {
   std::lock_guard lock(mutex_);
   const auto found = std::find_if(jobs_.begin(), jobs_.end(), [&](const auto &j) { return j.id == job.id; });
   if (found == jobs_.end() || found->revision != job.revision || !transition(*found, job) ||
-      job.message.size() > maxJobMessageBytes || job.revision == std::numeric_limits<std::uint64_t>::max()) return false;
+      job.message.size() > maxJobMessageBytes || job.revision >= maxRevision) return false;
   ++job.revision;
   auto next = jobs_;
   const std::size_t index = found - jobs_.begin();
