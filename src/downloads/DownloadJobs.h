@@ -15,6 +15,7 @@ namespace downloads {
 
 enum class State { Queued, Transferring, Downloaded, Importing, NeedsAttention,
                    Complete, Cancelled, Failed };
+inline constexpr char interruptedImportMessage[] = "Import interrupted. Retry to continue from the downloaded archive.";
 
 // Values captured at the user's action. Never retain a scene or callback here.
 struct Request {
@@ -56,7 +57,7 @@ const char *stateName(State state);
 
 class HistoryFull final : public std::runtime_error {
 public:
-  HistoryFull() : std::runtime_error("Download history is full.") {}
+  HistoryFull() : std::runtime_error("Download history is full. Remove old entries in Tasks → Downloads and retry.") {}
 };
 
 // One store per process. All operations are serialized; updates use revisions

@@ -230,7 +230,11 @@ void TasksModal::refresh() {
     else if (!job.message.empty()) label(row, findBmsProgressDisplayText(job.message, job.downloadedBytes, job.totalBytes, true), 16);
     auto *buttons = new View(); buttons->setFlexDirection(FlexDirection::Row)->setFlexWrap(YGWrapWrap)->setGap(8);
     const auto id = job.id;
-    const auto invoke = [this](auto operation) { try { operation(); snapshot_.clear(); } catch (...) { error_->setLocalizedText(i18n::message("downloads.ui.storage_error")); } };
+    const auto invoke = [this](auto operation) {
+      try { operation(); snapshot_.clear(); }
+      catch (const downloads::HistoryFull &) { error_->setLocalizedText(i18n::message("downloads.ui.history_full")); }
+      catch (...) { error_->setLocalizedText(i18n::message("downloads.ui.storage_error")); }
+    };
     if (job.persistenceBlocked || job.state == downloads::State::Failed || job.state == downloads::State::NeedsAttention || !job.libraryError.empty()) {
       action(buttons, i18n::message("library.find_bms.retry.label"), [this, id, invoke] { invoke([&] { owner_->retry(id); }); });
     }

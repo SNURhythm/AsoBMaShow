@@ -94,10 +94,87 @@ static void testRetireOldestIndexedDownload(const std::filesystem::path &root) {
   assert(!restarted.get(id(9)) && restarted.get(id(10)) && std::filesystem::exists(installed));
 }
 
+static void testFullHistoryRecovery(const std::filesystem::path &root) {
+  const auto directory = root / "recovery";
+  const auto manifest = directory / "jobs.json";
+  std::string transfer, publication;
+  {
+    JobStore store(directory);
+    transfer = store.submit(request(root)).id;
+    publication = store.submit(request(root)).id;
+    for (const auto state : {State::Transferring, State::Downloaded, State::Importing}) {
+      auto job = *store.get(publication);
+      job.state = state;
+      if (state == State::Importing) {
+        job.publicationPrepared = true;
+        job.result = BmsSearchResult{.pendingArtifact = BmsSearchPendingArtifact{
+            .sourcePath = store.archivePath(publication), .destinationPath = root / "library/song.zip"}};
+      }
+      assert(store.update(job));
+    }
+    std::ofstream(store.archivePath(transfer)) << std::string(1000, 'x');
+  }
+  auto document = nlohmann::json::parse(std::ifstream(manifest));
+  auto &rows = document.at("jobs");
+  auto failed = rows.front();
+  failed["request"]["url"] = "https://example.com/" + std::string(14000, 'a');
+  failed["request"]["displayUrl"] = failed["request"]["url"];
+  failed["state"] = State::Failed;
+  for (int i = 0; i < 128; ++i) {
+    failed["id"] = std::string(28, '0') + std::to_string(1000 + i);
+    failed["order"] = i + 3;
+    rows.push_back(failed);
+  }
+  const auto interrupted = rows.at(1);
+  rows.at(1)["state"] = State::NeedsAttention;
+  rows.front()["state"] = State::Complete;
+  rows.front()["libraryAcknowledged"] = true;
+  constexpr auto limit = 4 * 1024 * 1024;
+  const auto padding = limit - 4 - document.dump().size();
+  for (std::size_t i = 0; i < 128; ++i)
+    rows.at(i + 2)["message"] = std::string(padding / 128 + (i < padding % 128), 'x');
+  std::ofstream(manifest) << document.dump();
+  {
+    // Replacing the only eligible row would leave one byte for both counters and the handoff.
+    DownloadCoordinator service(directory, {});
+    bool full = false;
+    try { service.submit(request(root)); } catch (const HistoryFull &) { full = true; }
+    assert(full && service.get(transfer) && std::filesystem::exists(service.archivePath(transfer)));
+  }
+  // Legacy manifests may already have consumed that space before a process death.
+  rows.front()["state"] = State::Transferring;
+  rows.front()["libraryAcknowledged"] = false;
+  rows.at(1) = interrupted;
+  rows.back()["message"].get_ref<std::string &>() += "x";
+  std::ofstream(manifest) << document.dump();
+  assert(std::filesystem::file_size(manifest) == limit - 2);
+  for (int reopen = 0; reopen != 2; ++reopen) {
+    CoordinatorHooks hooks;
+    hooks.startTransfer = [](const Job &, const auto &) { assert(false && "must reuse the archive"); return std::string{}; };
+    DownloadCoordinator service(directory, hooks);
+    service.setForeground(true);
+    assert(!service.error().empty() && !service.isCurrentTransfer(transfer, 0));
+    assert(service.get(transfer)->state == State::Failed && !service.tryReserveMaintenance());
+    assert(service.get(publication)->persistenceBlocked && !service.forget(publication));
+    if (!reopen) continue;
+    assert(service.forget(rows.back().at("id").get<std::string>()));
+    assert(service.retry(transfer));
+    assert(service.get(transfer)->downloadedBytes == 1000 && service.get(transfer)->totalBytes == 1000);
+    assert(service.get(publication)->persistenceBlocked && service.retry(publication));
+    assert(service.error().empty() && !service.tryReserveMaintenance());
+  }
+  JobStore restarted(directory);
+  assert(restarted.get(transfer)->state == State::Downloaded);
+  const auto job = *restarted.get(publication);
+  assert(job.state == State::Downloaded && job.decision == BmsSearchPendingArtifactDecision::Keep);
+  assert(job.result->pendingArtifact->destinationPath == root / "library/song.zip");
+}
+
 int main() {
   const auto root = std::filesystem::temp_directory_path() /
       ("asobms-download-coordinator-" + std::to_string(std::random_device{}()));
   testRetireOldestIndexedDownload(root);
+  testFullHistoryRecovery(root);
   std::vector<std::string> started, stopped;
   CoordinatorHooks hooks;
   hooks.startTransfer = [&](const Job &job, const auto &) {

@@ -28,6 +28,17 @@ void mapJobPaths(json &record, const DownloadPathCodec &codec, bool encode) {
 }
 constexpr std::uintmax_t maxManifestBytes = 4 * 1024 * 1024;
 constexpr std::size_t maxJobs = 256;
+std::size_t recoverySpace(const Job &job) {
+  if (terminal(job.state) || job.state == State::NeedsAttention) return 0;
+  // Reserve the remaining decimal digits and the longest automatic handoff
+  // message. Progress and recovery consume this space as the fields grow.
+  const auto digitsLeft = [](std::uint64_t value) {
+    return std::numeric_limits<std::uint64_t>::digits10 + 1 - std::to_string(value).size();
+  };
+  constexpr auto messageBytes = sizeof(interruptedImportMessage) - 1;
+  return digitsLeft(job.revision) + digitsLeft(job.downloadedBytes) + digitsLeft(job.totalBytes) +
+      messageBytes - std::min(messageBytes, job.message.size());
+}
 bool canRetire(const Job &job) {
   return job.state == State::Complete && job.libraryAcknowledged && job.libraryError.empty() &&
       !job.publicationPrepared && !job.decision && !(job.result && job.result->pendingArtifact);
@@ -65,11 +76,14 @@ storage_management::StoragePolicy readPolicy(const json &j) {
           j.at("reencodeEfficientVideo").get<bool>()};
 }
 json requestJson(const Request &r) {
-  return {{"url", r.url}, {"displayUrl", r.displayUrl}, {"title", r.title},
-          {"archiveName", r.archiveName}, {"expectedHash", r.expectedHash},
-          {"storageIdentity", r.storageIdentity}, {"libraryRoot", utf8(r.libraryRoot)},
-          {"fallbackUrls", r.fallbackUrls}, {"headers", r.headers}, {"skipUnarchiving", r.skipUnarchiving},
-          {"storagePolicy", policyJson(r.storagePolicy)}, {"browserTransferId", r.browserTransferId}};
+  json value{{"url", r.url}, {"displayUrl", r.displayUrl}, {"title", r.title},
+             {"archiveName", r.archiveName}, {"expectedHash", r.expectedHash},
+             {"storageIdentity", r.storageIdentity}, {"libraryRoot", utf8(r.libraryRoot)},
+             {"headers", r.headers}, {"skipUnarchiving", r.skipUnarchiving},
+             {"storagePolicy", policyJson(r.storagePolicy)}};
+  if (!r.fallbackUrls.empty()) value["fallbackUrls"] = r.fallbackUrls;
+  if (!r.browserTransferId.empty()) value["browserTransferId"] = r.browserTransferId;
+  return value;
 }
 Request readRequest(const json &j) {
   Request r;
@@ -125,13 +139,20 @@ BmsSearchResult readResult(const json &j) {
   return r;
 }
 json jobJson(const Job &j) {
-  return {{"id", j.id}, {"revision", j.revision}, {"order", j.order},
-          {"attempt", j.attempt}, {"state", j.state}, {"request", requestJson(j.request)},
-          {"downloadedBytes", j.downloadedBytes}, {"totalBytes", j.totalBytes},
-          {"message", j.message}, {"transferUrl", j.transferUrl}, {"fallbackIndex", j.fallbackIndex}, {"confirmationUsed", j.confirmationUsed}, {"libraryAcknowledged", j.libraryAcknowledged}, {"libraryError", j.libraryError},
-          {"publicationPrepared", j.publicationPrepared},
-          {"decision", j.decision ? json(*j.decision) : json(nullptr)},
-          {"result", j.result ? resultJson(*j.result) : json(nullptr)}};
+  // Keep optional defaults implicit. Expanding every legacy record can make
+  // the history grow past its limit even when removing a job.
+  json value{{"id", j.id}, {"revision", j.revision}, {"order", j.order},
+             {"attempt", j.attempt}, {"state", j.state}, {"request", requestJson(j.request)},
+             {"downloadedBytes", j.downloadedBytes}, {"totalBytes", j.totalBytes},
+             {"message", j.message}, {"libraryAcknowledged", j.libraryAcknowledged},
+             {"result", j.result ? resultJson(*j.result) : json(nullptr)}};
+  if (!j.transferUrl.empty()) value["transferUrl"] = j.transferUrl;
+  if (j.fallbackIndex) value["fallbackIndex"] = j.fallbackIndex;
+  if (j.confirmationUsed) value["confirmationUsed"] = true;
+  if (!j.libraryError.empty()) value["libraryError"] = j.libraryError;
+  if (j.publicationPrepared) value["publicationPrepared"] = true;
+  if (j.decision) value["decision"] = *j.decision;
+  return value;
 }
 Job readJob(const json &j) {
   Job result;
@@ -283,17 +304,29 @@ void JobStore::save(std::vector<Job> &next, std::optional<std::size_t> changed) 
   const DownloadPathCodec codec(root_);
   json document{{"version", codec.portable() ? 2 : 1}, {"jobs", json::array()}};
   auto &records = document.at("jobs");
-  for (const auto &j : next) {
+  const auto encode = [&](const Job &j) {
     auto record = jobJson(j);
     mapJobPaths(record, codec, true);
-    records.push_back(std::move(record));
+    return record;
+  };
+  std::size_t reserve = 0;
+  for (const auto &j : next) {
+    records.push_back(encode(j));
+    if (changed) reserve += recoverySpace(j);
   }
   auto text = document.dump();
-  if (next.size() > maxJobs || text.size() > maxManifestBytes) {
+  auto bytes = text.size() + reserve;
+  if (bytes > maxManifestBytes && text.size() <= maxManifestBytes && changed && *changed < jobs_.size()) {
+    // A legacy history can already lack the reserve. Let it make progress
+    // when this update does not increase its projected size.
+    const auto &old = jobs_[*changed];
+    if (records.at(*changed).dump().size() + recoverySpace(next[*changed]) <=
+        encode(old).dump().size() + recoverySpace(old)) bytes = text.size();
+  }
+  if (next.size() > maxJobs || bytes > maxManifestBytes) {
     // Plan the entire retirement before deleting anything. Jobs are in submission
     // order, and the record being saved must survive its own state transition.
     if (!changed) throw HistoryFull{};
-    auto bytes = text.size();
     std::vector<std::size_t> retired;
     for (std::size_t i = 0; i < jobs_.size(); ++i) {
       if (i == *changed || !canRetire(jobs_[i])) continue;

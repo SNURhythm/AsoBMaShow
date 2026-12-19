@@ -4,6 +4,7 @@
 #include <cassert>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <random>
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -136,7 +137,8 @@ static void testManifestRetirement(const std::filesystem::path &root) {
   assert(rejected && store.jobs().size() == 131 && store.get(id(1)));
   assert(std::filesystem::exists(store.archivePath(id(1))));
   auto failed = *store.get(id(4));
-  failed.message += std::string(1200, 'y');
+  // Force retirement of two rows while leaving half a row of headroom.
+  failed.message += std::string(rows.front().dump().size() * 3 / 2, 'y');
   assert(store.update(failed)); // Growth during a transfer can also cross the byte limit.
   assert(!store.get(id(1)) && !store.get(id(2)) && store.get(id(3)));
   const auto added = store.submit(request());
@@ -147,6 +149,35 @@ static void testManifestRetirement(const std::filesystem::path &root) {
   rejected = false;
   try { reopened.submit(request()); } catch (const HistoryFull &) { rejected = true; }
   assert(rejected && reopened.jobs().size() == 129);
+  auto handoff = *reopened.get(added.id);
+  handoff.state = State::Transferring;
+  assert(reopened.update(handoff));
+  handoff = *reopened.get(added.id);
+  handoff.state = State::Downloaded;
+  handoff.downloadedBytes = handoff.totalBytes = std::numeric_limits<std::uint64_t>::max();
+  handoff.message = "Download complete. Ready to import.";
+  assert(reopened.update(handoff));
+  assert(reopened.jobs().size() == 129 && std::filesystem::file_size(manifest) <= limit);
+
+  // A version-one history can omit optional keys. Adding them to every
+  // surviving row on Remove would cost more than the row being removed.
+  const auto legacy = root / "legacy";
+  std::filesystem::create_directory(legacy);
+  for (auto &record : rows) {
+    for (const auto *key : {"transferUrl", "fallbackIndex", "confirmationUsed",
+                            "libraryError", "publicationPrepared", "decision"})
+      record.erase(key);
+    record["request"].erase("browserTransferId");
+    record["request"].erase("fallbackUrls");
+  }
+  const auto remaining = limit - document.dump().size();
+  for (std::size_t i = 0; i < 128; ++i)
+    rows.at(i + 3)["message"].get_ref<std::string &>().append(remaining / 128 + (i < remaining % 128), 'x');
+  std::ofstream(legacy / "jobs.json") << document.dump();
+  assert(std::filesystem::file_size(legacy / "jobs.json") == limit);
+  assert(JobStore(legacy).forget(id(1)));
+  JobStore afterRemoval(legacy);
+  assert(afterRemoval.jobs().size() == 130 && !afterRemoval.get(id(1)) && afterRemoval.get(id(2)));
 }
 
 int main() {
