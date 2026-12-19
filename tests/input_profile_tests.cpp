@@ -892,6 +892,18 @@ int main() {
             "malformed JSON is rejected");
     require(readFile(malformedPath) == malformedBefore,
             "malformed JSON is never rewritten while loading");
+    const auto checkRejected = [&](const std::string &bytes, InputProfileLoadStatus status) {
+      writeFile(malformedPath, bytes);
+      require(InputProfileStore::load(malformedPath).status == status &&
+                  readFile(malformedPath) == bytes,
+              "input profile validation must reject invalid bytes without rewriting them");
+    };
+    checkRejected(R"({"schemaVersion":4294967308,"bindings":[]})",
+                  InputProfileLoadStatus::FutureVersion);
+    checkRejected(R"({"schemaVersion":12.7,"bindings":[]})",
+                  InputProfileLoadStatus::InvalidDocument);
+    checkRejected(versionZero + '\0' + "trailing data",
+                  InputProfileLoadStatus::InvalidDocument);
 
     const auto futurePath = fixturePath("input-future.json");
     const std::string futureBefore = readFile(futurePath);

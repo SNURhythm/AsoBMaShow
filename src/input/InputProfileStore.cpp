@@ -6,6 +6,7 @@
 #include "../../yoga/lib/nlohmann/json.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
@@ -460,19 +461,27 @@ InputProfileStore::load(const std::filesystem::path &path) {
       return defaultsResult(InputProfileLoadStatus::IoError,
                             "Unable to read input profile.");
     }
+    // Like versioned settings, require real EOF. The JSON lexer can stop at
+    // a raw NUL and silently ignore the rest of a damaged profile.
+    if (!input.eof()) {
+      return defaultsResult(InputProfileLoadStatus::InvalidDocument,
+                            "Unexpected NUL in input profile.");
+    }
     if (!document.is_object()) {
       return defaultsResult(InputProfileLoadStatus::InvalidDocument,
                             "Input profile root must be an object.");
     }
 
-    const int schemaVersion = document.at("schemaVersion").get<int>();
+    const auto &version = document.at("schemaVersion");
+    if (!version.is_number_integer() ||
+        (!version.is_number_unsigned() && version.get<std::int64_t>() < 0)) {
+      return defaultsResult(InputProfileLoadStatus::InvalidDocument,
+                            "Input profile schema version is unsupported.");
+    }
+    const auto schemaVersion = version.get<std::uint64_t>();
     if (schemaVersion > InputProfile::kSchemaVersion) {
       return defaultsResult(InputProfileLoadStatus::FutureVersion,
                             "Input profile uses a future schema version.");
-    }
-    if (schemaVersion < 0 || schemaVersion > InputProfile::kSchemaVersion) {
-      return defaultsResult(InputProfileLoadStatus::InvalidDocument,
-                            "Input profile schema version is unsupported.");
     }
 
     const auto &bindings = document.at("bindings");
