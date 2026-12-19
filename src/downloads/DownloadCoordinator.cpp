@@ -83,11 +83,17 @@ std::optional<Job> DownloadCoordinator::get(const std::string &id) const {
   return job;
 }
 void DownloadCoordinator::applyTransientStateLocked(Job &job) const {
+  if (job.state == State::Transferring && unsavedProgress_ &&
+      unsavedProgress_->id == job.id && unsavedProgress_->attempt == job.attempt) {
+    job.downloadedBytes = unsavedProgress_->downloadedBytes;
+    job.totalBytes = unsavedProgress_->totalBytes;
+  }
   const auto failure = persistenceErrors_.find(job.id);
   if (failure == persistenceErrors_.end()) return;
   if (job.state == State::Transferring) job.state = State::Failed;
   else job.persistenceBlocked = true;
   job.message = failure->second;
+  if (job.state == State::Complete) job.libraryError = failure->second;
 }
 std::string DownloadCoordinator::error() const {
   std::lock_guard lock(mutex_);
@@ -190,9 +196,12 @@ bool DownloadCoordinator::retry(const std::string &id) {
   {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
-    if (foreground_ && job && job->state == State::Complete && !job->libraryAcknowledged && !job->libraryError.empty()) {
+    if (foreground_ && job && job->state == State::Complete && !job->libraryAcknowledged) {
+      // The chart is already installed. Retry only the idempotent library
+      // delivery, including when its previous outcome could not be persisted.
+      if (job->libraryError.empty()) return persistenceErrors_.erase(id) != 0;
       job->libraryError.clear();
-      return store_.update(*job);
+      return saveLibraryStateLocked(*job);
     }
     if (!foreground_ || !job || activeImport_ == id ||
         (!persistenceErrors_.contains(id) && job->state != State::Failed && job->state != State::NeedsAttention)) return false;
@@ -267,10 +276,18 @@ void DownloadCoordinator::transferProgress(const std::string &id, std::uint64_t 
     auto job = store_.get(id);
     if (!job || job->state != State::Transferring || job->attempt != attempt || persistenceErrors_.contains(id)) return;
     // Persist coarse snapshots; native UI may publish finer-grained progress.
+    applyTransientStateLocked(*job);
     if (bytes < job->downloadedBytes ||
         (bytes - job->downloadedBytes < 1024 * 1024 && total == job->totalBytes && bytes != total)) return;
     job->downloadedBytes = bytes; job->totalBytes = total;
-    store_.update(*job);
+    try {
+      store_.update(*job);
+      unsavedProgress_.reset();
+    } catch (const HistoryFull &) {
+      // A legacy manifest can lack counter space. Never cancel an OS transfer
+      // over an optional snapshot. acceptFile still saves the actual size.
+      unsavedProgress_ = TransferProgress{id, attempt, bytes, total};
+    }
     progress = std::move(job);
   }
   if (hooks_.reportProgress) hooks_.reportProgress(*progress);
@@ -347,25 +364,41 @@ void DownloadCoordinator::transferFailed(const std::string &id, std::uint64_t at
   pumpTransfers();
 }
 std::vector<Job> DownloadCoordinator::readyForLibrary() const {
-  auto result = store_.jobs();
+  auto result = jobs();
   std::erase_if(result, [](const Job &job) {
-    return job.state != State::Complete || job.libraryAcknowledged || !job.result || job.result->outputPath.empty();
+    return job.state != State::Complete || job.libraryAcknowledged || job.persistenceBlocked ||
+        !job.result || job.result->outputPath.empty();
   });
   return result;
+}
+bool DownloadCoordinator::saveLibraryStateLocked(Job &job) {
+  try {
+    if (!store_.update(job)) return false;
+    persistenceErrors_.erase(job.id);
+    return true;
+  } catch (...) {
+    // Stop polling a finished task every frame. Keep the installed chart
+    // protected from retirement and surface a retry in Tasks.
+    persistenceErrors_[job.id] = persistenceMessage(std::current_exception(),
+        "Could not save library indexing status. Free storage and retry.");
+    return false;
+  }
 }
 bool DownloadCoordinator::acknowledgeLibrary(const std::string &id) {
   std::lock_guard lock(mutex_);
   auto job = store_.get(id);
   if (!job || job->state != State::Complete) return false;
+  if (job->libraryAcknowledged) return true;
   job->libraryAcknowledged = true;
-  return store_.update(*job);
+  job->libraryError.clear();
+  return saveLibraryStateLocked(*job);
 }
 bool DownloadCoordinator::setLibraryError(const std::string &id, const std::string &message) {
   std::lock_guard lock(mutex_);
   auto job = store_.get(id);
   if (!job || job->state != State::Complete || job->libraryAcknowledged) return false;
   job->libraryError = message.substr(0, 8192);
-  return store_.update(*job);
+  return saveLibraryStateLocked(*job);
 }
 void DownloadCoordinator::pumpTransfers() {
   std::optional<Job> next;
@@ -398,8 +431,12 @@ void DownloadCoordinator::pumpTransfers() {
   }
 }
 std::optional<Job> DownloadCoordinator::importableLocked() const {
-  if (!importsEnabled_ || maintenanceReserved_ || !hooks_.importArchive || stopping_ || !persistenceErrors_.empty()) return {};
-  for (const auto &job : store_.jobs()) {
+  if (!importsEnabled_ || maintenanceReserved_ || !hooks_.importArchive || stopping_) return {};
+  const auto jobs = store_.jobs();
+  if (!persistenceErrors_.empty() && std::any_of(jobs.begin(), jobs.end(), [&](const auto &job) {
+        return job.state != State::Complete && persistenceErrors_.contains(job.id);
+      })) return {};
+  for (const auto &job : jobs) {
     if (job.state == State::Downloaded && (foreground_ || continued_.contains(job.id))) return job;
   }
   return {};

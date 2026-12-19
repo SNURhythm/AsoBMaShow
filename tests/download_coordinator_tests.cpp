@@ -94,6 +94,63 @@ static void testRetireOldestIndexedDownload(const std::filesystem::path &root) {
   assert(!restarted.get(id(9)) && restarted.get(id(10)) && std::filesystem::exists(installed));
 }
 
+static void testFullHistoryCallbacks(const std::filesystem::path &directory, nlohmann::json document) {
+  auto &rows = document.at("jobs");
+  auto &indexed = rows.front();
+  auto &active = rows.at(1);
+  const auto transfer = active.at("id").get<std::string>();
+  const auto library = indexed.at("id").get<std::string>();
+  indexed["libraryAcknowledged"] = false;
+  indexed["result"] = active.at("result");
+  indexed["result"]["outputPath"] = indexed["result"]["artifact"]["destinationPath"];
+  indexed["result"]["artifact"] = nullptr;
+  active["state"] = State::Transferring;
+  active["result"] = nullptr;
+  active.erase("publicationPrepared");
+  constexpr auto limit = 4 * 1024 * 1024;
+  rows.back()["message"].get_ref<std::string &>().append(limit - document.dump().size(), 'x');
+  std::ofstream(directory / "jobs.json") << document.dump();
+
+  int reports = 0;
+  CoordinatorHooks hooks;
+  hooks.reportProgress = [&](const Job &) { ++reports; };
+  DownloadCoordinator service(directory, hooks);
+  service.setForeground(true);
+  // The native delegates cancel on exceptions from a progress callback.
+  service.transferProgress(transfer, 0, 2000000, 4000000);
+  service.transferProgress(transfer, 0, 2000001, 4000000);
+  assert(reports == 1 && service.isCurrentTransfer(transfer, 0));
+  assert(service.get(transfer)->downloadedBytes == 2000000 && service.get(transfer)->totalBytes == 4000000);
+
+  int enqueued = 0;
+  LibraryDeliveryState status = LibraryDeliveryState::Failed;
+  DownloadLibraryDelivery delivery([&](const Job &) { return ++enqueued; },
+                                   [&](std::uint64_t) { return status; });
+  delivery.poll(service);
+  delivery.poll(service);
+  delivery.poll(service);
+  assert(enqueued == 1 && !service.get(library)->libraryError.empty());
+  assert(!service.forget(library));
+  assert(service.forget(rows.back().at("id").get<std::string>()));
+  assert(service.retry(library));
+  status = LibraryDeliveryState::Complete;
+  delivery.poll(service);
+  const auto manifest = directory / "jobs.json";
+  std::filesystem::rename(manifest, directory / "saved.json");
+  std::filesystem::create_directory(manifest); // Fail the acknowledgement after indexing.
+  delivery.poll(service);
+  assert(enqueued == 2 && service.get(library)->persistenceBlocked && !service.forget(library));
+  std::filesystem::remove(manifest);
+  std::filesystem::rename(directory / "saved.json", manifest);
+  assert(service.retry(library));
+  delivery.poll(service);
+  delivery.poll(service);
+  assert(enqueued == 3 && service.get(library)->libraryAcknowledged);
+  assert(service.get(library)->state == State::Complete && service.error().empty());
+  service.transferProgress(transfer, 0, 4000000, 4000000);
+  assert(reports == 2 && JobStore(directory).get(transfer)->downloadedBytes == 4000000);
+}
+
 static void testFullHistoryRecovery(const std::filesystem::path &root) {
   const auto directory = root / "recovery";
   const auto manifest = directory / "jobs.json";
@@ -133,6 +190,7 @@ static void testFullHistoryRecovery(const std::filesystem::path &root) {
   const auto padding = limit - 4 - document.dump().size();
   for (std::size_t i = 0; i < 128; ++i)
     rows.at(i + 2)["message"] = std::string(padding / 128 + (i < padding % 128), 'x');
+  testFullHistoryCallbacks(directory, document);
   std::ofstream(manifest) << document.dump();
   {
     // Replacing the only eligible row would leave one byte for both counters and the handoff.
