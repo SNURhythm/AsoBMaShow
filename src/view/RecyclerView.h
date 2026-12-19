@@ -84,65 +84,14 @@ protected:
     }
 
     switch (event.type) {
-    case SDL_EVENT_KEY_DOWN: {
-      bool changed = false;
-      if (event.key.key == SDLK_UP) {
-        changed = true;
-        bool isInitialSelection = selectedIndex == -1;
-        int prevIndex = selectedIndex;
-        if (selectedIndex > 0) {
-          selectedIndex--;
-        } else {
-          selectedIndex = itemCount() - 1;
-        }
-        skipUnselectable(-1);
-        if (itemCount() > 0 && selectedIndex >= 0) {
-          if (onUnselected && !isInitialSelection) {
-            onUnselected(itemAt(prevIndex), prevIndex);
-          }
-          if (onSelected) {
-            onSelected(itemAt(selectedIndex), selectedIndex);
-          }
-        }
-
-      } else if (event.key.key == SDLK_DOWN) {
-        changed = true;
-        bool isInitialSelection = selectedIndex == -1;
-        int prevIndex = selectedIndex;
-        if (selectedIndex < itemCount() - 1) {
-          selectedIndex++;
-        } else {
-          selectedIndex = 0;
-        }
-        skipUnselectable(1);
-        if (itemCount() > 0 && selectedIndex >= 0) {
-          if (onUnselected && !isInitialSelection) {
-            onUnselected(itemAt(prevIndex), prevIndex);
-          }
-          if (onSelected) {
-            onSelected(itemAt(selectedIndex), selectedIndex);
-          }
-        }
-      }
-      // scroll to the selected item
-      if (changed) {
-        const double previousOffset = scrollOffset;
-        int selectedY = selectedIndex * itemHeight;
-        if (selectedY < scrollOffset) {
-          scrollOffset = selectedY;
-        }
-        if (selectedY >
-            scrollOffset + this->getContentHeight() - itemHeight) {
-          scrollOffset = selectedY - this->getContentHeight() + itemHeight;
-        }
-        clampScrollOffset();
-        if (std::fabs(scrollOffset - previousOffset) > 0.001f) {
-          revealScrollbar();
-        }
-        updateVisibleItems();
+    case SDL_EVENT_KEY_DOWN:
+      if (keyboardNavigationEnabled &&
+          (event.key.key == SDLK_UP || event.key.key == SDLK_DOWN)) {
+        const int next = nextSelectableIndex(selectedIndex, event.key.key == SDLK_UP ? -1 : 1);
+        if (next < 0) selectedIndex = -1;
+        else browseTo(next);
       }
       break;
-    }
     case SDL_EVENT_MOUSE_WHEEL: {
       float uiX = 0;
       float uiY = 0;
@@ -438,6 +387,52 @@ public:
   std::function<void(const T &, int)> onUnselected;
   int selectedIndex = -1;
 
+  // Multi-pane scenes route keys to just one list, after text fields and overlays.
+  bool keyboardNavigationEnabled = true;
+
+  [[nodiscard]] int nextSelectableIndex(int from, int direction) const {
+    const int count = itemCount();
+    int index = from >= 0 && from < count ? from : (direction < 0 ? 0 : -1);
+    for (int checked = 0; checked < count; ++checked) {
+      index += direction < 0 ? -1 : 1;
+      if (index < 0) index = count - 1;
+      if (index >= count) index = 0;
+      if (!isSelectable || isSelectable(itemAt(index), index)) return index;
+    }
+    return -1;
+  }
+
+  void revealIndex(int index) {
+    if (index < 0 || index >= itemCount()) return;
+    touchMomentum.stop();
+    const double top = static_cast<double>(index) * itemHeight;
+    const double previous = scrollOffset;
+    scrollOffset = std::clamp(scrollOffset,
+        top - std::max(0, getContentHeight() - itemHeight), top);
+    clampScrollOffset();
+    if (scrollOffset != previous) revealScrollbar();
+    if (visibleItemsNeedLayout()) updateVisibleItems(true);
+  }
+
+  void browseTo(int index) {
+    if (index < 0 || index >= itemCount() ||
+        (isSelectable && !isSelectable(itemAt(index), index))) return;
+    if (selectedIndex != index) {
+      EventDispatchLifetime lifetime(*this);
+      const int previous = selectedIndex;
+      selectedIndex = index;
+      if (onUnselected && previous >= 0 && previous < itemCount()) {
+        onUnselected(itemAt(previous), previous);
+        if (!lifetime.alive()) return;
+      }
+      if (onSelected && selectedIndex >= 0 && selectedIndex < itemCount()) {
+        onSelected(itemAt(selectedIndex), selectedIndex);
+        if (!lifetime.alive()) return;
+      }
+    }
+    revealIndex(selectedIndex);
+  }
+
   inline View *getViewByIndex(int index) {
     if (idxToView.find(index) != idxToView.end()) {
       return idxToView[index];
@@ -538,15 +533,6 @@ private:
   inline int indexAtUiY(float uiY) const {
     return static_cast<int>((uiY - this->getContentY() + scrollOffset) /
                             itemHeight);
-  }
-
-  inline void skipUnselectable(int direction) {
-    if (!isSelectable || itemCount() == 0) return;
-    for (int checked = 0; checked < itemCount(); ++checked) {
-      if (isSelectable(itemAt(selectedIndex), selectedIndex)) return;
-      selectedIndex = (selectedIndex + direction + itemCount()) % itemCount();
-    }
-    selectedIndex = -1;
   }
 
   inline void selectIndex(int index) {

@@ -16,6 +16,7 @@
 #include "../../BeatorajaScoreMetrics.h"
 #include "GameplayBmsResourceAvailability.h"
 #include "GamePlayStartup.h"
+#include "PlaybackFailureInput.h"
 #include "GuidedAccessButtonCue.h"
 #include "GamePlayTiming.h"
 #include "GameplaySkinPracticeClock.h"
@@ -4942,7 +4943,7 @@ void GamePlayScene::showPlaybackInitializationFailure(
       context.sceneManager->backgroundScenes.contains(options.returnScene);
   const auto returnTarget =
       gameplay_startup::failureReturnTarget(requestedReturnSceneIsLive);
-  returnButton->setOnClickListener([this, returnTarget]() {
+  const auto returnToSelector = [this, returnTarget]() {
     defer(
         [this, returnTarget]() {
           if (context.sceneManager == nullptr) {
@@ -4960,7 +4961,12 @@ void GamePlayScene::showPlaybackInitializationFailure(
           return false;
         },
         0, true);
-  });
+  };
+  playbackFailureInput = std::make_unique<PlaybackFailureInput>(
+      context.inputDeviceRegistry, context.inputProfile,
+      musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput),
+      context.appInBackground, returnToSelector);
+  returnButton->setOnClickListener([this] { playbackFailureInput->requestReturn(); });
   playbackFailureLayout->addView(returnButton);
 }
 
@@ -8338,6 +8344,7 @@ void GamePlayScene::cleanupScene() {
   laneStateText = nullptr;
   ownedChart.reset();
   chart = nullptr;
+  playbackFailureInput.reset();
   playbackFailureLayout = nullptr;
   guidedAccessReminderLayout = nullptr;
   guidedAccessReminderIcon = nullptr;
@@ -9770,6 +9777,7 @@ EventHandleResult GamePlayScene::handleEvents(SDL_Event &event) {
     return {};
   }
   if (playbackInitializationFailed) {
+    if (playbackFailureInput) playbackFailureInput->handleEvent(event);
     Scene::handleEvents(event);
     return {};
   }

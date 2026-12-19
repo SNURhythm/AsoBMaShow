@@ -102,6 +102,15 @@ LibraryFolderItemView::LibraryFolderItemView(int x, int y, int width,
   if (!goalBubbleInOverlay_) addView(goalBubble);
   refreshGoalButton();
   contentCard->addView(goalButton); setGoalAction({});
+
+  // The open folder keeps its fill while the keyboard explores other rows.
+  focusOutline_ = new View();
+  focusOutline_->setPositionType(YGPositionTypeAbsolute);
+  for (auto edge : {Edge::Left, Edge::Top, Edge::Right, Edge::Bottom})
+    focusOutline_->setPosition(edge, 0);
+  focusOutline_->setBorderWidth(3);
+  focusOutline_->setVisible(false);
+  contentCard->addView(focusOutline_);
 }
 
 void LibraryFolderItemView::setItem(const std::string &label, int depth,
@@ -161,6 +170,7 @@ void LibraryFolderItemView::setItem(const std::string &label, int depth,
 void LibraryFolderItemView::onSelected() {
   if (sectionHeader) return;
   selected = true;
+  focusOutline_->setThemedBorderColor(main_menu_theme::onAction);
   refreshGoalButton();
   groupLabelView->setOverflow(TextView::TextOverflow::Marquee);
   contentCard->setThemedBackgroundColor(main_menu_theme::action);
@@ -173,6 +183,7 @@ void LibraryFolderItemView::onSelected() {
 
 void LibraryFolderItemView::onUnselected() {
   selected = false;
+  focusOutline_->setThemedBorderColor(main_menu_theme::accent);
   refreshGoalButton();
   groupLabelView->setOverflow(TextView::TextOverflow::Hidden);
   contentCard->clearBackgroundColor();

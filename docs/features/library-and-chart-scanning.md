@@ -26,6 +26,40 @@ left while staying right-aligned. Portrait hides the wordmark in both layout
 and rendering. The play-options dock includes assist options without duplicate
 favorite or records controls in the details overflow.
 
+### Keyboard and controller browsing
+
+PLAY and COURSE start with the chart list in focus. The filled folder supplies
+the current list. An outline shows which folder you are browsing. Moving the
+outline leaves the current chart and preview alone until you open a folder.
+
+| Action | Keyboard | IIDX-style controls (7K or either side of 14K) |
+| --- | --- | --- |
+| Move one row, wrapping at the ends | ↑ / ↓ | Turn the scratch clockwise / counterclockwise |
+| Jump to the first or last row | Home / End | |
+| Move one screen | Page Up / Page Down | |
+| Switch between folders and charts | Tab | |
+| Go to folders, collapse a branch, or move to its parent | ← or Backspace | Key 2 or 4 |
+| Expand a branch, open a folder, or play the selected row | → or Enter | White keys (1, 3, 5, 7) or START |
+| Switch between PLAY and COURSE | Ctrl or ⌘ with 1 or 2 | SELECT |
+| Search | Ctrl or ⌘ with F | |
+
+Enter or Tab in search selects the first matching chart, skipping random-play
+entries. Escape leaves the text field, closes the filter or sort panel, clears
+the current search, or goes back, depending on focus. Text entry and dialogs
+take priority over browsing. If no row is selected, confirm selects the first
+row. An empty list cannot launch a previously selected chart. On the Playback
+Unavailable screen, press confirm or back to return to the selector.
+
+The selector uses the active profile's input bindings and music select layout.
+The default 7K keyboard bindings are left and right Shift for scratch, S D F
+Space J K L for keys 1–7, Q for START and W for SELECT. For an analog deck,
+bind both directions of the turntable in Input settings. In the 9K layout,
+keys 4 and 6 move, 3 goes back, and 5 or 7 confirms.
+
+On standard gamepads, the D-pad follows the arrow keys. The bottom face
+button or Start confirms, the right face button goes back, and Back switches
+tabs. Profile bindings override the defaults for individual buttons.
+
 ## Difficulty labels and recent improvements
 
 Chart schema 17 normalizes the MD5 and SHA-256 fields in legacy difficulty

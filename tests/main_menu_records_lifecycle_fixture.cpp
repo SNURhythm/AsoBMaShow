@@ -213,6 +213,8 @@ struct Callbacks {
   std::function<void(const IrRemoteRecordId &, const std::string &)> recallRemote;
 };
 struct MainMenuScene {
+  void startBrowseInput() {}
+  void stopBrowseInput() {}
   enum class Tab { Play, Course, Music, Ir };
   Tab activeTab_ = Tab::Play;
   struct Utility {

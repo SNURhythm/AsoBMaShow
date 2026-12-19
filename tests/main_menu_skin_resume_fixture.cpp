@@ -69,6 +69,7 @@ struct Lifecycle {
   }
 };
 struct MainMenuScene : Scene {
+  void startBrowseInput() {}
   enum class Tab { Play, Course, Music, Ir };
   Tab activeTab_ = Tab::Play;
   bool pendingTab_ = false;

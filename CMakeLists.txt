@@ -4605,6 +4605,16 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     target_link_libraries(main_menu_library_tests PRIVATE SDL3::SDL3)
 
+    add_executable(main_menu_browse_input_tests
+        tests/main_menu_browse_input_tests.cpp
+        src/scene/MainMenuBrowseInput.cpp
+        src/music_select/MusicSelectInputBindingAdapter.cpp
+        src/music_select/MusicSelectInputProcessor.cpp
+        src/input/InputBindingResolver.cpp
+        src/input/InputDefaults.cpp
+    )
+    target_link_libraries(main_menu_browse_input_tests PRIVATE input_registry_test_support)
+
     add_executable(chart_library_task_service_tests
         tests/chart_library_task_service_tests.cpp
         tests/support/AllocationFailure.cpp
@@ -9126,6 +9136,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         difficulty_table_importer_tests
         result_persistence_model_tests
         chart_record_filters_tests
+        main_menu_browse_input_tests
         main_menu_library_tests
         chart_library_task_service_tests
         chart_library_operations_tests

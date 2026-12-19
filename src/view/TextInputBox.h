@@ -47,6 +47,7 @@ public:
   [[nodiscard]] std::string getText() const;
 
   [[nodiscard]] inline bool getSelected() const { return isSelected; }
+  [[nodiscard]] bool hasComposition() const { return !composition.empty(); }
 
 private:
   bool handleEventsImpl(SDL_Event &event) override;

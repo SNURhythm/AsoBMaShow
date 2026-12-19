@@ -102,6 +102,7 @@ asobmashow_label_tests(area_input
     foundation_input_windows_realtime_mapping
     guided_access_reminder_tests
     input_capture_startup_failure_tests
+    main_menu_browse_input_tests
     ios_guided_access_status_tests
     ios_hardware_button_tests
     ios_realtime_ingress_tests
@@ -134,6 +135,7 @@ asobmashow_label_tests(area_gameplay
     gameplay_gauge_rules_tests
     gameplay_judge_rules_tests
     gameplay_playback_startup_tests
+    main_menu_browse_input_tests
     gameplay_ruleset_policy_tests
     gameplay_ruleset_tests
     gameplay_scene_feature_off_compile_contract
@@ -400,6 +402,7 @@ asobmashow_label_tests(area_music_select
     chart_meta_page_cache_tests
     chart_preload_worker_tests
     decide_loading_overlay_tests
+    main_menu_browse_input_tests
     main_menu_chart_list_lifecycle_audit
     main_menu_preview_controller_tests
     main_menu_preview_lifecycle

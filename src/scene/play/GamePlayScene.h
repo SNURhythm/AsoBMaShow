@@ -56,6 +56,7 @@
 #include <thread>
 #include <unordered_map>
 class Button;
+class PlaybackFailureInput;
 class RhythmLaneInputController;
 class RhythmInputHandler;
 class BuiltInPlayfieldPresentation;
@@ -313,6 +314,7 @@ private:
   View *pauseLayout = nullptr;
   View *pausePenaltyText = nullptr;
   View *playbackFailureLayout = nullptr;
+  std::unique_ptr<PlaybackFailureInput> playbackFailureInput;
   Button *pauseButton = nullptr;
   Button *practiceRestartButton = nullptr;
   View *practiceMenuControls = nullptr;

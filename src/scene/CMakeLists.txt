@@ -24,6 +24,8 @@ target_sources(main PRIVATE
     IrUploadsScene.cpp
     KomboScene.cpp
     LibraryTasksScene.cpp
+    MainMenuBrowseInput.cpp
+    MainMenuBrowsing.cpp
     MainMenuLibrary.cpp
     MainMenuPlayOptionsModal.cpp
     MainMenuPreviewController.cpp

@@ -149,7 +149,7 @@ struct MainMenuScene {
   }
   bool clearSameFolderScope() { return false; }
   void refreshChartFilterPanel() {}
-  void selectFolder(LibraryFolderItem);
+  void selectFolder(LibraryFolderItem, bool=true);
   void reloadChartListForFolderSelection() { reloadChartList(); }
   std::atomic_bool willStart=false;
   std::optional<std::filesystem::path> pendingSelectChartPath;
@@ -229,6 +229,7 @@ struct MainMenuScene {
   void reselectCurrentChart();
   void openReplayRecordsForSelection();
   void startSelectedChart();
+  void activateSelection();
   void clickPlayButton() PLAY_BUTTON_CALLBACK
   void startSelectedCourse() {}
   void startRandomChart(const ChartMetaRecord &);

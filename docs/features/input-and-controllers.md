@@ -6,6 +6,8 @@ Players configure keyboard, controller, touch, MIDI, and motion controls per
 profile, capture bindings, and use the resulting logical controls in gameplay.
 The same logical transitions must remain deterministic for live input, replay
 recording, gameplay practice, and visual-controller presentation.
+The [built-in PLAY and COURSE browser](library-and-chart-scanning.md#keyboard-and-controller-browsing)
+also uses these bindings for keyboard encoders, IIDX-style decks and gamepads.
 
 ## Code map
 
@@ -76,6 +78,9 @@ existing layout, enabled system buttons, and compensation defaults.
 Use `input_binding_resolver_tests`, `input_capture_controller_tests`,
 `input_profile_tests`, `input_device_registry_tests`, `logical_gameplay_input_tests`,
 `midi_input_tests`, gyroscope tests, and platform-specific input targets.
+`main_menu_browse_input_tests` checks a virtual SDL deck, scratch wraparound,
+button taps and held controls. `main_menu_tabs_tests` checks focus, search,
+folder traversal and activation in the built-in selector.
 `realtime_gameplay_input_registration_tests` exercises the actual registry and
 SDL watches; the gameplay terminal fixture checks the registration-to-worker
 shutdown ordering and final replay transfer.

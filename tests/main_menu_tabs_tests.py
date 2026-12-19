@@ -40,7 +40,13 @@ class MainMenuTabsTests(unittest.TestCase):
             "EventHandleResult MainMenuScene::handleEvents(SDL_Event &event)",
             "void MainMenuScene::selectChartByPathAfterReload(",
             "ChartMetaQuery MainMenuScene::chartQueryForActiveFolder() const"))
+        browsing = (root / "src/scene/MainMenuBrowsing.cpp").read_text()
+        methods += "\n" + extract(production, "void MainMenuScene::selectFolder(")
+        methods += "\n" + browsing[browsing.index("bool MainMenuScene::shellModalOpen()"):]
+        browse_members = header[header.index("  bool shellModalOpen()"):header.index("  Scene *activeUtilityTab()")]
+        recycler = (root / "src/view/RecyclerView.h").read_text()
         source = r'''
+#include "scene/MainMenuBrowseInput.h"
 #include <algorithm>
 namespace folder_goals { struct Source {}; }
 namespace downloads { bool browserFocused = false; bool browserHasInputFocus() { return browserFocused; } }
@@ -74,6 +80,7 @@ struct ChartMetaRecord {
   bms_parser::ChartMeta meta;
   bool courseStart=false, unzipAll=false, unavailable=false, solidArchive=false;
   std::optional<int> randomSelect;
+  bool addRecommendedGoals=false;
 };
 struct ChartRecordFilters {};
 namespace i18n { std::string tr(const char *key) { return key; } }
@@ -104,9 +111,15 @@ bool menuHeaderStacks() { return rendering::window_width<1000; }
 struct Insets { int top=0; };
 Insets getSafeAreaInsetsUi() { return {}; }
 using EventHandleResult = int;
-constexpr int SDL_EVENT_KEY_DOWN=1, SDL_EVENT_KEY_UP=2, SDL_EVENT_MOUSE_WHEEL=3;
-constexpr int SDL_KMOD_CTRL=1, SDL_KMOD_GUI=2, SDLK_1=49, SDLK_5=53;
-struct SDL_Event { int type=0; struct { int mod=0,key=0,repeat=0; } key; };
+constexpr std::uint64_t SDL_GetTicks() { return 1000; }
+SDL_Event keyEvent(SDL_Keycode key, SDL_Keymod mod=0, bool repeat=false) {
+  SDL_Event event{};
+  event.type=SDL_EVENT_KEY_DOWN;
+  event.key.key=key;
+  event.key.mod=mod;
+  event.key.repeat=repeat;
+  return event;
+}
 struct View {
   virtual ~View()=default;
   std::vector<View*> children;
@@ -114,7 +127,8 @@ struct View {
   std::string editing;
   void cancelPointerInput() {}
   void dismiss() {}
-  bool visible=false;
+  bool visible=false, enabled=true;
+  bool isEnabled() const { return enabled; }
   void setVisible(bool v) { visible=v; }
   bool getVisible() const { return visible; }
   bool isVisible() const { return visible; }
@@ -125,8 +139,14 @@ struct View {
   View *findViewByName(const char*) { return nullptr; }
 };
 struct TextInputBox: View {
-  bool editingActive=false;
+  bool editingActive=false, composing=false;
+  bool getSelected() const { return editingActive; }
+  bool hasComposition() const { return composing; }
+  void beginEditing() { editingActive=true; }
   void endEditing() { editingActive=false; }
+};
+struct LibraryFolderItemView: View {
+  void setBrowseFocus(bool) {}
 };
 struct Scene {
   int initializations=0, resumes=0, digitEvents=0, inputEvents=0;
@@ -149,6 +169,31 @@ struct Tasks {
   }
 };
 struct Context {
+  std::atomic_bool appInBackground=false;
+  bool storageMaintenanceActive=false;
+  InputProfile inputProfile;
+  struct {
+    int skinMusicSelectInput=0, skinMusicSelectScrollDurationLow=300;
+    int skinMusicSelectScrollDurationHigh=50, skinMusicSelectAnalogTicksPerScroll=3;
+  } settings;
+  struct {
+    std::function<void(const input::PhysicalInputEvent &)> inputListener;
+    std::function<void(const input::InputDeviceSnapshot &)> deviceListener;
+    auto subscribeInput(decltype(inputListener) listener) {
+      assert(!inputListener);
+      inputListener=std::move(listener);
+      return 1;
+    }
+    auto subscribeDevices(decltype(deviceListener) listener) {
+      assert(!deviceListener);
+      deviceListener=std::move(listener);
+      return 2;
+    }
+    void unsubscribe(int token) {
+      if(token==1) inputListener={};
+      if(token==2) deviceListener={};
+    }
+  } inputDeviceRegistry;
   struct { std::string id="one"; const auto &activeProfile() const { return *this; } } profileManager;
   std::atomic_bool chartLibraryFoldersReloadRequested=false, chartLibraryListReloadRequested=false;
   Tasks *chartLibraryTasks=nullptr;
@@ -168,6 +213,19 @@ template<class T> struct Recycler {
   int getHeight() const { return height; }
   T get(int index) const { return items.at(index); }
   void rebindVisibleItems() {}
+  std::function<bool(const T&,int)> isSelectable;
+  const auto &getItems() const { return items; }
+  const T &itemAt(int index) const { return items.at(index); }
+  int itemCount() const { return size(); }
+  int getContentHeight() const { return height; }
+  View *getViewByIndex(int) { return nullptr; }
+  void revealIndex(int) {}
+  struct EventDispatchLifetime {
+    explicit EventDispatchLifetime(Recycler&) {}
+    bool alive() const { return true; }
+  };
+  NEXT_SELECTABLE
+  BROWSE_TO
 };
 struct Session {
   std::vector<ChartMetaRecord> rows;
@@ -241,7 +299,24 @@ struct MainMenuScene : Scene {
   void requestLibraryReload(bool includeFolders);
   View root;
   TextInputBox search;
-  View *rootLayout=&root, *searchBox=&search, *revealContextMenu=nullptr, *selectorContextMenu_=nullptr, *readmeModal_=nullptr, *tasksDialog_=nullptr;
+  TextInputBox *searchBox=&search;
+  struct Panel {
+    TextInputBox *editor=nullptr;
+    TextInputBox *focusedInput() const { return editor && editor->getSelected() ? editor : nullptr; }
+  } panel, *chartFilterPanel=&panel;
+  View play, *startButton=&play;
+  int chartStarts=0, courseStarts=0;
+  void startSelectedChart() { ++chartStarts; }
+  void startSelectedCourse() { ++courseStarts; }
+  void updateSearchFocus() {}
+  bool clearSameFolderScope() { bool active=temporaryChartFolder.has_value(); temporaryChartFolder.reset(); return active; }
+  void refreshChartFilterPanel() {}
+  void prepareAssignmentChartQuery() {}
+  void selectFolder(LibraryFolderItem, bool=true);
+  bool chartSortPanelVisible=false, chartClearMarkDropdownOpen=false, chartScoreRankDropdownOpen=false;
+  bool chartDifficultyMinDropdownOpen=false, chartDifficultyMaxDropdownOpen=false;
+  BROWSE_MEMBERS
+  View *rootLayout=&root, *revealContextMenu=nullptr, *selectorContextMenu_=nullptr, *readmeModal_=nullptr, *tasksDialog_=nullptr;
   std::vector<View*> views;
   Preview *previewWorker_=nullptr;
   Recycler<ChartMetaRecord> songs;
@@ -296,6 +371,7 @@ PROJECTION
     ++folderReloads;
     sidebar.items=fixtureFolders();
     project(sidebar.items);
+    for(auto &item:sidebar.items) item.expanded=expandedLibraryFolders.contains(item.key);
     for (int i=0;i<sidebar.size();++i)
       if (sidebar.items[i].key==activeFolder.key) sidebar.selectedIndex=i;
   }
@@ -323,6 +399,9 @@ PROJECTION
     }
   }
   MainMenuScene() {
+    startBrowseInput();
+    play.visible=true;
+    sidebar.isSelectable=[](const LibraryFolderItem &item,int) { return !item.sectionHeader; };
     root.children.push_back(&search);
     songs.onSelected=[this](const ChartMetaRecord &record,int) {
       chartSelectionGeneration=main_menu_library::chartSelectionGenerationAfter(
@@ -340,7 +419,7 @@ PROJECTION
       {.key="favorites",.type=T::Favorites},
       {.key="archives",.type=T::SolidArchives},
       {.key="tables-heading",.sectionHeader=true},
-      {.key="table",.type=T::DifficultyTable,.count=5,.tableId=7},
+      {.key="table",.type=T::DifficultyTable,.count=5,.tableId=7,.expandable=true},
       {.key="level",.type=T::DifficultyLevel,.depth=1,.tableId=7,.tableLevel="12"},
       {.key="clear",.type=T::DifficultyClearMark,.depth=2,.tableId=7,.clearMarkFolder=true},
       {.key="courses",.type=T::CoursesRoot},
@@ -358,6 +437,10 @@ int main(int argc,char **argv) {
   MainMenuScene scene;
   auto folders=MainMenuScene::fixtureFolders();
   const std::string scenario=argv[1];
+  auto press = [&](SDL_Keycode key, SDL_Keymod mod=0, bool repeat=false) {
+    auto event=keyEvent(key,mod,repeat);
+    scene.handleEvents(event);
+  };
   if(scenario=="empty-library-tables") {
     for (int height : {200,1200}) {
       MainMenuScene empty;
@@ -524,7 +607,7 @@ int main(int argc,char **argv) {
     assert(result==std::future_status::ready && "tab selection must not join slow preview/audio work on the UI thread");
     assert(scene.pendingTab_ && scene.activeTab_==origin && !scene.musicTab_ && !scene.irTab_);
     assert(overlay.visible && !scene.applyPendingTabSwitch());
-    SDL_Event event{.type=SDL_EVENT_KEY_DOWN,.key={.mod=SDL_KMOD_GUI,.key=SDLK_5}};
+    SDL_Event event=keyEvent(SDLK_5, SDL_KMOD_GUI);
     scene.handleEvents(event);
     scene.selectTab(Tab::Course);
     assert(*scene.pendingTab_==destination && scene.activeTab_==origin);
@@ -561,16 +644,177 @@ int main(int argc,char **argv) {
       assert(scene.previewRequests==requests+1 && "restored selection must restart its preview exactly once");
       assert(!scene.musicPlaying);
     }
+  } else if(scenario=="browse") {
+    scene.reloadFolderItems();
+    scene.reloadChartList();
+    press(SDLK_DOWN);
+    assert(scene.songs.selectedIndex==0 && scene.previewRequests==1);
+    assert(scene.sidebar.selectedIndex==0 && scene.chartReloads==1);
+    press(SDLK_UP);
+    assert(scene.songs.selectedIndex==4 && scene.previewRequests==2);
+    press(SDLK_LEFT);
+    press(SDLK_DOWN);
+    assert(scene.songs.selectedIndex==4 && scene.previewRequests==2);
+    press(SDLK_RETURN);
+    assert(scene.activeFolder.key=="favorites");
+    assert(scene.songs.selectedIndex==0 && scene.previewRequests==3);
+    assert(!scene.drawerOpen && scene.inputEvents==0);
+    press(SDLK_KP_ENTER);
+    press(SDLK_RETURN,0,true);
+    assert(scene.chartStarts==1 && scene.courseStarts==0);
+  } else if(scenario=="browse-hierarchy") {
+    scene.reloadFolderItems();
+    scene.reloadChartList();
+    scene.songs.height=270;
+    press(SDLK_END);
+    assert(scene.songs.selectedIndex==4);
+    press(SDLK_PAGEUP);
+    assert(scene.songs.selectedIndex==2);
+    press(SDLK_PAGEDOWN);
+    press(SDLK_DOWN);
+    assert(scene.songs.selectedIndex==0);
+    press(SDLK_TAB);
+    for(int i=0;i<3;++i) press(SDLK_DOWN);
+    assert(scene.browseFolderKey_=="table" && scene.activeFolder.key=="all");
+    press(SDLK_RIGHT);
+    assert(scene.browseFolderKey_=="table" && scene.expandedLibraryFolders.contains("table"));
+    press(SDLK_END);
+    assert(scene.browseFolderKey_=="clear");
+    press(SDLK_BACKSPACE);
+    assert(scene.browseFolderKey_=="level");
+    press(SDLK_LEFT);
+    assert(scene.browseFolderKey_=="table");
+    press(SDLK_LEFT);
+    assert(!scene.expandedLibraryFolders.contains("table") && scene.browseFolderKey_=="table");
+    press(SDLK_HOME);
+    press(SDLK_TAB);
+    assert(scene.browseFolderKey_.empty() && scene.activeFolder.key=="table");
+    assert(scene.chartStarts==0 && scene.chartReloads==2);
+  } else if(scenario=="browse-blocked") {
+    scene.reloadFolderItems();
+    scene.reloadChartList();
+    press(SDLK_F, SDL_KMOD_GUI);
+    assert(scene.search.getSelected());
+    press(SDLK_DOWN);
+    scene.search.composing=true;
+    press(SDLK_RETURN);
+    assert(scene.search.getSelected() && scene.songs.selectedIndex==-1);
+    scene.search.composing=false;
+    press(SDLK_RETURN);
+    assert(!scene.search.getSelected() && scene.songs.selectedIndex==0 && !scene.chartStarts);
+    TextInputBox bpm;
+    scene.panel.editor=&bpm;
+    bpm.beginEditing();
+    press(SDLK_DOWN);
+    press(SDLK_ESCAPE);
+    assert(!bpm.getSelected() && scene.browseFolderKey_.empty());
+    View modal;
+    modal.visible=true;
+    scene.playOptionsModalRoot=&modal;
+    press(SDLK_DOWN);
+    press(SDLK_RETURN);
+    modal.visible=false;
+    scene.chartKeyModeDropdownOpen=true;
+    press(SDLK_END);
+    scene.chartKeyModeDropdownOpen=false;
+    SDL_Event focus{};
+    focus.type=SDL_EVENT_WINDOW_FOCUS_LOST;
+    scene.handleEvents(focus);
+    press(SDLK_DOWN);
+    focus.type=SDL_EVENT_WINDOW_FOCUS_GAINED;
+    scene.handleEvents(focus);
+    press(SDLK_DOWN,0,true);
+    assert(scene.songs.selectedIndex==0 && !scene.chartStarts);
+    press(SDLK_DOWN);
+    assert(scene.songs.selectedIndex==1);
+    scene.play.enabled=false;
+    press(SDLK_RETURN);
+    scene.play.enabled=true;
+    scene.songs.selectedIndex=-1;
+    press(SDLK_RETURN);
+    assert(scene.songs.selectedIndex==0 && !scene.chartStarts);
+    scene.songs.items.clear();
+    press(SDLK_RETURN);
+    assert(!scene.chartStarts);
+  } else if(scenario=="browse-search") {
+    scene.reloadFolderItems();
+    scene.reloadChartList();
+    scene.searchText="song";
+    scene.chartListCache.leadingRecord=ChartMetaRecord{.randomSelect=0};
+    scene.songs.items.insert(scene.songs.items.begin(), *scene.chartListCache.leadingRecord);
+    press(SDLK_F, SDL_KMOD_CTRL);
+    press(SDLK_RETURN);
+    assert(scene.songs.selectedIndex==1 && scene.selectedChartRecord->meta.BmsPath=="song0.bms");
+    assert(!scene.chartStarts);
+    press(SDLK_ESCAPE);
+    assert(scene.searchText.empty() && scene.chartReloads==2 && scene.browseFolderKey_.empty());
+    press(SDLK_F, SDL_KMOD_CTRL);
+    press(SDLK_TAB);
+    assert(!scene.search.getSelected() && scene.songs.selectedIndex==0);
+    scene.chartFilterPanelVisible=scene.chartKeyModeDropdownOpen=true;
+    press(SDLK_ESCAPE);
+    assert(!scene.chartFilterPanelVisible && !scene.chartKeyModeDropdownOpen);
+    press(SDLK_LEFT);
+    press(SDLK_DOWN);
+    scene.sidebar.items.erase(scene.sidebar.items.begin()+1);
+    press(SDLK_RETURN);
+    assert(!scene.chartStarts && scene.browseFolderKey_=="all");
+  } else if(scenario=="browse-cabinet") {
+    scene.stopBrowseInput();
+    auto &registry=scene.context.inputDeviceRegistry;
+    assert(!registry.inputListener && !registry.deviceListener);
+    using Kind=input::LogicalActionKind;
+    auto button=[](int i) {
+      return input::PhysicalControl{.deviceId="cabinet",.deviceClass=input::DeviceClass::Joystick,
+                                    .kind=input::ControlKind::Button,.index=i};
+    };
+    scene.context.inputProfile.bindings={
+        {.action={Kind::ScratchClockwise},.control=button(0)},
+        {.action={Kind::Lane,0},.control=button(1)},
+        {.action={Kind::Lane,1},.control=button(2)},
+        {.action={Kind::Select},.control=button(3)}};
+    scene.startBrowseInput();
+    scene.startBrowseInput();
+    scene.reloadFolderItems();
+    scene.reloadChartList();
+    auto tap=[&](int i) {
+      registry.inputListener({.control=button(i),.normalizedValue=1});
+      registry.inputListener({.control=button(i),.normalizedValue=0});
+      scene.processBrowseInput();
+    };
+    scene.search.beginEditing();
+    tap(0);
+    tap(1);
+    scene.search.endEditing();
+    assert(scene.songs.selectedIndex==-1 && !scene.chartStarts);
+    registry.inputListener({.control=button(1),.normalizedValue=1});
+    registry.deviceListener({.stableId="cabinet",.connected=false});
+    scene.processBrowseInput();
+    assert(scene.songs.selectedIndex==-1);
+    tap(3);
+    scene.settleTab();
+    assert(scene.activeTab_==Tab::Course);
+    tap(2);
+    tap(0);
+    assert(scene.browseFolderKey_=="course");
+    tap(1);
+    assert(scene.activeFolder.key=="course" && scene.songs.selectedIndex==0);
+    assert(!scene.chartStarts && !scene.courseStarts);
+    tap(1);
+    assert(scene.courseStarts==1 && !scene.chartStarts);
+    tap(0);
+    tap(1);
+    assert(scene.courseStarts==1 && scene.chartStarts==1);
   } else if(scenario=="shell-shortcuts") {
     MainMenuScene unavailable;
     unavailable.rootLayout=nullptr;
-    SDL_Event shortcut{.type=SDL_EVENT_KEY_DOWN,.key={.mod=SDL_KMOD_GUI,.key=SDLK_5}};
+    SDL_Event shortcut=keyEvent(SDLK_5, SDL_KMOD_GUI);
     unavailable.handleEvents(shortcut);
     assert(!unavailable.pendingTab_ && !unavailable.tabPreviewStop_.valid());
     for (int key=SDLK_1;key<=SDLK_5;++key) {
       scene.switchTabAndWait(Tab::Music);
       const int before=scene.musicTab_->digitEvents;
-      SDL_Event event{.type=SDL_EVENT_KEY_DOWN,.key={.mod=SDL_KMOD_GUI,.key=key}};
+      SDL_Event event=keyEvent(key, SDL_KMOD_GUI);
       scene.handleEvents(event);
       assert(scene.activeTab_==static_cast<Tab>(key-SDLK_1));
       assert(scene.musicTab_->digitEvents==before);
@@ -584,7 +828,7 @@ int main(int argc,char **argv) {
         scene.switchTabAndWait(Tab::Play);
         scene.chartFilterPanelVisible=scene.chartKeyModeDropdownOpen=true;
         scene.search.editingActive=true;
-        SDL_Event event{.type=SDL_EVENT_KEY_DOWN,.key={.mod=modifier,.key=key}};
+        SDL_Event event=keyEvent(key, modifier);
         scene.handleEvents(event);
         scene.settleTab();
         assert(scene.activeTab_==static_cast<Tab>(key-SDLK_1));
@@ -766,13 +1010,21 @@ int main(int argc,char **argv) {
                   .replace("FOLDER_TYPE", extract(header, "struct LibraryFolderItem"))
                   .replace("TAB_TYPE", extract(header, "enum class Tab"))
                   .replace("TAB_STATE", extract(header, "struct SelectorTabState"))
+                  .replace("BROWSE_MEMBERS", browse_members)
+                  .replace("NEXT_SELECTABLE", extract(recycler, "int nextSelectableIndex("))
+                  .replace("BROWSE_TO", extract(recycler, "void browseTo("))
                   .replace("PROJECTION", projection).replace("METHODS", methods))
         cls.temp = tempfile.TemporaryDirectory(prefix="asobmashow-menu-tabs-")
         cls.addClassCleanup(cls.temp.cleanup)
         path = Path(cls.temp.name) / "test.cpp"
         cls.binary = Path(cls.temp.name) / "test"
         path.write_text(source)
-        FixtureCompiler.from_environment(shared_headers=True).build([path], cls.binary, path.parent)
+        FixtureCompiler.from_environment(shared_headers=True).build(
+            [path, root / "src/scene/MainMenuBrowseInput.cpp",
+             root / "src/music_select/MusicSelectInputBindingAdapter.cpp",
+             root / "src/music_select/MusicSelectInputProcessor.cpp",
+             root / "src/input/InputBindingResolver.cpp"],
+            cls.binary, path.parent, standard=23, includes=[root / "src", root / "SDL/include"])
 
     def test_chart_reload_preserves_selection_after_download_or_score_reorder(self):
         root = Path(__file__).resolve().parents[1]
@@ -811,7 +1063,9 @@ int main(int argc,char **argv) {
             (root / "src/scene/MainMenuLibrary.h").read_text(), "struct FindBmsChartIdentity {") +
             ";\nFindBmsChartIdentity findBmsChartIdentity(const bms_parser::ChartMeta &meta) {"
             "return {meta.SHA256,meta.MD5}; }")  # Fixture inputs are canonical.
-        play_click = extract(production, "startButton->setOnClickListener([this]()")
+        methods += "\n" + extract((root / "src/scene/MainMenuBrowsing.cpp").read_text(),
+                                  "void MainMenuScene::activateSelection()")
+        play_click = extract(production, "startButton->setOnClickListener([this]")
         fixture = fixture.replace("PLAY_BUTTON_CALLBACK", play_click[play_click.index("{"):])
         fixture = fixture.replace("// AVAILABILITY_CACHE", extract(
             (root / "src/scene/MainMenuLibrary.h").read_text(),
@@ -846,6 +1100,11 @@ int main(int argc,char **argv) {
 
     def test_shell_shortcuts_precede_music_digit_handlers(self):
         subprocess.run([str(self.binary), "shell-shortcuts"], check=True)
+
+    def test_browsing_routes_to_one_pane_and_opens_folders_without_playing(self):
+        for scenario in ("browse", "browse-hierarchy", "browse-blocked", "browse-search", "browse-cabinet"):
+            with self.subTest(scenario=scenario):
+                subprocess.run([str(self.binary), scenario], check=True, timeout=5)
 
     def test_tab_selection_does_not_wait_for_preview_shutdown(self):
         for scenario in ("slow-preview-switch", "slow-preview-ir", "slow-preview-course", "slow-preview-play"):

@@ -476,6 +476,12 @@ void ChartFilterPanelView::buildStaticContent() {
   content->addView(difficultyContent);
 }
 
+TextInputBox *ChartFilterPanelView::focusedInput() const {
+  if (bpmMinBox->getSelected()) return bpmMinBox;
+  if (bpmMaxBox->getSelected()) return bpmMaxBox;
+  return nullptr;
+}
+
 void ChartFilterPanelView::refresh(const State &state, bool open) {
   currentState = state;
   if (!open) {

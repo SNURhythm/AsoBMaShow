@@ -4,6 +4,7 @@
 #include "../platform/SDLMainThread.h"
 #include "../i18n/Localization.h"
 #include "MainMenuScene.h"
+#include "MainMenuBrowseInput.h"
 #include "../downloads/DownloadService.h"
 #include "play/QuickRetrySummary.h"
 #include "../view/PlayStartButton.h"
@@ -718,6 +719,10 @@ const ChartMetaRecord &MainMenuScene::ChartListPageCache::get(int index) const {
 
 EventHandleResult MainMenuScene::handleEvents(SDL_Event &event) {
   trackSearchPointer(event);
+  if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+    browseWindowFocused_ = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+    resetBrowseInput();
+  }
   if (pendingTab_) return {};
   if (tutorial_ != nullptr && tutorial_->getVisible()) {
     (void)tutorial_->handleEvents(event);
@@ -756,17 +761,7 @@ EventHandleResult MainMenuScene::handleEvents(SDL_Event &event) {
     return {};
   }
 #endif
-  const bool shellModalOpen =
-      (playOptionsModalRoot && playOptionsModalRoot->getVisible()) ||
-      (parseLogModalRoot && parseLogModalRoot->getVisible()) ||
-      (musicModalRoot && musicModalRoot->getVisible()) ||
-      (tasksModalRoot && tasksModalRoot->getVisible()) ||
-      (rankingsModal && rankingsModal->isOpen())
-#if TARGET_OS_ANDROID
-      || (fileActionsModalRoot_ && fileActionsModalRoot_->getVisible())
-#endif
-      ;
-  if (!shellModalOpen &&
+  if (!shellModalOpen() &&
       (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
       (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0 &&
       event.key.key >= SDLK_1 && event.key.key <= SDLK_5) {
@@ -781,6 +776,7 @@ EventHandleResult MainMenuScene::handleEvents(SDL_Event &event) {
       if (!view->handleEvents(event)) return {};
     return scene->handleEvents(event);
   }
+  if (handleBrowseEvent(event)) return {};
   return Scene::handleEvents(event);
 }
 
@@ -801,6 +797,9 @@ bool MainMenuScene::renderViewBeforeScene(const View *) const {
 
 void MainMenuScene::selectTab(Tab tab) {
   if (!rootLayout || tab == activeTab_ || willStart.load() || pendingTab_) return;
+  resetBrowseInput();
+  focusFolder(-1);
+  setLibraryDrawerOpen(false);
   if (selectorTabActive()) {
     // Joining a preview and closing its audio device can take hundreds of
     // milliseconds. Keep every selector-tab transition asynchronous, including
@@ -1017,6 +1016,7 @@ MainMenuScene::MainMenuScene(ApplicationContext &context, bool showTutorial)
 {}
 
 MainMenuScene::~MainMenuScene() {
+  stopBrowseInput();
   stopReplayAndPreviewWork();
   if (findBmsModal_ != nullptr) findBmsModal_->cancelAndWait();
 }
@@ -1074,11 +1074,13 @@ void MainMenuScene::init() {
     buildTutorial();
     showTutorial_ = false;
   }
+  startBrowseInput();
   SDL_Log("Main Menu Scene Initialized");
 }
 
 void MainMenuScene::onInputQueueOverflow() {
   Scene::onInputQueueOverflow();
+  resetBrowseInput();
   if (decideOverlay_ && decideOverlay_->skin()) decideOverlay_->skin()->resetInput();
   searchPointerDown_ = false;
   if (auto *scene = activeUtilityTab()) scene->onInputQueueOverflow();
@@ -1108,6 +1110,7 @@ bool MainMenuScene::prepareForStorageMaintenance(std::string &error) {
 }
 
 void MainMenuScene::onPause() {
+  stopBrowseInput();
   if (readmeModal_) readmeModal_->hide();
   cancelPendingTabSwitch();
   if (auto *scene = activeUtilityTab()) scene->onPause();
@@ -1127,6 +1130,7 @@ void MainMenuScene::onPause() {
 }
 
 void MainMenuScene::onApplicationBackgroundChanged(bool background) {
+  if (background) resetBrowseInput();
   if (musicTab_) musicTab_->onApplicationBackgroundChanged(background);
   if (decideOverlay_ && decideOverlay_->skin()) {
     decideOverlay_->skin()->backgroundChanged(background);
@@ -1147,6 +1151,7 @@ void MainMenuScene::onResume() {
   // Gameplay selections belong to the committed profile even when its score
   // attachment is temporarily unavailable.
   reloadProfileSelectionsFromSettings();
+  startBrowseInput();
   if (scoreQueryReady) {
     if (refreshScoreClearRankViews().has_value()) {
       scoreClearRanks = {};
@@ -1358,6 +1363,7 @@ void MainMenuScene::refreshTasksButton() {
 
 void MainMenuScene::resetViewBindings() {
   tutorial_ = nullptr;
+  browseFolderKey_.clear();
   addFolderButton_ = nullptr;
   tutorialRightScroll_ = nullptr;
   detailsContent_ = nullptr;
@@ -1524,6 +1530,8 @@ void MainMenuScene::initView(ApplicationContext &context) {
       [](const LibraryFolderItem &a, const LibraryFolderItem &b) {
         return a.key == b.key;
       });
+  recyclerView->keyboardNavigationEnabled = false;
+  folderRecyclerView->keyboardNavigationEnabled = false;
   chartSession->EnsureSchema();
   chart_library_platform::refreshFolderAccess(
       chartSession->SelectEffectiveEntries());
@@ -1693,6 +1701,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
                                       int idx, bool isSelected) {
     auto *folderView = dynamic_cast<LibraryFolderItemView *>(view);
     if (folderView != nullptr) {
+      folderView->setBrowseFocus(item.key == browseFolderKey_);
       // Folder metadata stays raw; only application-owned folder kinds have
       // translated labels. Rebinding preserves the list's selection and scroll.
       std::string label = item.label;
@@ -2440,18 +2449,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
   startButton = playStart;
   startButtonText = playStart->label();
   startButton->setName("mainMenuStart");
-  startButton->setOnClickListener([this]() {
-    if (willStart.load()) {
-      return;
-    }
-    const auto selectedRecord = selectedRecordSnapshot();
-    if (activeFolder.type == LibraryFolderItem::Type::Course &&
-        (!selectedRecord.has_value() || selectedRecord->courseStart)) {
-      startSelectedCourse();
-      return;
-    }
-    startSelectedChart();
-  });
+  startButton->setOnClickListener([this] { activateSelection(); });
   replayButtonSlot = new View();
   replayButtonSlot->setFlex(1)->setMinWidth(0)->setHeight(kMenuActionHeight);
   replayButtonSlot->setAlignItems(YGAlignStretch);
@@ -2748,12 +2746,7 @@ void MainMenuScene::buildEmptyLibraryView(View *parent) {
       ->setOnClickListener([this] { handleSelectorAction("add-folder"); });
 #endif
   add(actions, "emptyClear", "menu.selector.clear_search", ui_icons::kXmark, true)
-      ->setOnClickListener([this] {
-        searchText.clear();
-        searchBox->setEditingText({});
-        rootLayout->findViewByName("mainMenuSearchHint")->setVisible(true);
-        reloadChartList();
-      });
+      ->setOnClickListener([this] { clearSearch(); });
   add(actions, "emptyReset", "menu.selector.reset_filters", kIconFilter, false)
       ->setOnClickListener([this] {
         const auto sort = chartRecordFilters.sort;
@@ -3538,7 +3531,7 @@ void MainMenuScene::reloadFolderItems(bool preserveViewState) {
 
   const int folderCount = static_cast<int>(folders.size());
   folderRecyclerView->setItems(std::move(folders));
-  const bool sidebarFolderSelected = !temporaryChartFolder.has_value();
+  const bool sidebarFolderSelected = folderCount > 0 && !temporaryChartFolder.has_value();
   folderRecyclerView->selectedIndex = sidebarFolderSelected ? activeIndex : -1;
   if (preserveViewState) {
     const float maxOffset =
@@ -4629,7 +4622,7 @@ void MainMenuScene::selectChartByPathAfterReload(
   }
 }
 
-void MainMenuScene::selectFolder(LibraryFolderItem item) {
+void MainMenuScene::selectFolder(LibraryFolderItem item, bool toggleExpansion) {
   const bool clearedSameFolderScope = clearSameFolderScope();
   auto toggleExpandedFolder = [this](const std::string &key) {
     const auto it = expandedLibraryFolders.find(key);
@@ -4653,7 +4646,7 @@ void MainMenuScene::selectFolder(LibraryFolderItem item) {
   const bool chartQueryUnchanged = activeFolder.key == item.key;
   activeFolder = item;
   refreshChartFilterPanel();
-  if (item.expandable) {
+  if (item.expandable && toggleExpansion) {
     toggleExpandedFolder(item.key);
     reloadFolderItems(true);
   }
@@ -5454,19 +5447,7 @@ void MainMenuScene::startSelectedCourse() {
     } else if (searchText.empty()) {
       visibleMissingIndex = firstMissingIndex + 1;
     }
-    if (visibleMissingIndex >= 0) {
-      const int previous = recyclerView->selectedIndex;
-      if (previous >= 0 && previous < recyclerView->size() &&
-          previous != visibleMissingIndex && recyclerView->onUnselected) {
-        recyclerView->onUnselected(recyclerView->get(previous), previous);
-      }
-      recyclerView->selectedIndex = visibleMissingIndex;
-      recyclerView->rebindVisibleItems();
-      if (recyclerView->onSelected) {
-        recyclerView->onSelected(recyclerView->get(visibleMissingIndex),
-                                 visibleMissingIndex);
-      }
-    }
+    recyclerView->browseTo(visibleMissingIndex);
     refreshStartButtonForActiveFolder();
     return;
   }
@@ -9183,6 +9164,7 @@ bool MainMenuScene::needsContinuousPresentation() const {
 
 void MainMenuScene::update(float dt) {
   if (decideOverlay_ && decideOverlay_->getVisible()) {
+    resetBrowseInput();
     if (context.appInBackground.load()) return;
     applyReplayLoadCompletion();
     if (!decideOverlay_->getVisible()) return;
@@ -9317,6 +9299,7 @@ void MainMenuScene::update(float dt) {
       updatePanelLayout();
     }
   }
+  processBrowseInput();
 }
 
 void MainMenuScene::renderScene() {
@@ -9404,6 +9387,7 @@ void MainMenuScene::renderScene() {
 }
 
 void MainMenuScene::cleanupScene() {
+  stopBrowseInput();
   cancelPendingTabSwitch();
   if (musicTab_) musicTab_->cleanup();
   if (irTab_) irTab_->cleanup();

@@ -777,6 +777,51 @@ static void testRecyclerDistinguishesDirectSelectionFromBrowsing() {
   REQUIRE(direct == 2 && browsed == 1);
 }
 
+static void testRecyclerBrowsingEmptyAndSingleRows() {
+  RecyclerView<int> list([](int a, int b) { return a == b; });
+  list.setSize(200, 120);
+  list.itemHeight = 40;
+  list.onCreateView = [](const int &) { return new View(); };
+  int selections = 0;
+  list.onSelected = [&](const int &, int) { ++selections; };
+  SDL_Event event{};
+  event.type = SDL_EVENT_KEY_DOWN;
+  event.key.key = SDLK_DOWN;
+  list.handleEvents(event);
+  REQUIRE(list.selectedIndex == -1 && selections == 0);
+  list.setItems(std::vector<int>{1});
+  list.handleEvents(event);
+  event.key.repeat = true;
+  list.handleEvents(event);
+  REQUIRE(list.selectedIndex == 0 && selections == 1);
+}
+
+static void testSceneOwnedBrowsing() {
+  RecyclerView<int> list([](int a, int b) { return a == b; });
+  list.setSize(200, 120);
+  list.itemHeight = 40;
+  list.onCreateView = [](const int &) { return new View(); };
+  list.setItems(std::vector<int>{1, 2, 3, 4, 5, 6});
+  list.keyboardNavigationEnabled = false;
+  std::vector<int> changes;
+  list.onSelectedByPointer = [&](const int &, int) { REQUIRE(false); };
+  list.onSelected = [&](const int &item, int) { changes.push_back(item); };
+  list.onUnselected = [&](const int &item, int) { changes.push_back(-item); };
+  SDL_Event key{};
+  key.type = SDL_EVENT_KEY_DOWN;
+  key.key.key = SDLK_DOWN;
+  list.handleEvents(key);
+  REQUIRE(changes.empty() && list.selectedIndex == -1);
+  list.browseTo(5);
+  REQUIRE(list.scrollOffset == 120 && list.getViewByIndex(5));
+  list.revealIndex(1);
+  REQUIRE(list.scrollOffset == 40 && list.selectedIndex == 5);
+  list.browseTo(1);
+  list.browseTo(6);
+  REQUIRE((changes == std::vector<int>{6, -6, 2}));
+  REQUIRE(list.selectedIndex == 1);
+}
+
 static void testNavigationMayDestroyDispatchingViews() {
   for (const bool touch : {false, true}) {
     for (const bool throughButtonContent : {false, true}) {
@@ -994,6 +1039,8 @@ int main(int argc, char **argv) {
     testThemedButtonChangesWakePresentationAndThenSettle();
     testNavigationMayDestroyDispatchingViews();
     testRecyclerDistinguishesDirectSelectionFromBrowsing();
+    testRecyclerBrowsingEmptyAndSingleRows();
+    testSceneOwnedBrowsing();
     testRecyclerSkipsSectionHeadings();
     testCancelledTouchDoesNotClick();
     testDisabledSiblingDoesNotLeaveCoveredButtonGesturesStuck();
