@@ -1,3 +1,4 @@
+#include "ChartLaneOptions.h"
 #include "RAII.h"
 #include <algorithm>
 #include <atomic>

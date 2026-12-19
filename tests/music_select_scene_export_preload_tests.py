@@ -190,6 +190,7 @@ void runRandomSelectCase(bool autoplay, bool practice, const char *randomId,
   expect(manager.launches == 0 && scene.bars_.randomResolutions == 1,
          "unavailable random candidate does not launch");
   scene.bars_.randomSong = Bar{};
+  scene.context.settings.skinDoublePlayOption = 1;
   Preview sounds;
   scene.systemSound_ = &sounds;
   if (customDecide) scene.context.settings.skin.selectedSkinEntries.emplace(6, 1);
@@ -199,6 +200,8 @@ void runRandomSelectCase(bool autoplay, bool practice, const char *randomId,
   expect(manager.launches == 1 && scene.bars_.randomResolutions == 2 &&
          !scene.launchThread_.joinable(),
          "random select resolves once and launches the chosen ready chart");
+  expect(manager.gameplay && !manager.gameplay->doublePlayFlip,
+         "a cached single-play chart ignores saved DP flip");
   expect(sounds.decideSounds == (customDecide ? 0 : 1),
          "only built-in Decide plays the selection sound before handoff");
   expect(scene.bars_.rows[0].id.value == randomId &&
@@ -296,6 +299,7 @@ int main() {
   scene.preloadWorker_ = &worker;
   std::atomic_int audioLoads = 0;
   worker.configure([&](const ChartMetaRecord &, std::atomic_bool &) { ++audioLoads; });
+  scene.context.settings.skinDoublePlayOption = 1;
   scene.preloadedChart_ = std::make_unique<bms_parser::Chart>();
   scene.preloadedPath_ = scene.preloadedChart_->Meta.BmsPath;
   scene.pendingLaunch_ = MusicSelectScene::PendingPreloadLaunch{ChartMetaRecord{}, true, false};
@@ -304,6 +308,8 @@ int main() {
   ++scene.context.chartRepository.revision;
   scene.update(0);
   expect(manager.gameplay != nullptr, "pending preload must enter gameplay");
+  expect(manager.gameplay && !manager.gameplay->doublePlayFlip,
+         "a pending single-play launch ignores saved DP flip");
   expect(scene.directoryPublications == 0, "handoff must stop synchronous Hash restore/publication");
   expect(scene.inputConsumptions == 0, "handoff must stop input consumption");
   expect(scene.preloadedPath_.empty(), "same-tick revision must not queue shared audio after handoff");

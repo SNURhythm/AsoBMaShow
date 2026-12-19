@@ -80,6 +80,7 @@ void testCourseContinuationPreservesClubMode() {
       auto session = std::make_shared<CoursePlaySession>();
       session->entries.resize(2);
       session->entries[1].meta.BmsPath = path;
+      session->doublePlayFlip = true;
       session->preparedCourseCharts.resize(2);
       session->preparedCourseCharts[1] = parsePreparationFixture(path);
       if (savedStage) {
@@ -95,6 +96,8 @@ void testCourseContinuationPreservesClubMode() {
               "Club Beat course fixture advances to the second stage");
       require(result.launchedOptions.clubMode == (savedStage ? !clubMode : clubMode),
               "course continuation retains live Club Beat or the saved stage's retry setting");
+      require(!result.launchedOptions.doublePlayFlip && session->doublePlayFlip,
+              "a single-play stage leaves the course flip setting for later stages");
     }
   }
 }
@@ -364,6 +367,37 @@ void testActualDoublePlayFlipPreparation(std::string_view pathToTest) {
               std::ranges::count_if(originalFacts, [](const auto &fact) { return std::get<4>(fact); }) == 2,
           "GAME02 fixture includes both-side invisible notes, mines, LN ends and backspin");
   PreparationContext playContext;
+  if (pathToTest == "selected" || pathToTest == "preloaded") {
+    PreparedSelectorFixture selector;
+    auto &settings = selector.context.settings;
+    settings.selectedPlayOption = "ASSIGN:L123456789ABCDER";
+    settings.skinPlayer2RandomOption = 1;
+    settings.selectedLnMode = "CN";
+    std::unique_ptr<bms_parser::Chart> chart;
+    if (pathToTest == "selected") {
+      chart = selector.prepareSelected({.meta = original->Meta});
+    } else {
+      selector.preloadedChart_ = parsePreparationFixture(path);
+      selector.preloadedPath_ = path;
+      chart = selector.takePreloadedChart({.meta = original->Meta}, selector.lastPlayInfo,
+                                          selector.lastLnMode);
+    }
+    require(chart && selector.lastPlayInfo.option == settings.selectedPlayOption &&
+                !selector.lastPlayInfo.option2 && preparedLaneFacts(*chart) == originalFacts,
+            "a manual DP assignment already covers the second side");
+    PreparedGamePlayScene launch(playContext, std::move(chart),
+        {.playOption = selector.lastPlayInfo.option,
+         .playOption2 = selector.lastPlayInfo.option2, .longNoteMode = selector.lastLnMode});
+    std::string diagnostic;
+    const auto &meta = launch.chart->Meta;
+    const auto setup = replay::captureLocalReplaySetup(
+        {.chart = {.md5 = meta.MD5, .sha256 = meta.SHA256, .keyMode = meta.KeyMode},
+         .longNoteMode = selector.lastLnMode, .hasUndefinedLongNotes = true},
+        launch.attemptProvenance, diagnostic);
+    require(setup.has_value(), diagnostic);
+    require(replay::validateReplaySetup(*setup, replay::ReplaySetupSource::LocalCapture).valid(),
+            "manual DP launch produces a valid replay setup");
+  }
   for (const bool flip : {false, true}) {
     for (const bool mirror : {false, true}) {
       PreparedSelectorFixture selector;

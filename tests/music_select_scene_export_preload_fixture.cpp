@@ -2,6 +2,7 @@ namespace downloads {
 inline bool browserFocused = false;
 inline bool browserHasInputFocus() { return browserFocused; }
 }
+#include "REPOSITORY_ROOT/src/ChartLaneOptions.h"
 #include "REPOSITORY_ROOT/src/replay/ReplayExportJob.h"
 #include "REPOSITORY_ROOT/src/scene/ReplayRecordTask.h"
 #include "REPOSITORY_ROOT/tests/support/AllocationFailure.h"
@@ -109,7 +110,7 @@ int valueFromId(const std::string &) { return 0; }
 int normalizeChartLongNoteModeValue(int value) { return value; }
 void applyEffectiveLongNoteModeToChart(bms_parser::Chart &, int) {}
 void applyDoublePlayFlipToChart(bms_parser::Chart &) {
-  assert(false && "export preload fixture does not enable double-play flip");
+  assert(false && "single-play charts do not flip");
 }
 struct ModernChartResultRecord {};
 struct ReplayData {};
@@ -304,8 +305,9 @@ struct StartOptions {
 };
 struct GamePlayScene {
   std::unique_ptr<bms_parser::Chart> chart;
-  GamePlayScene(Context &, std::unique_ptr<bms_parser::Chart> value, StartOptions)
-      : chart(std::move(value)) {}
+  bool doublePlayFlip;
+  GamePlayScene(Context &, std::unique_ptr<bms_parser::Chart> value, StartOptions options)
+      : chart(std::move(value)), doublePlayFlip(options.doublePlayFlip) {}
 };
 struct SceneManager {
   int launches = 0;
@@ -398,7 +400,7 @@ struct MusicSelectScene {
   void executeEvent(const skin::Action &) { ++eventsDispatched; launchSelected(false, false); }
   void search(const std::string &) {}
   void launchCourse(const Bar &, bool) {}
-  void showDecideOverlay(const ChartMetaRecord &, bool, std::nullptr_t = {}, bool = true) {}
+  void showDecideOverlay(const ChartMetaRecord &, bool) {}
   void hideDecideOverlay() {}
   void syncToolbar() {}
   void refreshToolbarAvailability() {}

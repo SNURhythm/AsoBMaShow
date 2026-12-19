@@ -5459,8 +5459,10 @@ void MainMenuScene::startCourseDirect(
   showSelectedDecide(context, decideOverlay_, *firstMeta, {
       .gaugeType = session->gaugeType,
       .playOption = session->requestedPlayOption,
-      .playOption2 = session->requestedPlayOption2,
-      .doublePlayFlip = session->doublePlayFlip,
+      .playOption2 = play_options::usesSeparatePlayer2Option(
+                         firstMeta->IsDP, session->requestedPlayOption)
+                         ? session->requestedPlayOption2 : "NORMAL",
+      .doublePlayFlip = firstMeta->IsDP && session->doublePlayFlip,
       .courseSession = session});
   startReplayLoadWorker(
       [this, session, selectedLongNoteMode](std::shared_ptr<std::atomic_bool> cancelled) {
@@ -5512,7 +5514,7 @@ void MainMenuScene::startCourseDirect(
           options.playOptionSeed = playInfo.seed;
           options.playOption2 = playInfo.option2;
           options.playOption2Seed = playInfo.seed2;
-          options.doublePlayFlip = session->doublePlayFlip;
+          options.doublePlayFlip = (*chart)->Meta.IsDP && session->doublePlayFlip;
           options.longNoteMode = selectedLongNoteMode;
           options.assistOption = session->assistOption;
           options.playback = course_rules::kRequiredPlaybackRate;
@@ -5647,7 +5649,8 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
       .gaugeAutoShift = gaugeAutoShift,
       .gaugeAutoShiftLowerBound = gaugeAutoShiftLowerBound,
       .playOption = playOption,
-      .playOption2 = record.meta.IsDP ? playOption : "NORMAL",
+      .playOption2 = play_options::usesSeparatePlayer2Option(record.meta.IsDP, playOption)
+                         ? playOption : "NORMAL",
       .longNoteMode = selectedLongNoteMode,
       .assistOption = assistOption,
       .pacemakerTarget = pacemakerTarget,
@@ -7963,7 +7966,8 @@ void MainMenuScene::startAutoPlayPlayback(const ChartMetaRecord &record) {
       .autoPlay = true,
       .gaugeType = selections.gaugeType,
       .playOption = selections.playOption,
-      .playOption2 = record.meta.IsDP ? selections.playOption : "NORMAL"});
+      .playOption2 = play_options::usesSeparatePlayer2Option(record.meta.IsDP, selections.playOption)
+                         ? selections.playOption : "NORMAL"});
   startReplayLoadWorker([this, record, selections, randomInfo, autoPlayPlayback,
                          autoPlayRuleset](std::shared_ptr<std::atomic_bool> cancelled) {
     if (previewWorker_) previewWorker_->stop();

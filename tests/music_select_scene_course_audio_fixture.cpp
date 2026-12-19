@@ -1,3 +1,4 @@
+#include "REPOSITORY_ROOT/src/ChartLaneOptions.h"
 #include "REPOSITORY_ROOT/src/audio/AudioMix.h"
 #include "REPOSITORY_ROOT/tests/support/AllocationFailure.h"
 
@@ -13,6 +14,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <tuple>
 
 const auto uiThread = std::this_thread::get_id();
 void assertUi() { assert(std::this_thread::get_id() == uiThread); }
@@ -37,17 +39,17 @@ struct Gate {
 };
 Gate parseGate, audioGate;
 void SDL_Log(const char *, ...) {}
-bool parseSuccess = true;
+bool parseSuccess = true, parsedDoublePlay = true;
 bool throwDuringParse = false;
 
 namespace bms_parser {
-struct ChartMeta { std::string BmsPath; };
+struct ChartMeta { std::string BmsPath; bool IsDP = true; };
 struct Chart {
   inline static std::atomic_int alive = 0;
   ChartMeta Meta;
   int constraints = 0, longNoteMode = 0;
   bool requestedDoublePlayFlip = false;
-  explicit Chart(std::string path) : Meta{std::move(path)} { ++alive; }
+  explicit Chart(std::string path) : Meta{std::move(path), parsedDoublePlay} { ++alive; }
   ~Chart() { --alive; }
 };
 }
@@ -65,9 +67,17 @@ struct MusicSelectBar {
 struct Settings {
   int skinPlayer2RandomOption = 0, skinDoublePlayOption = 0;
   bool inputKeysoundEnabled = true, gameplayClubModeEnabled = false;
+  std::string playOption = "RANDOM";
 };
 namespace main_menu_profile {
-struct Selections { static Selections fromSettings(const Settings &) { assertUi(); return {}; } };
+struct Selections {
+  int gaugeType = 2;
+  std::string playOption = "RANDOM";
+  static Selections fromSettings(const Settings &settings) {
+    assertUi();
+    return {.playOption = settings.playOption};
+  }
+};
 }
 namespace replay {
 std::optional<std::string> beatorajaReplayOptionName(int value) { assertUi(); return value == 1 ? "MIRROR" : "NORMAL"; }
@@ -117,7 +127,7 @@ std::shared_ptr<CoursePlaySession> buildCourseGameplaySession(
   session->assistOption = "ASSIST";
   session->autoKeySound = !request.inputKeysoundEnabled;
   session->doublePlayFlip = request.doublePlayFlip;
-  session->requestedPlayOption = "RANDOM";
+  session->requestedPlayOption = request.selections.playOption;
   session->requestedPlayOption2 = request.player2PlayOption;
   session->records = std::move(request.records);
   return session;
@@ -138,6 +148,7 @@ PlayOptionReplayInfo applySelectedPlayOptions(
     bms_parser::Chart &chart, const std::string &first, const std::string &second,
     bool doublePlayFlip) {
   chart.requestedDoublePlayFlip = doublePlayFlip;
+  if (!usesSeparatePlayer2Option(chart.Meta.IsDP, first)) return {.option = first, .seed = 123};
   return {first, second, 123, 456};
 }
 }
@@ -267,7 +278,19 @@ struct MusicSelectScene {
     preloadStopped = true;
     if (beforeLaunchWorker) beforeLaunchWorker();
   }
-  void showDecideOverlay(const ChartMetaRecord &, bool, const std::shared_ptr<CoursePlaySession> &) { assertUi(); overlayVisible = true; }
+  struct Overlay {
+    void setChart(const ChartMetaRecord &) { assert(false); }
+    void setVisible(bool) { assert(false); }
+  } overlay, *decideOverlay_ = &overlay;
+  StartOptions initialDecide{};
+  void suspendForDecide() { assertUi(); }
+  bool showSelectedDecide(auto &, Overlay *, const auto &, const StartOptions &options, auto beforeShow) {
+    beforeShow();
+    initialDecide = options;
+    overlayVisible = true;
+    return true;
+  }
+  void showDecideOverlay(const ChartMetaRecord &, bool, const std::shared_ptr<CoursePlaySession> &);
   void hideDecideOverlay() { assertUi(); overlayVisible = false; }
   void stopInputListening() { assertUi(); }
   void startInputListening() { assertUi(); }
@@ -462,6 +485,35 @@ void testAsyncCourseLifecycle(bool folderAutoplay = false) {
   assert(bms_parser::Chart::alive == 0 && "teardown must release undrained completion ownership");
 }
 
+void testDecideChartOptions() {
+  for (const auto &[dp, first, second] : {
+           std::tuple{false, "RANDOM", "NORMAL"},
+           std::tuple{true, "RANDOM", "MIRROR"},
+           std::tuple{true, "ASSIGN:L123456789ABCDER", "NORMAL"}}) {
+    parsedDoublePlay = dp;
+    MusicSelectScene scene;
+    scene.context.settings = {1, 1};
+    scene.context.settings.playOption = first;
+    scene.context.jukebox.success = true;
+    MusicSelectBar course;
+    course.courseCharts = {{{"song.bms", dp}}};
+    const auto &initial = scene.initialDecide;
+    scene.showDecideOverlay(course.courseCharts.front(), false, {});
+    assert(initial.playOption == first && initial.gaugeType == 2);
+    assert(initial.playOption2.value_or("NORMAL") == second);
+    assert(initial.doublePlayFlip == dp);
+    scene.launchCourse(course, false);
+    assert(initial.courseSession && initial.gaugeType == 3);
+    assert(initial.playOption2.value_or("NORMAL") == second);
+    assert(initial.doublePlayFlip == dp);
+    scene.finish();
+    const auto &prepared = scene.manager.gameplay->options;
+    assert(prepared.playOption2.value_or("NORMAL") == initial.playOption2.value_or("NORMAL"));
+    assert(prepared.doublePlayFlip == initial.doublePlayFlip);
+    assert(prepared.courseSession->doublePlayFlip && "keep the setting for subsequent DP stages");
+  }
+}
+
 void testAsyncCourseOptionsAndParseRetry() {
   resetGates();
   MusicSelectScene scene;
@@ -595,6 +647,7 @@ int main(int argc, char **argv) {
   else if (test == "testAsyncCourseLifecycle()") testAsyncCourseLifecycle();
   else if (test == "testAsyncCourseLifecycle(true)") testAsyncCourseLifecycle(true);
   else if (test == "testAsyncCourseOptionsAndParseRetry()") testAsyncCourseOptionsAndParseRetry();
+  else if (test == "testDecideChartOptions()") testDecideChartOptions();
   else if (test == "testCourseFailureWhileApplicationBackgrounded()") testCourseFailureWhileApplicationBackgrounded();
   else if (test == "testCourseWorkerAdmissionFailure()") testCourseWorkerAdmissionFailure();
   else return 2;

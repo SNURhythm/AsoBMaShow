@@ -6125,7 +6125,7 @@ bool GamePlayScene::startCourseChartAtCurrentIndex() {
     nextOptions.playOptionSeed = playInfo.seed;
     nextOptions.playOption2 = playInfo.option2;
     nextOptions.playOption2Seed = playInfo.seed2;
-    nextOptions.doublePlayFlip = session->doublePlayFlip;
+    nextOptions.doublePlayFlip = nextChart->Meta.IsDP && session->doublePlayFlip;
     nextOptions.longNoteMode = options.longNoteMode;
     nextOptions.assistOption = session->assistOption;
     nextOptions.playback = course_rules::kRequiredPlaybackRate;

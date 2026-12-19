@@ -1,3 +1,4 @@
+#include "REPOSITORY_ROOT/src/ChartLaneOptions.h"
 #include "REPOSITORY_ROOT/src/replay/ReplayExportJob.h"
 #include "REPOSITORY_ROOT/src/i18n/Localization.h"
 #include "REPOSITORY_ROOT/src/scene/ReplayRecordTask.h"

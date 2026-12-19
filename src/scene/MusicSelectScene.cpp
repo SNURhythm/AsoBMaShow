@@ -2243,17 +2243,21 @@ void MusicSelectScene::showDecideOverlay(
   if (!decideOverlay_) return;
   const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
+  const auto &player1 = course ? course->requestedPlayOption : selections.playOption;
   StartOptions options{
       .autoPlay = autoplay,
       .gaugeType = course ? course->gaugeType : selections.gaugeType,
-      .playOption = course ? course->requestedPlayOption : selections.playOption,
-      .playOption2 = course ? course->requestedPlayOption2 : std::string(
-          replay::beatorajaReplayOptionName(context.settings.skinPlayer2RandomOption)
-              .value_or("NORMAL")),
-      .doublePlayFlip = course ? course->doublePlayFlip : context.settings.skinDoublePlayOption == 1,
+      .playOption = player1,
+      .doublePlayFlip = record.meta.IsDP &&
+          (course ? course->doublePlayFlip : context.settings.skinDoublePlayOption == 1),
       .tableName = table.name,
       .tableLevel = table.level,
       .courseSession = course};
+  if (play_options::usesSeparatePlayer2Option(record.meta.IsDP, player1)) {
+    options.playOption2 = course ? course->requestedPlayOption2 : std::string(
+        replay::beatorajaReplayOptionName(context.settings.skinPlayer2RandomOption)
+            .value_or("NORMAL"));
+  }
   if (showSelectedDecide(context, decideOverlay_, record.meta, options,
                          [this] { suspendForDecide(); })) return;
   decideOverlay_->setChart(record);
@@ -2348,7 +2352,7 @@ void MusicSelectScene::tryCompletePendingPreloadLaunch() {
       .playOptionSeed = preloadedPlayInfo.seed,
       .playOption2 = preloadedPlayInfo.option2,
       .playOption2Seed = preloadedPlayInfo.seed2,
-      .doublePlayFlip = doublePlayFlip,
+      .doublePlayFlip = preparedChart->Meta.IsDP && doublePlayFlip,
       .longNoteMode = preloadedLnMode,
       .assistOption = selections.assistOption,
       .pacemakerTarget = selections.pacemakerTarget,
@@ -2383,7 +2387,7 @@ std::unique_ptr<bms_parser::Chart> MusicSelectScene::takePreloadedChart(
   }
   const auto selections =
       main_menu_profile::Selections::fromSettings(context.settings);
-  if (context.settings.skinDoublePlayOption == 1) {
+  if (cached->Meta.IsDP && context.settings.skinDoublePlayOption == 1) {
     applyDoublePlayFlipToChart(*cached);
   }
   if (!play_options::applyPlayOptionModifier(
@@ -2391,7 +2395,7 @@ std::unique_ptr<bms_parser::Chart> MusicSelectScene::takePreloadedChart(
           playInfo.seed, "music-select")) {
     return nullptr;
   }
-  if (cached->Meta.IsDP) {
+  if (play_options::usesSeparatePlayer2Option(cached->Meta.IsDP, selections.playOption)) {
     const auto player2 = replay::beatorajaReplayOptionName(
         context.settings.skinPlayer2RandomOption);
     if (!player2 || !play_options::applyPlayOptionModifier(
@@ -2539,7 +2543,7 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
           .playOptionSeed = preloadedPlayInfo.seed,
           .playOption2 = preloadedPlayInfo.option2,
           .playOption2Seed = preloadedPlayInfo.seed2,
-          .doublePlayFlip = doublePlayFlip,
+          .doublePlayFlip = preparedChart->Meta.IsDP && doublePlayFlip,
           .longNoteMode = preloadedLnMode,
           .assistOption = selections.assistOption,
           .pacemakerTarget = selections.pacemakerTarget,
@@ -2604,7 +2608,7 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
             resetLaunching();
             return;
           }
-          if (chart->Meta.IsDP) {
+          if (play_options::usesSeparatePlayer2Option(chart->Meta.IsDP, selections.playOption)) {
             if (!player2PlayOption ||
                 !play_options::applyPlayOptionModifier(
                     *chart, std::string(*player2PlayOption), std::nullopt, 1,
@@ -2654,7 +2658,7 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
                     .playOptionSeed = playInfo.seed,
                     .playOption2 = playInfo.option2,
                     .playOption2Seed = playInfo.seed2,
-                    .doublePlayFlip = doublePlayFlip,
+                    .doublePlayFlip = (*preparedChart)->Meta.IsDP && doublePlayFlip,
                     .longNoteMode = lnMode,
                     .assistOption = selections.assistOption,
                     .pacemakerTarget = selections.pacemakerTarget,
@@ -2807,7 +2811,7 @@ void MusicSelectScene::launchCourseStage(std::shared_ptr<CoursePlaySession> sess
                     .playOptionSeed = playInfo.seed,
                     .playOption2 = playInfo.option2,
                     .playOption2Seed = playInfo.seed2,
-                    .doublePlayFlip = session->doublePlayFlip,
+                    .doublePlayFlip = (*preparedChart)->Meta.IsDP && session->doublePlayFlip,
                     .longNoteMode = session->longNoteMode,
                     .assistOption = session->assistOption,
                     .tableName = tableContext.name,

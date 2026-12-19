@@ -383,7 +383,8 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
       .autoPlay = true,
       .gaugeType = selections.gaugeType,
       .playOption = selections.playOption,
-      .playOption2 = record.meta.IsDP ? selections.playOption : "NORMAL",
+      .playOption2 = play_options::usesSeparatePlayer2Option(record.meta.IsDP, selections.playOption)
+                         ? selections.playOption : "NORMAL",
       .tableName = table.name,
       .tableLevel = table.level}, [this] { suspendForDecide(); });
   const audio::PlaybackRate playback{.percent = context.settings.selectedPlaybackRatePercent,

@@ -201,6 +201,9 @@ class MusicSelectSceneBehaviorTests(unittest.TestCase):
     def test_course_real_worker_captures_options_and_recovers_from_parse_failure(self):
         self.run_course_audio_fixture("testAsyncCourseOptionsAndParseRetry()")
 
+    def test_decide_uses_only_options_applied_to_the_current_chart(self):
+        self.run_course_audio_fixture("testDecideChartOptions()")
+
     def test_course_deferred_failure_does_not_revive_background_audio(self):
         self.run_course_audio_fixture("testCourseFailureWhileApplicationBackgrounded()")
 
@@ -210,6 +213,7 @@ class MusicSelectSceneBehaviorTests(unittest.TestCase):
     def run_course_audio_fixture(self, test_name):
         source = read_music_select_scene()
         signatures = [
+            "void MusicSelectScene::showDecideOverlay(const ChartMetaRecord &record, bool autoplay, const std::shared_ptr<CoursePlaySession> &course)",
             "void MusicSelectScene::launchCourse(const MusicSelectBar &bar, bool autoplay)",
             "void MusicSelectScene::launchCourseStage(std::shared_ptr<CoursePlaySession> session, const ChartMetaRecord &record, bool reminderSkipped)",
             "void MusicSelectScene::resetFailedLaunch(std::uint64_t generation)",

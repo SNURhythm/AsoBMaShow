@@ -1,3 +1,4 @@
+#include "REPOSITORY_ROOT/src/ChartLaneOptions.h"
 #include "REPOSITORY_ROOT/tests/support/AllocationFailure.h"
 #include <atomic>
 #include <cassert>
@@ -9,7 +10,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -53,9 +53,7 @@ std::unique_ptr<bms_parser::Chart> parseChart(
 }
 bool applyPlayOptionModifier(bms_parser::Chart &, const auto &option, std::nullopt_t,
                              int side, int &, int &, const char *) {
-  if constexpr (std::is_same_v<std::decay_t<decltype(option)>, std::string>) {
-    assert(side == 1 && option == "NORMAL");
-  }
+  assert((side == 0 || side == 1) && option == "NORMAL");
   return true;
 }
 }
@@ -161,7 +159,8 @@ struct MusicSelectScene {
   void launch() {
     ChartMetaRecord record;
     struct {
-      int playOption = 0, longNoteMode = 0, gaugeType = 0, gaugeAutoShift = 0;
+      std::string playOption = "NORMAL";
+      int longNoteMode = 0, gaugeType = 0, gaugeAutoShift = 0;
       int gaugeAutoShiftLowerBound = 0, assistOption = 0, pacemakerTarget = 0;
       int ruleset = 0;
     } selections;

@@ -1,3 +1,4 @@
+#include "REPOSITORY_ROOT/src/ChartLaneOptions.h"
 #include "REPOSITORY_ROOT/src/audio/AudioMix.h"
 #include "REPOSITORY_ROOT/src/audio/PlaybackRate.h"
 #include "REPOSITORY_ROOT/src/scene/ReplayRecordTask.h"
