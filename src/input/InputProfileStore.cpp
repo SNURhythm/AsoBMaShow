@@ -2,15 +2,12 @@
 #include "LegacyScancodeMigration.h"
 
 #include "../AtomicFile.h"
-
-#include "../../yoga/lib/nlohmann/json.hpp"
+#include "../VersionedJson.h"
 
 #include <algorithm>
 #include <cstdint>
-#include <fstream>
 #include <stdexcept>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace {
@@ -438,40 +435,22 @@ InputProfileLoadResult defaultsResult(InputProfileLoadStatus status,
 
 InputProfileLoadResult
 InputProfileStore::load(const std::filesystem::path &path) {
-  std::error_code filesystemError;
-  const bool exists = std::filesystem::exists(path, filesystemError);
-  if (filesystemError) {
-    return defaultsResult(InputProfileLoadStatus::IoError,
-                          "Unable to inspect input profile: " +
-                              filesystemError.message());
-  }
-  if (!exists) {
+  const auto loaded = versioned_json::loadObject(path);
+  if (loaded.status == versioned_json::LoadStatus::Missing) {
     return defaultsResult(InputProfileLoadStatus::MissingDefaults,
                           "Input profile is missing; using defaults.");
   }
 
-  std::ifstream input(path, std::ios::binary);
-  if (!input.is_open()) {
+  if (loaded.status == versioned_json::LoadStatus::IoError) {
     return defaultsResult(InputProfileLoadStatus::IoError,
-                          "Unable to open input profile.");
+                          "Unable to read input profile.");
+  }
+  if (loaded.status != versioned_json::LoadStatus::Loaded) {
+    return defaultsResult(InputProfileLoadStatus::InvalidDocument,
+                          "Invalid input profile document.");
   }
   try {
-    const Json document = Json::parse(input);
-    if (input.bad()) {
-      return defaultsResult(InputProfileLoadStatus::IoError,
-                            "Unable to read input profile.");
-    }
-    // Like versioned settings, require real EOF. The JSON lexer can stop at
-    // a raw NUL and silently ignore the rest of a damaged profile.
-    if (!input.eof()) {
-      return defaultsResult(InputProfileLoadStatus::InvalidDocument,
-                            "Unexpected NUL in input profile.");
-    }
-    if (!document.is_object()) {
-      return defaultsResult(InputProfileLoadStatus::InvalidDocument,
-                            "Input profile root must be an object.");
-    }
-
+    const auto &document = loaded.document;
     const auto &version = document.at("schemaVersion");
     if (!version.is_number_integer() ||
         (!version.is_number_unsigned() && version.get<std::int64_t>() < 0)) {
@@ -574,8 +553,7 @@ InputProfileStore::load(const std::filesystem::path &path) {
     result.profile.sanitize(result.diagnostics);
     return result;
   } catch (const std::exception &error) {
-    return defaultsResult(input.bad() ? InputProfileLoadStatus::IoError
-                                      : InputProfileLoadStatus::InvalidDocument,
+    return defaultsResult(InputProfileLoadStatus::InvalidDocument,
                           "Invalid input profile: " +
                               std::string(error.what()));
   }

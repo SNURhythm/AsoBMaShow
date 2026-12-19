@@ -29,6 +29,9 @@ struct LoadResult {
   std::vector<std::string> diagnostics;
 };
 
+// Read one complete object, leaving schema handling to the caller.
+LoadResult loadObject(const std::filesystem::path &path);
+
 LoadResult loadAndMigrate(const std::filesystem::path &path,
                           int currentVersion,
                           std::span<const Migration> migrations);

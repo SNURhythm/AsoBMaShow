@@ -884,6 +884,8 @@ int main() {
                 mediaAgain.profile.bindings[1].control.index == media.profile.bindings[1].control.index,
             "SDL3 bindings are not migrated a second time");
 
+    require(InputProfileStore::load(testRoot).status == InputProfileLoadStatus::IoError,
+            "an unreadable input path does not prove profile corruption");
     const auto malformedPath = testRoot / "malformed.json";
     writeFile(malformedPath, "{ not valid json");
     const std::string malformedBefore = readFile(malformedPath);
