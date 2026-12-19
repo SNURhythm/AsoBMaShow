@@ -166,8 +166,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if scenario == "ignore-range":
             offset = 0
+        partial_size = 16384
         payload = b"a" * 16384 + b"b" * 16384 + b"c" * 32768
-        if scenario == "exhausted" or scenario.startswith("prompt-"):
+        if scenario == "prompt-resume":
+            # A 16 KiB response can still be buffered when the connection
+            # drops. Send enough to checkpoint on each of the four failed
+            # requests, leaving a fifth part for the approved resume.
+            partial_size = 256 * 1024
+            payload = b"".join(part * partial_size
+                               for part in (b"a", b"b", b"c", b"d", b"e"))
+        elif scenario == "exhausted" or scenario.startswith("prompt-"):
             payload += b"d" * 65536
         self.send_response(206 if offset else 200)
         self.send_header("Content-Length", str(len(payload) - offset))
@@ -183,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
                 attempt <= (4 if scenario.startswith("prompt-") else
                             2 if scenario == "resume" else 1))
         try:
-            self.wfile.write(payload[offset:offset + 16384] if drop else payload[offset:])
+            self.wfile.write(payload[offset:offset + partial_size] if drop else payload[offset:])
             self.wfile.flush()
             if drop:
                 time.sleep(0.1)  # Deliver the partial body before disconnecting.

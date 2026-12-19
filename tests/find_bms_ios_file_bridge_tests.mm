@@ -361,18 +361,20 @@ void exerciseDownloadRecoveryDecision(const std::string &origin,
       std::ifstream input(destination, std::ios::binary);
       const std::string actual{std::istreambuf_iterator<char>(input),
                                 std::istreambuf_iterator<char>()};
-      expect(actual == std::string(16384, 'a') + std::string(16384, 'b') +
-                         std::string(32768, 'c') + std::string(65536, 'd'),
-             "user-approved resume preserves the complete archive");
+      constexpr size_t partSize = 256 * 1024;
+      std::string expected;
+      for (char part = 'a'; part <= 'e'; ++part) expected.append(partSize, part);
+      expect(actual == expected, "user-approved resume preserves the complete archive");
       std::string history;
       std::string historyError;
       const bool readHistory = DownloadURLTextIOS(
           origin + "/retry-stats?scenario=" + scenario, history, historyError);
       const auto lastOffset = history.find_last_of(',');
       // Foundation may retain fewer bytes than the server sent before a drop.
+      const auto resumedAt = lastOffset == std::string::npos
+                                 ? 0 : std::stoull(history.substr(lastOffset + 1));
       expect(readHistory && std::count(history.begin(), history.end(), ',') == 4 &&
-                 lastOffset != std::string::npos &&
-                 std::stoull(history.substr(lastOffset + 1)) > 0,
+                 resumedAt > 0 && resumedAt <= 4 * partSize,
              "user-approved resume continues the retained partial file");
       std::cout << "user recovery requests=" << history << '\n';
     } else {
