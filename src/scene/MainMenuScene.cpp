@@ -5670,6 +5670,10 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
        options = std::move(options)](std::shared_ptr<std::atomic_bool> cancelled) mutable {
         if (previewWorker_) previewWorker_->stop();
         if (cancelled->load()) return;
+        const auto restoreSelection = [this] {
+          resetStartLoadingUi();
+          reselectCurrentChart();
+        };
         context.jukebox.setDecodedAssetCache(previewDecodedAssets_);
         ScopeExit releasePreparationCache([this] { context.jukebox.setDecodedAssetCache(nullptr); });
 
@@ -5681,7 +5685,7 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
                                           chartRandomInfo.values, *cancelled);
         }
         if (!chart || cancelled->load()) {
-          queueReplayLoadCompletion([this] { resetStartLoadingUi(); });
+          queueReplayLoadCompletion(restoreSelection);
           return;
         }
         context.jukebox.stop();
@@ -5689,7 +5693,7 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
           const auto loaded = context.jukebox.loadChart(*chart, true, *cancelled);
           if (!loaded.success || cancelled->load()) {
             SDL_Log("Gameplay preparation failed: %s", loaded.diagnostic.c_str());
-            queueReplayLoadCompletion([this] { resetStartLoadingUi(); });
+            queueReplayLoadCompletion(restoreSelection);
             return;
           }
         }

@@ -33,6 +33,7 @@ void applyEffectiveLongNoteModeToChart(bms_parser::Chart &, int) {}
 namespace pacemaker { std::string normalizeTargetId(std::string id) { return id; } }
 namespace play_options {
 int parses = 0;
+bool failParse = false;
 std::string normalizePlayOption(std::string option) { return option; }
 bool isNormalPlayOption(const std::string &option) { return option == "NORMAL"; }
 struct PlayOptionReplayInfo {
@@ -50,6 +51,7 @@ PlayOptionReplayInfo applySelectedPlayOptions(bms_parser::Chart &chart, const st
 std::unique_ptr<bms_parser::Chart> parseChart(const auto &, const auto &, const auto &,
                                             const auto &, std::atomic_bool &) {
   ++parses;
+  if (failParse) return nullptr;
   return std::make_unique<bms_parser::Chart>();
 }
 }
@@ -135,6 +137,8 @@ struct Scene {
     launched = chart; launchedOptions = std::move(options); selectedChartReusableForStart = false;
   }
   void resetStartLoadingUi() { willStart = false; }
+  int previewRestarts = 0;
+  void reselectCurrentChart() { if (!willStart) ++previewRestarts; }
   std::function<void()> pendingLoad;
   void startReplayLoadWorker(auto work) {
     pendingLoad = [work = std::move(work)]() mutable { work(std::make_shared<std::atomic_bool>(false)); };
@@ -154,6 +158,7 @@ int main() {
       scene.startChartDirect({});
       require(scene.launched == previewChart && play_options::parses == 0,
               "Play must reuse the preview chart for lane modifiers without reparsing");
+      require(scene.previewRestarts == 0, "gameplay must keep ownership of the prepared audio");
       require(scene.context.jukebox.loads == 0,
               "completed preview must not reload resources for lane modifiers");
       require(scene.launched->modifierApplications == (option == "NORMAL" ? 0 : 1),
@@ -202,6 +207,15 @@ int main() {
     failed.startChartDirect({});
     require(!failed.launched && failed.selectedChart->modifierApplications == 0,
             "failed resource preparation must not mutate the reusable chart");
+    require(failed.previewRestarts == 1, "audio failure must restore the stopped preview");
+
+    Scene unreadable;
+    unreadable.selectedChart.reset();
+    play_options::failParse = true;
+    unreadable.startChartDirect({});
+    play_options::failParse = false;
+    require(!unreadable.launched && unreadable.previewRestarts == 1,
+            "parse failure must restore the selection after dismissing Decide");
 
     Scene consumed;
     consumed.profileSelections.playOption = "RANDOM";
