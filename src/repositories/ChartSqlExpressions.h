@@ -130,11 +130,13 @@ inline std::string storedOrLegacyBmsPathMatchCondition(
     std::string_view chartPathExpression) {
   const std::string storedPath(storedPathExpression);
   const std::string chartPath(chartPathExpression);
-  return storedPath + " != '' AND " + chartPath + " != '' AND (" +
-         chartPath + " = " + storedPath + " OR " + chartPath + " = '" +
-         std::string(kStoredDocumentsBmsPrefix) + "' || " + storedPath +
-         " OR " + storedPath + " = '" +
-         std::string(kStoredDocumentsBmsPrefix) + "' || " + chartPath + ")";
+  const std::string prefix = "'" + std::string(kStoredDocumentsBmsPrefix) + "'";
+  // Derive both spellings from the outer row so SQLite can seek by chart
+  // path. The old prefix comparison was case sensitive, unlike LIKE.
+  return storedPath + " != '' AND " + chartPath + " != '' AND " + chartPath +
+         " IN (" + storedPath + ", " + prefix + " || " + storedPath +
+         ", CASE WHEN instr(" + storedPath + ", " + prefix + ") = 1 THEN substr(" +
+         storedPath + ", length(" + prefix + ") + 1) ELSE " + storedPath + " END)";
 }
 
 inline std::string boundNormalizedHashMatchCondition(
