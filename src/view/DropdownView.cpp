@@ -134,6 +134,10 @@ DropdownView::~DropdownView() {
   pendingRefresh.reset();
 }
 
+void DropdownView::focusTrigger() {
+  if (triggerButton && triggerButton->isFocusable()) triggerButton->requestFocus();
+}
+
 void DropdownView::buildView() {
   triggerButton = new Button(0, 0, 160, static_cast<int>(triggerHeight()));
   triggerButton->setHeight(triggerHeight());

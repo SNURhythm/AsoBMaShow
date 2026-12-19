@@ -275,6 +275,57 @@ void FocusNavigation::refresh(Roots roots) {
   reconcile(layout, A::None);
 }
 
+bool FocusNavigation::handleShortcut(Roots roots, const NavigationShortcut &shortcut) {
+  Layout layout(roots);
+  if (layout.editor) return false;
+  // Offering a shortcut must not change focus if no extension claims it.
+  auto *current = focused();
+  if (!location_) current = layout.initial;
+  if (layout.find(current) == layout.targets.end()) current = nullptr;
+  return extend(layout, current, A::None, 0, &shortcut);
+}
+
+bool FocusNavigation::extend(Layout &layout, View *current, NavigationAction action,
+                             int count, const NavigationShortcut *shortcut) {
+  auto *previous = focused();
+  std::optional<View::EventDispatchLifetime> target;
+  if (current) target.emplace(*current);
+  auto &targets = layout.targets;
+  auto it = layout.find(current);
+  auto offer = [&](View *owner) {
+    if (!owner->focus_ || owner->focus_->extensions.empty()) return false;
+    // Extensions may remove themselves, remount controls or leave the scene.
+    View::EventDispatchLifetime lifetime(*owner);
+    std::vector<std::weak_ptr<View::NavigationHandler>> extensions;
+    extensions.reserve(owner->focus_->extensions.size());
+    for (const auto &entry : owner->focus_->extensions) extensions.push_back(entry.second);
+    for (const auto &extension : extensions) {
+      auto handle = extension.lock();
+      if (!handle) continue;
+      if (shortcut) {
+        auto *handler = std::get_if<View::ShortcutExtension>(handle.get());
+        if (handler && *handler && (*handler)(*shortcut, current)) return true;
+      } else {
+        auto *handler = std::get_if<View::NavigationExtension>(handle.get());
+        if (handler && *handler && (*handler)(action, count, current)) return true;
+      }
+      if (!lifetime.alive() || (target && !target->alive()) || focused() != previous) return true;
+    }
+    return false;
+  };
+  if (it != targets.end()) {
+    for (auto path = it->path.rbegin(); path != it->path.rend(); ++path)
+      if (offer(*path)) return true;
+  }
+  for (auto *root : layout.roots) {
+    // Individual controls can be roots too. A shortcut on one such control
+    // must not intercept another root's input.
+    if (shortcut && root->isFocusable()) continue;
+    if ((it == targets.end() || it->path.front() != root) && offer(root)) return true;
+  }
+  return false;
+}
+
 bool FocusNavigation::handle(Roots roots, NavigationAction action, int count) {
   if (action == A::None) return false;
   Layout layout(roots);
@@ -290,27 +341,7 @@ bool FocusNavigation::handle(Roots roots, NavigationAction action, int count) {
       (!tab && action != A::Confirm && action != A::Back &&
        action != A::CycleTab && action != A::SelectTab))) return false;
 
-  auto extend = [&](View *owner) {
-    if (!owner->focus_ || owner->focus_->extensions.empty()) return false;
-    // Extensions may remove themselves, remount controls or leave the scene.
-    View::EventDispatchLifetime lifetime(*owner);
-    std::vector<std::weak_ptr<View::NavigationExtension>> extensions;
-    extensions.reserve(owner->focus_->extensions.size());
-    for (const auto &entry : owner->focus_->extensions) extensions.push_back(entry.second);
-    for (const auto &extension : extensions) {
-      auto handle = extension.lock();
-      if (handle && *handle && (*handle)(action, count, current)) return true;
-      if (!lifetime.alive() || focused() != current) return true;
-    }
-    return false;
-  };
-  if (it != targets.end()) {
-    for (auto path = it->path.rbegin(); path != it->path.rend(); ++path)
-      if (extend(*path)) return true;
-  }
-  for (auto *root : layout.roots) {
-    if ((it == targets.end() || it->path.front() != root) && extend(root)) return true;
-  }
+  if (extend(layout, current, action, count, nullptr)) return true;
   if (current && current->navigate(action, count)) return true;
   if (action == A::Back) {
     if (layout.backAction) return layout.backAction->navigate(A::Confirm, 1);

@@ -150,6 +150,10 @@ PlayOptionSectionView::PlayOptionSectionView(
   addView(laneOrderMessage);
 }
 
+void PlayOptionSectionView::cycleSelection(int steps) {
+  optionChoice->cycleSelection(steps);
+}
+
 void PlayOptionSectionView::refresh(const std::string &selectedOption,
                                     const std::string &defaultLaneOrder,
                                     bool laneOrderEnabled) {

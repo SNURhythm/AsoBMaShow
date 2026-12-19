@@ -8,6 +8,7 @@ class FocusNavigation final {
 public:
   using Roots = std::span<View *const>;
   bool handle(Roots roots, NavigationAction action, int count = 1);
+  bool handleShortcut(Roots roots, const NavigationShortcut &shortcut);
   void refresh(Roots roots);
   void reset();
   [[nodiscard]] View *focused() const;
@@ -35,4 +36,5 @@ private:
   struct Layout;
   void focus(View *target);
   void reconcile(Layout &layout, NavigationAction action);
+  bool extend(Layout &, View *target, NavigationAction, int, const NavigationShortcut *);
 };

@@ -1,4 +1,5 @@
 #include "NavigationInput.h"
+#include "../music_select/MusicSelectKeyboard.h"
 
 #include <SDL3/SDL_gamepad.h>
 #include <algorithm>
@@ -9,14 +10,19 @@ using Key = MusicSelectAssignedKey;
 
 NavigationInput::NavigationInput(const InputProfile &profile,
                                  MusicSelectInputProcessorConfig config)
-    : config_(config), bindings_(profile, config.layout) {
+    : config_(config), bindings_(profile, config.layout), selector_(config) {
   const auto scopes = musicSelectInputScopes(config.layout);
   for (const auto &binding : profile.bindings) {
+    if (std::ranges::find(scopes, binding.scope) == scopes.end()) continue;
     if (binding.control.deviceClass == input::DeviceClass::GameController &&
-        binding.control.kind == input::ControlKind::Button &&
-        std::ranges::find(scopes, binding.scope) != scopes.end()) {
+        binding.control.kind == input::ControlKind::Button) {
       mappedPadButtons_.insert(binding.control);
     }
+    using Kind = input::LogicalActionKind;
+    if (binding.control.deviceClass == input::DeviceClass::Keyboard &&
+        (binding.action.kind == Kind::Start || binding.action.kind == Kind::Select ||
+         musicSelectKeyIndex(config.layout, binding.scope, binding.action)))
+      mappedDeckKeys_.insert(binding.control.index);
   }
 }
 
@@ -29,6 +35,32 @@ void NavigationInput::consumeKey(const SDL_KeyboardEvent &event) {
   const bool down = event.type == SDL_EVENT_KEY_DOWN;
   // Do not inherit repeats from a previous screen, dialog or text field.
   if (down && event.repeat && event.key != repeatKey_) return;
+  auto &state = bindings_.state();
+  // A cabinet encoder may send digits or function keys. Give a mapped
+  // lane one action, never a filter change followed by a launch.
+  const bool mapped = mappedDeckKeys_.contains(event.scancode) &&
+      !(event.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) &&
+      ((event.key >= SDLK_0 && event.key <= SDLK_9) ||
+       (event.key >= SDLK_F1 && event.key <= SDLK_F12));
+  if (!mapped && !event.repeat && (!down || !(event.mod & SDL_KMOD_ALT))) {
+    const auto control = musicSelectControlKey(event.key);
+    const auto command = musicSelectCommandKey(event);
+    if (down && command && (!(event.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) ||
+                            event.key == SDLK_F3)) {
+      state.commands.insert(*command);
+      queueSelectorInput();
+    } else if (control && (!down || !(event.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)))) {
+      using C = MusicSelectControlKey;
+      if (*control == C::Num5 || *control == C::Up || *control == C::Down) {
+        if (down) state.controlHeld.insert(*control);
+        else state.controlHeld.erase(*control);
+        if (*control == C::Num5 || state.start) queueSelectorInput();
+      } else if (down && (*control <= C::Num9 || *control == C::Right)) {
+        state.controlPressed.insert(*control);
+        queueSelectorInput();
+      }
+    }
+  }
   if (!down) {
     if (event.key == repeatKey_) repeatKey_ = SDLK_UNKNOWN;
     if (event.scancode == heldShift_) heldShift_ = SDL_SCANCODE_UNKNOWN;
@@ -43,6 +75,7 @@ void NavigationInput::consumeKey(const SDL_KeyboardEvent &event) {
   if (event.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI | SDL_KMOD_ALT)) {
     if (event.repeat || (event.mod & SDL_KMOD_ALT)) return;
     if (event.key == SDLK_F) pending_.command = Command::Search;
+    if (event.key == SDLK_O) pending_.command = Command::Options;
     if (event.key == SDLK_TAB) {
       pending_.command = Command::CycleTab;
       pending_.argument = event.mod & SDL_KMOD_SHIFT ? -1 : 1;
@@ -51,6 +84,10 @@ void NavigationInput::consumeKey(const SDL_KeyboardEvent &event) {
       pending_.command = Command::SelectTab;
       pending_.argument = static_cast<int>(event.key - SDLK_1);
     }
+    return;
+  }
+  if (mapped) {
+    keyboardBinding(event.scancode, true);
     return;
   }
   switch (event.key) {
@@ -68,12 +105,15 @@ void NavigationInput::consumeKey(const SDL_KeyboardEvent &event) {
     case SDLK_TAB:
       pending_.command = event.mod & SDL_KMOD_SHIFT ? Command::Previous : Command::Next;
       return;
-    case SDLK_F2: pending_.command = Command::Options; return;
     case SDLK_F6: pending_.command = Command::SwitchPane; return;
     case SDLK_AC_BACK:
     case SDLK_BACKSPACE:
     case SDLK_ESCAPE: pending_.command = Command::Back; return;
     case SDLK_SPACE:
+      // Space is also lane 4 on the default keyboard deck.
+      keyboardBinding(event.scancode, true);
+      pending_.command = Command::Confirm;
+      return;
     case SDLK_RETURN:
     case SDLK_KP_ENTER: pending_.command = Command::Confirm; return;
     case SDLK_LSHIFT:
@@ -140,7 +180,18 @@ void NavigationInput::consumeBinding(const input::PhysicalInputEvent &event) {
   bindingsUsed_ = true;
   const auto &state = bindings_.state();
   const bool start = state.start, select = state.select;
+  const bool detail = (start && select) || state.controlHeld.contains(MusicSelectControlKey::Num5);
+  const auto held = detail ? std::ranges::count(state.keys, true) : 0;
   bindings_.consumeForBrowsing(event);
+  const bool panelChanged = state.start != start || state.select != select;
+  if (panelChanged && config_.layout != MusicSelectKeyLayout::Popn9K) {
+    // Flush movement before switching modifiers. A turn and START release
+    // can arrive in the same controller pump, in either order.
+    const int rows = pending_.rows + analogTicks_ / std::max(1, config_.analogTicksPerScroll);
+    if (start && !select && panelStartRows_ != rows)
+      selectorInputs_.push_back({.wheel = panelStartRows_ - rows, .start = true});
+    panelStartRows_ = rows;
+  }
   if (state.start && !start) pending_.command = Command::Confirm;
   if (state.select && !select) {
     selectTap_ = true;
@@ -165,11 +216,80 @@ void NavigationInput::consumeBinding(const input::PhysicalInputEvent &event) {
   updateDirection();
   // A deck without a D-pad needs a way out of a wheel-driven list. Hold
   // SELECT to Tab with the turntable. A standalone tap switches tabs.
-  if (state.select && (direction_ || pending_.rows || analogTicks_)) focusTurn_ = true;
+  // Pop'n uses the row keys as assist toggles in the SELECT panel.
+  if (config_.layout != MusicSelectKeyLayout::Popn9K && state.select && !state.start &&
+      (direction_ || pending_.rows || analogTicks_)) focusTurn_ = true;
   if (focusTurn_ || pending_.command != Command::None) selectTap_ = false;
   if (select && !state.select && std::exchange(selectTap_, false))
     pending_.command = Command::SwitchTab;
+  // Releasing a duration key rearms its repeat timer before the next tap.
+  if (panelChanged || (detail && held > std::ranges::count(state.keys, true)) ||
+      std::ranges::any_of(state.changed, [](bool changed) { return changed; }))
+    queueSelectorInput();
   bindings_.clearFrameEdges();
+}
+
+void NavigationInput::queueSelectorInput() {
+  // Preserve chord edges, including a whole tap between two SDL pumps.
+  // Analog motion is coalesced separately, just like list browsing.
+  selectorInputs_.push_back(bindings_.state());
+  bindings_.clearFrameEdges();
+}
+
+void NavigationInput::appendShortcuts(Frame &frame, std::uint64_t now) {
+  using A = MusicSelectInputActionKind;
+  const auto &state = bindings_.state();
+  if (selectorInputs_.empty() && !panel_) return;
+  if (selectorInputs_.empty()) selectorInputs_.push_back(state);
+  for (auto &sample : selectorInputs_) {
+    // Ask for the replay intent. Only the destination knows which slots
+    // exist or whether the active row is actually a folder.
+    sample.selectedReplay = 0;
+    std::ranges::fill(sample.analogDelta, 0);
+    if (config_.layout != MusicSelectKeyLayout::Popn9K) {
+      // Digital and analog scratches already share the list's repeat clock.
+      for (std::size_t i = 0; i < sample.keys.size(); ++i) {
+        if (musicSelectKeyAssigned(config_.layout, i, Key::Up) ||
+            musicSelectKeyAssigned(config_.layout, i, Key::Down)) sample.keys[i] = false;
+      }
+      if (sample.start && !sample.select && &sample == &selectorInputs_.back())
+        sample.wheel = panelStartRows_ - frame.rows;
+    }
+    if (focusTurn_ && !sample.start) sample.select = false;
+    for (const auto &action : selector_.process(std::move(sample), now)) {
+      switch (action.kind) {
+      case A::SetPanel:
+        if (action.value == panel_) continue;
+        panel_ = action.value;
+        if (!panel_) selector_ = MusicSelectInputProcessor(config_);
+        break;
+      case A::Event:
+        // A single turn can cover many targets. Resolve the final choice
+        // once, so a high-resolution encoder doesn't save every step.
+        if (action.value == 77 && !frame.shortcuts.empty()) {
+          auto &last = frame.shortcuts.back();
+          if (last.kind == A::Event && last.value == 77 && last.argument1 == action.argument1) {
+            last.argument2 = std::max(1, last.argument2) + 1;
+            continue;
+          }
+        }
+        break;
+      case A::SongBarChangeTimer:
+      case A::BarInput:
+      case A::ResetBarInput:
+      case A::OptionOpen:
+      case A::OptionClose:
+      case A::OptionChange:
+      case A::ScratchSound:
+      case A::MoveNext:
+      case A::MovePrevious:
+        continue;
+      default: break;
+      }
+      frame.shortcuts.push_back(action);
+    }
+  }
+  selectorInputs_.clear();
 }
 
 void NavigationInput::updateDirection() {
@@ -221,6 +341,8 @@ NavigationInput::Frame NavigationInput::takeFrame(std::uint64_t now) {
     result.argument = std::abs(result.rows);
     result.rows = 0;
   }
+  appendShortcuts(result, now);
+  panelStartRows_ = 0;
   if (focusTurn_ && !bindings_.state().select && !direction_) {
     focusTurn_ = false;
     analogTicks_ = 0;
@@ -230,16 +352,22 @@ NavigationInput::Frame NavigationInput::takeFrame(std::uint64_t now) {
 
 void NavigationInput::disconnectDevice(std::string_view id) {
   bindings_.disconnectDevice(id);
+  selectorInputs_.clear();
+  selector_ = MusicSelectInputProcessor(config_);
   if (repeatingPad_ && repeatingPad_->deviceId == id) repeatingPad_.reset();
   std::erase_if(heldPadButtons_, [id](const auto &button) { return button.deviceId == id; });
   updateDirection();
   pending_ = {};
-  analogTicks_ = 0;
+  panelStartRows_ = analogTicks_ = 0;
   selectTap_ = focusTurn_ = false;
 }
 
 void NavigationInput::reset() {
-  if (bindingsUsed_) bindings_.reset();
+  if (bindingsUsed_ || !bindings_.state().controlHeld.empty()) bindings_.reset();
+  selectorInputs_.clear();
+  // Keep the last advertised panel until the next frame so a reset (e.g.
+  // window focus loss) delivers its release to the owning extension.
+  selector_ = MusicSelectInputProcessor(config_);
   bindingsUsed_ = false;
   repeatKey_ = SDLK_UNKNOWN;
   pendingShift_ = SDL_SCANCODE_UNKNOWN;
@@ -247,7 +375,7 @@ void NavigationInput::reset() {
   selectTap_ = focusTurn_ = false;
   repeatingPad_.reset();
   heldPadButtons_.clear();
-  direction_ = analogTicks_ = 0;
+  panelStartRows_ = direction_ = analogTicks_ = 0;
   nextRepeat_ = 0;
   pending_ = {};
 }

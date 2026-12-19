@@ -45,6 +45,7 @@
 #include "../ir/IrRankingModal.h"
 #include "play/Pacemaker.h"
 #include "../music_select/MusicSelectRepositoryProjection.h"
+#include "../music_select/MusicSelectKeyboard.h"
 #include "../music_select/MusicSelectReplaySlots.h"
 #include "../music_select/MusicSelectFavorites.h"
 #include "../music_select/MusicSelectExternalActions.h"
@@ -301,46 +302,6 @@ previewSelection(const MusicSelectBarManagerReadView &snapshot,
       .highlight = audio::ChartPreviewUsesHighlight(settings.chartPreviewMode,
                                                     settings.chartPreviewFallbackHighlight),
   };
-}
-
-std::optional<MusicSelectControlKey> controlKey(SDL_Keycode key) {
-  switch (key) {
-  case SDLK_0: return MusicSelectControlKey::Num0;
-  case SDLK_1: return MusicSelectControlKey::Num1;
-  case SDLK_2: return MusicSelectControlKey::Num2;
-  case SDLK_3: return MusicSelectControlKey::Num3;
-  case SDLK_4: return MusicSelectControlKey::Num4;
-  case SDLK_5: return MusicSelectControlKey::Num5;
-  case SDLK_6: return MusicSelectControlKey::Num6;
-  case SDLK_7: return MusicSelectControlKey::Num7;
-  case SDLK_8: return MusicSelectControlKey::Num8;
-  case SDLK_9: return MusicSelectControlKey::Num9;
-  case SDLK_UP: return MusicSelectControlKey::Up;
-  case SDLK_DOWN: return MusicSelectControlKey::Down;
-  case SDLK_LEFT: return MusicSelectControlKey::Left;
-  case SDLK_RIGHT: return MusicSelectControlKey::Right;
-  case SDLK_RETURN:
-  case SDLK_KP_ENTER: return MusicSelectControlKey::Enter;
-  case SDLK_ESCAPE: return MusicSelectControlKey::Escape;
-  default: return std::nullopt;
-  }
-}
-
-std::optional<MusicSelectCommandKey> commandKey(const SDL_KeyboardEvent &key) {
-  const bool control = (key.mod & SDL_KMOD_CTRL) != 0;
-  const bool shift = (key.mod & SDL_KMOD_SHIFT) != 0;
-  switch (key.key) {
-  case SDLK_F2: return MusicSelectCommandKey::UpdateFolder;
-  case SDLK_F3:
-    if (control && shift) return MusicSelectCommandKey::CopySha256;
-    if (control) return MusicSelectCommandKey::CopyMd5;
-    return MusicSelectCommandKey::OpenExplorer;
-  case SDLK_F8: return MusicSelectCommandKey::AddFavoriteSong;
-  case SDLK_F9: return MusicSelectCommandKey::AddFavoriteChart;
-  case SDLK_F10: return MusicSelectCommandKey::AutoplayFolder;
-  case SDLK_F11: return MusicSelectCommandKey::OpenIr;
-  default: return std::nullopt;
-  }
 }
 
 } // namespace
@@ -1523,7 +1484,7 @@ EventHandleResult MusicSelectScene::handleEvents(SDL_Event &event) {
     const bool down = event.type == SDL_EVENT_KEY_DOWN;
     if (inputBindingAdapter_) {
       auto &logicalInput = inputBindingAdapter_->state();
-      if (const auto key = controlKey(event.key.key)) {
+      if (const auto key = musicSelectControlKey(event.key.key)) {
         if (down) {
           logicalInput.controlPressed.insert(*key);
           logicalInput.controlHeld.insert(*key);
@@ -1532,7 +1493,7 @@ EventHandleResult MusicSelectScene::handleEvents(SDL_Event &event) {
         }
       }
       if (down) {
-        if (const auto command = commandKey(event.key)) {
+        if (const auto command = musicSelectCommandKey(event.key)) {
           logicalInput.commands.insert(*command);
         }
       }
@@ -3246,40 +3207,6 @@ void MusicSelectScene::applyInputAction(
   case MusicSelectInputActionKind::SelectedBarMoved:
     selectedBarMoved();
     break;
-  case MusicSelectInputActionKind::ToggleCustomJudge:
-    context.settings.customJudge = !context.settings.customJudge;
-    saveSettings = true;
-    break;
-  case MusicSelectInputActionKind::ToggleConstant:
-    // Pinned MusicSelectInputProcessor toggles PlayerConfig.scrollMode here;
-    // this shortcut is distinct from event 400's enableConstant setting.
-    context.settings.scrollMode = context.settings.scrollMode == 1 ? 0 : 1;
-    saveSettings = true;
-    break;
-  case MusicSelectInputActionKind::ToggleShowJudgeArea:
-    context.settings.showJudgeArea = !context.settings.showJudgeArea;
-    saveSettings = true;
-    break;
-  case MusicSelectInputActionKind::ToggleLegacyNote:
-    context.settings.longNoteModifierMode =
-        context.settings.longNoteModifierMode == 1 ? 0 : 1;
-    saveSettings = true;
-    break;
-  case MusicSelectInputActionKind::ToggleMarkProcessedNote:
-    context.settings.markProcessedNotes = !context.settings.markProcessedNotes;
-    saveSettings = true;
-    break;
-  case MusicSelectInputActionKind::ToggleBpmGuide: {
-    auto &option = context.settings.selectedAssistOption;
-    option = assist_options::fromFlags(assist_options::isDragMode(option),
-                                       !assist_options::isBpmGuide(option));
-    saveSettings = true;
-    break;
-  }
-  case MusicSelectInputActionKind::ToggleNoMine:
-    context.settings.mineMode = context.settings.mineMode == 1 ? 0 : 1;
-    saveSettings = true;
-    break;
   case MusicSelectInputActionKind::ExitApplication:
     context.quitFlag.store(true);
     break;
@@ -3287,6 +3214,7 @@ void MusicSelectScene::applyInputAction(
     openSettings();
     break;
   default:
+    saveSettings = MusicSelectEventController::toggle(context.settings, action.kind);
     break;
   }
   if (saveSettings && !context.saveSettings()) {
@@ -4661,6 +4589,12 @@ void MusicSelectScene::openPlayOptions() {
         modalOverlayPortal_);
   }
   if (playOptionsModal_ == nullptr) return;
+  playOptionsModal_->bindSelectorSettings(context.settings, [this](const MusicSelectInputAction &action) {
+    if (action.kind == MusicSelectInputActionKind::Event && action.value == 72)
+      context.jukebox.setVisualsEnabled(context.settings.bgaEnabled);
+    if (!context.saveSettings()) SDL_Log("Failed to save play option shortcut");
+    refreshPlayOptionsModal();
+  });
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
   if (skinTextInput_ != nullptr) skinTextInput_->endEditing();
 #endif

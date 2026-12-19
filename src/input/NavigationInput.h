@@ -8,6 +8,7 @@
 #include <optional>
 #include <set>
 #include <string_view>
+#include <vector>
 
 // Coalesce turntable motion. Discrete actions are press edges, even for
 // taps that begin and end between frames.
@@ -18,6 +19,9 @@ public:
     int rows = 0;
     Command command = Command::None;
     int argument = 1;
+    // A selector extension may consume the original intent before the
+    // ordinary control sees a generic Confirm, Back or focus movement.
+    std::vector<MusicSelectInputAction> shortcuts;
   };
 
   NavigationInput(const InputProfile &, MusicSelectInputProcessorConfig);
@@ -31,8 +35,14 @@ private:
   void consumeBinding(const input::PhysicalInputEvent &);
   void keyboardBinding(SDL_Scancode, bool down);
   void updateDirection();
+  void queueSelectorInput();
+  void appendShortcuts(Frame &, std::uint64_t now);
   MusicSelectInputProcessorConfig config_;
   MusicSelectInputBindingAdapter bindings_;
+  MusicSelectInputProcessor selector_;
+  std::vector<MusicSelectLogicalInput> selectorInputs_;
+  int panel_ = 0;
+  std::set<int> mappedDeckKeys_;
   std::set<input::PhysicalControl> mappedPadButtons_;
   std::set<input::PhysicalControl> heldPadButtons_;
   Frame pending_;
@@ -46,6 +56,7 @@ private:
   bool selectTap_ = false;
   bool focusTurn_ = false;
   int analogTicks_ = 0;
+  int panelStartRows_ = 0;
   int direction_ = 0;
   std::uint64_t nextRepeat_ = 0;
 };

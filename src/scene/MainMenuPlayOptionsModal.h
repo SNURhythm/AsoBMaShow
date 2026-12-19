@@ -2,6 +2,7 @@
 
 #include "../view/PlayOptionsPanelView.h"
 
+#include <functional>
 #include <memory>
 
 class OverlayPortal;
@@ -20,14 +21,26 @@ public:
   [[nodiscard]] PlayOptionsPanelView *panel() const noexcept { return panel_; }
 
   void refresh(const PlayOptionsPanelState &);
+  bool handleShortcut(const MusicSelectInputAction &);
+  void bindSelectorSettings(AppSettings &settings,
+                            std::function<void(const MusicSelectInputAction &)> changed);
   void show(PlayOptionsSection section = PlayOptionsSection::Default);
   void hide();
   void resize(int width, int height);
 
 private:
   MainMenuPlayOptionsModal() = default;
+  void applySelectorSetting(const MusicSelectInputAction &);
 
   View *root_ = nullptr;
   ScrollView *scroll_ = nullptr;
   PlayOptionsPanelView *panel_ = nullptr;
+  TextView *title_ = nullptr;
+  AppSettings *settings_ = nullptr;
+  std::function<void(const MusicSelectInputAction &)> settingChanged_;
+  bool assistLocked_ = false;
+  bool speedLocked_ = false;
+  bool doublePlayLocked_ = false;
+  int heldPanel_ = 0;
+  bool temporary_ = false;
 };

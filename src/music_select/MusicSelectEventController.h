@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+enum class MusicSelectInputActionKind;
+
 enum class MusicSelectEventEffectKind {
   RefreshBars,
   OptionChangeSound,
@@ -48,6 +50,7 @@ struct MusicSelectEventOutcome {
 
 class MusicSelectEventController final {
 public:
+  [[nodiscard]] static bool toggle(AppSettings &, MusicSelectInputActionKind);
   [[nodiscard]] static MusicSelectEventOutcome
   execute(MusicSelectEventContext &, int eventId, std::string_view eventName,
           int argument1, int argument2);

@@ -1,4 +1,5 @@
 #include "music_select/MusicSelectEventController.h"
+#include "music_select/MusicSelectInputProcessor.h"
 
 #include "music_select_runtime_ledger_assertions.h"
 
@@ -28,6 +29,25 @@ MusicSelectEventOutcome run(MusicSelectEventContext &context, int id,
                             int argument1 = 0, int argument2 = 0) {
   return MusicSelectEventController::execute(context, id, {}, argument1,
                                              argument2);
+}
+
+void testSelectorAssistChords() {
+  using A = MusicSelectInputActionKind;
+  AppSettings settings;
+  settings.selectedAssistOption = "DRAG";
+  const auto toggle = [&](A kind) { return MusicSelectEventController::toggle(settings, kind); };
+  require(toggle(A::ToggleBpmGuide) && settings.selectedAssistOption == "DRAG+BPM-GUIDE" &&
+          toggle(A::ToggleBpmGuide) && settings.selectedAssistOption == "DRAG",
+          "BPM Guide preserves the separate drag setting");
+  require(toggle(A::ToggleCustomJudge) && settings.customJudge &&
+          toggle(A::ToggleShowJudgeArea) && settings.showJudgeArea &&
+          toggle(A::ToggleMarkProcessedNote) && settings.markProcessedNotes,
+          "the selector and the retained panel share judge and note switches");
+  require(toggle(A::ToggleConstant) && settings.scrollMode == 1 &&
+          toggle(A::ToggleLegacyNote) && settings.longNoteModifierMode == 1 &&
+          toggle(A::ToggleNoMine) && settings.mineMode == 1,
+          "SELECT changes the same modifier fields on either selector");
+  require(!toggle(A::Play), "unrelated actions never change settings");
 }
 
 void testFilterAndSortEventsUseLiteralSourceOrders() {
@@ -325,6 +345,7 @@ void testRivalAndNameResolution() {
 } // namespace
 
 int main(int argc, char **argv) {
+  testSelectorAssistChords();
   testFilterAndSortEventsUseLiteralSourceOrders();
   testLaunchAndExternalEventsEmitSourceActions();
   testPlayerAndApplicationOptionsUseExactDomains();

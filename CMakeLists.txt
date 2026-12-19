@@ -5661,6 +5661,13 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     add_executable(play_options_panel_view_tests
         tests/play_options_panel_view_tests.cpp
         src/scene/MainMenuPlayOptionsModal.cpp
+        src/input/NavigationInput.cpp
+        src/input/InputBindingResolver.cpp
+        src/input/InputDefaults.cpp
+        src/music_select/MusicSelectInputBindingAdapter.cpp
+        src/music_select/MusicSelectInputProcessor.cpp
+        src/music_select/MusicSelectEventController.cpp
+        src/settings/AudioVideoSettings.cpp
         src/view/FocusNavigation.cpp
         src/scene/PracticePanelView.cpp
         src/practice/PracticeConfiguration.cpp

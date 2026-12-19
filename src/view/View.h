@@ -13,6 +13,7 @@
 #include <span>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 #include "../rendering/common.h"
 #include "../rendering/UiBatchRenderer.h"
@@ -636,10 +637,12 @@ public:
   // Extensions run from the focused control out to the current scope. Return
   // false to leave an action to the next extension or the shared navigator.
   using NavigationExtension = std::function<bool(NavigationAction, int, View *)>;
-  std::uint64_t addNavigationExtension(NavigationExtension handler) {
+  using ShortcutExtension = std::function<bool(const NavigationShortcut &, View *)>;
+  using NavigationHandler = std::variant<NavigationExtension, ShortcutExtension>;
+  std::uint64_t addNavigationExtension(NavigationHandler handler) {
     auto &binding = focusBinding();
     const auto token = ++binding.nextExtension;
-    binding.extensions.emplace_back(token, std::make_shared<NavigationExtension>(std::move(handler)));
+    binding.extensions.emplace_back(token, std::make_shared<NavigationHandler>(std::move(handler)));
     return token;
   }
   void removeNavigationExtension(std::uint64_t token) {
@@ -892,7 +895,7 @@ private:
     std::function<void()> back;
     std::function<void(bool)> changed;
     std::uint64_t nextExtension = 0;
-    std::vector<std::pair<std::uint64_t, std::shared_ptr<NavigationExtension>>> extensions;
+    std::vector<std::pair<std::uint64_t, std::shared_ptr<NavigationHandler>>> extensions;
   };
   std::shared_ptr<FocusBinding> focus_;
   FocusBinding &focusBinding() {

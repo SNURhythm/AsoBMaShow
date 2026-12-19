@@ -466,6 +466,14 @@ An enabled button with a click listener participates automatically.
   handled actions, including any action that replaces views. Return false
   to continue to another extension or the built-in control behavior.
   Use the returned token with `removeNavigationExtension` to detach early.
+- For a key with a special meaning in one scope, register a handler taking
+  `(const MusicSelectInputAction &, View *focused)` on that scope. The
+  shared dispatcher first offers the original selector command. Returning
+  false lets the ordinary control action run. For example, lane 3 starts
+  practice on a chart, opens a folder, or presses a focused button. Text
+  editing and foreground dialogs isolate these shortcuts. Each chord edge
+  resolves against the live scope so fast taps can open, adjust and dismiss
+  a panel in a single frame.
 - `navigation::tabSwitcher` takes the displayed tab order, the active tab
   and the existing selection callback. The library also attaches a pane
   handler in `MainMenuBrowsing.cpp`. Both use the same navigation actions.

@@ -26,7 +26,7 @@ struct CoursePlaySession {
   ChartMetaRecord first;
   int gaugeType = 0;
   std::string requestedPlayOption = "MIRROR", requestedPlayOption2 = "RANDOM";
-  bool doublePlayFlip = true;
+  bool doublePlayFlip = true, autoPlay = false;
   const auto *currentMeta() const { return &first.meta; }
 };
 namespace audio { struct PlaybackRate { int percent, mode; }; }
@@ -35,6 +35,11 @@ namespace archive_file { void appendDebugLogLine(std::string) {} }
 std::string fspath_to_utf8(const std::filesystem::path &path) { return path.string(); }
 void SDL_Log(const char *, ...) {}
 namespace long_note_mode { int valueFromId(int mode) { return mode; } }
+namespace replay {
+std::optional<std::string_view> beatorajaReplayOptionName(int index) {
+  return index ? "MIRROR" : "NORMAL";
+}
+}
 int normalizeChartLongNoteModeValue(int mode) { return mode; }
 void applyEffectiveLongNoteModeToChart(bms_parser::Chart &, int) {}
 namespace pacemaker { std::string normalizeTargetId(std::string id) { return id; } }
@@ -49,7 +54,12 @@ struct PlayOptionReplayInfo {
   std::optional<std::string> option2;
   std::optional<long long> seed2;
 };
-PlayOptionReplayInfo applySelectedPlayOptions(bms_parser::Chart &chart, const std::string &option) {
+std::string requestedOption2;
+bool requestedFlip = false;
+PlayOptionReplayInfo applySelectedPlayOptions(bms_parser::Chart &chart, const std::string &option,
+                                             const std::string &option2 = "NORMAL", bool flip = false) {
+  requestedOption2 = option2;
+  requestedFlip = flip;
   if (option == "NORMAL") return {};
   ++chart.modifierApplications;
   return {.option = option, .seed = option == "MIRROR" ? std::nullopt : std::optional<long long>(123),
@@ -76,6 +86,7 @@ struct StartOptions {
   bool doublePlayFlip = false;
   int longNoteMode = 0;
   std::string assistOption, pacemakerTarget, tableName, tableLevel;
+  bool practiceMode = false;
   audio::PlaybackRate playback{};
   int ruleset = 0;
   std::shared_ptr<CoursePlaySession> courseSession;
@@ -116,7 +127,11 @@ struct Scene {
   } profileSelections;
   struct {
     std::atomic_bool storageMaintenanceActive = false;
-    struct { bool inputKeysoundEnabled = true; int selectedPlaybackRatePercent = 100, selectedPlaybackMode = 0; } settings;
+    struct {
+      bool inputKeysoundEnabled = true, independentPlayer2Option = false;
+      int selectedPlaybackRatePercent = 100, selectedPlaybackMode = 0;
+      int skinPlayer2RandomOption = 0, skinDoublePlayOption = 0;
+    } settings;
     struct {
       int loads = 0;
       bool failLoad = false;
@@ -155,12 +170,28 @@ struct Scene {
     if (!decideOverlay_) pendingLoad();
   }
   void queueReplayLoadCompletion(auto completion) { completion(); }
-  void startChartDirect(const ChartMetaRecord &record) START_METHOD
+  enum class LaunchMode { Play, Practice, Autoplay };
+  struct DoublePlayOptions { std::string player2 = "NORMAL"; bool flip = false; };
+  DoublePlayOptions doublePlayOptions(bool isDP) const DP_METHOD
+  void startChartDirect(const ChartMetaRecord &record, LaunchMode mode = LaunchMode::Play) START_METHOD
   void presentCourse(std::shared_ptr<CoursePlaySession> session) { COURSE_PRESENTATION }
 };
 void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 int main() {
   try {
+    for (const auto mode : {Scene::LaunchMode::Practice, Scene::LaunchMode::Autoplay}) {
+      Scene scene;
+      Overlay overlay{.selected = true};
+      scene.decideOverlay_ = &overlay;
+      scene.startChartDirect({}, mode);
+      scene.pendingLoad();
+      require(overlay.initialDecide && scene.launched &&
+                  overlay.initialDecide->practiceMode == (mode == Scene::LaunchMode::Practice) &&
+                  scene.launchedOptions.practiceMode == overlay.initialDecide->practiceMode &&
+                  overlay.initialDecide->autoPlay == (mode == Scene::LaunchMode::Autoplay) &&
+                  scene.launchedOptions.autoPlay == overlay.initialDecide->autoPlay,
+              "shortcut launch modes must agree between Decide and the prepared chart");
+    }
     for (const std::string option : {"NORMAL", "MIRROR", "RANDOM", "S-RANDOM"}) {
       Scene scene;
       scene.profileSelections.playOption = option;
@@ -181,6 +212,25 @@ int main() {
         require(scene.launchedOptions.playOptionSeed == (option == "MIRROR" ? std::nullopt : std::optional<long long>(123)),
                 "the applied random seed must reach gameplay/replay capture");
       }
+    }
+    for (const int second : {0, 1}) {
+      Scene scene;
+      Overlay overlay{.selected = true};
+      scene.decideOverlay_ = &overlay;
+      scene.profileSelections.playOption = "RANDOM";
+      scene.context.settings.independentPlayer2Option = true;
+      scene.context.settings.skinPlayer2RandomOption = second;
+      scene.context.settings.skinDoublePlayOption = 1;
+      ChartMetaRecord record;
+      record.meta.IsDP = true;
+      scene.startChartDirect(record);
+      scene.pendingLoad();
+      const auto expected = second ? "MIRROR" : "NORMAL";
+      require(overlay.initialDecide && overlay.initialDecide->playOption2 == expected &&
+              overlay.initialDecide->doublePlayFlip,
+              "Decide shows an explicit second-side choice including NORMAL");
+      require(play_options::requestedOption2 == expected && play_options::requestedFlip &&
+              scene.launchedOptions.doublePlayFlip, "prepared launch applies both DP options");
     }
     for (const bool custom : {false, true}) {
       Scene scene;

@@ -109,10 +109,10 @@ bool SceneNavigation::handleEvent(const SDL_Event &event) {
 bool SceneNavigation::processInput() {
   if (!input_) return false;
   const auto frame = input_->takeFrame(SDL_GetTicks());
-  if (!frame.rows && frame.command == A::None) return false;
+  if (!frame.rows && frame.command == A::None && frame.shortcuts.empty()) return false;
   // A discrete command is targeted at the currently visible control. A last
   // wheel sample in the same frame must not silently change its destination.
-  auto action = frame.command == A::None ? A::Steps : frame.command;
+  auto action = frame.command == A::None && frame.rows ? A::Steps : frame.command;
   const int count = action == A::Steps ? frame.rows : frame.argument;
   auto controls = roots();
   if (action == A::CycleTab || action == A::SelectTab) {
@@ -137,7 +137,19 @@ bool SceneNavigation::processInput() {
       return true;
     }
   }
-  if (!focus_.handle(controls, action, count)) return false;
+  bool handled = false;
+  for (const auto &shortcut : frame.shortcuts) {
+    auto *owner = scene_;
+    if (!focus_.handleShortcut(controls, shortcut)) continue;
+    handled = true;
+    if (owner != scene_ || !enabled()) return true;
+    // A chord can open a panel, change a setting and close it in a single
+    // input pump. Each edge must see the new scope and its live controls.
+    controls = roots();
+    focus_.refresh(controls);
+  }
+  if (handled && action != A::Next && action != A::Previous) return true;
+  if (action == A::None || !focus_.handle(controls, action, count)) return handled;
   refreshPending_ = true;
   return true;
 }

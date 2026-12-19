@@ -32,6 +32,8 @@ void testKeyboard() {
   // A cabinet keyboard encoder may bind an arrow to a gameplay lane.
   profile.bindings.push_back({.action = {Kind::Lane, 0},
       .control = {.deviceId = "keyboard", .index = SDL_SCANCODE_DOWN}});
+  profile.bindings.push_back({.action = {Kind::Lane, 2},
+      .control = {.deviceId = "keyboard", .index = SDL_SCANCODE_1}});
   NavigationInput input(profile, {});
   SDL_KeyboardEvent key{};
   key.type = SDL_EVENT_KEY_DOWN;
@@ -93,7 +95,106 @@ void testKeyboard() {
   key.key = SDLK_F2;
   key.scancode = SDL_SCANCODE_F2;
   input.consumeKey(key);
-  require(input.takeFrame(90).command == Command::Options, "F2 is the keyboard Play Options shortcut");
+  frame = input.takeFrame(90);
+  require(frame.command == Command::None && frame.shortcuts.size() == 1 &&
+          frame.shortcuts.front().kind == MusicSelectInputActionKind::Event &&
+          frame.shortcuts.front().value == 211, "F2 refreshes the selected folder");
+  key.key = SDLK_O;
+  key.scancode = SDL_SCANCODE_O;
+  key.mod = SDL_KMOD_GUI;
+  input.consumeKey(key);
+  require(input.takeFrame(95).command == Command::Options, "Command+O opens persistent options");
+  key.key = SDLK_1;
+  key.scancode = SDL_SCANCODE_1;
+  key.mod = SDL_KMOD_NONE;
+  input.consumeKey(key);
+  frame = input.takeFrame(100);
+  require(frame.shortcuts.size() == 1 && frame.shortcuts[0].kind == MusicSelectInputActionKind::Practice,
+          "a numeric encoder binding cannot also change the filter before launching");
+  key.mod = SDL_KMOD_CTRL;
+  input.consumeKey(key);
+  frame = input.takeFrame(110);
+  require(frame.shortcuts.empty() && frame.command == Command::SelectTab,
+          "the explicit tab shortcut retains precedence over a mapped number");
+}
+
+void testSelectorShortcuts() {
+  using A = MusicSelectInputActionKind;
+  NavigationInput input(makeDefaultInputProfile(), {});
+  auto key = [&](SDL_Scancode code, bool down) {
+    SDL_KeyboardEvent event{};
+    event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    event.scancode = code;
+    event.key = code == SDL_SCANCODE_SPACE ? SDLK_SPACE :
+                code == SDL_SCANCODE_5 ? SDLK_5 : SDLK_UNKNOWN;
+    input.consumeKey(event);
+  };
+  auto take = [&](std::uint64_t now, A kind, int value = 0, int argument = 0) {
+    auto frame = input.takeFrame(now);
+    require(frame.shortcuts.size() == 1, "one selector action per press");
+    const auto &a = frame.shortcuts.front();
+    require(a.kind == kind && a.value == value && a.argument1 == argument,
+            "selector shortcut matches the pinned input processor");
+  };
+  for (auto [code, kind] : {std::pair{SDL_SCANCODE_S, A::Play},
+                            {SDL_SCANCODE_D, A::CloseFolder},
+                            {SDL_SCANCODE_F, A::Practice},
+                            {SDL_SCANCODE_SPACE, A::CloseFolder},
+                            {SDL_SCANCODE_J, A::Autoplay},
+                            {SDL_SCANCODE_K, A::CommandNextReplay},
+                            {SDL_SCANCODE_L, A::Replay}}) {
+    key(code, true);
+    key(code, false);
+    take(100, kind);
+  }
+  key(SDL_SCANCODE_Q, true);
+  take(110, A::SetPanel, 1);
+  key(SDL_SCANCODE_S, true);
+  take(120, A::Event, 42, 1);
+  require(input.takeFrame(130).shortcuts.empty(), "holding a lane cannot cycle repeatedly");
+  key(SDL_SCANCODE_S, false);
+  key(SDL_SCANCODE_D, true);
+  key(SDL_SCANCODE_D, false);
+  take(140, A::Event, 42, -1);
+  key(SDL_SCANCODE_F, true);
+  key(SDL_SCANCODE_F, false);
+  take(150, A::Event, 40, 1);
+  key(SDL_SCANCODE_W, true);
+  take(160, A::SetPanel, 3);
+  key(SDL_SCANCODE_SPACE, true);
+  take(170, A::Event, 59, -1);
+  require(input.takeFrame(280).shortcuts.empty(), "duration respects the initial delay");
+  take(300, A::Event, 59, -1);
+  key(SDL_SCANCODE_SPACE, false);
+  key(SDL_SCANCODE_Q, false);
+  take(310, A::SetPanel, 2);
+  key(SDL_SCANCODE_K, true);
+  key(SDL_SCANCODE_K, false);
+  take(320, A::ToggleBpmGuide);
+  key(SDL_SCANCODE_W, false);
+  take(330, A::SetPanel, 0);
+  key(SDL_SCANCODE_5, true);
+  take(340, A::SetPanel, 3);
+  key(SDL_SCANCODE_K, true);
+  take(350, A::Event, 59, 1);
+  key(SDL_SCANCODE_5, false);
+  take(360, A::SetPanel, 0);
+  require(input.takeFrame(500).shortcuts.empty(), "held lane does not become a launch on release");
+  key(SDL_SCANCODE_K, false);
+  key(SDL_SCANCODE_Q, true);
+  take(510, A::SetPanel, 1);
+  input.reset();
+  take(520, A::SetPanel, 0);
+  require(input.takeFrame(530).shortcuts.empty(), "reset dismisses a held panel only once");
+  key(SDL_SCANCODE_5, true);
+  take(540, A::SetPanel, 3);
+  for (int i = 0; i < 2; ++i) {
+    key(SDL_SCANCODE_K, true);
+    key(SDL_SCANCODE_K, false);
+  }
+  auto rapid = input.takeFrame(550);
+  require(rapid.shortcuts.size() == 2 && rapid.shortcuts[0].value == 59 && rapid.shortcuts[1].value == 59,
+          "separate duration taps within a single frame survive the held-key repeat delay");
 }
 
 void testCabinetButtons() {
@@ -124,7 +225,9 @@ void testCabinetButtons() {
   send(9, true);
   send(9, false);
   auto chord = input.takeFrame(170);
-  require(chord.command == Command::Next && chord.argument == 2 && chord.rows == 0,
+  require(chord.command == Command::Next && chord.argument == 2 && chord.rows == 0 &&
+          chord.shortcuts.size() == 1 && chord.shortcuts.front().kind == MusicSelectInputActionKind::SetPanel &&
+          chord.shortcuts.front().value == 0,
           "SELECT plus scratch moves between controls even when a list owns the wheel");
   send(10, true);
   send(10, false);
@@ -154,6 +257,7 @@ void testTurntable() {
   profile.bindings = {
       {.action = {Kind::ScratchClockwise}, .control = positive},
       {.action = {Kind::ScratchCounterClockwise}, .control = negative},
+      {.action = {Kind::Start}, .control = button(7)},
       {.action = {Kind::Select}, .control = button(8)},
       {.action = {Kind::ScratchCounterClockwise}, .control = button(9)}};
   NavigationInput input(profile, {.analogTicksPerScroll = 3});
@@ -181,6 +285,20 @@ void testTurntable() {
   turn(0.38F);
   input.consumeController({.control = button(8), .normalizedValue = 0.0F});
   require(input.takeFrame(2002).command == Command::Next, "SELECT works with an absolute turntable axis");
+  input.consumeController({.control = button(7), .normalizedValue = 1.0F});
+  const auto open = input.takeFrame(2003).shortcuts;
+  require(open.size() == 1 && open.front().value == 1, "START opens options");
+  turn(0.36F);
+  turn(0.34F);
+  const auto targets = input.takeFrame(2004).shortcuts;
+  require(targets.size() == 1 && targets[0].value == 77 && targets[0].argument1 == -1 &&
+          targets[0].argument2 == 2, "START coalesces scratch ticks into one saved target change");
+  turn(0.32F);
+  input.consumeController({.control = button(7), .normalizedValue = 0.0F});
+  const auto release = input.takeFrame(2005).shortcuts;
+  require(release.size() == 2 && release.front().value == 77 &&
+          release.back().kind == MusicSelectInputActionKind::SetPanel && !release.back().value,
+          "a final turn before releasing START belongs to the target selector");
 }
 
 void testMappedTriggers() {
@@ -244,7 +362,9 @@ void testVirtualDeck() {
         {.action = {Kind::ScratchClockwise},
          .control = {found->stableId, Device::Joystick, Control::Axis, 0, Direction::Positive}},
         {.action = {Kind::Lane, 0},
-         .control = {found->stableId, Device::Joystick, Control::Button, 5}}};
+         .control = {found->stableId, Device::Joystick, Control::Button, 5}},
+        {.action = {Kind::Start},
+         .control = {found->stableId, Device::Joystick, Control::Button, 7}}};
     NavigationInput browser(profile, {.analogTicksPerScroll = 3});
     const auto listener = registry.subscribeInput([&](const auto &event) { browser.consumeController(event); });
     const auto deviceListener = registry.subscribeDevices([&](const auto &device) {
@@ -263,10 +383,26 @@ void testVirtualDeck() {
       dispatch();
     }
     require(browser.takeFrame(3).command == Command::Confirm, "mapped deck tap arrives once");
+    for (auto [buttonId, down] : {std::pair{7, true}, {5, true}, {5, false}, {7, false}}) {
+      require(SDL_SetJoystickVirtualButton(joystick, buttonId, down), "chord edge changes");
+      dispatch();
+    }
+    using A = MusicSelectInputActionKind;
+    const auto chord = browser.takeFrame(4).shortcuts;
+    require(chord.size() == 3 && chord[0].kind == A::SetPanel && chord[0].value == 1 &&
+            chord[1].kind == A::Event && chord[1].value == 42 && chord[1].argument1 == 1 &&
+            chord[2].kind == A::SetPanel && chord[2].value == 0,
+            "a complete virtual START chord survives between frames without a Play action");
+    require(SDL_SetJoystickVirtualButton(joystick, 7, true), "hold START");
+    dispatch();
+    require(browser.takeFrame(5).shortcuts.size() == 1, "open the virtual deck panel");
     turn(-31600);
     require(SDL_DetachVirtualJoystick(id), "virtual deck detaches");
     dispatch();
-    require(browser.takeFrame(4).rows == 0, "removal cancels pending wheel input");
+    const auto unplugged = browser.takeFrame(6);
+    require(unplugged.rows == 0 && unplugged.shortcuts.size() == 1 &&
+            unplugged.shortcuts.front().kind == A::SetPanel && unplugged.shortcuts.front().value == 0,
+            "removal cancels pending wheel input and dismisses transient options");
     registry.unsubscribe(listener);
     registry.unsubscribe(deviceListener);
   }
@@ -274,9 +410,12 @@ void testVirtualDeck() {
 }
 
 void testOtherLayoutsAndGamepad() {
+  using A = MusicSelectInputActionKind;
   InputProfile profile;
   profile.bindings = {
       {.scope = {2, 14}, .action = {Kind::Lane, 8}, .control = button(8)},
+      {.scope = {2, 14}, .action = {Kind::Lane, 10}, .control = button(9)},
+      {.scope = {1, 9}, .action = {Kind::Select}, .control = button(9)},
       {.scope = {1, 9}, .action = {Kind::Lane, 3}, .control = button(8)}};
   NavigationInput doubles(profile, {.layout = MusicSelectKeyLayout::Beat14K});
   NavigationInput popn(profile, {.layout = MusicSelectKeyLayout::Popn9K});
@@ -285,6 +424,17 @@ void testOtherLayoutsAndGamepad() {
   popn.consumeController(press);
   require(doubles.takeFrame(0).command == Command::Confirm, "2P white key confirms on 14K");
   require(popn.takeFrame(0).rows == -1, "Pop'n uses its configured selector row keys");
+  popn.consumeController({.control = button(8), .normalizedValue = 0.0F});
+  popn.consumeController({.control = button(9), .normalizedValue = 1.0F});
+  popn.consumeController(press);
+  const auto panel = popn.takeFrame(1);
+  require(panel.shortcuts.size() == 2 && panel.shortcuts[0].value == 2 &&
+          panel.shortcuts[1].kind == A::ToggleLegacyNote && panel.command != Command::Previous,
+          "Pop'n SELECT with lane four uses the assist mapping even on a row key");
+  doubles.consumeController({.control = button(9), .normalizedValue = 1.0F});
+  const auto secondSide = doubles.takeFrame(1);
+  require(secondSide.shortcuts.size() == 1 && secondSide.shortcuts.front().kind == A::Practice,
+          "the second deck in 14K uses the same practice lane");
 
   input::PhysicalControl pad{.deviceId = "pad", .deviceClass = Device::GameController,
                              .kind = Control::Button, .index = SDL_GAMEPAD_BUTTON_DPAD_DOWN};
@@ -311,6 +461,7 @@ void testOtherLayoutsAndGamepad() {
 
 int main() {
   testKeyboard();
+  testSelectorShortcuts();
   testCabinetButtons();
   testTurntable();
   testMappedTriggers();

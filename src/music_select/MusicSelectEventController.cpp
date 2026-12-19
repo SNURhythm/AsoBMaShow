@@ -1,5 +1,7 @@
 #include "MusicSelectEventController.h"
 
+#include "MusicSelectInputProcessor.h"
+#include "../AssistOptionUtils.h"
 #include "../replay/ReplayOption.h"
 
 #include <algorithm>
@@ -144,6 +146,42 @@ AppSettings::NotePriorityMode notePriorityAt(int index) {
 }
 } // namespace
 
+bool MusicSelectEventController::toggle(AppSettings &settings,
+                                        MusicSelectInputActionKind kind) {
+  switch (kind) {
+  case MusicSelectInputActionKind::ToggleCustomJudge:
+    settings.customJudge = !settings.customJudge;
+    break;
+  case MusicSelectInputActionKind::ToggleConstant:
+    // Pinned MusicSelectInputProcessor toggles PlayerConfig.scrollMode here;
+    // this shortcut is distinct from event 400's enableConstant setting.
+    settings.scrollMode = settings.scrollMode == 1 ? 0 : 1;
+    break;
+  case MusicSelectInputActionKind::ToggleShowJudgeArea:
+    settings.showJudgeArea = !settings.showJudgeArea;
+    break;
+  case MusicSelectInputActionKind::ToggleLegacyNote:
+    settings.longNoteModifierMode =
+        settings.longNoteModifierMode == 1 ? 0 : 1;
+    break;
+  case MusicSelectInputActionKind::ToggleMarkProcessedNote:
+    settings.markProcessedNotes = !settings.markProcessedNotes;
+    break;
+  case MusicSelectInputActionKind::ToggleBpmGuide: {
+    auto &option = settings.selectedAssistOption;
+    option = assist_options::fromFlags(assist_options::isDragMode(option),
+                                       !assist_options::isBpmGuide(option));
+    break;
+  }
+  case MusicSelectInputActionKind::ToggleNoMine:
+    settings.mineMode = settings.mineMode == 1 ? 0 : 1;
+    break;
+  default:
+    return false;
+  }
+  return true;
+}
+
 MusicSelectEventOutcome MusicSelectEventController::execute(
     MusicSelectEventContext &context, int eventId, std::string_view eventName,
     int argument1, int argument2) {
@@ -216,6 +254,7 @@ MusicSelectEventOutcome MusicSelectEventController::execute(
     break;
   }
   case 43:
+    settings.independentPlayer2Option = true;
     settings.skinPlayer2RandomOption =
         cycleInteger(settings.skinPlayer2RandomOption, 10, argument1);
     changedWithSound(outcome);

@@ -10,6 +10,15 @@
 #include <optional>
 #include <span>
 
+struct MusicSelectReplayAvailability {
+  std::array<bool, 4> exists{};
+  bool complete = true;
+};
+
+[[nodiscard]] MusicSelectReplayAvailability musicSelectInspectReplaySlots(
+    const std::array<replay::ReplayPathIdentity, 4> &paths,
+    const std::filesystem::path &profileRoot);
+
 [[nodiscard]] std::optional<std::array<replay::ReplayPathIdentity, 4>>
 musicSelectChartReplaySlotPaths(const ChartMetaRecord &record,
                                 int selectedLongNoteMode);

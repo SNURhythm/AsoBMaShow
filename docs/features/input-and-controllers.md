@@ -21,7 +21,7 @@ into view and stays inside the frontmost dialog or dropdown.
 | Activate or select | Enter, keypad Enter or Space | South or Start | White key or START |
 | Go back or cancel | Escape or Backspace | East | Key 2 or 4 |
 | Change tabs in Settings or the library | Ctrl+Tab or Ctrl+Shift+Tab | Right or left shoulder | Focus a tab and confirm |
-| Open or close Play Options in PLAY or COURSE | F2 | North | Key 6 |
+| Open or close Play Options in PLAY or COURSE | Ctrl+O or ⌘O | North | Focus Play Options and confirm |
 | Change a slider | Left / Right | D-pad left / right | Confirm, turn the scratch, then confirm or go back |
 
 Confirm on a slider enters adjustment mode. A cyan outline means the
@@ -36,8 +36,11 @@ preview keep their own input. In the chart viewer and the skinned selector,
 Tab into the controls to leave the native shortcuts temporarily. Back returns
 to those shortcuts.
 
-See [PLAY and COURSE browsing](library-and-chart-scanning.md#keyboard-and-controller-browsing)
-for folder actions, search and deck mappings.
+The chart and folder lists use [beatoraja selector shortcuts](library-and-chart-scanning.md#keyboard-and-controller-browsing).
+In these lists, hold START (default Q) for play options, SELECT (W) for
+assists, or both (also 5) for detailed adjustments. Release to dismiss a
+temporary panel. Enter always confirms the highlighted row. A mapped
+Space is key 4 on the default 7K deck and goes back in the lists.
 
 ## Code map
 
@@ -109,7 +112,7 @@ Use `input_binding_resolver_tests`, `input_capture_controller_tests`,
 `input_profile_tests`, `input_device_registry_tests`, `logical_gameplay_input_tests`,
 `midi_input_tests`, gyroscope tests, and platform-specific input targets.
 `navigation_input_tests` checks a virtual SDL deck, scratch wraparound,
-button taps, SELECT chords and held controls. `intro_scene_navigation_tests`
+short taps, held chords, panel release and unplugging. `intro_scene_navigation_tests`
 checks foreground routing and input ownership. `button_enabled_tests` covers
 geometry, focus overrides, extensions and modal restoration.
 `play_options_panel_view_tests` exercises the retained modal at compact and

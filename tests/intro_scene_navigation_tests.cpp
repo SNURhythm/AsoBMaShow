@@ -164,6 +164,37 @@ void nativeSurfaceRetainsInputUntilTab() {
   CHECK(!menu.key(SDLK_S) && !menu.starts);
 }
 
+void shortcutPrecedence() {
+  Menu menu;
+  using S = MusicSelectInputActionKind;
+  int plays = 0;
+  menu.start.addNavigationExtension([&](const MusicSelectInputAction &action, View *focused) {
+    if (action.kind != S::Play) return false;
+    CHECK(focused == &menu.start);
+    ++plays;
+    return true;
+  });
+  menu.tap(button(2));
+  CHECK(plays == 1 && !menu.starts);
+  CHECK(menu.key(SDLK_S) && plays == 2 && !menu.starts);
+  CHECK(menu.key(SDLK_DOWN) && menu.settings.hasKeyboardFocus());
+  menu.tap(button(2));
+  CHECK(menu.opens == 1 && plays == 2);
+  BlockingOverlayView dialog(0, 0, 400, 200);
+  auto *ok = new Button(0, 0, 120, 44);
+  ok->setDefaultFocus();
+  ok->setOnClickListener([&] { ++menu.notices; });
+  dialog.addView(ok);
+  menu.scene.views.push_back(&dialog);
+  menu.navigation.attach(&menu.scene);
+  menu.tap(button(2));
+  CHECK(menu.notices == 1 && plays == 2);
+  menu.scene.views.pop_back();
+  menu.navigation.attach(&menu.scene);
+  menu.scene.explicitFocus = true;
+  CHECK(!menu.key(SDLK_S) && plays == 2 && !menu.starts);
+}
+
 void keyboardLossAndPlaybackRecovery() {
   for (auto key : {SDLK_ESCAPE, SDLK_RETURN, SDLK_KP_ENTER, SDLK_S}) {
     Menu menu;
@@ -235,6 +266,7 @@ int main() {
   keyboardAndReplayVisibility();
   controllerAndSceneChanges();
   nativeSurfaceRetainsInputUntilTab();
+  shortcutPrecedence();
   keyboardLossAndPlaybackRecovery();
   editorOwnsText();
 }

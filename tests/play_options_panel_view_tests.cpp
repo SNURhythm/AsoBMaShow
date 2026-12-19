@@ -20,6 +20,8 @@
 #include "view/PlayOptionsPanelView.h"
 #include "view/FocusNavigation.h"
 #include "scene/MainMenuPlayOptionsModal.h"
+#include "input/NavigationInput.h"
+#include "music_select/MusicSelectInputProcessor.h"
 #include "view/ScrollView.h"
 #include "view/StoragePolicyView.h"
 #include "view/OverlayPortal.h"
@@ -703,11 +705,20 @@ void testFocusNavigatesTheRetainedPlayOptionsModal() {
     state.visibleTimeUseMilliseconds = true;
     std::unique_ptr<MainMenuPlayOptionsModal> modal;
     modal = MainMenuPlayOptionsModal::Create(&parent, {
+        .onGaugeSelected = [&](GaugeType gauge, GaugeAutoShiftMode mode) {
+          state.gaugeType = gauge;
+          state.gaugeAutoShift = mode;
+          modal->refresh(state);
+        },
         .onPlayOptionSelected = [&](const std::string &id) {
           state.playOption = id;
           modal->refresh(state);
         },
         .isPlayOptionAllowed = [](const std::string &id) { return id != "RANDOM"; },
+        .onAssistOptionSelected = [&](const std::string &id) {
+          state.assistOption = id;
+          modal->refresh(state);
+        },
         .onPlaybackRateSelected = [&](int percent) {
           state.playbackRatePercent = percent;
           modal->refresh(state);
@@ -715,7 +726,17 @@ void testFocusNavigatesTheRetainedPlayOptionsModal() {
         .onVisibleTimeChanged = [&](int milliseconds) {
           state.visibleTimeDurationMilliseconds = milliseconds;
           modal->refresh(state);
+        },
+        .onPacemakerSelected = [&](const std::string &id) {
+          state.pacemakerTarget = id;
+          modal->refresh(state);
         }}, &portal);
+    parent.addNavigationExtension([&](const MusicSelectInputAction &action, View *) {
+      return modal->handleShortcut(action);
+    });
+    AppSettings settings;
+    int changes = 0;
+    modal->bindSelectorSettings(settings, [&](const auto &) { ++changes; });
     opener->setOnClickListener([&] { modal->refresh(state); modal->show(); });
     parent.applyYogaLayout();
     View *roots[]{&parent, &portal};
@@ -780,6 +801,98 @@ void testFocusNavigatesTheRetainedPlayOptionsModal() {
     press(A::Options);
     require(!modal->root()->getVisible() && state.playOption == "MIRROR",
             "Play Options shortcut closes the retained modal without reverting changes");
+    using S = MusicSelectInputActionKind;
+    auto shortcut = [&](S kind, int value = 0, int argument = 0, int step = 0) {
+      require(navigation.handleShortcut(roots, {kind, value, argument, step}),
+              "held panels consume their own key commands");
+      View::dispatchDeferredEventCallbacks();
+      navigation.refresh(roots);
+    };
+    shortcut(S::SetPanel, 1);
+    require(modal->root()->getVisible(), "START shows the play options while held");
+    shortcut(S::Event, 42, 1);
+    require(state.playOption == "R-RANDOM", "random cycles past disallowed options");
+    shortcut(S::Event, 42, -1);
+    shortcut(S::Event, 40, 1);
+    shortcut(S::Event, 77, -1);
+    require(state.playOption == "MIRROR" && state.gaugeType == GaugeType::Hard &&
+            state.pacemakerTarget == "OFF", "START keys and scratch change the active profile");
+    shortcut(S::Event, 43, -1);
+    shortcut(S::Event, 54, 1);
+    shortcut(S::Event, 55, 1);
+    require(settings.independentPlayer2Option && settings.skinPlayer2RandomOption == 9 &&
+            settings.skinDoublePlayOption == 1 &&
+            settings.hispeedFixMode == AppSettings::HiSpeedFixMode::Min && changes == 3,
+            "START uses the selector's second-side, DP and Hi-Speed settings");
+    shortcut(S::SetPanel, 2);
+    shortcut(S::ToggleShowJudgeArea);
+    require(settings.showJudgeArea && changes == 4, "SELECT applies advanced assist options");
+    shortcut(S::ToggleBpmGuide);
+    require(assist_options::isBpmGuide(state.assistOption), "SELECT and key 6 toggle BPM Guide");
+    state.assistOptionLocked = state.scrollSpeedLocked = true;
+    modal->refresh(state);
+    shortcut(S::ToggleBpmGuide);
+    shortcut(S::ToggleShowJudgeArea);
+    shortcut(S::Event, 55, 1);
+    require(settings.showJudgeArea && changes == 4, "locked assists and speed cannot be modified");
+    shortcut(S::SetPanel, 3);
+    shortcut(S::Event, 72);
+    shortcut(S::Event, 74, -1);
+    shortcut(S::Event, 75);
+    require(settings.skinBgaMode == 1 && settings.notesDisplayTimingMilliseconds == -1 &&
+            settings.notesDisplayTimingAutoAdjust && changes == 7, "detail keys adjust BGA and timing");
+    shortcut(S::Event, 59, -1);
+    require(assist_options::isBpmGuide(state.assistOption) &&
+            state.visibleTimeDurationMilliseconds == before + 10, "course locks also apply to shortcuts");
+    state.scrollSpeedLocked = false;
+    modal->refresh(state);
+    shortcut(S::Event, 59, 1, 10);
+    shortcut(S::Event, 78);
+    require(state.visibleTimeDurationMilliseconds == before + 20 &&
+            state.gaugeAutoShift == GaugeAutoShiftMode::Continue, "detail panel applies repeat increments");
+    shortcut(S::SetPanel, 0);
+    require(!modal->root()->getVisible() && navigation.focused() == opener,
+            "release dismisses a transient panel and restores its opener");
+    press(A::Confirm);
+    shortcut(S::SetPanel, 1);
+    shortcut(S::SetPanel, 0);
+    require(modal->root()->getVisible(), "release keeps a manually opened panel visible");
+    press(A::Back);
+    state.assistOptionLocked = false;
+    modal->refresh(state);
+    NavigationInput deck(makeDefaultInputProfile(), {});
+    auto key = [&](SDL_Scancode code, bool down) {
+      SDL_KeyboardEvent event{};
+      event.scancode = code;
+      event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+      deck.consumeKey(event);
+    };
+    const auto process = [&](std::uint64_t time) {
+      auto frame = deck.takeFrame(time);
+      for (const auto &action : frame.shortcuts)
+        shortcut(action.kind, action.value, action.argument1, action.argument2);
+    };
+    key(SDL_SCANCODE_Q, true);
+    key(SDL_SCANCODE_F, true);
+    key(SDL_SCANCODE_F, false);
+    key(SDL_SCANCODE_Q, false);
+    process(1000);
+    require(state.gaugeType == GaugeType::ExHard && !modal->root()->getVisible() &&
+            navigation.focused() == opener, "a complete START chord adjusts gauge and restores focus");
+    key(SDL_SCANCODE_W, true);
+    process(1100);
+    require(modal->root()->getVisible() && navigation.focused() &&
+            navigation.focused()->getY() >= scroll->getContentY() &&
+            navigation.focused()->getY() < scroll->getContentY() + scroll->getContentHeight(),
+            "SELECT focuses a visible assist control");
+    key(SDL_SCANCODE_Q, true);
+    process(1200);
+    require(navigation.focused() == modal->panel()->findViewByName("visible-time-input"),
+            "the detail chord moves focus to the newly shown section");
+    deck.reset();
+    process(1300);
+    require(!modal->root()->getVisible() && navigation.focused() == opener,
+            "focus loss cancels the held chord without leaving the dialog stuck");
     rendering::window_width = oldWidth;
     rendering::window_height = oldHeight;
     rendering::compactMenuCanvasActive = oldCompact;

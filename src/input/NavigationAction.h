@@ -1,5 +1,10 @@
 #pragma once
 
+// The original selector command can be offered to an extension before
+// resolving a multi-purpose key as a generic control action.
+struct MusicSelectInputAction;
+using NavigationShortcut = MusicSelectInputAction;
+
 // Logical actions shared by physical input, focus traversal and controls.
 enum class NavigationAction {
   None, Next, Previous, Up, Down, Left, Right, Steps, First, Last, PageUp,

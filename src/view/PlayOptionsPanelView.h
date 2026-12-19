@@ -29,6 +29,7 @@ struct PlayOptionsPanelState {
   GaugeAutoShiftMode gaugeAutoShift = GaugeAutoShiftMode::None;
   GaugeType gaugeAutoShiftLowerBound = GaugeType::AssistedEasy;
   std::string playOption = "NORMAL";
+  bool doublePlayLocked = false;
   std::string defaultLaneOrder;
   bool laneOrderEnabled = false;
   std::string longNoteMode = "LN";
@@ -96,6 +97,8 @@ public:
                        OverlayPortal *overlayPortal);
 
   void refresh(const PlayOptionsPanelState &state);
+  bool handleShortcut(const MusicSelectInputAction &);
+  void focusSection(PlayOptionsSection section);
   void scrollToSection(ScrollView &scroll, PlayOptionsSection section) const;
   void setLaneOrderMessage(std::string message, bool error = false);
   void closeDropdowns();

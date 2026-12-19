@@ -1,6 +1,7 @@
 #include "MainMenuScene.h"
 
 #include "MusicPlayerScene.h"
+#include "../music_select/MusicSelectInputProcessor.h"
 #include "../view/Button.h"
 #include "../view/LibraryFolderItemView.h"
 #include "../view/NavigationExtensions.h"
@@ -28,8 +29,13 @@ void MainMenuScene::installNavigationExtensions() {
   rootLayout->addNavigationExtension([this](NavigationAction action, int count, View *focused) {
     return selectorTabActive() && navigateLibrary(action, count, focused);
   });
+  rootLayout->addNavigationExtension([this](const MusicSelectInputAction &action, View *focused) {
+    return selectorTabActive() && navigateSelector(action, focused);
+  });
   recyclerView->setDefaultFocus();
   folderRecyclerView->setOnFocusChanged([this](bool focused) {
+    // A temporary options panel borrows focus without changing folders.
+    if (!focused && playOptionsModalRoot && playOptionsModalRoot->getVisible()) return;
     if (!focused) focusFolder(-1);
     else if (browseFolderKey_.empty()) {
       const int active = folderRecyclerView->selectedIndex;
@@ -168,32 +174,66 @@ bool MainMenuScene::navigateLibrary(NavigationAction action, int count, View *fo
     focusFolder(active >= 0 ? active : folderRecyclerView->nextSelectableIndex(-1, 1));
     return true;
   }
-  const int index = recyclerView->selectedIndex;
   if (isRowNavigation(action)) {
     setLibraryDrawerOpen(false);
-    recyclerView->browseTo(recyclerView->navigationIndex(action, count, index));
+    recyclerView->browseTo(recyclerView->navigationIndex(action, count, recyclerView->selectedIndex));
     return true;
   }
   if (action != A::Confirm) return false;
+  return navigateSelector({.kind = MusicSelectInputActionKind::Play}, focused);
+}
+
+bool MainMenuScene::navigateSelector(const MusicSelectInputAction &action, View *focused) {
+  using A = MusicSelectInputActionKind;
+  if (action.kind == A::SearchPrompt) return navigateLibrary(NavigationAction::Search, 1, focused);
+  if (action.kind == A::OpenSettings || (action.kind == A::Event &&
+      (action.value == 11 || action.value == 12 || action.value == 308))) {
+    return selectorCommand(action, focused);
+  }
+  const bool folder = focused == folderRecyclerView;
+  if (focused && !folder && focused != recyclerView) return false;
+  if (action.kind == A::SetPanel) return selectorCommand(action, focused);
+  if (action.kind == A::CloseFolder)
+    return navigateLibrary(NavigationAction::Back, 1, focused);
+  if (folder) {
+    // The layout's FolderOpen assignment remains the normal Confirm here.
+    // In particular 9K has fewer folder keys than chart actions.
+    if (action.kind == A::CommandNextReplay) return true;
+    // A sidebar row has no chart. Never act on the previous chart's details.
+    if (action.kind == A::Event && action.value == 211)
+      return selectorCommand(action, focused);
+    return false;
+  }
+  const bool launch = action.kind == A::Play || action.kind == A::Practice ||
+                      action.kind == A::Autoplay || action.kind == A::Replay;
+  const int index = recyclerView->selectedIndex;
   // A filter may retain details for a chart whose row has disappeared.
-  if (index < 0 || index >= recyclerView->size()) {
-    focusSongs();
-    return true;
+  if (focused != recyclerView || !recyclerView->getVisible() || index < 0 || index >= recyclerView->size()) {
+    if (launch && focused == recyclerView) focusSongs();
+    return launch || action.kind == A::CommandNextReplay;
   }
   const auto &row = recyclerView->get(index);
-  if (selectedChartRecord && main_menu_library::sameChartSelection(row, *selectedChartRecord) &&
-      (row.addRecommendedGoals || (startButton->getVisible() && startButton->isEnabled())))
-    activateSelection();
+  if (!selectedChartRecord || !main_menu_library::sameChartSelection(row, *selectedChartRecord))
+    return true;
+  if (!launch) return selectorCommand(action, focused);
+  if (row.addRecommendedGoals) {
+    if (action.kind == A::Play) activateSelection();
+    return true;
+  }
+  if (!startButton->getVisible() || !startButton->isEnabled()) return true;
+  if (action.kind == A::Replay && playSelectedReplay(row)) return true;
+  activateSelection(action.kind == A::Practice ? LaunchMode::Practice :
+                    action.kind == A::Autoplay ? LaunchMode::Autoplay : LaunchMode::Play);
   return true;
 }
 
-void MainMenuScene::activateSelection() {
+void MainMenuScene::activateSelection(LaunchMode mode) {
   if (willStart.load()) return;
   const auto selectedRecord = selectedRecordSnapshot();
   if (activeFolder.type == LibraryFolderItem::Type::Course &&
       (!selectedRecord || selectedRecord->courseStart)) {
-    startSelectedCourse();
+    startSelectedCourse(mode == LaunchMode::Autoplay);
     return;
   }
-  startSelectedChart();
+  startSelectedChart(mode);
 }

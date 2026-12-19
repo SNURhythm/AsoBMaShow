@@ -119,6 +119,7 @@ struct Recycler {
 namespace long_note_mode { int valueFromId(int mode) { return mode; } }
 std::string formatGaugeTotal(const auto &, int) { return ""; }
 struct MainMenuScene {
+  enum class LaunchMode { Play, Practice, Autoplay };
   enum class Tab { Play, Course };
   Tab selectorTab_=Tab::Play;
   // CACHE_TYPE
@@ -207,7 +208,11 @@ struct MainMenuScene {
   Records *recordsModal_=&records;
   std::vector<int> replayIrObservedRevisions;
   void setReplayButtonVisible(bool) {}
-  void startChartDirect(const ChartMetaRecord &record) { playedPath=record.meta.BmsPath; }
+  void startChartDirect(const ChartMetaRecord &record, LaunchMode mode) {
+    playedPath=record.meta.BmsPath;
+    launched=mode;
+  }
+  LaunchMode launched=LaunchMode::Play;
   bool openedRecommendations = false;
   void openChartGoals(std::optional<ChartMetaRecord>, std::optional<int>, bool recommended) { openedRecommendations = recommended; }
   void defer(std::function<bool()> callback, int, bool) { callback(); }
@@ -228,11 +233,11 @@ struct MainMenuScene {
   std::optional<ChartMetaRecord> selectedRecordSnapshot() const;
   void reselectCurrentChart();
   void openReplayRecordsForSelection();
-  void startSelectedChart();
-  void activateSelection();
+  void startSelectedChart(LaunchMode mode=LaunchMode::Play);
+  void activateSelection(LaunchMode mode=LaunchMode::Play);
   void clickPlayButton() PLAY_BUTTON_CALLBACK
-  void startSelectedCourse() {}
-  void startRandomChart(const ChartMetaRecord &);
+  void startSelectedCourse(bool) {}
+  void startRandomChart(const ChartMetaRecord &, LaunchMode mode=LaunchMode::Play);
   void refreshSelectedChartDetails();
   void refreshPlayOptionButtons() {}
   void refreshLongNoteModeButtons() {}

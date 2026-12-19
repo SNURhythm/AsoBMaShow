@@ -74,10 +74,13 @@ path_t fspath_to_path_t(const std::filesystem::path &path) { return path; }
 std::string fspath_to_utf8(const std::filesystem::path &path) { return path.string(); }
 namespace archive_file { void appendDebugLogLine(const std::string&) {} }
 QUERY_TYPES
-namespace bms_parser { struct ChartMeta {
+// InputDefaults links the real parser metadata. Keep this small substitute
+// under a distinct C++ name so their constructors cannot collide.
+namespace menu_fixture { struct ChartMeta {
   std::filesystem::path BmsPath;
   std::string Title, SubTitle, Artist, sha256, md5;
 }; }
+namespace bms_parser = menu_fixture;
 struct ChartMetaRecord {
   bms_parser::ChartMeta meta;
   bool courseStart=false, unzipAll=false, unavailable=false, solidArchive=false;
@@ -126,9 +129,12 @@ struct View {
   virtual ~View()=default;
   virtual bool isEditingText() const { return false; }
   std::vector<std::function<bool(NavigationAction,int,View*)>> extensions;
+  std::vector<std::function<bool(const MusicSelectInputAction&,View*)>> shortcuts;
   void addNavigationExtension(decltype(extensions)::value_type handler) { extensions.push_back(std::move(handler)); }
+  void addNavigationExtension(decltype(shortcuts)::value_type handler) { shortcuts.push_back(std::move(handler)); }
   void setDefaultFocus() {}
-  void setOnFocusChanged(std::function<void(bool)>) {}
+  std::function<void(bool)> focusChanged;
+  void setOnFocusChanged(std::function<void(bool)> callback) { focusChanged=std::move(callback); }
   bool focusRequested=false;
   void requestFocus() { focusRequested=true; }
   bool hasKeyboardFocus() const { return false; }
@@ -182,7 +188,7 @@ struct Tasks {
 struct Context {
   std::atomic_bool appInBackground=false;
   bool storageMaintenanceActive=false;
-  InputProfile inputProfile;
+  InputProfile inputProfile=makeDefaultInputProfile();
   struct {
     int skinMusicSelectInput=0, skinMusicSelectScrollDurationLow=300;
     int skinMusicSelectScrollDurationHigh=50, skinMusicSelectAnalogTicksPerScroll=3;
@@ -249,6 +255,7 @@ struct MainMenuScene : Scene {
     ++appliedGoals; selectedChartRecord=record;
   }
   TAB_TYPE;
+  enum class LaunchMode { Play, Practice, Autoplay };
   enum class AutoSelectionPreview { Suppress, Load };
   FOLDER_TYPE;
   TAB_STATE;
@@ -297,8 +304,23 @@ struct MainMenuScene : Scene {
   View play, *startButton=&play;
   int chartStarts=0, courseStarts=0, optionsOpened=0;
   void showPlayOptionsModal() { ++optionsOpened; }
-  void startSelectedChart() { ++chartStarts; }
-  void startSelectedCourse() { ++courseStarts; }
+  LaunchMode launched=LaunchMode::Play;
+  void startSelectedChart(LaunchMode mode=LaunchMode::Play) { launched=mode; ++chartStarts; }
+  void startSelectedCourse(bool autoplay=false) { ++courseStarts; }
+  int replayCycles=0, replayStarts=0, heldPanel=0, lastEvent=0;
+  bool replayAvailable=false;
+  bool selectorCommand(const MusicSelectInputAction &action, View *focused) {
+    using A=MusicSelectInputActionKind;
+    if (action.kind==A::SetPanel) heldPanel=action.value;
+    else if (action.kind==A::Event) lastEvent=action.value;
+    else if (action.kind==A::CommandNextReplay) ++replayCycles;
+    else return false;
+    return true;
+  }
+  bool playSelectedReplay(const ChartMetaRecord &) {
+    if (replayAvailable) ++replayStarts;
+    return replayAvailable;
+  }
   void updateSearchFocus() {}
   bool clearSameFolderScope() { bool active=temporaryChartFolder.has_value(); temporaryChartFolder.reset(); return active; }
   void refreshChartFilterPanel() {}
@@ -438,6 +460,11 @@ int main(int argc,char **argv) {
     View *focus=&scene.songs;
     if(!scene.browseFolderKey_.empty()) focus=&scene.sidebar;
     if(scene.search.getSelected()) focus=&scene.search;
+    bool handled=false;
+    if(!scene.search.getSelected()) for(const auto &shortcut:frame.shortcuts)
+      for(auto &extension:scene.root.shortcuts)
+        if(extension(shortcut,focus)) { handled=true; break; }
+    if(handled) return true;
     for (auto &extension:scene.root.extensions)
       if(extension(action,count,focus)) return true;
     return false;
@@ -447,7 +474,8 @@ int main(int argc,char **argv) {
     auto event=keyEvent(key,mod,repeat);
     keyboard.consumeKey(event.key);
     auto frame=keyboard.takeFrame(1000);
-    if(frame.command!=NavigationAction::None && !dispatch(frame)) scene.handleEvents(event);
+    if((frame.command!=NavigationAction::None || !frame.shortcuts.empty()) && !dispatch(frame))
+      scene.handleEvents(event);
   };
   if(scenario=="empty-library-tables") {
     for (int height : {200,1200}) {
@@ -701,7 +729,7 @@ int main(int argc,char **argv) {
   } else if(scenario=="browse-blocked") {
     scene.reloadFolderItems();
     scene.reloadChartList();
-    press(SDLK_F2);
+    press(SDLK_O, SDL_KMOD_CTRL);
     assert(scene.optionsOpened==1 && !scene.chartStarts);
     press(SDLK_F, SDL_KMOD_GUI);
     assert(scene.search.getSelected());
@@ -754,6 +782,67 @@ int main(int argc,char **argv) {
     scene.sidebar.items.erase(scene.sidebar.items.begin()+1);
     press(SDLK_RETURN);
     assert(!scene.chartStarts && scene.browseFolderKey_=="all");
+  } else if(scenario=="selector-shortcuts") {
+    scene.reloadFolderItems();
+    scene.reloadChartList();
+    auto lane=[&](SDL_Scancode code) {
+      SDL_KeyboardEvent event{};
+      event.type=SDL_EVENT_KEY_DOWN;
+      event.scancode=code;
+      keyboard.consumeKey(event);
+      event.type=SDL_EVENT_KEY_UP;
+      keyboard.consumeKey(event);
+      dispatch(keyboard.takeFrame(500));
+    };
+    press(SDLK_DOWN);
+    press(SDLK_RIGHT);
+    assert(scene.chartStarts==1 && scene.launched==MainMenuScene::LaunchMode::Play);
+    lane(SDL_SCANCODE_F);
+    assert(scene.chartStarts==2 && scene.launched==MainMenuScene::LaunchMode::Practice);
+    lane(SDL_SCANCODE_J);
+    assert(scene.chartStarts==3 && scene.launched==MainMenuScene::LaunchMode::Autoplay);
+    lane(SDL_SCANCODE_K);
+    press(SDLK_4);
+    assert(scene.replayCycles==2 && !scene.optionsOpened);
+    lane(SDL_SCANCODE_L);
+    assert(scene.chartStarts==4 && scene.launched==MainMenuScene::LaunchMode::Play);
+    scene.replayAvailable=true;
+    lane(SDL_SCANCODE_L);
+    assert(scene.chartStarts==4 && scene.replayStarts==1);
+    scene.play.enabled=false;
+    lane(SDL_SCANCODE_J);
+    lane(SDL_SCANCODE_F);
+    lane(SDL_SCANCODE_L);
+    assert(scene.chartStarts==4 && scene.replayStarts==1);
+    scene.play.enabled=true;
+    lane(SDL_SCANCODE_Q);
+    lane(SDL_SCANCODE_W);
+    assert(!scene.heldPanel && scene.chartStarts==4 && !scene.pendingTab_);
+    press(SDLK_1);
+    assert(scene.lastEvent==11);
+    press(SDLK_2);
+    assert(scene.lastEvent==12);
+    press(SDLK_3);
+    assert(scene.lastEvent==308);
+    lane(SDL_SCANCODE_SPACE);
+    assert(!scene.browseFolderKey_.empty());
+    press(SDLK_F9);
+    press(SDLK_F11);
+    assert(scene.lastEvent==308);
+    press(SDLK_F2);
+    assert(scene.lastEvent==211 && !scene.optionsOpened);
+    press(SDLK_DOWN);
+    View options;
+    scene.playOptionsModalRoot=&options;
+    options.visible=true;
+    scene.sidebar.focusChanged(false);
+    options.visible=false;
+    scene.sidebar.focusChanged(true);
+    assert(scene.browseFolderKey_=="favorites");
+    lane(SDL_SCANCODE_J);
+    assert(scene.browseFolderKey_.empty() && scene.activeFolder.key=="favorites" && scene.chartStarts==4);
+    press(SDLK_0);
+    assert(scene.search.getSelected());
   } else if(scenario=="browse-cabinet") {
     using Kind=input::LogicalActionKind;
     auto button=[](int i) {
@@ -778,6 +867,8 @@ int main(int argc,char **argv) {
     dispatch(deck.takeFrame(1000));
     assert(scene.songs.selectedIndex==-1);
     tap(3);
+    assert(!scene.pendingTab_ && !scene.heldPanel);
+    press(SDLK_2, SDL_KMOD_CTRL);
     scene.settleTab();
     assert(scene.activeTab_==Tab::Course);
     tap(2);
@@ -1011,6 +1102,7 @@ int main(int argc,char **argv) {
         path.write_text(source)
         FixtureCompiler.from_environment(shared_headers=True).build(
             [path, root / "src/input/NavigationInput.cpp",
+             root / "src/input/InputDefaults.cpp",
              root / "src/music_select/MusicSelectInputBindingAdapter.cpp",
              root / "src/music_select/MusicSelectInputProcessor.cpp",
              root / "src/input/InputBindingResolver.cpp"],
@@ -1043,7 +1135,7 @@ int main(int argc,char **argv) {
             "std::optional<ChartMetaRecord> MainMenuScene::selectedRecordSnapshot() const",
             "void MainMenuScene::reselectCurrentChart()",
             "void MainMenuScene::openReplayRecordsForSelection()",
-            "void MainMenuScene::startSelectedChart()",
+            "void MainMenuScene::startSelectedChart(",
             "void MainMenuScene::startRandomChart(",
             "void MainMenuScene::refreshLongNoteModeClearRankViews()",
             "void MainMenuScene::refreshSelectedChartActionState()",
@@ -1054,7 +1146,7 @@ int main(int argc,char **argv) {
             ";\nFindBmsChartIdentity findBmsChartIdentity(const bms_parser::ChartMeta &meta) {"
             "return {meta.SHA256,meta.MD5}; }")  # Fixture inputs are canonical.
         methods += "\n" + extract((root / "src/scene/MainMenuBrowsing.cpp").read_text(),
-                                  "void MainMenuScene::activateSelection()")
+                                  "void MainMenuScene::activateSelection(")
         play_click = extract(production, "startButton->setOnClickListener([this]")
         fixture = fixture.replace("PLAY_BUTTON_CALLBACK", play_click[play_click.index("{"):])
         fixture = fixture.replace("// AVAILABILITY_CACHE", extract(
@@ -1092,7 +1184,8 @@ int main(int argc,char **argv) {
         subprocess.run([str(self.binary), "shell-shortcuts"], check=True)
 
     def test_browsing_routes_to_one_pane_and_opens_folders_without_playing(self):
-        for scenario in ("browse", "browse-hierarchy", "browse-blocked", "browse-search", "browse-cabinet"):
+        for scenario in ("browse", "browse-hierarchy", "browse-blocked", "browse-search", "browse-cabinet",
+                         "selector-shortcuts"):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binary), scenario], check=True, timeout=5)
 

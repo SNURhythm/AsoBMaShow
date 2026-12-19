@@ -25,6 +25,7 @@ target_sources(main PRIVATE
     KomboScene.cpp
     LibraryTasksScene.cpp
     MainMenuBrowsing.cpp
+    MainMenuShortcuts.cpp
     MainMenuLibrary.cpp
     MainMenuPlayOptionsModal.cpp
     MainMenuPreviewController.cpp

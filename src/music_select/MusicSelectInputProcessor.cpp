@@ -131,7 +131,9 @@ void emitMove(std::vector<MusicSelectInputAction> &out,
 
 MusicSelectInputProcessor::MusicSelectInputProcessor(
     MusicSelectInputProcessorConfig config)
-    : config_(config) {}
+    : config_(config) {
+  config_.analogTicksPerScroll = std::max(1, config_.analogTicksPerScroll);
+}
 
 bool musicSelectKeyAssigned(MusicSelectKeyLayout layout, std::size_t lane,
                             MusicSelectAssignedKey key) noexcept {
