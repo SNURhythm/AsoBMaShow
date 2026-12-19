@@ -7,8 +7,6 @@
 #include <algorithm>
 #include <charconv>
 #include <filesystem>
-#include <limits>
-#include <map>
 #include <sstream>
 #include <string_view>
 
@@ -117,8 +115,8 @@ std::optional<int> conditionInteger(std::string_view field) {
 
 class IncludeControlState final {
 public:
-  explicit IncludeControlState(std::map<int, int> options)
-      : options_(std::move(options)) {}
+  explicit IncludeControlState(Lr2SkinParseOptions &options)
+      : options_(options) {}
 
   void process(const Lr2SkinCommand &command) {
     if (command.name == "IF") {
@@ -141,7 +139,7 @@ public:
       const auto id = parseLr2JavaInteger(command.fields[0]);
       const auto enabled = parseLr2JavaInteger(command.fields[1]);
       if (id && enabled) {
-        options_.insert_or_assign(*id, *enabled >= 1 ? 1 : 0);
+        options_.optionStates.insert_or_assign(*id, *enabled >= 1 ? 1 : 0);
       }
     }
   }
@@ -153,20 +151,14 @@ private:
     for (const auto &field : command.fields) {
       if (field.empty()) continue;
       const auto condition = conditionInteger(field);
-      if (!condition || *condition == std::numeric_limits<int>::min()) {
-        return false;
-      }
-      const int id = *condition < 0 ? -*condition : *condition;
-      const auto found = options_.find(id);
-      if (found == options_.end() ||
-          (*condition >= 0 ? found->second != 1 : found->second != 0)) {
+      if (!condition || !options_.conditionEnabled(*condition)) {
         return false;
       }
     }
     return true;
   }
 
-  std::map<int, int> options_;
+  Lr2SkinParseOptions &options_;
   bool skip_ = false;
   bool ifs_ = false;
 };
@@ -177,7 +169,7 @@ public:
                const Lr2SkinCsvParserLimits &limits, std::stop_token stop,
                Lr2SkinParseOptions options, Lr2SkinParseResult &result)
       : fileSystem_(fileSystem), limits_(limits), stop_(stop),
-        options_(std::move(options)), control_(options_.optionStates),
+        options_(std::move(options)), control_(options_),
         result_(result) {}
 
   void parseRoot(std::string entryPath, std::span<const std::byte> bytes) {
@@ -352,7 +344,7 @@ Lr2SkinParseResult Lr2SkinCsvParser::parse(
     std::span<const std::byte> cp932Bytes, std::stop_token stop,
     Lr2SkinParseOptions options) const {
   Lr2SkinParseResult result;
-  ParseSession session(fileSystem, limits_, stop, options, result);
+  ParseSession session(fileSystem, limits_, stop, std::move(options), result);
   session.parseRoot(std::string(entryPath), cp932Bytes);
   return result;
 }

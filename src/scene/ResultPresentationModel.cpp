@@ -244,27 +244,27 @@ localScoreComparison(int currentScore, int maxScore,
                         ? options.pacemaker->delta
                         : (hasPrevious ? currentScore - previousScore : 0);
 
-  std::optional<ResultComparisonValue> target;
+  ResultComparisonValue target;
   if (hasPacemaker) {
-    target = ResultComparisonValue{
-        .label = options.pacemaker->label,
-        .value = std::to_string(options.pacemaker->targetScore),
-        .detail = options.pacemaker->usesReplayProgression
-                      ? i18n::tr("result.summary.pacemaker_ghost.badge")
-                      : i18n::tr("result.summary.pacemaker.badge"),
-        .accent = ui_theme::cyan()};
-  } else if (hasPrevious) {
-    target = ResultComparisonValue{
-        .label = i18n::tr("result.summary.score.best.badge"),
-        .value = std::to_string(previousScore),
-        .detail = score_rank::displayLabelForScore(previousScore, previousMax),
-        .accent = app_theme::textPrimary()};
+    target = {.label = options.pacemaker->label,
+              .value = std::to_string(options.pacemaker->targetScore),
+              .detail = options.pacemaker->usesReplayProgression
+                            ? i18n::tr("result.summary.pacemaker_ghost.badge")
+                            : i18n::tr("result.summary.pacemaker.badge"),
+              .accent = ui_theme::cyan()};
+  } else {
+    target = {.label = i18n::tr("result.summary.score.best.badge"),
+              .value = hasPrevious ? std::to_string(previousScore) : "NO PLAY",
+              .detail = hasPrevious ? score_rank::displayLabelForScore(
+                                          previousScore, previousMax)
+                                    : std::string{},
+              .accent = hasPrevious ? app_theme::textPrimary()
+                                    : app_theme::textMuted()};
   }
 
   return {
       .title = hasPacemaker ? i18n::tr("result.summary.pacemaker.badge")
-                            : hasPrevious ? i18n::tr("result.summary.score_comparison.badge")
-                                          : i18n::tr("result.summary.score.badge"),
+                            : i18n::tr("result.summary.score_comparison.badge"),
       .target = std::move(target),
       .current = {.label = i18n::tr("result.summary.score.current.badge"),
                   .value = std::to_string(currentScore),
@@ -274,7 +274,7 @@ localScoreComparison(int currentScore, int maxScore,
                    ? std::optional<std::string>(
                          std::string(hasPacemaker ? "PACEMAKER " : "DELTA ") +
                          formatSignedDelta(delta))
-                   : std::nullopt,
+                   : std::optional<std::string>("DELTA --"),
       .deltaAccent = !(hasPacemaker || hasPrevious) ? app_theme::textMuted()
                          : delta >= 0 ? ui_theme::lime() : ui_theme::coral(),
   };
@@ -287,23 +287,26 @@ localLampComparison(const RhythmState &state,
       options.previousLampBest
           ? &*options.previousLampBest
           : options.previousBest ? &*options.previousBest : nullptr;
-  std::optional<ResultComparisonValue> target;
-  if (previous) {
-    target = ResultComparisonValue{
-        .label = i18n::tr("result.summary.lamp.best.badge"),
-        .value = clearTypeRankToLabel(previous->clearType),
-        .detail = "GAUGE " + formatGauge(previous->finalGauge),
-        .accent = clearLampColorForRank(previous->clearType)};
-  }
+  const bool hasPrevious = previous != nullptr;
+  const int previousRank =
+      hasPrevious ? previous->clearType : kNoClearTypeRank;
   const int currentRank =
       options.currentClearRankOverride.value_or(state.getClearTypeRank());
   const std::string currentLabel =
       options.currentClearLabelOverride.value_or(state.getClearTypeLabel());
 
   return {
-      .title = previous ? i18n::tr("result.summary.clear_lamp_comparison.badge")
-                        : i18n::tr("result.summary.clear_lamp.badge"),
-      .target = std::move(target),
+      .title = i18n::tr("result.summary.clear_lamp_comparison.badge"),
+      .target =
+          ResultComparisonValue{
+              .label = i18n::tr("result.summary.lamp.best.badge"),
+              .value = clearTypeRankToLabel(previousRank),
+              .detail =
+                  hasPrevious
+                      ? "GAUGE " + formatGauge(previous->finalGauge)
+                      : std::string{},
+              .accent = hasPrevious ? clearLampColorForRank(previousRank)
+                                    : app_theme::textMuted()},
       .current = {.label = i18n::tr("result.summary.lamp.current.badge"),
                   .value = currentLabel,
                   .detail = "GAUGE " + formatGauge(state.currentGauge),
@@ -319,18 +322,19 @@ localComboComparison(const RhythmState &state,
       hasPrevious ? state.maxCombo - options.previousBest->maxCombo : 0;
   const int breakDelta =
       hasPrevious ? state.comboBreak - options.previousBest->comboBreak : 0;
-  std::optional<ResultComparisonValue> target;
-  if (hasPrevious) {
-    target = ResultComparisonValue{
-        .label = i18n::tr("result.summary.combo.best.badge"),
-        .value = std::to_string(options.previousBest->maxCombo),
-        .detail = "BREAK " + std::to_string(options.previousBest->comboBreak),
-        .accent = ui_theme::lime()};
-  }
   return {
-      .title = hasPrevious ? i18n::tr("result.summary.combo_break_comparison.badge")
-                           : i18n::tr("result.summary.combo_break.badge"),
-      .target = std::move(target),
+      .title = i18n::tr("result.summary.combo_break_comparison.badge"),
+      .target =
+          ResultComparisonValue{
+              .label = i18n::tr("result.summary.combo.best.badge"),
+              .value = hasPrevious
+                           ? std::to_string(options.previousBest->maxCombo)
+                           : "NO PLAY",
+              .detail = hasPrevious
+                            ? "BREAK " + std::to_string(
+                                             options.previousBest->comboBreak)
+                            : std::string{},
+              .accent = hasPrevious ? ui_theme::lime() : app_theme::textMuted()},
       .current = {.label = i18n::tr("result.summary.combo.current.badge"),
                   .value = std::to_string(state.maxCombo),
                   .detail = "BREAK " + std::to_string(state.comboBreak),
@@ -338,7 +342,7 @@ localComboComparison(const RhythmState &state,
       .delta = hasPrevious ? std::optional<std::string>(
                                  "COMBO " + formatSignedDelta(comboDelta) +
                                  " / BREAK " + formatSignedDelta(breakDelta))
-                           : std::nullopt,
+                           : std::optional<std::string>("COMBO -- / BREAK --"),
       .deltaAccent = !hasPrevious ? app_theme::textMuted()
                          : comboDelta >= 0 && breakDelta <= 0
                                ? ui_theme::lime() : ui_theme::amber(),

@@ -88,6 +88,7 @@
 {"downloads.ui.downloaded", "Ready to import", "가져오기 대기 중", "インポート待機中", "等待导入", "等待匯入"},
 {"downloads.ui.empty", "No downloads yet. Select a missing chart with an MD5 and choose Find BMS.", "아직 다운로드가 없습니다. MD5가 있는 미보유 채보를 선택하고 채보 다운로드를 누르세요.", "ダウンロードはありません。MD5のある未所持譜面を選び、譜面のダウンロードを選択してください。", "暂无下载。请选择有MD5的未下载谱面，然后选择查找BMS。", "尚無下載。請選擇有MD5的未下載譜面，然後選擇尋找BMS。"},
 {"downloads.ui.failed", "Interrupted", "중단됨", "中断", "已中断", "已中斷"},
+{"downloads.ui.history_full", "Download history is full. Open Tasks → Downloads to finish pending downloads or remove old entries.", "다운로드 기록이 가득 찼습니다. 작업 → 다운로드 목록에서 대기 중인 다운로드를 완료하거나 오래된 기록을 삭제하세요.", "ダウンロード履歴がいっぱいです。タスク → ダウンロード一覧で保留中のダウンロードを完了するか、古い履歴を削除してください。", "下载记录已满。请在任务 → 下载列表中完成待处理的下载或删除旧记录。", "下載記錄已滿。請在工作 → 下載列表中完成待處理的下載或刪除舊記錄。"},
 {"downloads.ui.importing", "Importing", "가져오는 중", "インポート中", "导入中", "匯入中"},
 {"downloads.ui.indexing", "Adding to library", "라이브러리에 추가 중", "ライブラリに追加中", "正在添加到曲库", "正在新增至曲庫"},
 {"downloads.ui.ios_notice", "Keep the app open. On iOS 26+, downloads and imports can continue in the background when the system grants runtime. Retry here if interrupted.", "앱을 열어 두세요. iOS 26 이상에서는 시스템이 허용한 동안 백그라운드에서도 다운로드와 가져오기가 계속됩니다. 중단되면 여기에서 다시 시도하세요.", "アプリを開いたままにしてください。iOS 26以降では、システムが許可する間はバックグラウンドでも続行します。中断した場合はここで再試行してください。", "请保持应用打开。iOS 26 及以上版本可在系统允许时于后台继续下载和导入。中断后可在此重试。", "請保持應用程式開啟。iOS 26 及以上版本可在系統允許時於背景繼續下載及匯入。中斷後可在此重試。"},

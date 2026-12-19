@@ -5,6 +5,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <limits>
 #include <map>
 #include <span>
 #include <stop_token>
@@ -46,6 +48,18 @@ enum class Lr2IncludeExpansionMode : std::uint8_t {
 struct Lr2SkinParseOptions {
   Lr2IncludeExpansionMode includeExpansion = Lr2IncludeExpansionMode::Eager;
   std::map<int, int> optionStates;
+  std::function<bool(int)> booleanProperty;
+
+  // The include pass and the model pass must take the same #IF branch.
+  // LR2SkinLoader consults MainState only for IDs absent from the option map.
+  [[nodiscard]] bool conditionEnabled(int condition) const {
+    if (condition == std::numeric_limits<int>::min()) return false;
+    const auto found = optionStates.find(condition < 0 ? -condition : condition);
+    if (found == optionStates.end()) {
+      return booleanProperty && booleanProperty(condition);
+    }
+    return found->second == (condition < 0 ? 0 : 1);
+  }
 };
 
 class Lr2SkinCsvParser final {

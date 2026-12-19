@@ -22,6 +22,30 @@ and animation still apply (for LR2, enable Judge Detail → +-ms). These control
 do not add a timing display to skins that do not draw one; custom Lua displays
 that compute timing without those properties are outside this filtering.
 
+## Decide screen
+
+In **Settings → Appearance & skins → Selected skin**, choose **Decide** to
+pick a Beatoraja type 6 Lua, JSON or LR2 skin. For packages imported before
+Decide support, run **Rescan** under **Packages & troubleshooting** first.
+The built-in choice keeps the usual loading screen and starts play as soon
+as the chart is ready.
+
+In both selectors the selected Decide skin replaces the built-in loading
+screen. Its timer runs while the chart and audio load, including for replays.
+Watch shows the recorded gauge, lane options and DP flip from the first
+frame. G-Battle uses the recorded lanes with your current gauge.
+Single-play charts ignore the saved 2P modifier and DP flip. On double-play
+charts, a manual lane assignment covers both sides, so the 2P modifier is
+skipped.
+
+If you skip or the timer expires before loading finishes, the skin keeps
+animating until gameplay is ready, then fades out. Courses show Decide once.
+Folder autoplay shows it for each song.
+Once the skin accepts input, press Enter or tap an empty area to skip.
+Press Escape or hold Start and Select together to return to the selector.
+Both actions honor the skin's fadeout. If a skin fails to load or render,
+the app records a diagnostic and continues without changing the selection.
+
 ## Code map
 
 - `src/skin/` owns feature gating, selection, lifecycle, settings, package
@@ -32,6 +56,9 @@ that compute timing without those properties are outside this filtering.
   code create chart-lifetime sessions without giving the scene direct renderer
   ownership.
 - `src/scene/GameplaySkinSettings*` presents package and configuration work.
+- `src/scene/DecideLoadingOverlay.cpp` draws the selected skin and holds
+  the prepared launch. `DecideSkin.cpp` supplies song data and input to the
+  skin. `DecideTimeline.h` advances the input, scene and fadeout timers.
 
 ## Boundaries and invariants
 
@@ -47,6 +74,9 @@ the authority for judging or result persistence.
 Use the `lua_skin_*`, `play_skin_*`, `skin_*`,
 `gameplay_skin_*`, and `beatoraja_skin_*` test targets. External compatibility
 and acceptance evidence remains in [the skin references](../skin-compat/).
+To check an extracted Decide skin with a sample chart and a headless render
+backend, run
+`cmake-build-debug/play_skin_session_tests --decide /path/to/package relative/decide.luaskin`.
 
 ## Related pages
 

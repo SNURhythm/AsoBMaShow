@@ -9,6 +9,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace skin {
@@ -19,9 +20,8 @@ struct ResultSkinAudioState {
   SkinSafetyPolicy safetyPolicy{};
 };
 
-// Result scenes have no playfield projection. This bridge deliberately
-// supplies Beatoraja's result properties from the immutable result snapshot
-// and reports every gameplay-only property as unsupported.
+// Decide and Result share song, configuration and artwork properties. Neither
+// projects a live playfield. Decide has its own timers and no result score.
 class ResultSkinStateBridge final : public ISkinFrameState {
 public:
   ResultSkinStateBridge(ResultSkinData data, std::uint64_t frameSerial,
@@ -55,6 +55,10 @@ public:
   SkinJudgeStateView judgeState(int player) const noexcept override;
   SkinNoteExpansionStateView noteExpansionState() const noexcept override;
   void setCustomTimer(int, std::int64_t);
+  // Only used while configuring Decide. Render frames use prepared flags.
+  void setArtworkProbe(std::function<bool(int)> probe) {
+    artworkProbe_ = std::move(probe);
+  }
 
 private:
   [[nodiscard]] std::optional<int> integerSelector(
@@ -73,6 +77,7 @@ private:
 
   ResultSkinData data_;
   ResultSkinAudioState audioState_;
+  std::function<bool(int)> artworkProbe_;
   std::uint64_t frameSerial_ = 0;
   std::int64_t elapsedMillis_ = 0;
   std::string stringValue_;

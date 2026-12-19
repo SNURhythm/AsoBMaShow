@@ -1,3 +1,4 @@
+#include "REPOSITORY_ROOT/src/scene/MusicSelectSoundRoots.h"
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -16,8 +17,16 @@ int systemAlive = 0;
 int scopesClosed = 0;
 void SDL_Log(const char *, ...) {}
 std::string fspath_to_utf8(const std::filesystem::path &path) { return path.string(); }
-void *StartIOSSecurityScopedResource(const std::string &, const std::string &,
-                                    std::string &, std::string &) { return &scopesClosed; }
+void *StartIOSSecurityScopedResource(const std::string &, const std::string &bookmark,
+                                    std::string &resolved, std::string &) {
+  if (bookmark == "relocated") resolved = "moved";
+  return &scopesClosed;
+}
+bool IsAndroidTreePath(const std::filesystem::path &path) { return path == "@androidtree@"; }
+std::string registeredBookmark;
+void RegisterAndroidChartFolder(const std::filesystem::path &, const std::string &bookmark) {
+  registeredBookmark = bookmark;
+}
 void StopIOSSecurityScopedResource(void *) {
   assert(previewAlive == 0 && systemAlive == 0);
   ++scopesClosed;
@@ -67,7 +76,7 @@ struct MusicSelectScene {
   std::unique_ptr<MusicSelectPreviewAudioService> previewAudio_;
   std::unique_ptr<skin::SkinSystemSoundService> systemSound_;
   std::string soundSetPath_, soundSetBookmark_;
-  void *soundSetFolderAccessHandle_ = nullptr;
+  MusicSelectSoundRoots soundRoots_;
   void onApplicationBackgroundChanged(bool) {}
   struct { void Stop() {} } chartPreviewPlayer_;
   bool playChartPreview(const std::filesystem::path &, bool,
@@ -76,6 +85,18 @@ struct MusicSelectScene {
 };
 SCENE_METHODS
 int main() {
+#if TARGET_OS_IOS
+  {
+    const auto roots = openMusicSelectSoundRoots("old", "relocated");
+    assert(roots.paths.front() == "moved" && roots.paths.back() == "assets");
+    assert(scopesClosed == 0);
+  }
+  assert(scopesClosed == 1);
+#elif TARGET_OS_ANDROID
+  const auto roots = openMusicSelectSoundRoots(" @androidtree@ ", "uri");
+  assert(roots.paths.front() == "@androidtree@" && roots.paths.back() == "assets");
+  assert(registeredBookmark == "uri");
+#endif
   MusicSelectScene scene;
   scene.context.settings = {" first ", "bookmark1"};
   scene.context.jukebox.rate.percent = 150;
@@ -103,6 +124,6 @@ int main() {
   assert(scene.previewAudio_->path == std::filesystem::path("assets/select.wav"));
   assert(scene.systemSound_->roots.size() == 1 && scene.systemSound_->roots.front() == "assets");
 #if TARGET_OS_IOS
-  assert(scopesClosed == 3);
+  assert(scopesClosed == 4);
 #endif
 }

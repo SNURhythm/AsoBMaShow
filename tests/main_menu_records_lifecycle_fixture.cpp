@@ -1,3 +1,4 @@
+#include "REPOSITORY_ROOT/src/ChartLaneOptions.h"
 #include "REPOSITORY_ROOT/src/replay/ReplayExportJob.h"
 #include "REPOSITORY_ROOT/src/i18n/Localization.h"
 #include "REPOSITORY_ROOT/src/scene/ReplayRecordTask.h"
@@ -57,11 +58,14 @@ struct ReplayRecordsModal {
   void setExportInProgress(bool);
   bool operationInProgress() const noexcept;
   bool canHide() const noexcept;
+  bool autoKeySound() const { return false; }
+  bool renderTouchPoints() const { return false; }
+  bool renderReplayGhosts() const { return true; }
 };
 MODAL_METHODS
 
 namespace bms_parser {
-struct ChartMeta { std::filesystem::path BmsPath = "chart.bms"; };
+struct ChartMeta { std::filesystem::path BmsPath = "chart.bms"; bool IsDP = true; };
 struct Chart {
   inline static int alive = 0;
   ChartMeta Meta;
@@ -73,23 +77,35 @@ struct ChartMetaRecord {
   bms_parser::ChartMeta meta;
   bool courseStart = false, unavailable = false;
 };
-struct ModernChartResultRecord {};
+struct ScoreProvenance {
+  int gaugeType = 8;
+  struct Player { std::string option; } player1{"MIRROR"}, player2{"S-RANDOM"};
+  bool doublePlayFlip = true;
+};
+struct ModernChartResultRecord {
+  struct { struct { ScoreProvenance provenance; } score; } result;
+};
 struct ModernCourseResultRecord { int result = 0; };
 struct IrRemoteRecordId {
   std::string providerId = "tachi", serverOrigin = "https://example.test", remoteScoreId = "123";
 };
 namespace play_options {
 struct PlayOptionReplayInfo {
-  std::string option = "OFF";
+  std::string option;
   int seed = 12;
-  std::string option2 = "MIRROR";
+  std::string option2;
   int seed2 = 34;
 };
 }
 namespace audio { struct PlaybackRate { int percent = 100, mode = 0; }; }
-namespace pacemaker { constexpr int kTargetOff = -1; }
+namespace pacemaker {
+constexpr int kTargetOff = -1;
+std::string normalizeTargetId(int) { return "BEST"; }
+}
 namespace long_note_mode { int valueFromId(int mode) { return mode; } }
 using GameplayRuleset = int;
+using GaugeType = int;
+using GaugeAutoShiftMode = int;
 struct StartOptions {
   int startPosition;
   bool autoKeySound, autoPlay;
@@ -98,18 +114,19 @@ struct StartOptions {
   int playOptionSeed;
   std::string playOption2;
   int playOption2Seed;
+  bool doublePlayFlip = false;
   int longNoteMode, assistOption, pacemakerTarget;
   audio::PlaybackRate playback;
   bool touchVisualizationEnabled, replayGhostRenderingEnabled;
   GameplayRuleset ruleset;
 };
 struct ProfileSelections {
+  std::string playOption = "RANDOM";
   int gaugeType = 1, gaugeAutoShift = 2, gaugeAutoShiftLowerBound = 3;
   int longNoteMode = 1, assistOption = 4, pacemakerTarget = 5;
   GameplayRuleset ruleset = 6;
 };
 struct ReplayData {};
-struct ScoreProvenance {};
 struct SkinGameplayGraphState {};
 namespace replay_result {
 SkinGameplayGraphState BuildSkinGameplayGraphState(const auto &, const auto &, const auto &) { return {}; }
@@ -215,7 +232,11 @@ struct MainMenuScene {
   void onApplicationBackgroundChanged(bool) {}
   SceneManager manager;
   struct {
-    struct { int selectedPlaybackRatePercent = 125, selectedPlaybackMode = 1; } settings;
+    struct {
+      int selectedPlaybackRatePercent = 125, selectedPlaybackMode = 1;
+      bool inputKeysoundEnabled = true;
+    } settings;
+    void refreshAudioTimingProfile(bool) {}
     struct { void *scene = nullptr, *background = nullptr; } profileSwitchBlockers;
     struct { bool available = true; bool LoadIrRemoteScore(const auto &...) { return available; } } replayRepository;
     struct {
@@ -267,10 +288,13 @@ struct MainMenuScene {
     deferred.clear();
     for (auto &callback : callbacks) callback();
   }
-  bool prepareAutoPlayChartForRecord(const ChartMetaRecord &, std::unique_ptr<bms_parser::Chart> &chart,
-                                    play_options::PlayOptionReplayInfo &, std::atomic_bool &, const ProfileSelections &, int) {
+  bool prepareAutoPlayChartForRecord(const ChartMetaRecord &record, std::unique_ptr<bms_parser::Chart> &chart,
+                                    play_options::PlayOptionReplayInfo &info, std::atomic_bool &,
+                                    const ProfileSelections &selections, int) {
     if (preparationFails) return false;
     chart = std::make_unique<bms_parser::Chart>();
+    info.option = selections.playOption;
+    info.option2 = record.meta.IsDP ? selections.playOption : "NORMAL";
     return true;
   }
   bms_parser::Chart *setSelectedChart(std::unique_ptr<bms_parser::Chart> chart, bool, bool) {
@@ -298,6 +322,15 @@ struct MainMenuScene {
     modal.setStatus(message.empty() ? fallback : message);
     return true;
   }
+  void startModernReplayPlayback(const ChartMetaRecord &, ModernChartResultRecord);
+  void startModernGBattlePlayback(const ChartMetaRecord &, ModernChartResultRecord);
+  View *decideOverlay_ = nullptr;
+  std::optional<StartOptions> initialDecide;
+  void showSelectedDecide(auto &, View *, const auto &, const StartOptions &options) {
+    initialDecide = options;
+  }
+  bool deciding = false;
+  void resetStartLoadingUi() { deciding = false; willStart = false; }
   void startAutoPlayPlayback(const ChartMetaRecord &);
   void resetReplayWatchLoadingUi();
   void startModernReplayResultRecall(const ChartMetaRecord &, ModernChartResultRecord);
@@ -325,13 +358,50 @@ int failures = 0;
 void expect(bool condition, const char *message) {
   if (!condition) { ++failures; std::cerr << message << '\n'; }
 }
+void testLaunchStartupFailure() {
+  MainMenuScene scene;
+  scene.deciding = true;
+  scene.willStart = true;
+  scene.modal.setLoadInProgress(true);
+  ReplayRecordTask::Work work = [](auto) { assert(false); };
+  {
+    const test_support::FailNextAllocation failure;
+    scene.startReplayLoadWorker(std::move(work));
+  }
+  expect(!scene.replayLoadTask_.active() && !scene.willStart && !scene.deciding &&
+             !scene.modal.operationInProgress() && scene.manager.transitions == 0,
+         "worker startup failure must release Decide and Records before retry");
+  scene.startReplayLoadWorker([](auto) {});
+  while (scene.replayLoadTask_.active()) { scene.applyReplayLoadCompletion(); std::this_thread::yield(); }
+}
+
+void testReplayDecide() {
+  for (const bool battle : {false, true}) {
+    MainMenuScene scene;
+    if (battle) scene.startModernGBattlePlayback({}, {});
+    else scene.startModernReplayPlayback({}, {});
+    const auto &options = scene.initialDecide;
+    expect(options && options->gaugeType == (battle ? scene.profileSelections.gaugeType : 8) &&
+               options->playOption == "MIRROR" && options->playOption2 == "S-RANDOM" &&
+               options->doublePlayFlip && !options->autoPlay,
+           battle ? "G-Battle Decide must use the live gauge and recorded lanes"
+                  : "Watch Decide must use the recorded gauge and lanes before loading");
+  }
+}
 void testAutoPlay() {
   for (int outcome = 0; outcome < 4; ++outcome) {
     MainMenuScene scene;
     scene.preparationFails = outcome == 1;
     scene.context.jukebox.cancelled = outcome == 2;
     scene.selectFails = outcome == 3;
-    scene.callbacks().watchAutoPlay({});
+    ChartMetaRecord record;
+    record.meta.IsDP = outcome == 0;
+    scene.callbacks().watchAutoPlay(record);
+    expect(scene.initialDecide && scene.initialDecide->autoPlay &&
+               scene.initialDecide->gaugeType == scene.profileSelections.gaugeType &&
+               scene.initialDecide->playOption == scene.profileSelections.playOption &&
+               scene.initialDecide->playOption2 == (record.meta.IsDP ? "RANDOM" : "NORMAL"),
+           "AutoPlay Decide must keep the current player's preferences");
     expect(scene.willStart && scene.modal.operationInProgress(), "AutoPlay entry must lock owner/modal");
     scene.modal.hide();
     expect(scene.modal.root.visible, "busy AutoPlay must block dismissal");
@@ -342,7 +412,10 @@ void testAutoPlay() {
       expect(!scene.modal.root.visible, "AutoPlay success must clear loading before hiding");
       scene.manager.returnToRetainedOwner();
       expect(!scene.modal.root.visible && scene.modal.canHide(), "AutoPlay return must not reopen a stuck modal");
-      expect(scene.startOptions->autoPlay && scene.startOptions->playOptionSeed == 12 &&
+      expect(scene.initialDecide && scene.startOptions && scene.startOptions->autoPlay &&
+             scene.startOptions->playOptionSeed == 12 &&
+             scene.startOptions->playOption == scene.initialDecide->playOption &&
+             scene.startOptions->playOption2 == scene.initialDecide->playOption2 &&
              scene.startOptions->playback.percent == 125, "AutoPlay options must survive");
     } else {
       expect(scene.modal.root.visible && scene.modal.canHide(), "AutoPlay rejection must keep recoverable Records");
@@ -494,6 +567,8 @@ int main() {
   }
 
   testExportStartupFailureRestoresRecordsAndPreview();
+  testLaunchStartupFailure();
+  testReplayDecide();
   testAutoPlay();
   testRecall();
   testExport();

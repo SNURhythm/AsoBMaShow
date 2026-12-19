@@ -8,6 +8,7 @@
 #include <limits>
 #include <new>
 #include <semaphore>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -48,6 +49,24 @@ ChartMetaRecord makeRecord(std::string title) {
   record.meta.Title = std::move(title);
   record.meta.BmsPath = "/charts/" + record.meta.Title + ".bms";
   return record;
+}
+
+void testProcessorFailureReleasesTheRequest() {
+  std::counting_semaphore<4> idle{0};
+  int attempts = 0;
+  ChartPreloadWorker worker(std::chrono::milliseconds(0));
+  worker.configure([&](const ChartMetaRecord &, std::atomic_bool &) {
+    if (++attempts == 1) throw std::runtime_error("chart read error");
+  });
+  worker.setOnIdle([&] { idle.release(); });
+  const auto record = makeRecord("retry");
+  worker.request(record);
+  expect(idle.try_acquire_for(std::chrono::seconds(2)) && !worker.isRequesting("/charts/retry.bms"),
+         "a failed preload releases the pending Decide launch for fallback");
+  worker.request(record);
+  expect(idle.try_acquire_for(std::chrono::seconds(2)), "the same chart can be requested again");
+  worker.stop();
+  expect(attempts == 2, "the loader survives a failed processor");
 }
 
 void testThreadStartupFailureAllowsRetryOfTheSameChart() {
@@ -522,6 +541,7 @@ int main() {
   testImmediateRequestsAndPendingPromotion();
   testImmediateSelectionDoesNotBypassLaterBrowsing();
   testUnicodeSelectionQueriesDuringSupersession();
+  testProcessorFailureReleasesTheRequest();
   testThreadStartupFailureAllowsRetryOfTheSameChart();
   testLatestWinsSupersedesQueued();
   testDedupSamePath();

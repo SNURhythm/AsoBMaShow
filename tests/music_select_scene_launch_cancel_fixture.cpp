@@ -1,3 +1,4 @@
+#include "REPOSITORY_ROOT/src/ChartLaneOptions.h"
 #include "REPOSITORY_ROOT/tests/support/AllocationFailure.h"
 #include <atomic>
 #include <cassert>
@@ -6,9 +7,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,7 @@ struct LoadGate {
 };
 LoadGate parseGate;
 LoadGate audioGate;
+void SDL_Log(const char *, ...) {}
 std::function<void()> beforeLaunchWorker;
 const auto uiThread = std::this_thread::get_id();
 
@@ -51,9 +53,7 @@ std::unique_ptr<bms_parser::Chart> parseChart(
 }
 bool applyPlayOptionModifier(bms_parser::Chart &, const auto &option, std::nullopt_t,
                              int side, int &, int &, const char *) {
-  if constexpr (std::is_same_v<std::decay_t<decltype(option)>, std::string>) {
-    assert(side == 1 && option == "NORMAL");
-  }
+  assert((side == 0 || side == 1) && option == "NORMAL");
   return true;
 }
 }
@@ -95,9 +95,11 @@ struct SceneManager {
 struct Jukebox {
   struct Result { bool success; };
   bool success = true;
+  bool throwDuringLoad = false;
   void stop() {}
   Result loadChart(bms_parser::Chart &, bool, std::atomic_bool &cancelled) {
     audioGate.run(cancelled);
+    if (throwDuringLoad) throw std::runtime_error("chart audio read error");
     return {success};
   }
 };
@@ -106,6 +108,11 @@ struct PreviewAudio {
   void resumeDefaultBgm() { ++resumes; }
 };
 struct MusicSelectScene {
+  void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options) {
+    context.sceneManager->changeScene(
+        std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options)), true);
+    launching_ = false;
+  }
   std::unique_ptr<int> revealContextMenu_;
 
   void resetFailedLaunch(std::uint64_t generation);
@@ -152,7 +159,8 @@ struct MusicSelectScene {
   void launch() {
     ChartMetaRecord record;
     struct {
-      int playOption = 0, longNoteMode = 0, gaugeType = 0, gaugeAutoShift = 0;
+      std::string playOption = "NORMAL";
+      int longNoteMode = 0, gaugeType = 0, gaugeAutoShift = 0;
       int gaugeAutoShiftLowerBound = 0, assistOption = 0, pacemakerTarget = 0;
       int ruleset = 0;
     } selections;
@@ -220,6 +228,14 @@ void testActiveCompletionAndFailure() {
   scene.drain();
   assert(scene.manager.launches == 1 && !scene.launching_ && !scene.overlayVisible);
   assert(scene.previewAudio_->resumes == 1);
+  scene.launching_ = scene.overlayVisible = true;
+  scene.context.jukebox.throwDuringLoad = true;
+  scene.launch();
+  scene.launchThread_.join();
+  assert(scene.launching_ && scene.overlayVisible);
+  scene.drain();
+  assert(scene.manager.launches == 1 && !scene.launching_ && !scene.overlayVisible);
+  assert(scene.previewAudio_->resumes == 2);
 }
 
 void testQueuedCompletionAfterResume(bool oldSuccess) {
@@ -282,12 +298,10 @@ void testWorkerAdmissionFailure() {
         scene.context.appInBackground = background;
         failure.emplace(index);
       };
-      bool threw = false;
-      try { scene.launch(); }
-      catch (const std::bad_alloc &) { threw = true; }
+      scene.launch(); // The UI event loop cannot handle worker startup exceptions.
       failure.reset();
       beforeLaunchWorker = {};
-      if (!threw) {
+      if (scene.launchThread_.joinable()) {
         scene.context.appInBackground = false;
         scene.launchThread_.join();
         scene.drain();

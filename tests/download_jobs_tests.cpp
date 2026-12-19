@@ -4,6 +4,7 @@
 #include <cassert>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <random>
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -96,6 +97,89 @@ static void testContainerRelocation(const std::filesystem::path &root) {
   }
 }
 
+static void testManifestRetirement(const std::filesystem::path &root) {
+  using json = nlohmann::json;
+  {
+    JobStore store(root);
+    store.submit(request());
+  }
+  const auto manifest = root / "jobs.json";
+  auto document = json::parse(std::ifstream(manifest));
+  auto &rows = document.at("jobs");
+  auto row = rows.front();
+  rows.clear();
+  // Leave only a few bytes free without hitting the entry count limit.
+  const auto id = [](int i) { return std::string(28, '0') + std::to_string(1000 + i); };
+  for (int i = 1; i <= 131; ++i) {
+    row["id"] = id(i);
+    row["order"] = i;
+    row["state"] = i <= 3 ? State::Complete : State::Failed;
+    row["libraryAcknowledged"] = i <= 3;
+    if (i > 3) {
+      row["request"]["url"] = "https://example.com/" + std::string(14000, 'a');
+      row["request"]["displayUrl"] = row["request"]["url"];
+    }
+    rows.push_back(row);
+  }
+  constexpr auto limit = 4 * 1024 * 1024;
+  const auto padding = limit - 32 - document.dump().size();
+  for (std::size_t i = 0; i < 128; ++i)
+    rows.at(i + 3)["message"] = std::string(padding / 128 + (i < padding % 128), 'x');
+  std::ofstream(manifest) << document.dump();
+  assert(std::filesystem::file_size(manifest) == limit - 32);
+  JobStore store(root);
+  std::filesystem::create_directory(store.jobPath(id(1)));
+  std::ofstream(store.archivePath(id(1))) << "retained";
+  auto large = request();
+  large.url += std::string(8000, 'z');
+  bool rejected = false;
+  try { store.submit(large); } catch (const HistoryFull &) { rejected = true; }
+  assert(rejected && store.jobs().size() == 131 && store.get(id(1)));
+  assert(std::filesystem::exists(store.archivePath(id(1))));
+  auto failed = *store.get(id(4));
+  // Force retirement of two rows while leaving half a row of headroom.
+  failed.message += std::string(rows.front().dump().size() * 3 / 2, 'y');
+  assert(store.update(failed)); // Growth during a transfer can also cross the byte limit.
+  assert(!store.get(id(1)) && !store.get(id(2)) && store.get(id(3)));
+  const auto added = store.submit(request());
+  assert(!store.get(id(3)) && std::filesystem::file_size(manifest) <= limit);
+  JobStore reopened(root);
+  assert(reopened.jobs().size() == 129 && reopened.get(added.id));
+  assert(reopened.get(id(4))->message == failed.message);
+  rejected = false;
+  try { reopened.submit(request()); } catch (const HistoryFull &) { rejected = true; }
+  assert(rejected && reopened.jobs().size() == 129);
+  auto handoff = *reopened.get(added.id);
+  handoff.state = State::Transferring;
+  assert(reopened.update(handoff));
+  handoff = *reopened.get(added.id);
+  handoff.state = State::Downloaded;
+  handoff.downloadedBytes = handoff.totalBytes = std::numeric_limits<std::uint64_t>::max();
+  handoff.message = "Download complete. Ready to import.";
+  assert(reopened.update(handoff));
+  assert(reopened.jobs().size() == 129 && std::filesystem::file_size(manifest) <= limit);
+
+  // A version-one history can omit optional keys. Adding them to every
+  // surviving row on Remove would cost more than the row being removed.
+  const auto legacy = root / "legacy";
+  std::filesystem::create_directory(legacy);
+  for (auto &record : rows) {
+    for (const auto *key : {"transferUrl", "fallbackIndex", "confirmationUsed",
+                            "libraryError", "publicationPrepared", "decision"})
+      record.erase(key);
+    record["request"].erase("browserTransferId");
+    record["request"].erase("fallbackUrls");
+  }
+  const auto remaining = limit - document.dump().size();
+  for (std::size_t i = 0; i < 128; ++i)
+    rows.at(i + 3)["message"].get_ref<std::string &>().append(remaining / 128 + (i < remaining % 128), 'x');
+  std::ofstream(legacy / "jobs.json") << document.dump();
+  assert(std::filesystem::file_size(legacy / "jobs.json") == limit);
+  assert(JobStore(legacy).forget(id(1)));
+  JobStore afterRemoval(legacy);
+  assert(afterRemoval.jobs().size() == 130 && !afterRemoval.get(id(1)) && afterRemoval.get(id(2)));
+}
+
 int main() {
   {
     Job job;
@@ -115,6 +199,7 @@ int main() {
   const auto root = std::filesystem::temp_directory_path() /
       ("asobms-download-jobs-" + std::to_string(std::random_device{}()));
   testContainerRelocation(root / "relocation");
+  testManifestRetirement(root / "manifest");
   {
     const auto removalRoot = root / "removal";
     JobStore store(removalRoot);

@@ -219,6 +219,10 @@ struct FixtureUnzipModal {
 };
 
 struct MusicSelectScene {
+  struct Overlay {
+    Overlay *skin() { return nullptr; }
+    void backgroundChanged(bool) {}
+  } *decideOverlay_ = nullptr;
   struct RevealMenu {
     void dismiss() {}
     void setViewportSize(int, int) {}

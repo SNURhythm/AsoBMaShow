@@ -11,6 +11,7 @@
 #include "../package/SkinTreeSnapshotter.h"
 #include "../../view/DecodedImageCache.h"
 #include "../../view/ImageDecodeCoordinator.h"
+#include "../../view/ImageFileDecoder.h"
 
 #include <algorithm>
 #include <array>
@@ -33,6 +34,8 @@
 namespace skin {
 
 [[nodiscard]] bool skinResourcePathIsMovie(std::string_view) noexcept;
+[[nodiscard]] image_decode::ImageDecodeOptions
+skinChartImageDecodeOptions(std::stop_token stop);
 
 // One fixed policy is shared by staged validation and planning. Values are
 // deliberately far below package-import limits: resources are frame-critical.
@@ -341,6 +344,9 @@ struct SkinResourcePreparationInputs {
   // what the display path stored under.
   std::function<std::string(const std::filesystem::path &)>
       builtinImageCacheKey;
+  // Decide can query artwork while choosing which objects to create. Keep
+  // successful pixels and failed probes so planning never reads them twice.
+  std::map<int, std::optional<image_decode::DecodedImageData>> probedBuiltinImages;
   SkinSafetyPolicy safetyPolicy{};
   std::stop_token stop;
 };

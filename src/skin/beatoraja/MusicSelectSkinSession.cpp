@@ -403,6 +403,14 @@ void MusicSelectSkinSession::suspendAudio() noexcept {
   if (runtime_) runtime_->suspendAudio();
 }
 
+void MusicSelectSkinSession::discardPendingInput() noexcept {
+  queuedEvents_.clear();
+  queuedFloatWriters_.clear();
+  queuedStringWriters_.clear();
+  queuedActions_.clear();
+  publishedActions_.clear();
+}
+
 void MusicSelectSkinSession::resumeAudio() noexcept {
   if (runtime_) runtime_->resumeAudio();
 }

@@ -64,6 +64,7 @@ public:
   bool setLibraryError(const std::string &id, const std::string &message);
 private:
   void applyTransientStateLocked(Job &job) const;
+  bool saveLibraryStateLocked(Job &job);
   void pumpTransfers();
   void importLoop();
   std::optional<Job> importableLocked() const;
@@ -75,10 +76,15 @@ private:
   std::condition_variable changed_;
   bool foreground_ = false, importsEnabled_ = false, stopping_ = false;
   bool maintenanceReserved_ = false;
-  std::set<std::string> continued_, explicitlyInterrupted_, failedHandoffs_;
+  std::set<std::string> continued_, explicitlyInterrupted_;
   std::string activeImport_;
+  struct TransferProgress {
+    std::string id;
+    std::uint64_t attempt, downloadedBytes, totalBytes;
+  };
+  std::optional<TransferProgress> unsavedProgress_;
   std::map<std::string, BmsSearchDownloadProgress> importProgress_;
-  std::string persistenceError_;
+  std::map<std::string, std::string> persistenceErrors_;
   std::atomic_bool interrupted_{false};
   std::jthread worker_;
 };

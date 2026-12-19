@@ -1,4 +1,5 @@
 #include "../src/scene/DecideLoadingOverlay.h"
+#include "../src/scene/DecideInput.h"
 #include "../src/view/OverlayPortal.h"
 #include "../src/view/UiTheme.h"
 #include "../src/view/ImageView.h"
@@ -49,6 +50,132 @@ ChartMetaRecord makeRecord() {
   record.meta.PlayLevelText = "12";
   record.meta.BmsPath = "/tmp/chart/black_wings.bms";
   return record;
+}
+
+struct TestDecideSkin final : DecideSkin {
+  DecideTimeline timeline{10, 1000, 100};
+  int millis = 0, frames = 0;
+  bool skip = false, cancel = false;
+
+  void prepared(const bms_parser::Chart &, const StartOptions &) override {}
+  void render(RenderContext &) override { ++frames; }
+  void handleEvent(SDL_Event &event) override {
+    skip = event.key.key == SDLK_RETURN;
+    cancel = event.key.key == SDLK_ESCAPE;
+  }
+  void backgroundChanged(bool) override {}
+  void resetInput() override { skip = cancel = false; }
+  DecideTimeline::Action advance(bool ready) override {
+    auto action = timeline.advance(millis, skip, cancel, ready);
+    resetInput();
+    return action;
+  }
+};
+
+void testDecideInputBetweenFrames() {
+  DecideInput input;
+  const auto key = [&](SDL_Keycode code, bool down, bool repeat = false) {
+    SDL_KeyboardEvent event{};
+    event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    event.key = code;
+    event.repeat = repeat;
+    input.handleKey(event);
+  };
+  for (auto code : {SDLK_RETURN, SDLK_KP_ENTER, SDLK_ESCAPE, SDLK_AC_BACK}) {
+    key(code, true);
+    key(code, false);
+    const bool skip = code == SDLK_RETURN || code == SDLK_KP_ENTER;
+    const auto press = input.takeFrame({});
+    expect(press.skip == skip && press.cancel == !skip, "same-frame keyboard taps survive key up");
+    key(code, true, true);
+    const auto released = input.takeFrame({});
+    expect(!released.skip && !released.cancel, "the edge is consumed once and repeats are ignored");
+  }
+  key(SDLK_RETURN, true);
+  const auto early = input.takeFrame({});
+  DecideTimeline timeline(10, 1000, 0);
+  (void)timeline.advance(10, early.skip, early.cancel);
+  expect(!timeline.fadeStartMicros(), "early input respects the skin gate");
+  key(SDLK_KP_ENTER, true);
+  key(SDLK_KP_ENTER, false);
+  (void)input.takeFrame({});
+  const auto held = input.takeFrame({});
+  (void)timeline.advance(11, held.skip, held.cancel);
+  expect(timeline.fadeStartMicros() == 11000, "releasing keypad Enter preserves held Return");
+  key(SDLK_AC_BACK, true);
+  input.tap();
+  input = {};
+  const auto reset = input.takeFrame({});
+  expect(!reset.skip && !reset.cancel, "reset drops both presses and held input");
+  MusicSelectLogicalInput pad;
+  pad.start = true;
+  input.observeChord(pad);
+  expect(!input.takeFrame(pad).cancel, "Start alone does not cancel");
+  pad.select = true;
+  input.observeChord(pad);
+  pad.select = false;
+  input.observeChord(pad);
+  expect(input.takeFrame(pad).cancel && !input.takeFrame(pad).cancel,
+         "a short Start + Select chord cancels exactly once");
+  pad.keys.resize(9);
+  pad.changed.resize(9);
+  for (int i = 0; i < 9; ++i) {
+    pad.changed[i] = true;
+    expect(input.takeFrame(pad).skip == (i < 7 && i % 2 == 0),
+           "only skip lanes accept a controller press released before the frame");
+    pad.changed[i] = false;
+  }
+}
+
+void testCustomDecideDuringLoading() {
+  using Action = DecideTimeline::Action;
+  DecideLoadingOverlay overlay(0, 0, 1280, 720, makeRecord());
+  overlay.setVisible(false);
+  auto skin = std::make_unique<TestDecideSkin>();
+  auto *clock = skin.get();
+  overlay.showSkin(std::move(skin));
+  expect(overlay.getVisible() && overlay.getChildren().empty(),
+         "a selected skin replaces the entire built-in panel");
+  overlay.clearBackgroundColor(); // Exercise the skin draw without loading a GPU shader.
+  RenderContext context;
+  overlay.render(context);
+  expect(clock->frames == 1, "skin renders before media is ready");
+  SDL_Event key{};
+  key.type = SDL_EVENT_KEY_DOWN;
+  key.key.key = SDLK_RETURN;
+  expect(!overlay.handleEvents(key), "Decide receives input exclusively");
+  clock->millis = 20;
+  expect(overlay.updateSkin() == Action::Wait && !clock->timeline.fadeStartMicros(),
+         "skip during loading cannot start a premature fade");
+  int launches = 0;
+  overlay.whenReady([&] {
+    expect(!overlay.getVisible() && !overlay.skin(), "skin is retired before handoff");
+    ++launches;
+  });
+  clock->millis = 200;
+  expect(overlay.updateSkin() == Action::Wait && clock->timeline.fadeStartMicros() == 200000,
+         "completion honors the earlier skip on the original clock");
+  clock->millis = 301;
+  expect(overlay.updateSkin() == Action::Play && launches == 1,
+         "prepared gameplay starts after fadeout");
+  expect(overlay.updateSkin() == Action::Wait && launches == 1, "launch runs only once");
+
+  skin = std::make_unique<TestDecideSkin>();
+  clock = skin.get();
+  overlay.showSkin(std::move(skin));
+  clock->millis = 2000;
+  expect(overlay.updateSkin() == Action::Wait && !clock->timeline.fadeStartMicros(),
+         "scene timeout cannot blank the overlay while loading");
+  key.key.key = SDLK_ESCAPE;
+  overlay.handleEvents(key);
+  expect(overlay.updateSkin() == Action::Wait && clock->timeline.cancelled(),
+         "escape starts cancellation even while loading");
+  overlay.whenReady([&] { ++launches; });
+  clock->millis += 101;
+  expect(overlay.updateSkin() == Action::Cancel && !overlay.ready() && launches == 1,
+         "completion during a cancel fade is discarded");
+  overlay.setChart(makeRecord());
+  expect(!overlay.getChildren().empty(), "built-in display can be selected again");
 }
 
 void testOverlayBindsChartMetadata() {
@@ -160,6 +287,8 @@ int main() {
   }
   ui_theme::setActiveMode(ui_theme::ThemeMode::Dark);
 
+  testDecideInputBetweenFrames();
+  testCustomDecideDuringLoading();
   testOverlayBindsChartMetadata();
   testOverlayBlocksInput();
   testOverlayReuseAcrossCharts();

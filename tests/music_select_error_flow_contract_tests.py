@@ -159,13 +159,17 @@ class MusicSelectSceneBehaviorTests(unittest.TestCase):
         methods.append("void MusicSelectScene::update(float) " + update[:update.index("  tryCompletePendingPreloadLaunch();")] + "}")
         methods = "\n".join(methods)
         fixture = (ROOT / "tests/music_select_scene_replay_audio_fixture.cpp").read_text()
+        decide = (ROOT / "src/scene/DecideSkin.cpp").read_text()
+        fixture = fixture.replace("REPLAY_DECIDE", function_body(decide, "StartOptions replayDecideOptions("))
+        fixture = fixture.replace("COURSE_DECIDE", function_body(decide, "void showCourseReplayDecide("))
         callback = function_body(source, "callbacks.watchAutoPlay =")
         for path in paths:
             with self.subTest(path=path):
                 self.compile_and_run(fixture.replace("REPOSITORY_ROOT", ROOT.as_posix())
                                      .replace("SCENE_METHODS", methods)
                                      .replace("AUTOPLAY_CALLBACK", callback),
-                                     [ROOT / "src/scene/ReplayRecordTask.cpp"],
+                                     [ROOT / "src/scene/ReplayRecordTask.cpp",
+                                      ROOT / "tests/support/AllocationFailure.cpp"],
                                      arguments=[str(path)])
 
     def test_folder_statistics_prioritize_selection_and_survive_navigation(self):
@@ -197,6 +201,9 @@ class MusicSelectSceneBehaviorTests(unittest.TestCase):
     def test_course_real_worker_captures_options_and_recovers_from_parse_failure(self):
         self.run_course_audio_fixture("testAsyncCourseOptionsAndParseRetry()")
 
+    def test_decide_uses_only_options_applied_to_the_current_chart(self):
+        self.run_course_audio_fixture("testDecideChartOptions()")
+
     def test_course_deferred_failure_does_not_revive_background_audio(self):
         self.run_course_audio_fixture("testCourseFailureWhileApplicationBackgrounded()")
 
@@ -206,7 +213,9 @@ class MusicSelectSceneBehaviorTests(unittest.TestCase):
     def run_course_audio_fixture(self, test_name):
         source = read_music_select_scene()
         signatures = [
+            "void MusicSelectScene::showDecideOverlay(const ChartMetaRecord &record, bool autoplay, const std::shared_ptr<CoursePlaySession> &course)",
             "void MusicSelectScene::launchCourse(const MusicSelectBar &bar, bool autoplay)",
+            "void MusicSelectScene::launchCourseStage(std::shared_ptr<CoursePlaySession> session, const ChartMetaRecord &record, bool reminderSkipped)",
             "void MusicSelectScene::resetFailedLaunch(std::uint64_t generation)",
             "void MusicSelectScene::launchDirectoryAutoplay(const MusicSelectBar &directory)",
             "void MusicSelectScene::onPause()",
@@ -456,7 +465,7 @@ int main() {
         moved = function_body(source, "void MusicSelectScene::selectedBarMoved()")
         launch = function_body(source, "void MusicSelectScene::launchSelected(")
         methods.append("void MusicSelectScene::launchSelected(bool autoplay, bool practice)" +
-                       launch[:launch.index("if (systemSound_) systemSound_->playDecide();")] + "}")
+                       launch[:launch.index("if (!decideOverlay_ || !decideOverlay_->getVisible())")] + "}")
         guard_start = moved.index("if (directoryRequest_ &&")
         guard_end = moved.index("requestFolderStatus(snapshot);", guard_start)
         reload = function_body(source, "void MusicSelectScene::reloadLibrary(")
@@ -558,14 +567,16 @@ int main() {
         source = read_music_select_scene()
         signatures = [
             "std::filesystem::path musicSelectSoundSetRoot(const std::string &configured)",
+            "MusicSelectSoundRoots openMusicSelectSoundRoots(const std::string &configured, const std::string &bookmark)",
             "void MusicSelectScene::configureSoundServices()",
         ]
-        methods = "\n".join(signature + function_body(source, signature)
+        methods = "\n".join(signature + function_body(source, signature.split("(")[0] + "(")
                             for signature in signatures)
         fixture = (ROOT / "tests/music_select_scene_sound_settings_fixture.cpp").read_text()
-        for ios in (0, 1):
-            self.compile_and_run(f"#define TARGET_OS_IOS {ios}\n" +
-                                 fixture.replace("SCENE_METHODS", methods))
+        fixture = fixture.replace("REPOSITORY_ROOT", ROOT.as_posix()).replace("SCENE_METHODS", methods)
+        for ios, android in ((0, 0), (1, 0), (0, 1)):
+            self.compile_and_run(f"#define TARGET_OS_IOS {ios}\n#define TARGET_OS_ANDROID {android}\n" +
+                                 fixture)
 
     def test_scene_ranking_cache_evicts_oldest_updates_at_capacity(self):
         self.run_scene_fixture("music_select_scene_ranking_cache_fixture.cpp", [
@@ -627,7 +638,10 @@ int main() {
     def test_background_audio_resumes_only_for_active_foreground_selector(self):
         source = read_music_select_scene()
         signatures = ["void MusicSelectScene::onPause()",
-                      "void MusicSelectScene::onResume()"]
+                      "void MusicSelectScene::onResume()",
+                      "void MusicSelectScene::suspendForDecide()",
+                      "void MusicSelectScene::resetFailedLaunch(std::uint64_t generation)",
+                      "void MusicSelectScene::refreshTaskNotifications()"]
         methods = "\n".join(signature + function_body(source, signature)
                             for signature in signatures)
         background = "void MusicSelectScene::onApplicationBackgroundChanged(bool background)"

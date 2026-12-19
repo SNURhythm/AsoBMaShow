@@ -178,7 +178,8 @@ void runVolumeCases() {
   }
 }
 
-void runRandomSelectCase(bool autoplay, bool practice, const char *randomId) {
+void runRandomSelectCase(bool autoplay, bool practice, const char *randomId,
+                         bool customDecide = false) {
   MusicSelectScene scene;
   SceneManager manager;
   scene.context.sceneManager = &manager;
@@ -189,12 +190,20 @@ void runRandomSelectCase(bool autoplay, bool practice, const char *randomId) {
   expect(manager.launches == 0 && scene.bars_.randomResolutions == 1,
          "unavailable random candidate does not launch");
   scene.bars_.randomSong = Bar{};
+  scene.context.settings.skinDoublePlayOption = 1;
+  Preview sounds;
+  scene.systemSound_ = &sounds;
+  if (customDecide) scene.context.settings.skin.selectedSkinEntries.emplace(6, 1);
   scene.preloadedChart_ = std::make_unique<bms_parser::Chart>();
   scene.preloadedPath_ = scene.preloadedChart_->Meta.BmsPath;
   scene.launchSelected(autoplay, practice);
   expect(manager.launches == 1 && scene.bars_.randomResolutions == 2 &&
          !scene.launchThread_.joinable(),
          "random select resolves once and launches the chosen ready chart");
+  expect(manager.gameplay && !manager.gameplay->doublePlayFlip,
+         "a cached single-play chart ignores saved DP flip");
+  expect(sounds.decideSounds == (customDecide ? 0 : 1),
+         "only built-in Decide plays the selection sound before handoff");
   expect(scene.bars_.rows[0].id.value == randomId &&
          !scene.bars_.rows[0].chart,
          "random launch leaves the selector on its executable row");
@@ -207,7 +216,22 @@ int main() {
     runRandomSelectCase(true, false, id);
     runRandomSelectCase(false, true, id);
   }
+  runRandomSelectCase(false, false, "action:random-select", true);
   runVolumeCases();
+  {
+    MusicSelectScene loading;
+    PublishedActions batch;
+    loading.skinSession_ = &batch;
+    loading.context.settings.skin.selectedSkinEntries.emplace(6, 1);
+    batch.actions = {skin::Action{}, {skin::MusicSelectSkinActionKind::FloatWriter, 17, 0.5},
+                     skin::Action{}};
+    loading.consumeActions();
+    if (loading.launchThread_.joinable()) loading.launchThread_.join();
+    expect(loading.launching_ && loading.eventsDispatched == 1 && batch.actions.empty() &&
+               loading.context.settings.audioVideo.audio.masterVolume == 1.0 &&
+               loading.context.savedAudio.empty(),
+           "asynchronous Play must stop the same batch before trailing writes or navigation");
+  }
   MusicSelectScene scene;
   SceneManager manager;
   scene.context.sceneManager = &manager;
@@ -228,6 +252,14 @@ int main() {
   expect(scene.eventsDispatched == 0 && published.actions.empty(),
          "published skin navigation cannot bypass a visible Records modal");
   scene.recordsModal_ = nullptr;
+  scene.launching_ = true;
+  published.actions = {{skin::MusicSelectSkinActionKind::FloatWriter, 17, 0.5}, skin::Action{}};
+  scene.consumeActions();
+  expect(scene.eventsDispatched == 0 && published.actions.empty() &&
+             scene.context.settings.audioVideo.audio.masterVolume == 1.0 &&
+             scene.context.savedAudio.empty(),
+         "a pending Decide handoff discards trailing selector actions and settings writes");
+  scene.launching_ = false;
   scene.preloadedChart_ = std::make_unique<bms_parser::Chart>();
   scene.preloadedPath_ = scene.preloadedChart_->Meta.BmsPath;
   published.actions = {skin::Action{}, skin::Action{}};
@@ -267,6 +299,7 @@ int main() {
   scene.preloadWorker_ = &worker;
   std::atomic_int audioLoads = 0;
   worker.configure([&](const ChartMetaRecord &, std::atomic_bool &) { ++audioLoads; });
+  scene.context.settings.skinDoublePlayOption = 1;
   scene.preloadedChart_ = std::make_unique<bms_parser::Chart>();
   scene.preloadedPath_ = scene.preloadedChart_->Meta.BmsPath;
   scene.pendingLaunch_ = MusicSelectScene::PendingPreloadLaunch{ChartMetaRecord{}, true, false};
@@ -275,6 +308,8 @@ int main() {
   ++scene.context.chartRepository.revision;
   scene.update(0);
   expect(manager.gameplay != nullptr, "pending preload must enter gameplay");
+  expect(manager.gameplay && !manager.gameplay->doublePlayFlip,
+         "a pending single-play launch ignores saved DP flip");
   expect(scene.directoryPublications == 0, "handoff must stop synchronous Hash restore/publication");
   expect(scene.inputConsumptions == 0, "handoff must stop input consumption");
   expect(scene.preloadedPath_.empty(), "same-tick revision must not queue shared audio after handoff");

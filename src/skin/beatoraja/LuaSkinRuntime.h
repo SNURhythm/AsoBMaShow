@@ -171,6 +171,8 @@ class LuaCallbackLivenessView final {
 public:
   LuaCallbackLivenessView() noexcept = default;
 
+  [[nodiscard]] bool empty() const noexcept { return retainedCount_ == 0; }
+
   [[nodiscard]] bool contains(LuaCallbackId callback) const noexcept {
     return generation_ != 0 && callback.generation == generation_ &&
            callback.slot != 0 && callback.slot <= retainedCount_;

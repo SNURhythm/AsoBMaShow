@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ArchiveFile.h"
+#include "ChartLaneOptions.h"
 #include "ChartLanePreparation.h"
 #include "ChartPlayability.h"
 #include "CoursePlaySession.h"
@@ -478,8 +479,7 @@ applySelectedPlayOptions(bms_parser::Chart &chart, const std::string &option,
                                info.seed)) {
     return {};
   }
-  if (chart.Meta.IsDP &&
-      !laneAssignNotationFromOption(info.option.value_or("")).has_value() &&
+  if (usesSeparatePlayer2Option(chart.Meta.IsDP, info.option.value_or("NORMAL")) &&
       !applyPlayOptionModifier(chart, option2, std::nullopt, 1, info.option2,
                                info.seed2)) {
     return {};

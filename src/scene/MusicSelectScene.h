@@ -2,6 +2,7 @@
 #include "../goals/GoalPacemaker.h"
 
 #include "MusicSelectToolbarView.h"
+#include "MusicSelectSoundRoots.h"
 #include "MainMenuPlayOptionsModal.h"
 #include "MainMenuProfileSelections.h"
 #include "ReplayRecordsModal.h"
@@ -38,9 +39,8 @@
 #include "../repositories/ScoreRepositoryModels.h"
 #include "../skin/GameplaySkinActivationRequest.h"
 
-#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
+// Frame and event value types are shared with the non-Lua selector code.
 #include "../skin/beatoraja/MusicSelectSkinSession.h"
-#endif
 
 #include <chrono>
 #include <array>
@@ -62,6 +62,8 @@ class ContextMenuView;
 struct OverlayAnchor;
 class OverlayPortal;
 class DecideLoadingOverlay;
+struct CoursePlaySession;
+struct StartOptions;
 class ChartPreloadWorker;
 class ResultRecordListView;
 class TextInputBox;
@@ -75,6 +77,8 @@ public:
                    skin::GameplaySkinActivationRequest);
   ~MusicSelectScene() override;
 
+  void launchCourseStage(std::shared_ptr<CoursePlaySession> session,
+                         const ChartMetaRecord &record, bool reminderSkipped);
   void onInputQueueOverflow() override;
   void init() override;
   bool canPrepareForStorageMaintenance(std::string &error) override;
@@ -138,7 +142,12 @@ private:
   void launchSelectedDirectoryAutoplay();
   void startPreloadForSelection();
   void stopPreloadWorker();
-  void showDecideOverlay(const ChartMetaRecord &record);
+  void suspendForDecide();
+  void showDecideOverlay(const ChartMetaRecord &record, bool autoplay,
+                         const std::shared_ptr<CoursePlaySession> &course = {});
+  void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options);
+  bool advanceDecideOverlay();
+  void cancelDecideLaunch();
   void hideDecideOverlay();
   [[nodiscard]] std::unique_ptr<bms_parser::Chart> takePreloadedChart(
       const ChartMetaRecord &,
@@ -274,11 +283,11 @@ private:
   bool playChartPreview(const std::filesystem::path &path, bool highlight,
                         const std::shared_ptr<std::atomic_bool> &cancelled,
                         std::stop_token stop);
+  MusicSelectSoundRoots soundRoots_;
   std::unique_ptr<MusicSelectPreviewAudioService> previewAudio_;
   std::unique_ptr<skin::SkinSystemSoundService> systemSound_;
   std::string soundSetPath_;
   std::string soundSetBookmark_;
-  void *soundSetFolderAccessHandle_ = nullptr;
   // The launch parse runs off the UI thread so a large archive chart does not
   // freeze the selector between Start and the gameplay scene. Completion is
   // published on the next deferred pass.

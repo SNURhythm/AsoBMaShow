@@ -368,6 +368,8 @@ struct CoursePlaySession {
   std::string assistOption = assist_options::kOff;
   bool autoKeySound = false;
   bool autoPlay = false;
+  // Folder autoplay reuses course sequencing, but each song gets its own Decide.
+  bool directoryAutoplay = false;
   bool courseReplayPlayback = false;
   bool courseReplaySaved = false;
   int savedCourseReplayId = 0;

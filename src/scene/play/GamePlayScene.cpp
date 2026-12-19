@@ -8,6 +8,7 @@
 //
 
 #include "GamePlayScene.h"
+#include "../DecideSkin.h"
 #include "QuickRetrySummary.h"
 #include "../../input/SDLPointerEvent.h"
 #include "BestReplayLoad.h"
@@ -6052,6 +6053,12 @@ bool GamePlayScene::startCourseChartAtCurrentIndex() {
     return false;
   }
 
+  if (session->directoryAutoplay && session->currentIndex > 0 &&
+      resumeDirectoryDecide(context, options.returnScene, session,
+                            options.guidedAccessReminderSkipped)) {
+    return true;
+  }
+
   std::atomic_bool parseCancelled = false;
   const ReplayData *retrySetup =
       session->courseRetrySameStageSetup(session->currentIndex);
@@ -6118,7 +6125,7 @@ bool GamePlayScene::startCourseChartAtCurrentIndex() {
     nextOptions.playOptionSeed = playInfo.seed;
     nextOptions.playOption2 = playInfo.option2;
     nextOptions.playOption2Seed = playInfo.seed2;
-    nextOptions.doublePlayFlip = session->doublePlayFlip;
+    nextOptions.doublePlayFlip = nextChart->Meta.IsDP && session->doublePlayFlip;
     nextOptions.longNoteMode = options.longNoteMode;
     nextOptions.assistOption = session->assistOption;
     nextOptions.playback = course_rules::kRequiredPlaybackRate;

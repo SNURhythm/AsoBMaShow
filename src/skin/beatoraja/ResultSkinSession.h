@@ -14,7 +14,9 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <unordered_map>
@@ -31,8 +33,8 @@ namespace skin {
                                             long long eventMicros) noexcept;
 
 struct ResultSkinSessionContext {
-  // Exact Beatoraja SkinType selected for this result surface (7 or 15).
-  // Zero is retained only for older test callers that do not select a target.
+  // Decide (6), Result (7) and Course Result (15) share the non-play
+  // renderer. Zero is retained for older result callers only.
   int expectedSkinType = 0;
   SkinProfileId profileId;
   SkinStorageRoots storageRoots;
@@ -43,6 +45,8 @@ struct ResultSkinSessionContext {
   std::shared_ptr<SkinTextureDevice> textureDevice;
   std::shared_ptr<SkinMovieDevice> movieDevice;
   SkinBuiltinImageReader builtinImageReader;
+  image_decode::DecodedImageCache *builtinImageCache = nullptr;
+  std::function<std::string(const std::filesystem::path &)> builtinImageCacheKey;
   std::shared_ptr<LuaSkinAudioBackend> audioBackend;
   std::shared_ptr<SkinLiveResourceCounters> liveResourceCounters;
   std::function<LuaSkinLegacyInputGeneration()> captureLegacyInputGeneration;
@@ -69,6 +73,8 @@ public:
   static ResultSkinSessionCreateResult create(ValidatedSkinActivation,
                                               ResultSkinSessionContext);
   ~ResultSkinSession();
+  void suspendAudio() noexcept;
+  void resumeAudio() noexcept;
   void setPointerPosition(UiLogicalPoint) noexcept;
 
   ResultSkinSession(const ResultSkinSession &) = delete;
@@ -89,6 +95,8 @@ public:
   [[nodiscard]] bool
   requiresRuntimeStringRefresh(const ResultSkinData &) const;
   [[nodiscard]] bool refreshRuntimeStrings(const ResultSkinData &);
+  // The final #RANDOM branch can change chart artwork independently of text.
+  [[nodiscard]] bool refreshDecideResources(const ResultSkinData &);
   [[nodiscard]] std::vector<SkinDiagnostic> takeLastDiagnostics();
   [[nodiscard]] std::vector<int> takeQueuedBuiltinEventIds();
   [[nodiscard]] std::vector<ResultSkinAudioVolumeWrite>
@@ -98,6 +106,7 @@ public:
                                       PresentationUiHit *capturedHit = nullptr);
   [[nodiscard]] bool queuePointerMove(const PresentationUiHit &, UiLogicalPoint,
                                       long long eventMicros);
+  [[nodiscard]] int inputMillis() const noexcept;
   [[nodiscard]] int sceneMillis() const noexcept;
   [[nodiscard]] int fadeoutMillis() const noexcept;
   [[nodiscard]] const SkinEntryId &entry() const noexcept;
@@ -136,6 +145,7 @@ private:
                                        std::span<const int> resolutionPath = {});
   [[nodiscard]] bool queueWriterInvocation(const SkinWriterInvocation &);
   void reportUnsupportedEvent(int);
+  [[nodiscard]] bool rebuildResources(const ResultSkinData &);
 
   SkinRevisionLease revision_;
   SkinEntryId entry_;
@@ -150,6 +160,12 @@ private:
   SkinResourcePreparationService *resourcePreparation_ = nullptr;
   std::shared_ptr<SkinTextureDevice> textureDevice_;
   SkinBuiltinImageReader builtinImageReader_;
+  image_decode::DecodedImageCache *builtinImageCache_ = nullptr;
+  std::function<std::string(const std::filesystem::path &)> builtinImageCacheKey_;
+  std::map<int, std::filesystem::path> preparedDecideArtworkPaths_;
+  // An option can inspect an image without drawing it. Unset means unused,
+  // false means the skin requested an image that was missing or unreadable.
+  std::array<std::optional<bool>, 3> decideArtworkAvailable_{};
   std::shared_ptr<SkinLiveResourceCounters> liveResourceCounters_;
   std::unique_ptr<ISkinGaugeRandomSource> gaugeRandom_;
   SkinSafetyPolicy safetyPolicy_{};

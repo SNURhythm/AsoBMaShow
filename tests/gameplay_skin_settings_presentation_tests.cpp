@@ -452,6 +452,24 @@ void testMusicSelectChoicesExposeOnlyLuaEntries() {
           "type-5 JSON and LR2 entries stay installed but are not exposed");
 }
 
+void testDecideChoicesAreIndependentOfSixKeyGameplay() {
+  const auto decide = skin::skinTargetTraitForType(6);
+  const auto sixKey = skin::gameplaySkinTargetForKeyMode(6);
+  require(decide && decide->kind == skin::SkinTargetKind::Decide &&
+              decide->keyMode == 0 && sixKey && sixKey->skinType == -6,
+          "Decide is a screen target independent of the 6K mode");
+  auto row = entryRow();
+  require(!skin::gameplaySkinEntrySelectableForTarget(row, *decide),
+          "gameplay entries are excluded from Decide");
+  row.metadata.skinType = 6;
+  for (const auto *path : {"decide.luaskin", "decide.json", "decide.lr2skin"}) {
+    row.entry.packageRelativePath = path;
+    require(skin::gameplaySkinEntrySelectableForTarget(row, *decide) &&
+                !skin::gameplaySkinEntrySelectableForTarget(row, *sixKey),
+            "validated Decide entries are selectable only for their screen");
+  }
+}
+
 void testNonSelectableEntriesRemainInManagementProjection() {
   auto snapshot = snapshotWithEntry();
   auto invalid = entryRow();
@@ -512,7 +530,7 @@ void testSettingsTargetsIncludeCompatibleModesInNumericOrder() {
   const auto targets = skin::gameplaySkinSettingsTargets();
   const std::vector<std::string_view> expected = {
       "4K", "5K", "5K1S", "5K DP", "6K", "7K", "7K1S", "7K DP", "8K", "9K",
-      "24K", "24K Double", "Music Select", "Result", "Course Result"};
+      "24K", "24K Double", "Music Select", "Decide", "Result", "Course Result"};
   require(targets.size() == expected.size(), "all gameplay modes and screen targets are visible");
   for (std::size_t i = 0; i < targets.size(); ++i) {
     require(targets[i].label == expected[i], "key labels sort numerically with DP beside single play");
@@ -740,6 +758,7 @@ int main() {
   testCachedControllerPresentationKeyAvoidsReencodingStaticCatalogRows();
   testCatalogItemsFollowBeatorajaCategoryAndOtherOrder();
   testMusicSelectChoicesExposeOnlyLuaEntries();
+  testDecideChoicesAreIndependentOfSixKeyGameplay();
   testNonSelectableEntriesRemainInManagementProjection();
   testSkinPackageProgressUsesMeasuredWork();
   testSkinRescanProgressAvoidsInventedWorkTotals();

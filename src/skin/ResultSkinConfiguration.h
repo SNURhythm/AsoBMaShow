@@ -59,6 +59,7 @@ makeResultSkinConfiguration(const AppSettings &settings) {
       .liftEnabled = settings.presentation().liftEnabled,
       .hiddenEnabled = settings.presentation().hiddenEnabled,
       .hispeedAutoAdjust = settings.hispeedAutoAdjust,
+      .constantScroll = settings.constantScroll,
       .judgeAlgorithmImageIndex = judgeAlgorithmImageIndex,
       .gaugeAutoShiftImageIndex = gaugeAutoShiftImageIndex,
       .bottomShiftableGaugeImageIndex = bottomShiftableGaugeImageIndex,

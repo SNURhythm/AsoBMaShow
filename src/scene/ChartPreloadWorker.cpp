@@ -1,5 +1,8 @@
 #include "ChartPreloadWorker.h"
 
+#include <cstdio>
+#include <exception>
+
 ChartPreloadWorker::~ChartPreloadWorker() { stop(); }
 
 void ChartPreloadWorker::configure(Processor processor) {
@@ -143,7 +146,15 @@ void ChartPreloadWorker::workerLoop(std::stop_token stop) {
     }
     std::shared_ptr<std::atomic_bool> cancellation = inFlightCancellation_;
     if (processor_) {
-      processor_(request, *cancellation);
+      // A failed preload must retire its in-flight path so a waiting launch
+      // can fall back to normal preparation and later requests still run.
+      try {
+        processor_(request, *cancellation);
+      } catch (const std::exception &error) {
+        std::fprintf(stderr, "Chart preload failed: %s\n", error.what());
+      } catch (...) {
+        std::fputs("Chart preload failed.\n", stderr);
+      }
     }
     {
       std::lock_guard<std::mutex> lock(mutex_);

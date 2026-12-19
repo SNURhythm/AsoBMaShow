@@ -41,7 +41,7 @@ public:
       SkinSafetyPolicy safetyPolicy = SkinSafetyPolicy{},
       std::stop_token stop = {},
       StaticSkinDecodeCheckpoint checkpoint = {},
-      const std::map<int, int> *initialOptionStates = nullptr) const;
+      const Lr2SkinParseOptions *initialOptions = nullptr) const;
 };
 
 } // namespace skin

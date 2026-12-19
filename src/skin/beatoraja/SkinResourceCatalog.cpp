@@ -579,6 +579,7 @@ struct FontAtlasRequest {
   std::vector<ResolvedFace> resolvedFaces;
   std::vector<SkinObjectId> objects;
   bool critical = false;
+  bool subsetLr2Pages = false;
   std::set<char32_t> codepoints;
   std::set<std::pair<char32_t, char32_t>> pairs;
 };
@@ -727,9 +728,11 @@ std::vector<FontAtlasRequest> collectFontAtlasRequests(
         continue;
       }
       request = requests.emplace(
-          key, FontAtlasRequest{.key=key, .font=found->second,
-                                .resolvedFaces=std::move(resolvedFaces),
-                                .critical=text.critical}).first;
+          key, FontAtlasRequest{.key = key, .font = found->second,
+                                .resolvedFaces = std::move(resolvedFaces),
+                                .critical = text.critical,
+                                .subsetLr2Pages = model.model.header.type == 6})
+                    .first;
       recordFontAtlasRequestCount(requests.size());
     }
     request->second.objects.push_back(text.object);
@@ -944,14 +947,12 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
           std::move(code), std::move(message)));
     };
     prepared.pages.resize(prepared.font.pagePaths.size());
-    // Only decode the pages that actually carry glyphs from the requested
-    // corpus. LITONE12-style BMFonts declare hundreds of pages (a single
-    // Select title font has 289) but a gameplay session only touches a small
-    // glyph subset, so decoding every page up front is the dominant load
-    // cost. Pages without a needed glyph stay absent (.available=false) and
-    // are never read from disk.
+    // BMFonts and LR2 title fonts can each have hundreds of pages.
+    // Decide knows the song text at load time, so LR2 can also skip unused
+    // pages while retaining all metrics, page IDs and both aliases of code 288.
+    const bool subsetPages = !prepared.font.lr2Font || request.subsetLr2Pages;
     std::vector<unsigned char> neededPages(prepared.font.pagePaths.size(), 0);
-    if (!prepared.font.lr2Font) {
+    if (subsetPages) {
       const auto markPage = [&](char32_t codepoint) {
         const auto found = prepared.font.glyphs.find(codepoint);
         if (found != prepared.font.glyphs.end() &&
@@ -988,8 +989,7 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
       }
       auto &preparedPage = prepared.pages[pageIndex];
       preparedPage.physicalKey = "";
-      if (!prepared.font.lr2Font &&
-          neededPages[pageIndex] == 0) {
+      if (subsetPages && neededPages[pageIndex] == 0) {
         // Page not needed by the requested corpus; leave it absent.
         continue;
       }
@@ -1413,6 +1413,17 @@ std::size_t skinImageAppCacheHitsForTesting() noexcept {
   return skinImageAppCacheHitCountForTesting.load(std::memory_order_relaxed);
 }
 #endif
+
+image_decode::ImageDecodeOptions skinChartImageDecodeOptions(std::stop_token stop) {
+  // Chart inputs are outside the authored skin's allocation budget. Keep
+  // the decoder's source limits and reduce to the shared chart cache size.
+  return {.maximumDimension = std::numeric_limits<std::uint16_t>::max(),
+          .maximumEncodedBytes = static_cast<std::size_t>(std::numeric_limits<int>::max()),
+          .maximumDecodedBytes = UINT32_MAX,
+          .targetWidth = kBuiltinChartImageMaxDimension,
+          .targetHeight = kBuiltinChartImageMaxDimension,
+          .stop = stop};
+}
 
 bool skinResourceDimensionsAllowed(int width, int height, std::size_t bytes,
                                    SkinSafetyPolicy safetyPolicy) noexcept {
@@ -3163,6 +3174,19 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
     // Builtin chart images are display/skin backgrounds; a bounded decode
     // dimension keeps the load fast and matches the shared chart-image cache
     // so the skin reuses pixels already decoded for the decide overlay.
+    const auto appendImage = [&](int reference, image_decode::DecodedImageData pixels) {
+      const SkinSourceRect region{
+          .x = 0, .y = 0, .w = pixels.width, .h = pixels.height};
+      const SkinResourceId resource = resourceForBuiltin(reference);
+      plan.chartDecodedBytes += pixels.byteSize();
+      plan.decodedBytes = session.decodedBytes() + plan.chartDecodedBytes;
+      plan.images.push_back(
+          {.id = resource,
+           .pixels = std::move(pixels),
+           .regions = {region},
+           .regionMappings = {{.authored = region, .resolved = region}}});
+      plan.builtinImageResources.emplace(reference, resource);
+    };
     struct WantedBuiltin {
       int reference = 0;
       std::filesystem::path virtualPath;
@@ -3170,6 +3194,11 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
     std::vector<WantedBuiltin> wanted;
     for (const int reference : {100, 101, 102}) {
       if (!uses.builtinImages.contains(reference)) continue;
+      if (auto found = input.probedBuiltinImages.find(reference);
+          found != input.probedBuiltinImages.end()) {
+        if (found->second) appendImage(reference, std::move(*found->second));
+        continue;
+      }
       const auto path = input.builtinImagePaths.find(reference);
       if (path == input.builtinImagePaths.end() || path->second.empty()) {
         continue;
@@ -3178,17 +3207,8 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
       wanted.push_back({reference, path->second});
     }
     if (wanted.empty()) return true;
-    // Chart inputs are selected by the player, outside the authored skin
-    // allocation budget. Preserve the decoder's representational limits.
-    constexpr std::size_t maximumEncodedBytes =
-        static_cast<std::size_t>(std::numeric_limits<int>::max());
-    const image_decode::ImageDecodeOptions decodeOptions{
-        .maximumDimension = std::numeric_limits<std::uint16_t>::max(),
-        .maximumEncodedBytes = maximumEncodedBytes,
-        .maximumDecodedBytes = UINT32_MAX,
-        .targetWidth = kBuiltinChartImageMaxDimension,
-        .targetHeight = kBuiltinChartImageMaxDimension,
-        .stop = input.stop};
+    const auto decodeOptions = skinChartImageDecodeOptions(input.stop);
+    const auto maximumEncodedBytes = decodeOptions.maximumEncodedBytes;
     const auto readOne = [&](const std::filesystem::path &virtualPath,
                              std::vector<unsigned char> &encoded) {
       std::string readError;
@@ -3282,17 +3302,7 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
                 virtualPathByReference.at(reference)),
             *decoded);
       }
-      const SkinSourceRect region{
-          .x = 0, .y = 0, .w = decoded->width, .h = decoded->height};
-      const SkinResourceId resource = resourceForBuiltin(reference);
-      plan.images.push_back(
-          {.id = resource,
-           .pixels = std::move(*decoded),
-           .regions = {region},
-           .regionMappings = {{.authored = region, .resolved = region}}});
-      plan.builtinImageResources.emplace(reference, resource);
-      plan.chartDecodedBytes += plan.images.back().pixels.byteSize();
-      plan.decodedBytes = session.decodedBytes() + plan.chartDecodedBytes;
+      appendImage(reference, std::move(*decoded));
     }
     return true;
   };

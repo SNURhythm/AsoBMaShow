@@ -116,9 +116,10 @@ TasksModal::TasksModal(View *parent, std::function<void()> refreshLibrary,
         if (job.state == downloads::State::Complete && job.libraryAcknowledged && !owner_->forget(job.id))
           throw std::runtime_error("Could not remove completed download history.");
       }
+      actionFailed_ = false;
       snapshot_.clear(); nextRefresh_ = 0;
       update();
-    } catch (...) { error_->setLocalizedText(i18n::message("downloads.ui.storage_error")); }
+    } catch (...) { showActionError(i18n::message("downloads.ui.storage_error")); }
   });
   static_cast<TextView *>(clearCompleted_->getContentView())->setAutoFitText(true);
   auto *close = action(footer, i18n::message("menu.tasks.close.label"), [this] { hide(); });
@@ -128,7 +129,7 @@ TasksModal::TasksModal(View *parent, std::function<void()> refreshLibrary,
   resize(rendering::window_width, rendering::window_height);
 }
 void TasksModal::show(Tab tab) {
-  root_->setVisible(true); locateFailed_ = false; snapshot_.clear(); nextRefresh_ = 0;
+  root_->setVisible(true); actionFailed_ = false; snapshot_.clear(); nextRefresh_ = 0;
   selectTab(tab); update(); root_->applyYogaLayout();
 }
 void TasksModal::setLibraryCount(int count) {
@@ -182,6 +183,11 @@ bool TasksModal::handleEvents(SDL_Event &event) {
   if (event.type == SDL_EVENT_KEY_DOWN && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_AC_BACK)) { hide(); return false; }
   root_->handleEvents(event); return false;
 }
+void TasksModal::showActionError(const i18n::Text &message) {
+  // Preserve the localized explanation across polls until the next action.
+  actionFailed_ = true;
+  error_->setLocalizedText(message);
+}
 void TasksModal::update() {
   if (SDL_GetTicks() < nextRefresh_) return;
   nextRefresh_ = SDL_GetTicks() + 300;
@@ -192,8 +198,7 @@ void TasksModal::update() {
     downloadCount_ = static_cast<int>(std::count_if(jobs.begin(), jobs.end(), downloads::needsNotification));
     refreshBadges();
     if (!root_->getVisible() || selectedTab_ != Tab::Downloads) return;
-    if (locateFailed_) error_->setLocalizedText(i18n::message("downloads.ui.locate_failed"));
-    else error_->setText(owner_->error());
+    if (!actionFailed_) error_->setText(owner_->error());
     refresh();
   } catch (...) { error_->setLocalizedText(i18n::message("downloads.ui.storage_error")); }
 #endif
@@ -230,7 +235,18 @@ void TasksModal::refresh() {
     else if (!job.message.empty()) label(row, findBmsProgressDisplayText(job.message, job.downloadedBytes, job.totalBytes, true), 16);
     auto *buttons = new View(); buttons->setFlexDirection(FlexDirection::Row)->setFlexWrap(YGWrapWrap)->setGap(8);
     const auto id = job.id;
-    const auto invoke = [this](auto operation) { try { operation(); snapshot_.clear(); } catch (...) { error_->setLocalizedText(i18n::message("downloads.ui.storage_error")); } };
+    const auto invoke = [this](auto operation) {
+      try {
+        operation();
+        actionFailed_ = false;
+        snapshot_.clear();
+        nextRefresh_ = 0;
+      } catch (const downloads::HistoryFull &) {
+        showActionError(i18n::message("downloads.ui.history_full"));
+      } catch (...) {
+        showActionError(i18n::message("downloads.ui.storage_error"));
+      }
+    };
     if (job.persistenceBlocked || job.state == downloads::State::Failed || job.state == downloads::State::NeedsAttention || !job.libraryError.empty()) {
       action(buttons, i18n::message("library.find_bms.retry.label"), [this, id, invoke] { invoke([&] { owner_->retry(id); }); });
     }
@@ -255,8 +271,7 @@ void TasksModal::refresh() {
           }
         } catch (const std::exception &) {}
         root_->setVisible(true);
-        locateFailed_ = true;
-        error_->setLocalizedText(i18n::message("downloads.ui.locate_failed"));
+        showActionError(i18n::message("downloads.ui.locate_failed"));
       });
     }
     const std::string source = job.request.displayUrl.empty() ? job.request.url : job.request.displayUrl;

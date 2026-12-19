@@ -99,6 +99,50 @@ void testTasksModalTabs() {
   testDownloads.reset();
   std::filesystem::remove_all(path);
 
+  // Retrying a failed transfer needs room for the active job's counters.
+  // Keep the older record protected and pad its non-displayed result.
+  {
+    const auto directory = path / "history-full";
+    {
+      downloads::JobStore store(directory);
+      auto older = store.submit(request);
+      auto recent = store.submit(request);
+      recent.state = downloads::State::Failed;
+      assert(store.update(recent));
+      older.state = downloads::State::Failed;
+      older.result.emplace();
+      assert(store.update(older));
+      older = *store.get(older.id);
+      older.result->message.assign(4 * 1024 * 1024 - std::filesystem::file_size(directory / "jobs.json"), 'x');
+      assert(store.update(older));
+    }
+    testDownloads = std::make_shared<downloads::DownloadCoordinator>(directory, downloads::CoordinatorHooks{});
+    testDownloads->setForeground(true);
+    View parent;
+    TasksModal modal(&parent, {}, {});
+    modal.show(TasksModal::Tab::Downloads);
+    auto *content = modal.root()->findViewByName("tasksDownloadsContent");
+    auto hasHistoryError = [&] {
+      for (auto *child : content->getChildren()) {
+        auto *text = dynamic_cast<TextView *>(child);
+        if (text && text->getText() == i18n::tr("downloads.ui.history_full")) return true;
+      }
+      return false;
+    };
+    auto refresh = [&] {
+      click(modal, dynamic_cast<Button *>(modal.root()->findViewByName("tasksLibraryTab")));
+      click(modal, dynamic_cast<Button *>(modal.root()->findViewByName("tasksDownloadsTab")));
+    };
+    click(modal, findAction(modal.root(), i18n::tr("library.find_bms.retry.label")));
+    assert(hasHistoryError());
+    refresh();
+    assert(hasHistoryError() && "polling must not erase a failed action before the player can read it");
+    click(modal, findAction(modal.root(), i18n::tr("downloads.ui.remove")));
+    refresh();
+    assert(!hasHistoryError() && testDownloads->jobs().size() == 1);
+    testDownloads.reset();
+  }
+
   // Both failed transition writes and failed prepared-completion writes must
   // expose a usable Retry action without another network transfer.
   for (const bool prepared : {false, true}) {

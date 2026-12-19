@@ -56,6 +56,11 @@ struct MusicPlayerScene : Scene {
 struct MainMenuScene : Scene {
   Context context;
   Player previewPlayer_;
+  struct DecideOverlay {
+    bool visible = false;
+    bool getVisible() const { return visible; }
+  };
+  DecideOverlay *decideOverlay_ = nullptr;
   Scene *utility = nullptr;
   Scene *activeUtilityTab() const { return utility; }
   bool needsContinuousPresentation() const override;
@@ -126,6 +131,12 @@ int main() {
   MusicPlayerScene music;
   MainMenuScene menu;
   StaticScene ir;
+  assert(!menu.needsContinuousPresentation());
+  MainMenuScene::DecideOverlay overlay;
+  menu.decideOverlay_ = &overlay;
+  overlay.visible = true;
+  assert(menu.needsContinuousPresentation());
+  overlay.visible = false;
   assert(!menu.needsContinuousPresentation());
   menu.utility = &ir;
   assert(!menu.needsContinuousPresentation());

@@ -2,6 +2,7 @@ namespace downloads {
 inline bool browserFocused = false;
 inline bool browserHasInputFocus() { return browserFocused; }
 }
+#include "REPOSITORY_ROOT/src/ChartLaneOptions.h"
 #include "REPOSITORY_ROOT/src/replay/ReplayExportJob.h"
 #include "REPOSITORY_ROOT/src/scene/ReplayRecordTask.h"
 #include "REPOSITORY_ROOT/tests/support/AllocationFailure.h"
@@ -54,6 +55,8 @@ WORKER_DECLARATION
 WORKER_METHODS
 
 struct Settings {
+  struct { std::map<int, int> selectedSkinEntries; } skin;
+  const Settings &presentation() const { return *this; }
   struct { struct { double masterVolume = 1, keysoundVolume = 1, bgmVolume = 1; } audio; } audioVideo;
   int skinPlayer2RandomOption = 0;
   int selectedPlaybackRatePercent = 100;
@@ -107,7 +110,7 @@ int valueFromId(const std::string &) { return 0; }
 int normalizeChartLongNoteModeValue(int value) { return value; }
 void applyEffectiveLongNoteModeToChart(bms_parser::Chart &, int) {}
 void applyDoublePlayFlipToChart(bms_parser::Chart &) {
-  assert(false && "export preload fixture does not enable double-play flip");
+  assert(false && "single-play charts do not flip");
 }
 struct ModernChartResultRecord {};
 struct ReplayData {};
@@ -302,8 +305,9 @@ struct StartOptions {
 };
 struct GamePlayScene {
   std::unique_ptr<bms_parser::Chart> chart;
-  GamePlayScene(Context &, std::unique_ptr<bms_parser::Chart> value, StartOptions)
-      : chart(std::move(value)) {}
+  bool doublePlayFlip;
+  GamePlayScene(Context &, std::unique_ptr<bms_parser::Chart> value, StartOptions options)
+      : chart(std::move(value)), doublePlayFlip(options.doublePlayFlip) {}
 };
 struct SceneManager {
   int launches = 0;
@@ -323,6 +327,8 @@ auto musicSelectTableContextForLaunch(const Bars &) {
 namespace rendering { int window_width = 1280, window_height = 720; }
 namespace platform_open { bool openExternalUrl(const std::string &, std::string &) { return true; } }
 struct View {
+  View *skin() { return nullptr; }
+  void backgroundChanged(bool) {}
   void setViewportSize(int, int) {}
   void setSize(int, int) {}
   void resize(int, int) {}
@@ -351,13 +357,19 @@ struct Preview {
   void silence() { suppressed = true; }
   void silenceAndWait() { silence(); }
   void resumeDefaultBgm() { suppressed = false; }
-  void playDecide() {}
+  int decideSounds = 0;
+  void playDecide() { ++decideSounds; }
 };
 int previewSelection(const Bars &, const Settings &) { return 0; }
 namespace kombo { inline int day=0; int today() { return day; } }
 
 enum class MusicSelectToolbarControl { Kombo };
 struct MusicSelectScene {
+  void startPreparedChart(std::unique_ptr<bms_parser::Chart> chart, StartOptions options) {
+    context.sceneManager->changeScene(
+        std::make_unique<GamePlayScene>(context, std::move(chart), std::move(options)), true);
+    launching_ = false;
+  }
   // Export/preload cases have no pending kombo assignment or notification.
   std::string pendingKomboAssignment_;
   void openKomboAssignment(const std::string &) { assert(false); }
@@ -388,7 +400,7 @@ struct MusicSelectScene {
   void executeEvent(const skin::Action &) { ++eventsDispatched; launchSelected(false, false); }
   void search(const std::string &) {}
   void launchCourse(const Bar &, bool) {}
-  void showDecideOverlay(const ChartMetaRecord &) {}
+  void showDecideOverlay(const ChartMetaRecord &, bool) {}
   void hideDecideOverlay() {}
   void syncToolbar() {}
   void refreshToolbarAvailability() {}
@@ -424,6 +436,7 @@ struct MusicSelectScene {
   View *toolbar_ = nullptr, *searchOverlay_ = nullptr, *modalLayer_ = nullptr;
   View *modalOverlayPortal_ = nullptr, *playOptionsModal_ = nullptr, *tasksModal_ = nullptr;
   View *decideOverlay_ = nullptr;
+  bool advanceDecideOverlay() { return false; }
   std::uint64_t irAccountEvidenceRevision_ = 0;
   std::optional<std::int64_t> startInputMicros_;
   FolderStatus *folderStatusLoader_ = nullptr;

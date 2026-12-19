@@ -2,6 +2,7 @@
 #include "DownloadUrlPolicy.h"
 #include "../AtomicFile.h"
 #include <algorithm>
+#include <exception>
 #include <fstream>
 
 namespace downloads {
@@ -10,20 +11,35 @@ bool completeFile(const std::filesystem::path &path) {
   std::error_code error;
   return std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error)) && !error;
 }
+std::string persistenceMessage(std::exception_ptr error, const char *fallback) {
+  try {
+    std::rethrow_exception(error);
+  } catch (const HistoryFull &full) {
+    return full.what();
+  } catch (...) {
+    return fallback;
+  }
+}
 }
 DownloadCoordinator::DownloadCoordinator(std::filesystem::path root, CoordinatorHooks hooks)
-    : store_(std::move(root)), hooks_(std::move(hooks)) {
+    : store_(std::move(root), std::move(hooks.cleanup)), hooks_(std::move(hooks)) {
   for (auto job : store_.jobs()) {
     // Only acceptFile can move an OS-completed file to this attempt's path.
     // A process death after rename but before the manifest write needs no scan.
-    if (job.state == State::Transferring && completeFile(store_.archivePath(job.id, job.attempt))) {
-      job.state = State::Downloaded;
-      job.downloadedBytes = std::filesystem::file_size(store_.archivePath(job.id, job.attempt));
+    try {
+      if (job.state == State::Transferring && completeFile(store_.archivePath(job.id, job.attempt))) {
+        job.state = State::Downloaded;
+        job.downloadedBytes = job.totalBytes = std::filesystem::file_size(store_.archivePath(job.id, job.attempt));
+      } else if (job.state == State::Importing) {
+        job.state = State::NeedsAttention;
+        job.message = interruptedImportMessage;
+      } else continue;
       store_.update(job);
-    } else if (job.state == State::Importing) {
-      job.state = State::NeedsAttention;
-      job.message = "Import interrupted. Retry to continue from the downloaded archive.";
-      store_.update(job);
+    } catch (...) {
+      // Keep the persisted attempt and any prepared publication intact. Tasks
+      // must still open so the user can free space and retry this job.
+      persistenceErrors_[job.id] = persistenceMessage(std::current_exception(),
+          "Could not save recovered download state. Free storage and retry.");
     }
   }
   worker_ = std::jthread([this] { importLoop(); });
@@ -67,12 +83,22 @@ std::optional<Job> DownloadCoordinator::get(const std::string &id) const {
   return job;
 }
 void DownloadCoordinator::applyTransientStateLocked(Job &job) const {
-  if (failedHandoffs_.contains(job.id)) { job.state = State::Failed; job.message = persistenceError_; }
-  job.persistenceBlocked = !persistenceError_.empty() && activeImport_ != job.id &&
-      (job.state == State::Downloaded || job.state == State::Importing);
-  if (job.persistenceBlocked) job.message = persistenceError_;
+  if (job.state == State::Transferring && unsavedProgress_ &&
+      unsavedProgress_->id == job.id && unsavedProgress_->attempt == job.attempt) {
+    job.downloadedBytes = unsavedProgress_->downloadedBytes;
+    job.totalBytes = unsavedProgress_->totalBytes;
+  }
+  const auto failure = persistenceErrors_.find(job.id);
+  if (failure == persistenceErrors_.end()) return;
+  if (job.state == State::Transferring) job.state = State::Failed;
+  else job.persistenceBlocked = true;
+  job.message = failure->second;
+  if (job.state == State::Complete) job.libraryError = failure->second;
 }
-std::string DownloadCoordinator::error() const { std::lock_guard lock(mutex_); return persistenceError_; }
+std::string DownloadCoordinator::error() const {
+  std::lock_guard lock(mutex_);
+  return persistenceErrors_.empty() ? std::string{} : persistenceErrors_.begin()->second;
+}
 std::filesystem::path DownloadCoordinator::archivePath(const std::string &id) const {
   const auto job = store_.get(id);
   if (!job) throw std::runtime_error("Download is no longer available.");
@@ -135,7 +161,7 @@ bool DownloadCoordinator::cancel(const std::string &id) {
     job->decision.reset();
     job->message = "Download cancelled.";
     if (!store_.update(*job)) return false;
-    failedHandoffs_.erase(id);
+    persistenceErrors_.erase(id);
     cancelled = *job;
     if (activeImport_ == id) interrupted_ = true;
     continued_.erase(id);
@@ -151,7 +177,7 @@ void DownloadCoordinator::interrupt(const std::string &id, const std::string &me
   {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
-    if (!job || terminal(job->state)) return;
+    if (!job || terminal(job->state) || persistenceErrors_.contains(id)) return;
     continued_.erase(id);
     explicitlyInterrupted_.insert(id);
     if (activeImport_ == id) interrupted_ = true;
@@ -170,13 +196,15 @@ bool DownloadCoordinator::retry(const std::string &id) {
   {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
-    if (foreground_ && job && job->state == State::Complete && !job->libraryAcknowledged && !job->libraryError.empty()) {
+    if (foreground_ && job && job->state == State::Complete && !job->libraryAcknowledged) {
+      // The chart is already installed. Retry only the idempotent library
+      // delivery, including when its previous outcome could not be persisted.
+      if (job->libraryError.empty()) return persistenceErrors_.erase(id) != 0;
       job->libraryError.clear();
-      return store_.update(*job);
+      return saveLibraryStateLocked(*job);
     }
     if (!foreground_ || !job || activeImport_ == id ||
-        (!failedHandoffs_.contains(id) && job->state != State::Failed && job->state != State::NeedsAttention &&
-         !(!persistenceError_.empty() && (job->state == State::Downloaded || job->state == State::Importing)))) return false;
+        (!persistenceErrors_.contains(id) && job->state != State::Failed && job->state != State::NeedsAttention)) return false;
     if (job->decision == BmsSearchPendingArtifactDecision::Delete && !job->publicationPrepared &&
         job->result && job->result->pendingArtifact) {
       // A crash may have occurred after unlinking the retained archive. Finish
@@ -187,8 +215,9 @@ bool DownloadCoordinator::retry(const std::string &id) {
       job->state = State::Downloaded;
     } else if (completeFile(store_.archivePath(id, job->attempt))) {
       job->state = State::Downloaded;
+      job->downloadedBytes = job->totalBytes = std::filesystem::file_size(store_.archivePath(id, job->attempt));
       job->result.reset();
-    } else {
+    } else if (job->state != State::Queued) {
       ++job->attempt;
       job->state = State::Queued;
       job->downloadedBytes = job->totalBytes = 0;
@@ -196,8 +225,7 @@ bool DownloadCoordinator::retry(const std::string &id) {
     }
     job->message.clear();
     if (!store_.update(*job)) return false;
-    failedHandoffs_.erase(id);
-    persistenceError_.clear();
+    persistenceErrors_.erase(id);
     explicitlyInterrupted_.erase(id);
   }
   changed_.notify_all();
@@ -218,24 +246,25 @@ bool DownloadCoordinator::decide(const std::string &id, BmsSearchPendingArtifact
   return true;
 }
 bool DownloadCoordinator::forget(const std::string &id) {
-  std::lock_guard lock(mutex_);
-  if (activeImport_ == id) return false;
-  auto job = store_.get(id);
-  if (job && failedHandoffs_.contains(id)) {
-    job->state = State::Cancelled;
-    job->result.reset();
-    if (!store_.update(*job)) return false;
-    failedHandoffs_.erase(id);
-    if (failedHandoffs_.empty()) persistenceError_.clear();
+  {
+    std::lock_guard lock(mutex_);
+    if (activeImport_ == id) return false;
+    auto job = store_.get(id);
+    if (job && job->state == State::Transferring && persistenceErrors_.contains(id)) {
+      job->state = State::Cancelled;
+      job->message.clear();
+      if (!store_.update(*job)) return false;
+      persistenceErrors_.erase(id);
+    }
+    if (!store_.forget(id)) return false;
   }
-  if (!job || !terminal(job->state) || job->publicationPrepared ||
-      (job->state == State::Complete && !job->libraryAcknowledged)) return false;
-  if (hooks_.cleanup) hooks_.cleanup(*job);
-  return store_.forget(id);
+  changed_.notify_all();
+  pumpTransfers();
+  return true;
 }
 bool DownloadCoordinator::isCurrentTransfer(const std::string &id, std::uint64_t attempt) const {
   std::lock_guard lock(mutex_);
-  if (failedHandoffs_.contains(id)) return false;
+  if (persistenceErrors_.contains(id)) return false;
   const auto job = store_.get(id);
   return job && job->state == State::Transferring && job->attempt == attempt;
 }
@@ -245,12 +274,20 @@ void DownloadCoordinator::transferProgress(const std::string &id, std::uint64_t 
   {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
-    if (!job || job->state != State::Transferring || job->attempt != attempt) return;
+    if (!job || job->state != State::Transferring || job->attempt != attempt || persistenceErrors_.contains(id)) return;
     // Persist coarse snapshots; native UI may publish finer-grained progress.
+    applyTransientStateLocked(*job);
     if (bytes < job->downloadedBytes ||
         (bytes - job->downloadedBytes < 1024 * 1024 && total == job->totalBytes && bytes != total)) return;
     job->downloadedBytes = bytes; job->totalBytes = total;
-    store_.update(*job);
+    try {
+      store_.update(*job);
+      unsavedProgress_.reset();
+    } catch (const HistoryFull &) {
+      // A legacy manifest can lack counter space. Never cancel an OS transfer
+      // over an optional snapshot. acceptFile still saves the actual size.
+      unsavedProgress_ = TransferProgress{id, attempt, bytes, total};
+    }
     progress = std::move(job);
   }
   if (hooks_.reportProgress) hooks_.reportProgress(*progress);
@@ -260,7 +297,8 @@ bool DownloadCoordinator::acceptFile(const std::string &id, std::uint64_t attemp
   try {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
-    if (!job || job->state != State::Transferring || job->attempt != attempt || !completeFile(completedFile)) return false;
+    if (!job || job->state != State::Transferring || job->attempt != attempt ||
+        persistenceErrors_.contains(id) || !completeFile(completedFile)) return false;
     const auto destination = store_.archivePath(id, attempt);
     std::string error;
     if (completedFile != destination) {
@@ -281,8 +319,8 @@ bool DownloadCoordinator::acceptFile(const std::string &id, std::uint64_t attemp
       std::lock_guard lock(mutex_);
       const auto job = store_.get(id);
       if (job && job->attempt == attempt && job->state == State::Transferring) {
-        failedHandoffs_.insert(id);
-        persistenceError_ = "Could not retain download state. Free storage and retry; completed files will be recovered.";
+        persistenceErrors_[id] = persistenceMessage(std::current_exception(),
+            "Could not retain download state. Free storage and retry to recover completed files.");
         failed = job;
       }
     }
@@ -310,15 +348,15 @@ void DownloadCoordinator::transferFailed(const std::string &id, std::uint64_t at
   {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
-    if (!job || job->state != State::Transferring || job->attempt != attempt) return;
+    if (!job || job->state != State::Transferring || job->attempt != attempt || persistenceErrors_.contains(id)) return;
     const auto failedAttempt = *job;
     job->state = State::Failed;
     job->message = message.substr(0, 8192);
     try {
       if (store_.update(*job)) failed = failedAttempt;
     } catch (...) {
-      failedHandoffs_.insert(id);
-      persistenceError_ = "Could not retain download state. Free storage and retry; completed files will be recovered.";
+      persistenceErrors_[id] = persistenceMessage(std::current_exception(),
+          "Could not retain download state. Free storage and retry to recover completed files.");
       failed = failedAttempt;
     }
   }
@@ -326,25 +364,41 @@ void DownloadCoordinator::transferFailed(const std::string &id, std::uint64_t at
   pumpTransfers();
 }
 std::vector<Job> DownloadCoordinator::readyForLibrary() const {
-  auto result = store_.jobs();
+  auto result = jobs();
   std::erase_if(result, [](const Job &job) {
-    return job.state != State::Complete || job.libraryAcknowledged || !job.result || job.result->outputPath.empty();
+    return job.state != State::Complete || job.libraryAcknowledged || job.persistenceBlocked ||
+        !job.result || job.result->outputPath.empty();
   });
   return result;
+}
+bool DownloadCoordinator::saveLibraryStateLocked(Job &job) {
+  try {
+    if (!store_.update(job)) return false;
+    persistenceErrors_.erase(job.id);
+    return true;
+  } catch (...) {
+    // Stop polling a finished task every frame. Keep the installed chart
+    // protected from retirement and surface a retry in Tasks.
+    persistenceErrors_[job.id] = persistenceMessage(std::current_exception(),
+        "Could not save library indexing status. Free storage and retry.");
+    return false;
+  }
 }
 bool DownloadCoordinator::acknowledgeLibrary(const std::string &id) {
   std::lock_guard lock(mutex_);
   auto job = store_.get(id);
   if (!job || job->state != State::Complete) return false;
+  if (job->libraryAcknowledged) return true;
   job->libraryAcknowledged = true;
-  return store_.update(*job);
+  job->libraryError.clear();
+  return saveLibraryStateLocked(*job);
 }
 bool DownloadCoordinator::setLibraryError(const std::string &id, const std::string &message) {
   std::lock_guard lock(mutex_);
   auto job = store_.get(id);
   if (!job || job->state != State::Complete || job->libraryAcknowledged) return false;
   job->libraryError = message.substr(0, 8192);
-  return store_.update(*job);
+  return saveLibraryStateLocked(*job);
 }
 void DownloadCoordinator::pumpTransfers() {
   std::optional<Job> next;
@@ -357,11 +411,13 @@ void DownloadCoordinator::pumpTransfers() {
         })) return;
     for (auto job : jobs) {
       if (job.state != State::Queued) continue;
+      if (persistenceErrors_.contains(job.id)) return;
       job.state = State::Transferring;
       try {
         if (store_.update(job)) next = store_.get(job.id);
       } catch (...) {
-        persistenceError_ = "Could not save download state. Free storage and reopen the app.";
+        persistenceErrors_[job.id] = persistenceMessage(std::current_exception(),
+            "Could not save download state. Free storage and retry.");
       }
       break;
     }
@@ -375,8 +431,12 @@ void DownloadCoordinator::pumpTransfers() {
   }
 }
 std::optional<Job> DownloadCoordinator::importableLocked() const {
-  if (!importsEnabled_ || maintenanceReserved_ || !hooks_.importArchive || stopping_ || !persistenceError_.empty()) return {};
-  for (const auto &job : store_.jobs()) {
+  if (!importsEnabled_ || maintenanceReserved_ || !hooks_.importArchive || stopping_) return {};
+  const auto jobs = store_.jobs();
+  if (!persistenceErrors_.empty() && std::any_of(jobs.begin(), jobs.end(), [&](const auto &job) {
+        return job.state != State::Complete && persistenceErrors_.contains(job.id);
+      })) return {};
+  for (const auto &job : jobs) {
     if (job.state == State::Downloaded && (foreground_ || continued_.contains(job.id))) return job;
   }
   return {};
@@ -404,7 +464,8 @@ void DownloadCoordinator::importLoop() {
       try {
         if (!store_.update(job)) continue;
       } catch (...) {
-        persistenceError_ = "Could not save import state. Free storage and retry.";
+        persistenceErrors_[job.id] = persistenceMessage(std::current_exception(),
+            "Could not save import state. Free storage and retry.");
         continue;
       }
       activeImport_ = job.id;
@@ -438,6 +499,9 @@ void DownloadCoordinator::importLoop() {
       } else if (job.decision && job.result && job.result->pendingArtifact && hooks_.resolveArtifact)
         result = hooks_.resolveArtifact(job, *job.decision, interrupted_, prepare);
       else result = hooks_.importArchive(job, store_.archivePath(job.id, job.attempt), interrupted_, progress, prepare);
+    } catch (const HistoryFull &full) {
+      result.status = BmsSearchResult::Status::DownloadFailed;
+      result.message = full.what();
     } catch (const std::exception &) {
       result.status = BmsSearchResult::Status::DownloadFailed;
       result.message = "Import could not finish. Retry to recover the downloaded files.";
@@ -481,7 +545,8 @@ void DownloadCoordinator::importLoop() {
           // The persisted Importing/prepare record and retained archive remain
           // the recovery authority; do not falsely report success to the OS.
           success = false;
-          persistenceError_ = "Could not save import completion. Free storage and retry to recover.";
+          persistenceErrors_[job.id] = persistenceMessage(std::current_exception(),
+              "Could not save import completion. Free storage and retry to recover.");
         }
       }
       importProgress_.erase(job.id);

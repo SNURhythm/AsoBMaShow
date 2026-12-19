@@ -94,6 +94,8 @@ ResultLocalPresentationOptions localOptions();
 std::unique_ptr<View>
 buildPresentationLayout(const ResultPresentationModel &model, int width = 1920,
                         int height = 1080, bool showControls = false) {
+  // Let bgfx reclaim text textures from previous layouts in this headless test.
+  bgfx::frame();
   rendering::window_width = width;
   rendering::window_height = height;
   rendering::render_width = width;
@@ -461,14 +463,22 @@ void testLocalPacemakerAndRecallParity() {
   options.pacemaker.reset();
   const auto noPrevious = makeLocalResultPresentation(meta, state, options);
   const auto *nextGrade = findInfo(noPrevious, "NEXT GRADE");
-  expect(noPrevious.scoreComparison && !noPrevious.scoreComparison->target &&
-             !noPrevious.scoreComparison->delta &&
+  const auto showsNoPlay = [](const std::optional<ResultComparisonCard> &card) {
+    return card && card->target && card->target->label == "BEST" &&
+           card->target->value == "NO PLAY" && card->target->detail.empty();
+  };
+  expect(showsNoPlay(noPrevious.scoreComparison) &&
+             showsNoPlay(noPrevious.lampComparison) &&
+             showsNoPlay(noPrevious.comboComparison),
+         "first play keeps the best column without inventing previous results");
+  expect(noPrevious.scoreComparison &&
              noPrevious.scoreComparison->current.value == "1700" &&
-             noPrevious.lampComparison && !noPrevious.lampComparison->target &&
-             noPrevious.comboComparison && !noPrevious.comboComparison->target &&
-             !noPrevious.comboComparison->delta &&
-             nextGrade && nextGrade->value == "AAA" && nextGrade->detail == "78 to go",
-         "the first score stands alone with a clear next grade target");
+             noPrevious.scoreComparison->delta == "DELTA --" &&
+             noPrevious.comboComparison &&
+             noPrevious.comboComparison->delta == "COMBO -- / BREAK --",
+         "first play keeps the current score and marks unavailable differences");
+  expect(nextGrade && nextGrade->value == "AAA" && nextGrade->detail == "78 to go",
+         "first play still shows the points needed for the next grade");
 }
 
 void testLocalGasGaugeOrder() {
@@ -1037,13 +1047,16 @@ void testDefaultSkinLocalPresentationContract() {
   const auto noPreviousModel = makeLocalResultPresentation(
       localMeta(), localState(), std::move(noPreviousOptions));
   const auto noPreviousRoot = buildPresentationLayout(noPreviousModel);
-  const auto localTexts = descendantTexts(*noPreviousRoot);
-  expect(std::ranges::find(localTexts, "NO PLAY") == localTexts.end() &&
-             !noPreviousRoot->findViewByName("resultSummaryDelta:score") &&
-             !noPreviousRoot->findViewByName("resultSummaryDelta:combo") &&
-             noPreviousRoot->findViewByName("resultSummaryValue:lamp:current") &&
-             !noPreviousRoot->findViewByName("resultSummaryValue:lamp:target"),
-         "absent comparisons leave no placeholder columns or empty deltas");
+  for (const std::string id : {"score", "lamp", "combo"}) {
+    const auto prefix = "resultSummaryValueText:" + id;
+    const auto *best = textView(noPreviousRoot.get(), prefix + ":target");
+    const auto *current = textView(noPreviousRoot.get(), prefix + ":current");
+    expect(best && best->getText() == "NO PLAY" && current && !current->getText().empty(),
+           "first play renders NO PLAY alongside each current result");
+  }
+  expect(noPreviousRoot->findViewByName("resultSummaryDelta:score") &&
+             noPreviousRoot->findViewByName("resultSummaryDelta:combo"),
+         "first play keeps both comparison rows");
 }
 
 void testPortraitResultKeepsComparisonCardsReadable() {
@@ -1142,7 +1155,6 @@ void testPortraitResultTimingAndActionsFit() {
                  std::abs(buttons.back()->getX() + buttons.back()->getWidth() -
                           actions->getX() - actions->getWidth()) <= 1,
              "landscape actions retain their height and fill the parent width");
-      bgfx::frame();
     }
   }
   i18n::setLanguage(i18n::Language::English);

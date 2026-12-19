@@ -11,6 +11,7 @@
 #include "../SkinTargetTraits.h"
 #include "../../rendering/SkinQuadBatchRenderer.h"
 #include "../../rendering/common.h"
+#include "../../view/ImageFileDecoder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -196,6 +197,35 @@ resultBuiltinImagePaths(const ResultSkinData &data) {
   return paths;
 }
 
+std::optional<image_decode::DecodedImageData> probeDecideArtwork(
+    const auto &context, const std::filesystem::path &path) {
+  if (context.stop.stop_requested()) return std::nullopt;
+  const auto options = skinChartImageDecodeOptions(context.stop);
+  std::optional<image_decode::DecodedImageData> pixels;
+  std::string cacheKey;
+  if (context.builtinImageCache && context.builtinImageCacheKey) {
+    cacheKey = context.builtinImageCacheKey(path);
+    if (auto cached = context.builtinImageCache->get(cacheKey)) {
+      pixels = image_decode::resizeDecodedImage(*cached, options);
+    }
+  }
+  if (!pixels && context.builtinImageReader) {
+    std::vector<unsigned char> bytes;
+    std::string error;
+    if (context.builtinImageReader(path, bytes, options.maximumEncodedBytes,
+                                   &error, context.stop) &&
+        bytes.size() <= options.maximumEncodedBytes) {
+      pixels = image_decode::decodeImageMemory(std::as_bytes(std::span(bytes)), options);
+      if (pixels && !cacheKey.empty()) context.builtinImageCache->put(cacheKey, *pixels);
+    }
+  }
+  if (!pixels || !skinResourceDimensionsAllowed(pixels->width, pixels->height,
+                                                pixels->byteSize(), context.safetyPolicy)) {
+    return std::nullopt;
+  }
+  return pixels;
+}
+
 class LuaFrameStateBinding final {
 public:
   LuaFrameStateBinding(LuaSkinRuntime *runtime, ISkinFrameState *state,
@@ -271,6 +301,14 @@ void ResultSkinSession::setPointerPosition(UiLogicalPoint point) noexcept {
 
 ResultSkinSession::~ResultSkinSession() = default;
 
+void ResultSkinSession::suspendAudio() noexcept {
+  if (runtime_) runtime_->suspendAudio();
+}
+
+void ResultSkinSession::resumeAudio() noexcept {
+  if (runtime_) runtime_->resumeAudio();
+}
+
 ResultSkinSessionCreateResult ResultSkinSession::create(
     ValidatedSkinActivation activation, ResultSkinSessionContext context) {
   ResultSkinSessionCreateResult result;
@@ -317,6 +355,24 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
       luaFiles = std::move(created.fileSystem);
     }
     std::vector<ResultSkinAudioVolumeWrite> initialAudioVolumeWrites;
+    auto artworkPaths = resultBuiltinImagePaths(context.initialData);
+    std::map<int, std::optional<image_decode::DecodedImageData>> probed;
+    std::function<bool(int)> artworkProbe;
+    std::optional<ResultSkinStateBridge> decideState;
+    if (context.initialData.decide) {
+      // MusicDecide has chart artwork before Lua and LR2 choose their
+      // branches. Probe on demand, including failures, at most once per ID.
+      artworkProbe = [&](int reference) {
+        auto [found, first] = probed.try_emplace(reference);
+        const auto path = artworkPaths.find(reference);
+        if (first && path != artworkPaths.end()) {
+          found->second = probeDecideArtwork(context, path->second);
+        }
+        return found->second.has_value();
+      };
+      decideState.emplace(context.initialData, 1, 0);
+      decideState->setArtworkProbe(artworkProbe);
+    }
     GameplaySkinDocumentLoader loader;
     auto loaded = loader.load(
         {.sourceFormat = *format, .entry = activation.entry,
@@ -327,14 +383,15 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
          .desiredSettings = &activation.reconciledSettings,
          .expectedConfigurationDigest = activation.configurationDigest,
          .luaPurpose = LuaRuntimePurpose::Gameplay,
-         .loadHeaderLua = [&context](LuaSkinRuntime &runtime) {
+         .loadHeaderLua = [&context, &decideState](LuaSkinRuntime &runtime) {
            if (context.captureLegacyInputGeneration) {
              runtime.setLegacyInputGeneration(context.captureLegacyInputGeneration());
            }
+           if (decideState) return runtime.loadHeader(&*decideState);
            ResultSkinStateBridge bridge(context.initialData, 1, 0);
            return runtime.loadHeader(&bridge);
          },
-         .loadConfiguredLua = [&context, &initialAudioVolumeWrites](
+         .loadConfiguredLua = [&context, &initialAudioVolumeWrites, &artworkProbe](
                                   LuaSkinRuntime &runtime,
                                   const BeatorajaSkinConfiguration &configuration,
                                   std::vector<SkinDiagnostic> &,
@@ -348,8 +405,14 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
                   initialAudioVolumeWrites.push_back({.selector = id, .value = value});
                   return true;
                 }, .safetyPolicy = context.safetyPolicy});
+           bridge.setArtworkProbe(artworkProbe);
            LuaFrameStateBinding frameState(&runtime, &bridge);
            return loadAndDecode();
+         },
+         .lr2BooleanProperty = [&decideState](int selector) {
+           if (!decideState) return false;
+           const auto property = decideState->booleanProperty({selector});
+           return property.supported && property.value;
          },
          .safetyPolicy = context.safetyPolicy, .stop = context.stop,
          .externalActionsEnabled = context.externalActionsEnabled,
@@ -361,12 +424,15 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
     auto document = std::move(*loaded.document);
     const int configuredType = document.model.model.header.type;
     const auto type = skinTargetTraitForType(configuredType);
-    if (!type || (type->kind != SkinTargetKind::Result &&
-                  type->kind != SkinTargetKind::CourseResult) ||
+    const bool matchesSurface = type && (context.initialData.decide
+        ? type->kind == SkinTargetKind::Decide && context.expectedSkinType == 6
+        : type->kind == SkinTargetKind::Result ||
+              type->kind == SkinTargetKind::CourseResult);
+    if (!matchesSurface ||
         (context.expectedSkinType != 0 &&
          configuredType != context.expectedSkinType)) {
       result.diagnostics.push_back(failure("skin.result_session.type_mismatch",
-          "Configured document does not match the selected Beatoraja result target.",
+          "Configured document does not match the selected Beatoraja screen.",
           activation.entry.packageRelativePath));
       return result;
     }
@@ -374,13 +440,32 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
     resourceData.skinName = document.model.model.header.name;
     resourceData.skinAuthor = document.model.model.header.author;
     auto runtimeStrings = resultRuntimeStrings(resourceData);
+    std::array<std::optional<bool>, 3> artworkAvailable{};
+    if (decideState) {
+      // Any runtime callback, including a timer or event, can query arbitrary
+      // options. Resolve them before rendering, even without an image destination.
+      if (document.luaRuntime && !document.luaRuntime->callbackLiveness().empty()) {
+        for (const int reference : {100, 101, 102}) (void)artworkProbe(reference);
+      } else {
+        for (const auto &binding : document.model.model.booleanProperties) {
+          if (const auto *selector = std::get_if<SkinBuiltinPropertySelector>(&binding.source))
+            (void)decideState->booleanProperty(*selector);
+        }
+      }
+      for (const auto &[reference, pixels] : probed) {
+        artworkAvailable[reference - 100] = pixels.has_value();
+      }
+    }
     auto planned = context.resourcePreparation.decodeAndPlan(
         {.revision = activation.revision.clone(), .entry = activation.entry,
          .fileSystem = *resourceFiles.fileSystem, .model = document.model,
          .configuration = document.configuration,
          .requiredRuntimeStrings = runtimeStrings,
-         .builtinImagePaths = resultBuiltinImagePaths(context.initialData),
+         .builtinImagePaths = artworkPaths,
          .builtinImageReader = context.builtinImageReader,
+         .builtinImageCache = context.builtinImageCache,
+         .builtinImageCacheKey = context.builtinImageCacheKey,
+         .probedBuiltinImages = std::move(probed),
          .safetyPolicy = context.safetyPolicy,
          .stop = context.stop});
     result.diagnostics.insert(result.diagnostics.end(),
@@ -439,6 +524,12 @@ ResultSkinSessionCreateResult ResultSkinSession::create(
           std::make_unique<rendering::SkinQuadBatchRenderer>(*context.quadBackend);
     }
     result.session->queuedAudioVolumeWrites_ = std::move(initialAudioVolumeWrites);
+    if (decideState) {
+      result.session->builtinImageCache_ = context.builtinImageCache;
+      result.session->builtinImageCacheKey_ = std::move(context.builtinImageCacheKey);
+      result.session->preparedDecideArtworkPaths_ = std::move(artworkPaths);
+      result.session->decideArtworkAvailable_ = artworkAvailable;
+    }
     result.session->captureLegacyInputGeneration_ =
         std::move(context.captureLegacyInputGeneration);
   } catch (...) {
@@ -518,9 +609,13 @@ bool ResultSkinSession::render(RenderContext &renderContext,
   ResultSkinData skinData = data;
   skinData.skinName = model_.model.header.name;
   skinData.skinAuthor = model_.model.header.author;
-  skinData.stageFileAvailable = resources_->builtinImageResource(100).has_value();
-  skinData.bannerAvailable = resources_->builtinImageResource(102).has_value();
-  skinData.backBmpAvailable = resources_->builtinImageResource(101).has_value();
+  const auto artworkAvailable = [this](int reference) {
+    return decideArtworkAvailable_[reference - 100].value_or(false) ||
+           resources_->builtinImageResource(reference);
+  };
+  skinData.stageFileAvailable = artworkAvailable(100);
+  skinData.backBmpAvailable = artworkAvailable(101);
+  skinData.bannerAvailable = artworkAvailable(102);
   // Photo evaluation may initialize active timers, but must not advance the
   // live session's timer-gated events. Video export owns a separate session.
   std::unordered_map<int, std::int64_t> exportTimerValues;
@@ -860,7 +955,7 @@ bool ResultSkinSession::queueEvent(int eventId, std::span<const int> arguments,
   // transition. Replay-save and selector-only events have no equivalent here;
   // preserve Beatoraja's successful no-op behavior and emit one contextual
   // warning instead of rejecting the skin.
-  if (eventId != 210) {
+  if (eventId != 210 || model_.model.header.type == 6) {
     reportUnsupportedEvent(eventId);
     return true;
   }
@@ -1042,9 +1137,21 @@ bool ResultSkinSession::requiresRuntimeStringRefresh(
   });
 }
 
+bool ResultSkinSession::refreshDecideResources(const ResultSkinData &data) {
+  if (resultBuiltinImagePaths(data) != preparedDecideArtworkPaths_) {
+    return rebuildResources(data);
+  }
+  return refreshRuntimeStrings(data);
+}
+
 bool ResultSkinSession::refreshRuntimeStrings(const ResultSkinData &data) {
+  if (requiresRuntimeStringRefresh(data)) return rebuildResources(data);
   lastDiagnostics_.clear();
-  if (!requiresRuntimeStringRefresh(data)) return true;
+  return true;
+}
+
+bool ResultSkinSession::rebuildResources(const ResultSkinData &data) {
+  lastDiagnostics_.clear();
   if (resourcePreparation_ == nullptr || !textureDevice_ ||
       !liveResourceCounters_) {
     lastDiagnostics_.push_back(failure(
@@ -1068,12 +1175,27 @@ bool ResultSkinSession::refreshRuntimeStrings(const ResultSkinData &data) {
     resourceData.skinName = model_.model.header.name;
     resourceData.skinAuthor = model_.model.header.author;
     auto runtimeStrings = resultRuntimeStrings(resourceData);
-    auto planned = resourcePreparation_->decodeAndPlan(
-        {.revision = revision_.clone(), .entry = entry_,
-         .fileSystem = *resourceFiles.fileSystem, .model = model_,
-         .configuration = configuration_, .requiredRuntimeStrings = runtimeStrings,
-         .builtinImagePaths = resultBuiltinImagePaths(data),
-         .builtinImageReader = builtinImageReader_, .safetyPolicy = safetyPolicy_});
+    auto paths = resultBuiltinImagePaths(data);
+    SkinResourcePreparationInputs inputs{
+        .revision = revision_.clone(), .entry = entry_,
+        .fileSystem = *resourceFiles.fileSystem, .model = model_,
+        .configuration = configuration_, .requiredRuntimeStrings = runtimeStrings,
+        .builtinImagePaths = paths, .builtinImageReader = builtinImageReader_,
+        .builtinImageCache = builtinImageCache_, .builtinImageCacheKey = builtinImageCacheKey_,
+        .safetyPolicy = safetyPolicy_};
+    // Recheck options that queried an image even if it had no path at
+    // configuration time. Publish their values only after a successful upload.
+    auto available = decideArtworkAvailable_;
+    for (const int reference : {100, 101, 102}) {
+      auto &flag = available[reference - 100];
+      if (!flag.has_value()) continue;
+      auto &pixels = inputs.probedBuiltinImages[reference];
+      if (const auto path = paths.find(reference); path != paths.end()) {
+        pixels = probeDecideArtwork(inputs, path->second);
+      }
+      flag = pixels.has_value();
+    }
+    auto planned = resourcePreparation_->decodeAndPlan(std::move(inputs));
     lastDiagnostics_.insert(lastDiagnostics_.end(),
                             std::make_move_iterator(planned.diagnostics.begin()),
                             std::make_move_iterator(planned.diagnostics.end()));
@@ -1089,11 +1211,15 @@ bool ResultSkinSession::refreshRuntimeStrings(const ResultSkinData &data) {
     uploaded.catalog->enterRenderPhase();
     resources_ = std::move(uploaded.catalog);
     preparedRuntimeStrings_ = std::move(runtimeStrings);
+    if (data.decide) {
+      preparedDecideArtworkPaths_ = std::move(paths);
+      decideArtworkAvailable_ = available;
+    }
     return true;
   } catch (...) {
     lastDiagnostics_.push_back(failure(
         "skin.result_session.refresh_failed",
-        "Result skin text resources could not be refreshed."));
+        "Result skin resources could not be refreshed."));
     return false;
   }
 }
@@ -1146,6 +1272,10 @@ bool ResultSkinSession::queuePointerMove(const PresentationUiHit &capturedHit,
   const auto invocation = publishedInteractionLayout_->writerInvocationFor(
       capturedHit, point, eventMicros);
   return invocation && queueWriterInvocation(*invocation);
+}
+
+int ResultSkinSession::inputMillis() const noexcept {
+  return model_.model.timing.inputMillis;
 }
 
 int ResultSkinSession::sceneMillis() const noexcept {

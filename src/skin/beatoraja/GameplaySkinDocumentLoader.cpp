@@ -377,7 +377,8 @@ void resolveLr2ResourcePaths(std::vector<Lr2SkinCommand> &commands,
   }
 }
 
-DecodedGameplaySkinDocument decodeLr2(GameplaySkinDocumentRequest &request) {
+DecodedGameplaySkinDocument decodeLr2(GameplaySkinDocumentRequest &request,
+                                      bool configured) {
   DecodedGameplaySkinDocument result;
   const auto bytes = request.documentFileSystem.readEntry(documentByteLimit(
       request, Lr2SkinCsvParserLimits::maxDocumentBytes));
@@ -450,11 +451,15 @@ DecodedGameplaySkinDocument decodeLr2(GameplaySkinDocumentRequest &request) {
     result.fatal = true;
     return result;
   }
+  Lr2SkinParseOptions options{
+      .includeExpansion = Lr2IncludeExpansionMode::ConditionAware,
+      .optionStates = std::move(reconciled.configuration->optionStates)};
+  if (configured) {
+    options.booleanProperty = std::move(request.lr2BooleanProperty);
+  }
   auto parsed = parser.parse(
       request.documentFileSystem, request.entry.packageRelativePath,
-      bytes.bytes, request.stop,
-      {.includeExpansion = Lr2IncludeExpansionMode::ConditionAware,
-       .optionStates = reconciled.configuration->optionStates});
+      bytes.bytes, request.stop, options);
   appendMoved(result.diagnostics, parsed.diagnostics);
   if (parsed.cancelled || cancellationRequested(request, result)) {
     result.cancelled = true;
@@ -468,7 +473,7 @@ DecodedGameplaySkinDocument decodeLr2(GameplaySkinDocumentRequest &request) {
   auto decoded = gameplayDecoder.decode(
       *result.header, parsed.commands, &settings,
       gameplaySkinBuiltinCatalog(), request.safetyPolicy, request.stop, {},
-      &reconciled.configuration->optionStates);
+      &options);
   if (decoded.configuration) {
     decoded.configuration->orderedFiles =
         std::move(files.configuration->orderedFiles);
@@ -485,7 +490,7 @@ DecodedGameplaySkinDocument decodeLr2(GameplaySkinDocumentRequest &request) {
 }
 
 DecodedGameplaySkinDocument decode(GameplaySkinDocumentRequest &request,
-                                   bool configuredLua) {
+                                   bool configured) {
   DecodedGameplaySkinDocument result;
   if (cancellationRequested(request, result) ||
       !requestMatchesEntry(request, result)) {
@@ -493,11 +498,11 @@ DecodedGameplaySkinDocument decode(GameplaySkinDocumentRequest &request,
   }
   switch (request.sourceFormat) {
   case GameplaySkinSourceFormat::Lua:
-    return decodeLua(request, configuredLua);
+    return decodeLua(request, configured);
   case GameplaySkinSourceFormat::Json:
-    return decodeJson(request, configuredLua);
+    return decodeJson(request, configured);
   case GameplaySkinSourceFormat::Lr2:
-    return decodeLr2(request);
+    return decodeLr2(request, configured);
   }
   result.diagnostics.push_back(documentDiagnostic(
       "skin.document.source_unsupported",

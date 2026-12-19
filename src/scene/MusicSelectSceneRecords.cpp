@@ -1,5 +1,6 @@
 #include "../i18n/Localization.h"
 #include "MusicSelectScene.h"
+#include "DecideSkin.h"
 #include "MusicSelectRecords.h"
 #include "MusicSelectGhostBattle.h"
 #include "RecordsDiagnostics.h"
@@ -10,7 +11,7 @@
 #include "ResultScene.h"
 #include "SceneManager.h"
 #include "ChartPreloadWorker.h"
-#include "play/GamePlayScene.h"
+#include "play/GamePlayStartOptions.h"
 #include "../ArchiveFile.h"
 #include "../LongNoteModeUtils.h"
 #include "../PlayOptionUtils.h"
@@ -97,19 +98,24 @@ bool MusicSelectScene::beginRecordsOperation(bool resultRecall) {
 
 void MusicSelectScene::startRecordsWork(ReplayRecordTask::Work work,
                                         std::string fallback) {
-  recordsTask_.start(
-      [this, work = std::move(work), fallback = std::move(fallback)](
-          std::shared_ptr<std::atomic_bool> cancelled) {
-        try {
-          stopPreloadWorker();
-          if (!cancelled->load()) work(cancelled);
-        } catch (const std::exception &error) {
-          const auto diagnostic = replay_records::diagnosticOr(error.what(), fallback);
-          recordsTask_.publish([this, diagnostic] { finishRecordsFailure(diagnostic); });
-        } catch (...) {
-          recordsTask_.publish([this, fallback] { finishRecordsFailure(fallback); });
-        }
-      });
+  try {
+    recordsTask_.start(
+        [this, work = std::move(work), fallback](std::shared_ptr<std::atomic_bool> cancelled) {
+          try {
+            stopPreloadWorker();
+            if (!cancelled->load()) work(cancelled);
+          } catch (const std::exception &error) {
+            const auto diagnostic = replay_records::diagnosticOr(error.what(), fallback);
+            recordsTask_.publish([this, diagnostic] { finishRecordsFailure(diagnostic); });
+          } catch (...) {
+            recordsTask_.publish([this, fallback] { finishRecordsFailure(fallback); });
+          }
+        });
+  } catch (...) {
+    // Startup failed on the UI thread before the usual completion could run.
+    finishRecordsFailure(fallback);
+    onApplicationBackgroundChanged(false);
+  }
 }
 
 void MusicSelectScene::finishRecordsLoading() {
@@ -131,6 +137,7 @@ void MusicSelectScene::publishRecordsDiagnostic(const std::string &diagnostic) c
 
 void MusicSelectScene::finishRecordsFailure(const std::string &diagnostic) {
   finishRecordsLoading();
+  hideDecideOverlay();
   const auto message = replay_records::diagnosticOr(diagnostic, i18n::tr("music_select.records.result_unavailable.message"));
   publishRecordsDiagnostic(message);
   if (recordsModal_) {
@@ -156,6 +163,12 @@ void MusicSelectScene::launchChartReplay(
   }
   const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
+  auto decideOptions = replayDecideOptions(modern.result.score.provenance);
+  if (ghostBattle) decideOptions.gaugeType = selections.gaugeType;
+  decideOptions.tableName = table.name;
+  decideOptions.tableLevel = table.level;
+  showSelectedDecide(context, decideOverlay_, record.meta, decideOptions,
+                     [this] { suspendForDecide(); });
   const bool autoKeySound = !context.settings.inputKeysoundEnabled;
   const bool clubMode = context.settings.gameplayClubModeEnabled;
   const audio::PlaybackRate playback{
@@ -188,8 +201,6 @@ void MusicSelectScene::launchChartReplay(
             .gaugeAutoShift = loaded.replayData->gaugeAutoShift,
             .replayData = loaded.replayData,
             .pacemakerTarget = selections.pacemakerTarget,
-            .tableName = table.name,
-            .tableLevel = table.level,
             .returnScene = this,
             .touchVisualizationEnabled = renderTouchPoints,
             .replayGhostRenderingEnabled = renderGhosts,
@@ -202,12 +213,13 @@ void MusicSelectScene::launchChartReplay(
         } else {
           applyReplayProvenanceToStartOptions(options, *loaded.replayData);
         }
+        options.tableName = table.name;
+        options.tableLevel = table.level;
         auto prepared = std::make_shared<decltype(loaded)>(std::move(loaded));
         recordsTask_.publish([this, prepared, options = std::move(options)]() mutable {
           finishRecordsLoading();
           if (recordsModal_) recordsModal_->hide();
-          context.sceneManager->changeScene(std::make_unique<GamePlayScene>(
-              context, std::move(prepared->chart), std::move(options)), true);
+          startPreparedChart(std::move(prepared->chart), std::move(options));
         });
       }, i18n::tr("music_select.records.replay_playback_failed_prepared.message"));
 }
@@ -266,6 +278,8 @@ void MusicSelectScene::launchCourseReplay(
   if (!beginRecordsOperation(false)) return;
   const auto pacemaker = context.settings.selectedPacemakerTarget;
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
+  showCourseReplayDecide(context, decideOverlay_, recordsCourse_->courseCharts, modern.result,
+                         &table, [this] { suspendForDecide(); });
   const bool replayAutoKeySound = recordsModal_ && recordsModal_->autoKeySound();
   const bool renderTouchPoints = recordsModal_ && recordsModal_->renderTouchPoints();
   const bool renderGhosts = !recordsModal_ || recordsModal_->renderReplayGhosts();
@@ -313,8 +327,7 @@ void MusicSelectScene::launchCourseReplay(
         recordsTask_.publish([this, preparedChart, options = std::move(options)]() mutable {
           finishRecordsLoading();
           if (recordsModal_) recordsModal_->hide();
-          context.sceneManager->changeScene(std::make_unique<GamePlayScene>(
-              context, std::move(*preparedChart), std::move(options)), true);
+          startPreparedChart(std::move(*preparedChart), std::move(options));
         });
       }, i18n::tr("music_select.records.course_replay_playback_failed_prepared.message"));
 }
@@ -365,6 +378,15 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
   if (record.courseStart || record.unavailable || record.solidArchive ||
       record.meta.BmsPath.empty() || !beginRecordsOperation(false)) return;
   const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
+  const auto table = musicSelectTableContextForLaunch(bars_.readView());
+  showSelectedDecide(context, decideOverlay_, record.meta, {
+      .autoPlay = true,
+      .gaugeType = selections.gaugeType,
+      .playOption = selections.playOption,
+      .playOption2 = play_options::usesSeparatePlayer2Option(record.meta.IsDP, selections.playOption)
+                         ? selections.playOption : "NORMAL",
+      .tableName = table.name,
+      .tableLevel = table.level}, [this] { suspendForDecide(); });
   const audio::PlaybackRate playback{.percent = context.settings.selectedPlaybackRatePercent,
                                      .mode = context.settings.selectedPlaybackMode};
   const bool clubMode = context.settings.gameplayClubModeEnabled;
@@ -383,7 +405,7 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
       meta.RandomValues = preloadedChart_->Meta.RandomValues;
     }
   }
-  startRecordsWork([this, meta = std::move(meta), selections, playback, clubMode](std::shared_ptr<std::atomic_bool> cancelled) {
+  startRecordsWork([this, meta = std::move(meta), selections, table, playback, clubMode](std::shared_ptr<std::atomic_bool> cancelled) {
     auto chart = play_options::parseChart(meta, *cancelled, "autoplay");
     if (cancelled->load()) return;
     if (!chart) {
@@ -409,6 +431,8 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
         .longNoteMode = long_note_mode::valueFromId(selections.longNoteMode),
         .assistOption = selections.assistOption,
         .pacemakerTarget = pacemaker::kTargetOff,
+        .tableName = table.name,
+        .tableLevel = table.level,
         .playback = playback,
         .clubMode = clubMode,
         .returnScene = this,
@@ -418,10 +442,9 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
     };
     auto preparedChart = std::make_shared<std::unique_ptr<bms_parser::Chart>>(std::move(chart));
     recordsTask_.publish([this, preparedChart, options = std::move(options)]() mutable {
-      auto scene = std::make_unique<GamePlayScene>(context, std::move(*preparedChart), std::move(options));
       finishRecordsLoading();
       if (recordsModal_) recordsModal_->hide();
-      context.sceneManager->changeScene(std::move(scene), true);
+      startPreparedChart(std::move(*preparedChart), std::move(options));
     });
   }, i18n::tr("music_select.records.autoplay_chart_failed_prepared.message"));
 }

@@ -11,6 +11,7 @@ target_sources(main PRIVATE
     CourseGameplaySessionBuilder.cpp
     CourseRecordActions.cpp
     DecideLoadingOverlay.cpp
+    DecideSkin.cpp
     FindBmsDialogPolicy.cpp
     FindBmsModal.cpp
     FindBmsProgressPresentation.cpp

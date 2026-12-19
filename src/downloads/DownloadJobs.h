@@ -3,8 +3,10 @@
 #include "../BmsSearchService.h"
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,6 +15,7 @@ namespace downloads {
 
 enum class State { Queued, Transferring, Downloaded, Importing, NeedsAttention,
                    Complete, Cancelled, Failed };
+inline constexpr char interruptedImportMessage[] = "Import interrupted. Retry to continue from the downloaded archive.";
 
 // Values captured at the user's action. Never retain a scene or callback here.
 struct Request {
@@ -52,12 +55,17 @@ bool terminal(State state);
 bool needsNotification(const Job &job);
 const char *stateName(State state);
 
+class HistoryFull final : public std::runtime_error {
+public:
+  HistoryFull() : std::runtime_error("Download history is full. Remove old entries in Tasks → Downloads and retry.") {}
+};
+
 // One store per process. All operations are serialized; updates use revisions
 // so late native callbacks cannot overwrite cancellation or a newer attempt.
 // Failed/corrupt loads throw instead of silently erasing recoverable jobs.
 class JobStore final {
 public:
-  explicit JobStore(std::filesystem::path root);
+  explicit JobStore(std::filesystem::path root, std::function<void(const Job &)> cleanup = {});
   Job submit(Request request);
   std::vector<Job> jobs() const;
   std::optional<Job> get(const std::string &id) const;
@@ -67,8 +75,10 @@ public:
   std::filesystem::path archivePath(const std::string &id, std::uint64_t attempt = 0) const;
   const std::filesystem::path &root() const { return root_; }
 private:
-  void save(const std::vector<Job> &jobs) const;
+  void save(std::vector<Job> &next, std::optional<std::size_t> changed = {}) const;
+  void removeFiles(const std::vector<std::size_t> &indices) const;
   std::filesystem::path root_;
+  std::function<void(const Job &)> cleanup_;
   mutable std::mutex mutex_;
   std::vector<Job> jobs_;
 };

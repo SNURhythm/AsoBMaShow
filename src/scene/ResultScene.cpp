@@ -9,6 +9,7 @@
 #include "../view/ActionButtonStyle.h"
 #include "../i18n/Localization.h"
 #include "ResultScene.h"
+#include "DecideSkin.h"
 #include "../ir/IrSkinProvider.h"
 #include "../BeatorajaScoreMetrics.h"
 #include "../CourseConstraintUtils.h"
@@ -3410,6 +3411,12 @@ void ResultScene::continueCourse() {
     return;
   }
 
+  if (session->directoryAutoplay && session->currentIndex > 0 &&
+      resumeDirectoryDecide(context, local->practiceOptions.returnScene, session,
+                            local->guidedAccessReminderSkipped)) {
+    return;
+  }
+
   std::atomic_bool parseCancelled = false;
   const ReplayData *retrySetup =
       session->courseRetrySameStageSetup(session->currentIndex);
@@ -3479,7 +3486,7 @@ void ResultScene::continueCourse() {
     nextOptions.playOptionSeed = playInfo.seed;
     nextOptions.playOption2 = playInfo.option2;
     nextOptions.playOption2Seed = playInfo.seed2;
-    nextOptions.doublePlayFlip = session->doublePlayFlip;
+    nextOptions.doublePlayFlip = nextChart->Meta.IsDP && session->doublePlayFlip;
     nextOptions.longNoteMode = session->longNoteMode;
     nextOptions.assistOption = session->assistOption;
     nextOptions.playback = course_rules::kRequiredPlaybackRate;
