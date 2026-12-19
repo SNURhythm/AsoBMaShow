@@ -17,10 +17,11 @@ Local import stays available and becomes the primary action when no table has ch
 
 When indexing finishes, the built-in selector updates the selected chart's
 details and switches **Download** to **PLAY**. If the player kept that chart
-selected and visible, the list centers its new row and loads its preview.
-Moving the selection, even away and back, cancels that automatic scroll and
-preview. A search or filter can hide the installed row while its details and
-**PLAY** remain available.
+selected during the download, its preview starts once, even if a list update
+temporarily hid the row. The list centers the new row only if the old row was
+visible. Moving the selection, even away and back, cancels both the automatic
+scroll and the preview. A search or filter can hide the installed row while
+its details and **PLAY** remain available.
 
 The built-in selector's **Scroll** shortcut opens **Scroll Speed** in Play
 Options. It edits the same profile-wide Visible Time as Settings, in the

@@ -1598,8 +1598,8 @@ void MainMenuScene::initView(ApplicationContext &context) {
   };
 
   jacketView = new ImageView(0, 0, 0, 0);
-  const auto selectChart = [this, &context, updateSelectedGoalBubble](const ChartMetaRecord &record,
-                                          int idx, bool bypassDebounce) {
+  const auto selectChart = [this, updateSelectedGoalBubble](
+      const ChartMetaRecord &record, int idx, bool bypassDebounce) {
     if (willStart.load() || pendingTab_)
       return;
     const ChartMetaRecord item = record;
@@ -1663,14 +1663,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
           fspath_to_utf8(meta.BmsPath));
       return;
     }
-    if (restoringTabSelection_ || !selectorTabActive()) return;
-    std::string musicStopError;
-    context.musicPlayer.Stop(musicStopError);
-    if (previewWorker_ != nullptr) {
-      ChartMetaRecord previewRecord;
-      previewRecord.meta = std::move(meta);
-      previewWorker_->request(std::move(previewRecord), bypassDebounce);
-    }
+    requestChartPreview(meta, bypassDebounce);
   };
   recyclerView->onSelected = [selectChart](const ChartMetaRecord &record, int idx) {
     selectChart(record, idx, false);
@@ -4102,7 +4095,7 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   const bool selectionWasVisible =
       preserveViewState && previousSelectedIndex >= 0 &&
       previousSelectedIndex < recyclerView->size() &&
-      recyclerView->itemHeight > 0 &&
+      recyclerView->itemHeight > 0 && recyclerView->getHeight() > 0 &&
       previousSelectedIndex * recyclerView->itemHeight <
           previousScrollOffset + recyclerView->getHeight() &&
       (previousSelectedIndex + 1) * recyclerView->itemHeight > previousScrollOffset;
@@ -4202,6 +4195,7 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   const int entryIndex = wasMissing
       ? restoreMissingChartSelection(query, *selectedChartRecord) : -1;
   const bool becamePlayable = wasMissing && !selectedChartRecord->unavailable &&
+                              !selectedChartRecord->solidArchive &&
                               !selectedChartRecord->meta.BmsPath.empty();
   refreshChartListActions(count);
   refreshPlayOptionButtons();
@@ -4270,11 +4264,11 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   }
 
   // A manual move, even away and back, revokes automatic scroll and preview.
-  // Metadata and the Play action still follow the currently selected chart.
-  const bool followDownload = becamePlayable && selectionWasVisible &&
+  // Rebuilding or laying out the list can lose the visible row without a move.
+  const bool followDownload = becamePlayable &&
       findBmsSelectionGenerationAtDownloadStart != 0 &&
       findBmsSelectionGenerationAtDownloadStart == chartSelectionGeneration;
-  if (followDownload && restoredSelectedIndex >= 0) {
+  if (followDownload && selectionWasVisible && restoredSelectedIndex >= 0) {
     recyclerView->scrollOffset = main_menu_library::centeredScrollOffsetForItem(
         restoredSelectedIndex, count, recyclerView->itemHeight, recyclerView->getHeight());
   } else if (!becamePlayable && selectionWasVisible && restoredSelectedIndex >= 0 &&
@@ -4287,11 +4281,12 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
         0.0f, maxOffset);
   }
   recyclerView->selectedIndex = restoredSelectedIndex;
-  if (followDownload && recyclerView->onSelected) {
-    recyclerView->onSelected(*selectedChartRecord, restoredSelectedIndex);
-  } else if (becamePlayable) {
-    // Update the cover without reselecting the row or restarting audio.
-    loadChartArtworkIfAllowed(selectedChartRecord->meta);
+  if (becamePlayable) {
+    const bool previewAllowed = loadChartArtworkIfAllowed(selectedChartRecord->meta);
+    if (followDownload && previewAllowed) {
+      // Start immediately, without reselecting the row or closing the drawer.
+      requestChartPreview(selectedChartRecord->meta, true);
+    }
   }
   refreshPlayOptionButtons();
   refreshLongNoteModeButtons();
@@ -4705,6 +4700,17 @@ std::optional<ChartMetaRecord> MainMenuScene::selectedRecordSnapshot() const {
     return std::nullopt;
   }
   return recyclerView->get(recyclerView->selectedIndex);
+}
+
+void MainMenuScene::requestChartPreview(const bms_parser::ChartMeta &meta,
+                                        bool bypassDebounce) {
+  if (willStart.load() || pendingTab_ || restoringTabSelection_ || !selectorTabActive() ||
+      context.appInBackground.load() || !previewWorker_) return;
+  std::string musicStopError;
+  context.musicPlayer.Stop(musicStopError);
+  ChartMetaRecord previewRecord;
+  previewRecord.meta = meta;
+  previewWorker_->request(previewRecord, bypassDebounce);
 }
 
 // The archive preview preference gates both cover reads and audio playback.

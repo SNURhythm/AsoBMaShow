@@ -83,6 +83,8 @@ class MainMenuPreviewLifecycleTests(unittest.TestCase):
         ))
         fixture = fixture.replace("ARTWORK_METHOD", callback_body(
             source, "bool MainMenuScene::loadChartArtworkIfAllowed("))
+        fixture = fixture.replace("PREVIEW_METHOD", callback_body(
+            source, "void MainMenuScene::requestChartPreview("))
         wiring_start = source.index("  recyclerView->onSelected = [selectChart]")
         wiring_end = source.index("  recyclerView->onUnselected", wiring_start)
         fixture = fixture.replace("SELECTION_WIRING", source[wiring_start:wiring_end])

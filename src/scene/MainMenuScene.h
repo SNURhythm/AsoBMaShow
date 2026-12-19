@@ -557,6 +557,7 @@ private:
   std::optional<ChartMetaRecord> selectedRecordSnapshot() const;
   void refreshSelectedChartActionState();
   bool loadChartArtworkIfAllowed(const bms_parser::ChartMeta &meta);
+  void requestChartPreview(const bms_parser::ChartMeta &meta, bool bypassDebounce);
   void refreshRankingsButton();
   void openRankingsForSelection();
   EffectivePlayOptionSelection currentEffectivePlayOptionSelection() const;

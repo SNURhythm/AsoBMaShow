@@ -107,7 +107,8 @@ struct Recycler {
   std::function<const ChartMetaRecord &(int)> provider;
   std::function<void(const ChartMetaRecord &, int)> onSelected;
   int size() const { return count; }
-  int getHeight() const { return 300; }
+  int height=300;
+  int getHeight() const { return height; }
   const ChartMetaRecord &get(int i) const { return provider(i); }
   void setItemProvider(int size, decltype(provider) value) {
     count=size; provider=std::move(value); selectedIndex=-1; scrollOffset=0;
@@ -196,6 +197,10 @@ struct MainMenuScene {
     artworkForChart=meta.BmsPath;
     return true;
   }
+  void requestChartPreview(const bms_parser::ChartMeta &meta, bool bypassDebounce) {
+    assert(bypassDebounce && previewPath.empty());
+    previewPath=meta.BmsPath;
+  }
   struct Records { std::filesystem::path path;
     void showChart(const ChartMetaRecord &record) { path=record.meta.BmsPath; }
   } records;
@@ -249,9 +254,11 @@ struct MainMenuScene {
 };
 // PRODUCTION_METHODS
 void checkDownloadReload() {
-  enum class Move { None, ToPlayable, ToMissing, AwayAndBack, ScrolledAway, FilteredOut };
+  enum class Move { None, ToPlayable, ToMissing, AwayAndBack, ScrolledAway,
+                    RebuiltList, BeforeLayout, FilteredOut, Untracked };
   for (auto move : {Move::None, Move::ToPlayable, Move::ToMissing, Move::AwayAndBack,
-                    Move::ScrolledAway, Move::FilteredOut}) {
+                    Move::ScrolledAway, Move::RebuiltList, Move::BeforeLayout,
+                    Move::FilteredOut, Move::Untracked}) {
     MainMenuScene scene;
     auto &rows=scene.chartSession->rows;
     constexpr int available=148; // Cross a page boundary on installation.
@@ -273,7 +280,6 @@ void checkDownloadReload() {
       scene.chartSelectionGeneration=main_menu_library::chartSelectionGenerationAfter(
           scene.chartSelectionGeneration, scene.selectedChartRecord, record);
       scene.selectedChartRecord=record;
-      scene.previewPath=record.meta.BmsPath;
       scene.loadChartArtworkIfAllowed(record.meta);
       scene.refreshSelectedChartActionState();
     };
@@ -286,7 +292,8 @@ void checkDownloadReload() {
     assert(scene.downloadVisible && !scene.playable);
     scene.openFindBmsForSelection();
     assert(scene.downloadRequests==1);
-    scene.findBmsSelectionGenerationAtDownloadStart=scene.chartSelectionGeneration;
+    if (move!=Move::Untracked)
+      scene.findBmsSelectionGenerationAtDownloadStart=scene.chartSelectionGeneration;
     // The transfer finished. A manual selection can still arrive before the
     // queued library refresh, including a move to another pathless row.
     scene.requestLibraryReload(true);
@@ -298,8 +305,22 @@ void checkDownloadReload() {
       // Populate the visible page, as the real recycler does while scrolling.
       assert(scene.list.get(6).meta.BmsPath=="6.bms");
     }
-    scene.previewPath.clear();
-    if (move!=Move::ScrolledAway) scene.chartListCache.releasePages();
+    if (move==Move::RebuiltList) {
+      // A sort rebuilds the provider without changing the selected song.
+      scene.activeQuery.sortCriterion=ChartRecordSortCriterion::Rate;
+      scene.reloadChartList();
+      assert(scene.list.selectedIndex==-1 && scene.selectedChartRecord->unavailable);
+    }
+    if (move==Move::BeforeLayout) {
+      // Even when the scroll offset falls inside the row, a collapsed
+      // viewport cannot show that row or provide a center for scrolling.
+      scene.list.height=0;
+      scene.list.scrollOffset=(available+1)*scene.list.itemHeight+5;
+    }
+    scene.list.onSelected=[](const auto &, int) {
+      assert(false && "finishing a download must not synthesize a row selection");
+    };
+    if (move!=Move::ScrolledAway && move!=Move::BeforeLayout) scene.chartListCache.releasePages();
     rows.pop_back();
     target.meta.BmsPath="installed.bms";
     target.meta.Title="Installed";
@@ -334,15 +355,23 @@ void checkDownloadReload() {
       assert(scene.selectedChartRecord->meta.Title=="Installed");
       assert(scene.details.path=="installed.bms" && !scene.downloadVisible && scene.playable);
       assert(scene.artworkForChart=="installed.bms");
+      if (move==Move::AwayAndBack || move==Move::Untracked) {
+        assert(scene.previewPath.empty());
+      } else {
+        assert(scene.previewPath=="installed.bms" && "unchanged selection must preview without another tap");
+      }
       if (move==Move::None) {
-        assert(scene.list.scrollOffset==300 && scene.previewPath=="installed.bms");
+        assert(scene.list.scrollOffset==300);
       } else if (move==Move::FilteredOut) {
         assert(scene.list.size()==0 && !scene.activeQuery.scopeAllowed);
       } else if (move==Move::ScrolledAway) {
         assert(scene.list.scrollOffset==950 && scene.list.get(9).meta.BmsPath=="6.bms");
-        assert(scene.previewPath.empty());
+      } else if (move==Move::BeforeLayout) {
+        assert(scene.list.scrollOffset==(available+1)*scene.list.itemHeight+5);
+      } else if (move==Move::RebuiltList) {
+        assert(scene.list.get(int(scene.list.scrollOffset / scene.list.itemHeight)).meta.BmsPath=="0.bms");
       } else {
-        assert(scene.list.scrollOffset==(available+1)*scene.list.itemHeight && scene.previewPath.empty());
+        assert(scene.list.scrollOffset==(available+1)*scene.list.itemHeight);
       }
       scene.clickPlayButton();
       assert(scene.playedPath=="installed.bms");

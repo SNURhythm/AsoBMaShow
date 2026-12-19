@@ -40,6 +40,7 @@ struct RecyclerView {
 };
 
 struct Context {
+  std::atomic_bool appInBackground = false;
   struct Settings { bool archiveChartPreviewEnabled = false; } settings;
   struct MusicPlayer { int stops = 0; void Stop(std::string &) { ++stops; } } musicPlayer;
 };
@@ -85,6 +86,7 @@ struct MainMenuScene {
   void refreshStartButtonForActiveFolder() {}
   void clearSelectedChart() { selected = false; }
   bool loadChartArtworkIfAllowed(const bms_parser::ChartMeta &meta) ARTWORK_METHOD
+  void requestChartPreview(const bms_parser::ChartMeta &meta, bool bypassDebounce) PREVIEW_METHOD
   void stopAndClearSelectedChart() {
     concurrentCleanup = active.load();
     cleanupOnSelectionThread = std::this_thread::get_id() == selectionThread;
@@ -93,8 +95,7 @@ struct MainMenuScene {
   }
 
   MainMenuScene() {
-    auto &context = this->context;
-    const auto selectChart = [this, &context](const ChartMetaRecord &record, int idx,
+    const auto selectChart = [this](const ChartMetaRecord &record, int idx,
                                             bool bypassDebounce)
         SELECTION_CALLBACK;
     SELECTION_WIRING
@@ -159,6 +160,7 @@ void exerciseSelection(int kind, bool blocked) {
   if (kind == 5) scene.suppressPreviewForChartPath = selected.meta.BmsPath;
   scene.restoringTabSelection_ = kind == 7;
   scene.selectorActive = kind != 8;
+  scene.context.appInBackground = kind == 9;
   auto selection = std::async(std::launch::async, [&] {
     scene.selectionThread = std::this_thread::get_id();
     scene.recycler.onSelected(selected, 0);
@@ -184,7 +186,7 @@ void exerciseSelection(int kind, bool blocked) {
   expect(!scene.concurrentCleanup, "cleanup must not overlap a jukebox load");
   expect(!scene.cleanupOnSelectionThread, "cleanup stays off the selection thread");
   if (kind != 6) expect(!scene.selected, "skipped selections discard the old chart");
-  if (kind == 7 || kind == 8)
+  if (kind == 7 || kind == 8 || kind == 9)
     expect(scene.context.musicPlayer.stops == 0, "restoring or hidden selections preserve music playback");
   worker.stop();
 }
@@ -209,6 +211,28 @@ void exerciseDirectSelectionTiming() {
   worker.stop();
 }
 
+void exerciseDownloadedPreview() {
+  MainMenuScene scene;
+  std::promise<std::filesystem::path> loaded;
+  auto ready = loaded.get_future();
+  MainMenuPreviewController worker(
+      [&](const auto &record, auto &) { loaded.set_value(record.meta.BmsPath); },
+      [&] { scene.stopAndClearSelectedChart(); }, std::chrono::seconds(2));
+  scene.previewWorker_ = &worker;
+  ChartMetaRecord missing;
+  missing.unavailable = true;
+  scene.recycler.onSelected(missing, 0);
+  auto &installed = *scene.selectedChartRecord;
+  installed.unavailable = false;
+  installed.meta.BmsPath = "/songs/installed.bms";
+  scene.requestChartPreview(installed.meta, true);
+  expect(ready.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready &&
+         ready.get() == installed.meta.BmsPath, "download starts the installed chart without a tap");
+  expect(scene.drawerOpen && scene.chartSelectionGeneration == 1,
+         "preview keeps the drawer and selection intact");
+  worker.stop();
+}
+
 int main() {
   {
     MainMenuScene scene;
@@ -218,7 +242,8 @@ int main() {
            "recommendation row opens goals without selecting a chart");
   }
   exerciseDirectSelectionTiming();
-  for (int kind = 0; kind <= 8; ++kind) {
+  exerciseDownloadedPreview();
+  for (int kind = 0; kind <= 9; ++kind) {
     exerciseSelection(kind, false);
     exerciseSelection(kind, true);
   }
