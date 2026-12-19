@@ -57,6 +57,7 @@ bool isBlockedInputEvent(Uint32 type) {
 ContextMenuView::ContextMenuView(OverlayPortal *portalValue,
                                  Callbacks callbackValue)
     : portal(portalValue), callbacks(std::move(callbackValue)) {
+  setOnNavigationBack([this] { dismiss(); });
   setPosition(0, 0, YGPositionTypeAbsolute);
   setSize(rendering::window_width, rendering::window_height);
   viewportWidth = rendering::window_width;

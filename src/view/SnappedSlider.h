@@ -20,6 +20,10 @@ public:
 
   void refresh(const State &state);
   [[nodiscard]] int value() const { return current.value; }
+  [[nodiscard]] bool isFocusable() const override {
+    return current.enabled && current.minimum < current.maximum && bool(onValueChanged);
+  }
+  bool navigate(NavigationAction action, int count) override;
 
 protected:
   void renderImpl(RenderContext &context) override;

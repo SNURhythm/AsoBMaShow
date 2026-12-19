@@ -56,7 +56,6 @@
 #include <thread>
 #include <unordered_map>
 class Button;
-class PlaybackFailureInput;
 class RhythmLaneInputController;
 class RhythmInputHandler;
 class BuiltInPlayfieldPresentation;
@@ -95,6 +94,10 @@ public:
                          StartOptions options);
   ~GamePlayScene() override;
   bool pausesBackgroundTasksForPerformance() const override { return true; }
+  bool controlNavigationEnabled() const override {
+    return playbackInitializationFailed || guidedAccessReminderPending ||
+           (pauseLayout && pauseLayout->getVisible());
+  }
   bool needsContinuousPresentation() const override;
   void init() override;
   void update(float dt) override;
@@ -314,7 +317,6 @@ private:
   View *pauseLayout = nullptr;
   View *pausePenaltyText = nullptr;
   View *playbackFailureLayout = nullptr;
-  std::unique_ptr<PlaybackFailureInput> playbackFailureInput;
   Button *pauseButton = nullptr;
   Button *practiceRestartButton = nullptr;
   View *practiceMenuControls = nullptr;

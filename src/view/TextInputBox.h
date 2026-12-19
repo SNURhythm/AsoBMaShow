@@ -47,7 +47,10 @@ public:
   [[nodiscard]] std::string getText() const;
 
   [[nodiscard]] inline bool getSelected() const { return isSelected; }
-  [[nodiscard]] bool hasComposition() const { return !composition.empty(); }
+  [[nodiscard]] bool hasComposition() const override { return !composition.empty(); }
+  [[nodiscard]] bool isEditingText() const override { return isSelected; }
+  [[nodiscard]] bool isFocusable() const override { return true; }
+  bool navigate(NavigationAction action, int) override;
 
 private:
   bool handleEventsImpl(SDL_Event &event) override;

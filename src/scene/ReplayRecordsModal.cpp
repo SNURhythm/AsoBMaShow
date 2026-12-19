@@ -921,6 +921,7 @@ ReplayRecordsModal::Create(View *parent,
   auto *exportButton =
       makeModalButton(i18n::message("records.export_video.label"), 18, &modal->exportButtonText_, 0xf03d);
 
+  closeButton->setBackAction();
   closeButton->setOnClickListener([raw = modal.get()]() {
     if (raw->operationInProgress()) {
       return;

@@ -64,6 +64,14 @@ public:
   virtual bool locksOrientation() const { return false; }
   virtual bool usesImprovedFramePacing() const { return false; }
   virtual bool usesResponsiveMenuCanvas() const { return false; }
+  // Exclusive input modes (live play, key capture) own their raw events.
+  virtual bool controlNavigationEnabled() const { return true; }
+  // An authored surface can keep its native shortcuts until the user
+  // explicitly Tabs into the standard controls above it.
+  virtual bool requiresExplicitControlFocus() const { return false; }
+  virtual void appendNavigationRoots(std::vector<View *> &roots) {
+    roots.insert(roots.end(), views.begin(), views.end());
+  }
   // Custom drawing is conservative until its clocks and mutations are audited.
   // Service updates and deferred callbacks continue while presentation is idle.
   virtual bool needsContinuousPresentation() const { return true; }

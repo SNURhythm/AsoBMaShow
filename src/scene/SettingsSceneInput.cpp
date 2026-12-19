@@ -1261,6 +1261,8 @@ void SettingsScene::buildInputConflictOverlay(const LayoutMetrics &metrics) {
     inputCaptureAction.reset();
     requestInputViewRebuild();
   });
+  keepButton->setDefaultFocus();
+  keepButton->setBackAction();
   actions->addView(keepButton);
   panel->addView(actions);
 
@@ -1347,6 +1349,7 @@ void SettingsScene::buildInputVirtualControllerEditorOverlay(
     inputVirtualControllerEditorVisible = false;
     requestInputViewRebuild();
   });
+  doneButton->setBackAction();
   header->addView(doneButton);
   inputVirtualControllerEditorOverlayRoot->addView(header);
 

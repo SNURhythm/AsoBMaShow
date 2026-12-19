@@ -58,8 +58,6 @@ struct Context {
  struct Player {bool ProcessNativeControlEvents(std::string&){return false;}bool ConsumeNativeControlStatus(std::string&){return false;}} musicPlayer;
 };
 struct MainMenuScene {
- void resetBrowseInput() {}
- void processBrowseInput() {}
  enum class Tab {Play,Course,Music,Ir,Kombo}; Tab activeTab_=Tab::Music;
  enum class AutoSelectionPreview {Suppress,Load};
  Context context;std::mutex selectedChartMutex,findBmsSelectionHandoffMutex;

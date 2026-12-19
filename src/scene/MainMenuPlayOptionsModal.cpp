@@ -68,6 +68,11 @@ MainMenuPlayOptionsModal::Create(View *parent,
   root->setPosition(Edge::Top, 0);
   root->setZIndex(1000);
   root->setVisible(false);
+  root->addNavigationExtension([raw = modal.get()](NavigationAction action, int, View *) {
+    if (action != NavigationAction::Options) return false;
+    raw->hide();
+    return true;
+  });
   root->setFlexDirection(FlexDirection::Column);
   root->setAlignItems(YGAlignCenter);
   root->setJustifyContent(YGJustifyCenter);
@@ -149,6 +154,7 @@ MainMenuPlayOptionsModal::Create(View *parent,
   auto *close = makeCloseButton();
   close->setName("playOptionsModalClose");
   close->setOnClickListener([raw = modal.get()] { raw->hide(); });
+  close->setBackAction();
   footer->addView(close);
   panel->addView(footer);
 

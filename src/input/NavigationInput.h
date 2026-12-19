@@ -1,25 +1,26 @@
 #pragma once
 
 #include "../music_select/MusicSelectInputBindingAdapter.h"
+#include "NavigationAction.h"
 
 #include <SDL3/SDL_events.h>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <string_view>
 
-// Fold a burst of turntable reports into a single row change before requesting
-// artwork or a preview. Commands are press edges, even for sub-frame taps.
-class MainMenuBrowseInput final {
+// Coalesce turntable motion. Discrete actions are press edges, even for
+// taps that begin and end between frames.
+class NavigationInput final {
 public:
-  enum class Command {
-    None, First, Last, PageUp, PageDown, Back, Confirm, SwitchPane, Search, SwitchTab
-  };
+  using Command = NavigationAction;
   struct Frame {
     int rows = 0;
     Command command = Command::None;
+    int argument = 1;
   };
 
-  MainMenuBrowseInput(const InputProfile &, MusicSelectInputProcessorConfig);
+  NavigationInput(const InputProfile &, MusicSelectInputProcessorConfig);
   void consumeKey(const SDL_KeyboardEvent &);
   void consumeController(const input::PhysicalInputEvent &);
   void disconnectDevice(std::string_view id);
@@ -28,6 +29,7 @@ public:
 
 private:
   void consumeBinding(const input::PhysicalInputEvent &);
+  void keyboardBinding(SDL_Scancode, bool down);
   void updateDirection();
   MusicSelectInputProcessorConfig config_;
   MusicSelectInputBindingAdapter bindings_;
@@ -35,7 +37,14 @@ private:
   std::set<input::PhysicalControl> heldPadButtons_;
   Frame pending_;
   SDL_Keycode repeatKey_ = SDLK_UNKNOWN;
+  SDL_Scancode pendingShift_ = SDL_SCANCODE_UNKNOWN;
+  SDL_Scancode heldShift_ = SDL_SCANCODE_UNKNOWN;
+  std::uint64_t shiftDeadline_ = 0;
+  std::optional<input::PhysicalControl> repeatingPad_;
+  std::uint64_t nextPadRepeat_ = 0;
   bool bindingsUsed_ = false;
+  bool selectTap_ = false;
+  bool focusTurn_ = false;
   int analogTicks_ = 0;
   int direction_ = 0;
   std::uint64_t nextRepeat_ = 0;

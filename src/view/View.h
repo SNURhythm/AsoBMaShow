@@ -21,6 +21,7 @@
 #include "../rendering/Color.h"
 #include "../RAII.h"
 #include "../ui/PresentationSchedule.h"
+#include "../input/NavigationAction.h"
 #include "bgfx/bgfx.h"
 #include "bgfx/defines.h"
 
@@ -464,6 +465,7 @@ public:
   View &operator=(View &&) = delete;
 
   virtual ~View() {
+    if (focus_) focus_->view = nullptr;
     for (auto *dispatch = activeEventDispatch_; dispatch != nullptr;
          dispatch = dispatch->previous_) {
       dispatch->view_ = nullptr;
@@ -536,6 +538,7 @@ public:
     for (auto view : children) {
       view->render(context);
     }
+    if (selfIntersectsScissor && hasKeyboardFocus()) renderFocus(context, *this);
   }
   bool handleEvents(SDL_Event &event) {
     if (!isVisible) {
@@ -620,6 +623,42 @@ public:
     ui::invalidate();
   }
   [[nodiscard]] inline bool getVisible() const { return isVisible; }
+  // Explicit orders precede automatic ones. Ties and unassigned controls
+  // follow the current on-screen geometry, independent of insertion order.
+  void setFocusOrder(std::optional<int> order) { focusBinding().order = order; }
+  void setDefaultFocus(bool value = true) { focusBinding().initial = value; }
+  void setBackAction(bool value = true) { focusBinding().backAction = value; }
+  void requestFocus() { focusBinding().requested = true; }
+  void setFocusScope(bool value = true) { focusBinding().scope = value; }
+  void setOnNavigationBack(std::function<void()> callback) {
+    focusBinding().back = std::move(callback);
+  }
+  // Extensions run from the focused control out to the current scope. Return
+  // false to leave an action to the next extension or the shared navigator.
+  using NavigationExtension = std::function<bool(NavigationAction, int, View *)>;
+  std::uint64_t addNavigationExtension(NavigationExtension handler) {
+    auto &binding = focusBinding();
+    const auto token = ++binding.nextExtension;
+    binding.extensions.emplace_back(token, std::make_shared<NavigationExtension>(std::move(handler)));
+    return token;
+  }
+  void removeNavigationExtension(std::uint64_t token) {
+    if (focus_) std::erase_if(focus_->extensions, [token](const auto &entry) { return entry.first == token; });
+  }
+  void setOnFocusChanged(std::function<void(bool)> callback) {
+    focusBinding().changed = std::move(callback);
+  }
+  [[nodiscard]] bool hasKeyboardFocus() const { return focus_ && focus_->focused; }
+  [[nodiscard]] virtual bool isFocusable() const { return false; }
+  [[nodiscard]] virtual bool isFocusScope() const { return focus_ && focus_->scope; }
+  [[nodiscard]] virtual bool isEditingText() const { return false; }
+  [[nodiscard]] virtual bool hasComposition() const { return false; }
+  virtual bool navigate(NavigationAction, int) { return false; }
+  virtual void visitNavigationChildren(const std::function<void(View *)> &visit) {
+    if (!shouldHandleChildEvents()) return;
+    sortChildrenIfNeeded();
+    for (auto *child : children) visit(child);
+  }
   inline void setZIndex(int zIndex) {
     if (this->zIndex == zIndex) return;
     this->zIndex = zIndex;
@@ -805,6 +844,13 @@ public:
   }
 
 protected:
+  static void renderFocus(const RenderContext &context, const View &control);
+  [[nodiscard]] bool isAdjusting() const { return focus_ && focus_->adjusting; }
+  void setAdjusting(bool value) {
+    if (value == isAdjusting()) return;
+    focusBinding().adjusting = value;
+    ui::invalidate();
+  }
   [[nodiscard]] virtual float renderOpacity() const noexcept { return 1.0f; }
   [[nodiscard]] virtual bool shouldHandleChildEvents() const noexcept {
     return true;
@@ -831,6 +877,31 @@ protected:
   virtual void onMove(int newX, int newY) {}
 
 private:
+  friend class FocusNavigation;
+  // Allocated only for controls that participate. Navigators keep weak links
+  // so rebuilding a panel or destroying a scene cannot leave a live target.
+  struct FocusBinding {
+    View *view = nullptr;
+    std::optional<int> order;
+    bool initial = false;
+    bool backAction = false;
+    bool requested = false;
+    bool scope = false;
+    bool focused = false;
+    bool adjusting = false;
+    std::function<void()> back;
+    std::function<void(bool)> changed;
+    std::uint64_t nextExtension = 0;
+    std::vector<std::pair<std::uint64_t, std::shared_ptr<NavigationExtension>>> extensions;
+  };
+  std::shared_ptr<FocusBinding> focus_;
+  FocusBinding &focusBinding() {
+    if (!focus_) {
+      focus_ = std::make_shared<FocusBinding>();
+      focus_->view = this;
+    }
+    return *focus_;
+  }
   View *insertViewAtLayoutIndex(View *view, std::size_t layoutIndex);
   void refreshInsertionOrderFromLayout();
   void renderBoxDecoration(RenderContext &context) const;

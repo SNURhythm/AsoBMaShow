@@ -9,6 +9,7 @@ target_sources(main PRIVATE
     ContextMenuView.cpp
     DecodedImageCache.cpp
     DropdownView.cpp
+    FocusNavigation.cpp
     ImageDecodeCoordinator.cpp
     ImageFade.cpp
     ImageFileDecoder.cpp

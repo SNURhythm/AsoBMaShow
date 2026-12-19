@@ -331,6 +331,7 @@ void PlayRecapScene::build() {
   for (auto *view : views) delete view;
   views.clear();
   root_ = new View(0, 0, rendering::window_width, rendering::window_height);
+  root_->setOnNavigationBack([this] { back(); });
   root_->setFlexDirection(FlexDirection::Column)->setGap(10)->setPadding(Edge::All, 18)
       ->setThemedBackgroundColor(app_theme::mainMenuBackdrop);
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR

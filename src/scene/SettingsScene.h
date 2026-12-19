@@ -88,6 +88,10 @@ class SettingsScene : public Scene, public IRhythmControl {
 public:
   bool usesResponsiveMenuCanvas() const override { return true; }
   bool usesImprovedFramePacing() const override { return previewActive; }
+  bool controlNavigationEnabled() const override {
+    return !previewActive && (!inputCaptureAction ||
+        (inputConflictOverlayRoot && inputConflictOverlayRoot->getVisible()));
+  }
   bool needsContinuousPresentation() const override;
   explicit SettingsScene(
       ApplicationContext &context,

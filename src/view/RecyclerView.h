@@ -60,6 +60,11 @@ private:
       for (const auto &entry : viewEntries) {
         entry.first->render(context);
       }
+      // In a checklist the rows' own marks show checked items, independently
+      // of the row the user would activate next.
+      if (hasKeyboardFocus() && !onSelected && onActivated) {
+        if (auto *row = getViewByIndex(selectedIndex)) renderFocus(context, *row);
+      }
       renderScrollbar(context);
     }
   }
@@ -84,14 +89,6 @@ protected:
     }
 
     switch (event.type) {
-    case SDL_EVENT_KEY_DOWN:
-      if (keyboardNavigationEnabled &&
-          (event.key.key == SDLK_UP || event.key.key == SDLK_DOWN)) {
-        const int next = nextSelectableIndex(selectedIndex, event.key.key == SDLK_UP ? -1 : 1);
-        if (next < 0) selectedIndex = -1;
-        else browseTo(next);
-      }
-      break;
     case SDL_EVENT_MOUSE_WHEEL: {
       float uiX = 0;
       float uiY = 0;
@@ -382,13 +379,68 @@ public:
   // on click
   std::function<bool(const T &, int)> isSelectable;
   std::function<void(const T &, int)> onSelected;
-  // Optional replacement for onSelected on a row click or completed tap.
-  std::function<void(const T &, int)> onSelectedByPointer;
+  // Override onSelected for a row click, completed tap or explicit Confirm.
+  std::function<void(const T &, int)> onActivated;
   std::function<void(const T &, int)> onUnselected;
   int selectedIndex = -1;
 
-  // Multi-pane scenes route keys to just one list, after text fields and overlays.
+  // A navigation extension can own the selection rules of a specialized list.
   bool keyboardNavigationEnabled = true;
+
+  [[nodiscard]] bool isFocusable() const override {
+    return bool(onSelected) || bool(onActivated);
+  }
+
+  void visitNavigationChildren(const std::function<void(View *)> &visit) override {
+    View::visitNavigationChildren(visit);
+    // Recycled rows exist outside Yoga's child list. Expose only the rows
+    // currently drawn inside the viewport, never the detached reuse pool.
+    for (const auto &[index, row] : idxToView) {
+      if (row && row->getY() < getContentY() + getContentHeight() &&
+          row->getY() + row->getHeight() > getContentY()) visit(row);
+    }
+  }
+
+  [[nodiscard]] int navigationIndex(NavigationAction action, int steps, int from) const {
+    using A = NavigationAction;
+    const int count = itemCount();
+    if (!count) return -1;
+    if (action == A::First) return nextSelectableIndex(-1, 1);
+    if (action == A::Last) return nextSelectableIndex(-1, -1);
+    if (action == A::PageUp || action == A::PageDown) {
+      const int page = std::max(1, getContentHeight() / std::max(1, itemHeight));
+      const int direction = action == A::PageUp ? -1 : 1;
+      const int row = std::clamp(std::max(from, 0) + direction * page, 0, count - 1);
+      return nextSelectableIndex(row - direction, direction);
+    }
+    if (action == A::Up) steps = -1;
+    if (action == A::Down) steps = 1;
+    const int direction = steps < 0 ? -1 : 1;
+    if (!isSelectable) {
+      const int index = from >= 0 && from < count ? from : (steps < 0 ? 0 : -1);
+      return ((index + steps % count) % count + count) % count;
+    }
+    for (; steps; steps -= direction) {
+      from = nextSelectableIndex(from, direction);
+      if (from == -1) break;
+    }
+    return from;
+  }
+
+  bool navigate(NavigationAction action, int steps) override {
+    using A = NavigationAction;
+    if (!keyboardNavigationEnabled || !itemCount()) return false;
+    if (action == A::Confirm) {
+      if (selectedIndex < 0) browseTo(nextSelectableIndex(-1, 1));
+      else selectIndex(selectedIndex);
+      return true;
+    }
+    if (!isRowNavigation(action)) return false;
+    const int next = navigationIndex(action, steps, selectedIndex);
+    if (next < 0) selectedIndex = -1;
+    else browseTo(next);
+    return true;
+  }
 
   [[nodiscard]] int nextSelectableIndex(int from, int direction) const {
     const int count = itemCount();
@@ -418,6 +470,7 @@ public:
     if (index < 0 || index >= itemCount() ||
         (isSelectable && !isSelectable(itemAt(index), index))) return;
     if (selectedIndex != index) {
+      ui::invalidate();
       EventDispatchLifetime lifetime(*this);
       const int previous = selectedIndex;
       selectedIndex = index;
@@ -540,15 +593,14 @@ private:
         (isSelectable && !isSelectable(itemAt(index), index))) {
       return;
     }
-    if (selectedIndex != -1 && onUnselected) {
+    if (selectedIndex >= 0 && selectedIndex < itemCount() && onUnselected) {
+      EventDispatchLifetime lifetime(*this);
       onUnselected(itemAt(selectedIndex), selectedIndex);
+      if (!lifetime.alive() || index >= itemCount()) return;
     }
     selectedIndex = index;
-    if (onSelectedByPointer) {
-      onSelectedByPointer(itemAt(selectedIndex), selectedIndex);
-    } else if (onSelected) {
-      onSelected(itemAt(selectedIndex), selectedIndex);
-    }
+    auto activate = onActivated ? onActivated : onSelected;
+    if (activate) activate(itemAt(selectedIndex), selectedIndex);
   }
 
   inline int visibleItemWidth() const {

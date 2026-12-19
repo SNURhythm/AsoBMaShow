@@ -4,7 +4,6 @@
 #include "../platform/SDLMainThread.h"
 #include "../i18n/Localization.h"
 #include "MainMenuScene.h"
-#include "MainMenuBrowseInput.h"
 #include "../downloads/DownloadService.h"
 #include "play/QuickRetrySummary.h"
 #include "../view/PlayStartButton.h"
@@ -719,10 +718,6 @@ const ChartMetaRecord &MainMenuScene::ChartListPageCache::get(int index) const {
 
 EventHandleResult MainMenuScene::handleEvents(SDL_Event &event) {
   trackSearchPointer(event);
-  if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
-    browseWindowFocused_ = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
-    resetBrowseInput();
-  }
   if (pendingTab_) return {};
   if (tutorial_ != nullptr && tutorial_->getVisible()) {
     (void)tutorial_->handleEvents(event);
@@ -761,14 +756,6 @@ EventHandleResult MainMenuScene::handleEvents(SDL_Event &event) {
     return {};
   }
 #endif
-  if (!shellModalOpen() &&
-      (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
-      (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0 &&
-      event.key.key >= SDLK_1 && event.key.key <= SDLK_5) {
-    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
-      selectTab(static_cast<Tab>(event.key.key - SDLK_1));
-    return {};
-  }
   if (auto *scene = activeUtilityTab()) {
     if (activeTab_ == Tab::Music && musicTab_->coversTabHeader())
       return scene->handleEvents(event);
@@ -776,7 +763,6 @@ EventHandleResult MainMenuScene::handleEvents(SDL_Event &event) {
       if (!view->handleEvents(event)) return {};
     return scene->handleEvents(event);
   }
-  if (handleBrowseEvent(event)) return {};
   return Scene::handleEvents(event);
 }
 
@@ -797,7 +783,6 @@ bool MainMenuScene::renderViewBeforeScene(const View *) const {
 
 void MainMenuScene::selectTab(Tab tab) {
   if (!rootLayout || tab == activeTab_ || willStart.load() || pendingTab_) return;
-  resetBrowseInput();
   focusFolder(-1);
   setLibraryDrawerOpen(false);
   if (selectorTabActive()) {
@@ -1016,7 +1001,6 @@ MainMenuScene::MainMenuScene(ApplicationContext &context, bool showTutorial)
 {}
 
 MainMenuScene::~MainMenuScene() {
-  stopBrowseInput();
   stopReplayAndPreviewWork();
   if (findBmsModal_ != nullptr) findBmsModal_->cancelAndWait();
 }
@@ -1074,13 +1058,11 @@ void MainMenuScene::init() {
     buildTutorial();
     showTutorial_ = false;
   }
-  startBrowseInput();
   SDL_Log("Main Menu Scene Initialized");
 }
 
 void MainMenuScene::onInputQueueOverflow() {
   Scene::onInputQueueOverflow();
-  resetBrowseInput();
   if (decideOverlay_ && decideOverlay_->skin()) decideOverlay_->skin()->resetInput();
   searchPointerDown_ = false;
   if (auto *scene = activeUtilityTab()) scene->onInputQueueOverflow();
@@ -1110,7 +1092,6 @@ bool MainMenuScene::prepareForStorageMaintenance(std::string &error) {
 }
 
 void MainMenuScene::onPause() {
-  stopBrowseInput();
   if (readmeModal_) readmeModal_->hide();
   cancelPendingTabSwitch();
   if (auto *scene = activeUtilityTab()) scene->onPause();
@@ -1130,7 +1111,6 @@ void MainMenuScene::onPause() {
 }
 
 void MainMenuScene::onApplicationBackgroundChanged(bool background) {
-  if (background) resetBrowseInput();
   if (musicTab_) musicTab_->onApplicationBackgroundChanged(background);
   if (decideOverlay_ && decideOverlay_->skin()) {
     decideOverlay_->skin()->backgroundChanged(background);
@@ -1151,7 +1131,6 @@ void MainMenuScene::onResume() {
   // Gameplay selections belong to the committed profile even when its score
   // attachment is temporarily unavailable.
   reloadProfileSelectionsFromSettings();
-  startBrowseInput();
   if (scoreQueryReady) {
     if (refreshScoreClearRankViews().has_value()) {
       scoreClearRanks = {};
@@ -1676,7 +1655,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
   recyclerView->onSelected = [selectChart](const ChartMetaRecord &record, int idx) {
     selectChart(record, idx, false);
   };
-  recyclerView->onSelectedByPointer = [this, selectChart](const ChartMetaRecord &record, int idx) {
+  recyclerView->onActivated = [this, selectChart](const ChartMetaRecord &record, int idx) {
     if (record.addRecommendedGoals) {
       defer([this] { openChartGoals({}, {}, true); return true; }, 0, true);
       return;
@@ -2235,7 +2214,11 @@ void MainMenuScene::initView(ApplicationContext &context) {
     reloadChartList();
   };
   searchBox->onTextChanged(onSearchChanged);
-  searchBox->onSubmit(onSearchChanged);
+  searchBox->onSubmit([this, onSearchChanged](const auto &text) {
+    onSearchChanged(text);
+    focusSongs(true);
+  });
+  installNavigationExtensions();
   filterRow->addView(searchField);
 
   auto *done = makeModalIconButton(0xf00c, 24);
@@ -6829,6 +6812,7 @@ void MainMenuScene::buildParseLogModal() {
   parseLogCloseButton = makeModalButton(i18n::message("menu.parse_log.close.label"), 20, &parseLogCloseButtonText);
   parseLogCloseButton->setWidth(130);
   parseLogCloseButton->setOnClickListener([this]() { hideParseLogModal(); });
+  parseLogCloseButton->setBackAction();
   styleThemedActionButton(parseLogCloseButton, parseLogCloseButtonText, true,
                           app_theme::infoAction, app_theme::infoActionHover,
                           app_theme::infoActionPressed, app_theme::accentBorder);
@@ -7102,6 +7086,7 @@ void MainMenuScene::buildMusicModal() {
   musicCloseButton = makeModalButton(i18n::message("menu.music_player.close.label"), 20, &musicCloseButtonText);
   musicCloseButton->setWidth(130);
   musicCloseButton->setOnClickListener([this]() { hideMusicModal(); });
+  musicCloseButton->setBackAction();
   footer->addView(musicCloseButton);
   panel->addView(footer);
 
@@ -9164,7 +9149,6 @@ bool MainMenuScene::needsContinuousPresentation() const {
 
 void MainMenuScene::update(float dt) {
   if (decideOverlay_ && decideOverlay_->getVisible()) {
-    resetBrowseInput();
     if (context.appInBackground.load()) return;
     applyReplayLoadCompletion();
     if (!decideOverlay_->getVisible()) return;
@@ -9299,7 +9283,6 @@ void MainMenuScene::update(float dt) {
       updatePanelLayout();
     }
   }
-  processBrowseInput();
 }
 
 void MainMenuScene::renderScene() {
@@ -9387,7 +9370,6 @@ void MainMenuScene::renderScene() {
 }
 
 void MainMenuScene::cleanupScene() {
-  stopBrowseInput();
   cancelPendingTabSwitch();
   if (musicTab_) musicTab_->cleanup();
   if (irTab_) irTab_->cleanup();

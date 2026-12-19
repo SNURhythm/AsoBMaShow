@@ -66,6 +66,7 @@ void ChartRecordsScene::buildView() {
       ->setGap(14);
   auto *back = makeButton(i18n::tr("records.back.label"));
   back->setOnClickListener([this] { goBack(); });
+  back->setBackAction();
 
   auto *title = makeText(i18n::tr("records.records.label"), 34, app_theme::textPrimary);
   title->setWidth(160)->setHeight(52)->setFlexShrink(0);

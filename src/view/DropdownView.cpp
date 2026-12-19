@@ -58,6 +58,7 @@ void styleButton(Button *button, TextView *text, bool selected, bool enabled) {
   button->setCornerRadius(app_theme::controlRadius());
   button->setStyledBorderWidth(1);
   button->setSelected(selected);
+  button->setEnabled(enabled);
   if (!enabled) {
     button->setThemedBackgroundColors(
         app_theme::panelSubtle, app_theme::panelSubtle, app_theme::panelSubtle);
@@ -194,6 +195,11 @@ void DropdownView::buildView() {
   menuScroll->setCornerRadius(app_theme::controlRadius());
   menuScroll->setThemedShadow(app_theme::shadow, app_theme::kPanelShadow);
   menuScroll->setZIndex(100);
+  menuScroll->setFocusScope();
+  menuScroll->setOnNavigationBack([this] {
+    setOpen(false);
+    if (callbacks.onOpenChanged) callbacks.onOpenChanged(false);
+  });
   menuScroll->setVisible(false);
   menuScroll->setContentView(menuContent);
   if (overlayPortal != nullptr) {
@@ -381,6 +387,7 @@ void DropdownView::refreshVisualState() {
 
   styleButton(triggerButton, triggerText, menuVisible, current.enabled);
   for (const auto &item : optionButtons) {
+    item.button->setDefaultFocus(item.id == current.selectedId);
     styleButton(item.button, item.text, item.id == current.selectedId,
                 item.available);
     refreshIndicator(item.indicator, item.leadingColor);

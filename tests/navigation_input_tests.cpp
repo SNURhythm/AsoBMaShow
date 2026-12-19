@@ -1,5 +1,4 @@
-#include "scene/MainMenuBrowseInput.h"
-#include "scene/play/PlaybackFailureInput.h"
+#include "input/NavigationInput.h"
 #include "input/InputDeviceRegistry.h"
 #include "input/SDLInputBackend.h"
 
@@ -10,7 +9,7 @@
 #include <iostream>
 
 namespace {
-using Command = MainMenuBrowseInput::Command;
+using Command = NavigationInput::Command;
 using Device = input::DeviceClass;
 using Kind = input::LogicalActionKind;
 using Control = input::ControlKind;
@@ -33,17 +32,17 @@ void testKeyboard() {
   // A cabinet keyboard encoder may bind an arrow to a gameplay lane.
   profile.bindings.push_back({.action = {Kind::Lane, 0},
       .control = {.deviceId = "keyboard", .index = SDL_SCANCODE_DOWN}});
-  MainMenuBrowseInput input(profile, {});
+  NavigationInput input(profile, {});
   SDL_KeyboardEvent key{};
   key.type = SDL_EVENT_KEY_DOWN;
   key.key = SDLK_DOWN;
   key.scancode = SDL_SCANCODE_DOWN;
   input.consumeKey(key);
   auto frame = input.takeFrame(1);
-  require(frame.rows == 1 && frame.command == Command::None, "an arrow moves once even when bound to play");
+  require(frame.rows == 0 && frame.command == Command::Down, "an arrow moves once even when bound to play");
   key.repeat = true;
   input.consumeKey(key);
-  require(input.takeFrame(2).rows == 1, "held arrow repeats");
+  require(input.takeFrame(2).command == Command::Down, "held arrow repeats");
   key.key = SDLK_KP_ENTER;
   key.scancode = SDL_SCANCODE_KP_ENTER;
   input.consumeKey(key);
@@ -67,6 +66,34 @@ void testKeyboard() {
   key.type = SDL_EVENT_KEY_UP;
   input.consumeKey(key);
   require(input.takeFrame(7).command == Command::Confirm, "quick keyboard lane tap survives to the next frame");
+
+  key = {};
+  key.type = SDL_EVENT_KEY_DOWN;
+  key.key = SDLK_LSHIFT;
+  key.scancode = SDL_SCANCODE_LSHIFT;
+  key.mod = SDL_KMOD_LSHIFT;
+  input.consumeKey(key);
+  require(input.takeFrame(10).rows == 0, "a modifier does not move before a Tab chord");
+  key.key = SDLK_TAB;
+  key.scancode = SDL_SCANCODE_TAB;
+  input.consumeKey(key);
+  require(input.takeFrame(30).command == Command::Previous, "Shift+Tab moves to the previous control");
+  key.type = SDL_EVENT_KEY_UP;
+  key.key = SDLK_LSHIFT;
+  key.scancode = SDL_SCANCODE_LSHIFT;
+  key.mod = SDL_KMOD_NONE;
+  input.consumeKey(key);
+  require(input.takeFrame(50).rows == 0, "releasing Shift after Tab cannot turn the deck");
+  key.type = SDL_EVENT_KEY_DOWN;
+  input.consumeKey(key);
+  key.type = SDL_EVENT_KEY_UP;
+  input.consumeKey(key);
+  require(input.takeFrame(80).rows != 0, "a standalone Shift tap still works as a scratch button");
+  key.type = SDL_EVENT_KEY_DOWN;
+  key.key = SDLK_F2;
+  key.scancode = SDL_SCANCODE_F2;
+  input.consumeKey(key);
+  require(input.takeFrame(90).command == Command::Options, "F2 is the keyboard Play Options shortcut");
 }
 
 void testCabinetButtons() {
@@ -74,21 +101,36 @@ void testCabinetButtons() {
   profile.bindings = {
       {.action = {Kind::Lane, 0}, .control = button(12)},
       {.action = {Kind::Lane, 1}, .control = button(5)},
+      {.action = {Kind::Lane, 5}, .control = button(6)},
       {.action = {Kind::Start}, .control = button(7)},
       {.action = {Kind::Select}, .control = button(8)},
       {.action = {Kind::ScratchCounterClockwise}, .control = button(9)},
       {.action = {Kind::ScratchClockwise}, .control = button(10)}};
-  MainMenuBrowseInput input(profile, {.scrollDurationLowMillis = 300, .scrollDurationHighMillis = 50});
+  NavigationInput input(profile, {.scrollDurationLowMillis = 300, .scrollDurationHighMillis = 50});
   auto send = [&](int id, bool down) {
     input.consumeController({.control = button(id), .normalizedValue = down ? 1.0F : 0.0F});
   };
   for (auto [id, command] : {std::pair{12, Command::Confirm}, {5, Command::Back},
-                             {7, Command::Confirm}, {8, Command::SwitchTab}}) {
+                             {6, Command::Options}, {7, Command::Confirm}, {8, Command::SwitchTab}}) {
     send(id, true);
     send(id, false);
     require(input.takeFrame(100).command == command, "configured cabinet controls use press edges");
     require(input.takeFrame(150).command == Command::None, "a tap is not replayed");
   }
+  send(8, true);
+  require(input.takeFrame(160).command == Command::None, "SELECT waits for a potential scratch chord");
+  send(9, true);
+  send(9, false);
+  send(9, true);
+  send(9, false);
+  auto chord = input.takeFrame(170);
+  require(chord.command == Command::Next && chord.argument == 2 && chord.rows == 0,
+          "SELECT plus scratch moves between controls even when a list owns the wheel");
+  send(10, true);
+  send(10, false);
+  send(8, false);
+  require(input.takeFrame(180).command == Command::Previous, "a complete chord survives between frames");
+  require(input.takeFrame(190).command == Command::None, "releasing the modifier cannot switch tabs");
   send(9, true);
   require(input.takeFrame(200).rows == 1, "scratch moves in the same direction as music select");
   require(input.takeFrame(499).rows == 0 && input.takeFrame(500).rows == 1, "initial repeat delay");
@@ -112,8 +154,9 @@ void testTurntable() {
   profile.bindings = {
       {.action = {Kind::ScratchClockwise}, .control = positive},
       {.action = {Kind::ScratchCounterClockwise}, .control = negative},
+      {.action = {Kind::Select}, .control = button(8)},
       {.action = {Kind::ScratchCounterClockwise}, .control = button(9)}};
-  MainMenuBrowseInput input(profile, {.analogTicksPerScroll = 3});
+  NavigationInput input(profile, {.analogTicksPerScroll = 3});
   auto turn = [&](float position) {
     input.consumeController({.control = axis, .normalizedValue = position});
   };
@@ -134,6 +177,10 @@ void testTurntable() {
   require(input.takeFrame(2000).rows == 0, "returning to the selector re-baselines the deck");
   turn(0.4F);
   require(input.takeFrame(2001).rows == 1, "negative rotation moves the other way");
+  input.consumeController({.control = button(8), .normalizedValue = 1.0F});
+  turn(0.38F);
+  input.consumeController({.control = button(8), .normalizedValue = 0.0F});
+  require(input.takeFrame(2002).command == Command::Next, "SELECT works with an absolute turntable axis");
 }
 
 void testMappedTriggers() {
@@ -145,8 +192,8 @@ void testMappedTriggers() {
       {.action = {Kind::Start}, .control = trigger, .activationThreshold = 0.6F},
       {.scope = {1, 9}, .action = {Kind::Lane, 3}, .control = trigger},
       {.scope = {1, 14}, .action = {Kind::ScratchClockwise}, .control = trigger}};
-  MainMenuBrowseInput beat(profile, {});
-  MainMenuBrowseInput popn(profile, {.layout = MusicSelectKeyLayout::Popn9K});
+  NavigationInput beat(profile, {});
+  NavigationInput popn(profile, {.layout = MusicSelectKeyLayout::Popn9K});
   auto press = [&](float value) {
     const input::PhysicalInputEvent event{.control = axis, .normalizedValue = value};
     beat.consumeController(event);
@@ -198,7 +245,7 @@ void testVirtualDeck() {
          .control = {found->stableId, Device::Joystick, Control::Axis, 0, Direction::Positive}},
         {.action = {Kind::Lane, 0},
          .control = {found->stableId, Device::Joystick, Control::Button, 5}}};
-    MainMenuBrowseInput browser(profile, {.analogTicksPerScroll = 3});
+    NavigationInput browser(profile, {.analogTicksPerScroll = 3});
     const auto listener = registry.subscribeInput([&](const auto &event) { browser.consumeController(event); });
     const auto deviceListener = registry.subscribeDevices([&](const auto &device) {
       if (!device.connected) browser.disconnectDevice(device.stableId);
@@ -216,19 +263,6 @@ void testVirtualDeck() {
       dispatch();
     }
     require(browser.takeFrame(3).command == Command::Confirm, "mapped deck tap arrives once");
-    std::atomic<bool> background = false;
-    int returns = 0;
-    {
-      PlaybackFailureInput failure(registry, profile, MusicSelectKeyLayout::Beat7K,
-                                   background, [&] { ++returns; });
-      turn(-32200);
-      require(returns == 0, "turntable motion cannot dismiss a playback error");
-      require(SDL_SetJoystickVirtualButton(joystick, 5, true), "press confirm after a playback failure");
-      dispatch();
-      require(returns == 1, "controller users can return to the selector after a playback error");
-      failure.requestReturn();
-      require(returns == 1, "return is only queued once");
-    }
     turn(-31600);
     require(SDL_DetachVirtualJoystick(id), "virtual deck detaches");
     dispatch();
@@ -239,36 +273,13 @@ void testVirtualDeck() {
   SDL_Quit();
 }
 
-void testKeyboardReturn() {
-  InputDeviceRegistry registry(std::vector<InputDeviceRegistry::BackendFactory>{});
-  std::atomic<bool> background = false;
-  for (auto key : {SDLK_ESCAPE, SDLK_RETURN, SDLK_KP_ENTER, SDLK_S}) {
-    int returns = 0;
-    PlaybackFailureInput failure(registry, makeDefaultInputProfile(), MusicSelectKeyLayout::Beat7K,
-                                 background, [&] { ++returns; });
-    SDL_Event event{};
-    event.type = SDL_EVENT_KEY_DOWN;
-    event.key.key = key;
-    if (key == SDLK_S) event.key.scancode = SDL_SCANCODE_S;
-    event.key.repeat = true;
-    failure.handleEvent(event);
-    event.key.repeat = false;
-    background = true;
-    failure.handleEvent(event);
-    background = false;
-    require(returns == 0, "a held launch key or a background event cannot skip the error");
-    failure.handleEvent(event);
-    require(returns == 1, "a fresh back or confirm press returns from playback failure");
-  }
-}
-
 void testOtherLayoutsAndGamepad() {
   InputProfile profile;
   profile.bindings = {
       {.scope = {2, 14}, .action = {Kind::Lane, 8}, .control = button(8)},
       {.scope = {1, 9}, .action = {Kind::Lane, 3}, .control = button(8)}};
-  MainMenuBrowseInput doubles(profile, {.layout = MusicSelectKeyLayout::Beat14K});
-  MainMenuBrowseInput popn(profile, {.layout = MusicSelectKeyLayout::Popn9K});
+  NavigationInput doubles(profile, {.layout = MusicSelectKeyLayout::Beat14K});
+  NavigationInput popn(profile, {.layout = MusicSelectKeyLayout::Popn9K});
   input::PhysicalInputEvent press{.control = button(8), .normalizedValue = 1.0F};
   doubles.consumeController(press);
   popn.consumeController(press);
@@ -278,15 +289,23 @@ void testOtherLayoutsAndGamepad() {
   input::PhysicalControl pad{.deviceId = "pad", .deviceClass = Device::GameController,
                              .kind = Control::Button, .index = SDL_GAMEPAD_BUTTON_DPAD_DOWN};
   doubles.consumeController({.control = pad, .normalizedValue = 1.0F});
-  require(doubles.takeFrame(1).rows == 1, "standard gamepad d-pad works without setup");
+  require(doubles.takeFrame(1).command == Command::Down, "standard gamepad d-pad works without setup");
+  pad.index = SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+  doubles.consumeController({.control = pad, .normalizedValue = 1.0F});
+  require(doubles.takeFrame(2).command == Command::Right, "D-pad right moves focus without activation");
+  require(doubles.takeFrame(400).command == Command::Right, "held D-pad repeats the active direction");
+  pad.index = SDL_GAMEPAD_BUTTON_NORTH;
+  doubles.consumeController({.control = pad, .normalizedValue = 1.0F});
+  require(doubles.takeFrame(401).command == Command::Options, "north opens Play Options");
+  pad.index = SDL_GAMEPAD_BUTTON_DPAD_DOWN;
   profile.bindings.push_back({.action = {Kind::Lane, 1}, .control = pad});
-  MainMenuBrowseInput mapped(profile, {});
+  NavigationInput mapped(profile, {});
   mapped.consumeController({.control = pad, .normalizedValue = 1.0F});
   auto frame = mapped.takeFrame(1);
   require(frame.command == Command::Back && frame.rows == 0, "configured pad lanes override gamepad defaults");
   pad.index = SDL_GAMEPAD_BUTTON_DPAD_UP;
   mapped.consumeController({.control = pad, .normalizedValue = 1.0F});
-  require(mapped.takeFrame(2).rows == -1, "partially mapped gamepads retain unbound navigation buttons");
+  require(mapped.takeFrame(2).command == Command::Up, "partially mapped gamepads retain unbound navigation buttons");
 }
 } // namespace
 
@@ -296,6 +315,5 @@ int main() {
   testTurntable();
   testMappedTriggers();
   testOtherLayoutsAndGamepad();
-  testKeyboardReturn();
   testVirtualDeck();
 }

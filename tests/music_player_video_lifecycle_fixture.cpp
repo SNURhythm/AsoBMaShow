@@ -201,7 +201,6 @@ public:
 PLAYER_METHODS
 class MainMenuScene {
 public:
-  void resetBrowseInput() {}
   MusicPlayerScene *musicTab_ = nullptr;
   struct DecideSkin {
     std::vector<bool> backgroundChanges;

@@ -1573,6 +1573,7 @@ void ResultScene::addResultPersistenceStatus() {
   persistenceDetailsModalRoot = new BlockingOverlayView(
       0, 0, rendering::window_width, rendering::window_height);
   persistenceDetailsModalRoot->setPositionType(YGPositionTypeAbsolute);
+  persistenceDetailsModalRoot->setOnNavigationBack([this] { persistenceDetailsModalRoot->setVisible(false); });
   persistenceDetailsModalRoot->setPosition(Edge::Left, 0);
   persistenceDetailsModalRoot->setPosition(Edge::Top, 0);
   persistenceDetailsModalRoot->setZIndex(2200);
@@ -2908,6 +2909,7 @@ void ResultScene::showCourseDetails() {
   courseDetailsModalRoot = new BlockingOverlayView(
       0, 0, rendering::window_width, rendering::window_height);
   courseDetailsModalRoot->setPositionType(YGPositionTypeAbsolute);
+  courseDetailsModalRoot->setOnNavigationBack([this] { courseDetailsModalRoot->setVisible(false); });
   courseDetailsModalRoot->setPosition(Edge::Left, 0);
   courseDetailsModalRoot->setPosition(Edge::Top, 0);
   courseDetailsModalRoot->setZIndex(2300);
@@ -4933,6 +4935,7 @@ void ResultScene::buildKomboProgress(bool animate) {
   action_button::applyStyle(dismiss, caption, app_theme::ActionCategory::Confirmation);
   dismiss->setCornerRadius(16 * unit);
   dismiss->setOnClickListener([this] { dismissKomboProgress(); });
+  dismiss->setBackAction();
   komboPanel_->addView(dismiss);
 }
 

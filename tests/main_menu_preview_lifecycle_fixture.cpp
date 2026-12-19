@@ -35,7 +35,7 @@ struct ChartListItemView : View {};
 
 struct RecyclerView {
   std::function<void(const ChartMetaRecord &, int)> onSelected;
-  std::function<void(const ChartMetaRecord &, int)> onSelectedByPointer;
+  std::function<void(const ChartMetaRecord &, int)> onActivated;
   View *getViewByIndex(int) { return nullptr; }
 };
 
@@ -204,7 +204,7 @@ void exerciseDirectSelectionTiming() {
   expect(ready.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout,
          "ordinary selection keeps the preview debounce");
   expect(scene.drawerOpen, "programmatic selection preserves the browser");
-  scene.recycler.onSelectedByPointer(record, 0);
+  scene.recycler.onActivated(record, 0);
   expect(!scene.drawerOpen, "tapping a song returns to its details");
   expect(ready.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready,
          "the actual pointer selection callback bypasses the preview debounce");
@@ -237,7 +237,7 @@ int main() {
   {
     MainMenuScene scene;
     ChartMetaRecord action; action.addRecommendedGoals = true;
-    scene.recycler.onSelectedByPointer(action, 0);
+    scene.recycler.onActivated(action, 0);
     expect(scene.recommendationsOpened && !scene.selectedChartRecord,
            "recommendation row opens goals without selecting a chart");
   }

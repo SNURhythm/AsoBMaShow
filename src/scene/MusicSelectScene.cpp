@@ -2073,6 +2073,8 @@ void MusicSelectScene::buildSearchPrompt() {
   actions->addView(submit);
   panel->addView(actions);
 
+  searchOverlay_->setFocusScope();
+  searchOverlay_->setOnNavigationBack([this] { hideSearchPrompt(); });
   searchOverlay_->addView(panel);
   addView(searchOverlay_);
 }
@@ -3108,7 +3110,7 @@ void MusicSelectScene::resetLogicalInput() {
 
 void MusicSelectScene::consumeLogicalInput() {
   if (!inputBindingAdapter_) return;
-  if (selectorInputBlocked()) {
+  if (selectorInputBlocked() || (toolbar_ && toolbar_->hasControlFocus())) {
     resetLogicalInput();
     return;
   }
@@ -3145,7 +3147,7 @@ void MusicSelectScene::startInputListening() {
       context.inputProfile, layout);
   inputSubscription_ = context.inputDeviceRegistry.subscribeInput(
       [this](const input::PhysicalInputEvent &event) {
-        if (selectorInputBlocked()) {
+        if (selectorInputBlocked() || (toolbar_ && toolbar_->hasControlFocus())) {
           resetLogicalInput();
           return;
         }
@@ -3753,6 +3755,8 @@ void MusicSelectScene::buildErrorView() {
   auto *settings = makeButton(i18n::message("music_select.settings.label"));
   settings->setHeight(64);
   settings->setOnClickListener([this] { openSettings(); });
+  settings->setDefaultFocus();
+  root->setOnNavigationBack([this] { context.sceneManager->changeScene("Intro"); });
   root->addView(settings);
   root->applyYogaLayout();
   addView(root);
@@ -4746,6 +4750,11 @@ void MusicSelectScene::syncToolbar() {
       rendering::window_width, rendering::window_height);
   if (toolbar) {
     toolbar_ = toolbar.get();
+    toolbar_->addNavigationExtension([this](NavigationAction action, int, View *) {
+      if (action != NavigationAction::Options) return false;
+      openPlayOptions();
+      return true;
+    });
     toolbarGoalKey_.clear();
     addView(toolbar.release());
     refreshToolbarAvailability();

@@ -9,11 +9,13 @@
 #include <string>
 #include <utility>
 class Scene;
+class SceneNavigation;
 class EventHandleResult;
 class ApplicationContext;
 class SceneManager {
 private:
   ApplicationContext &context;
+  std::unique_ptr<SceneNavigation> navigation_;
   bool isRegisteredScene(const Scene *scene) const;
   void cleanupSceneInstance(Scene *scene);
   void updateForegroundSceneState();
@@ -47,6 +49,7 @@ public:
   
   void setPresentationOrientation(player_settings::PresentationOrientation);
   EventHandleResult handleEvents(SDL_Event &event);
+  void resetNavigationInput();
   bool canPrepareForStorageMaintenance(std::string &error);
   bool prepareForStorageMaintenance(std::string &error);
   void cleanup();

@@ -54,7 +54,6 @@ public:
   explicit ChartFilterPanelView(Callbacks callbacks, OverlayPortal *portal = nullptr);
 
   void refresh(const State &state, bool open);
-  [[nodiscard]] TextInputBox *focusedInput() const;
 
 private:
   Callbacks callbacks;

@@ -441,6 +441,40 @@ visible row with a collapsed trigger is not a usable control. When changing
 the control type, check selection, persistence, and normal/compact layouts
 with the relevant existing UI tests.
 
+### Extending control navigation
+
+`SceneManager` routes the foreground scene's roots through `SceneNavigation`.
+`NavigationInput` converts keyboard, D-pad and mapped deck events into
+`NavigationAction` values. `FocusNavigation` uses the current layout for
+[control navigation](input-and-controllers.md#navigating-controls).
+An enabled button with a click listener participates automatically.
+
+- Use `setFocusOrder(int)` for an explicit Tab priority. Lower values come
+  first, followed by controls without an override. Ties follow geometry.
+  Use `setFocusOrder(std::nullopt)` to restore automatic ordering.
+- Use `setDefaultFocus()` for the initial arrow or confirm target, and
+  `requestFocus()` to transfer focus after an action. Give rebuilt controls
+  stable, unique names so focus can follow them across layout changes.
+- Blocking overlays and presented portal views isolate focus. Mark a close
+  or cancel button with `setBackAction()` to reuse its click handler for
+  Back. Hidden or disabled buttons are skipped. Custom dialogs can use
+  `setFocusScope()` and `setOnNavigationBack()`. Closing a dialog restores
+  its opener when the opener is still available.
+- Attach an extension with `addNavigationExtension`. The focused control
+  gets the first opportunity, followed by ancestors up to the active scope.
+  Handlers on the same view run in registration order. Return true for
+  handled actions, including any action that replaces views. Return false
+  to continue to another extension or the built-in control behavior.
+  Use the returned token with `removeNavigationExtension` to detach early.
+- `navigation::tabSwitcher` takes the displayed tab order, the active tab
+  and the existing selection callback. The library also attaches a pane
+  handler in `MainMenuBrowsing.cpp`. Both use the same navigation actions.
+
+A custom control implements `isFocusable()` and `navigate()`. A container
+that renders children outside its Yoga tree must expose those live views
+through `visitNavigationChildren()`. Recycled rows outside the viewport
+stay out of the focus order.
+
 ## Code map
 
 - `src/scene/SceneManager.*` and `Scene.*` define scene navigation and shared

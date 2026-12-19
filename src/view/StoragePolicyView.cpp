@@ -66,6 +66,7 @@ public:
     modal_view::styleThemedActionButton(closeButton, closeLabel, true, app_theme::control,
         app_theme::controlHover, app_theme::controlPressed, app_theme::hairlineStrong);
     closeButton->setOnClickListener(close_);
+    closeButton->setBackAction();
     panel_->addView(closeButton);
     Fit();
   }

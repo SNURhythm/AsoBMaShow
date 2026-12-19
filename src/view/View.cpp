@@ -746,6 +746,24 @@ void View::propagateLanguageChange() {
   }
 }
 
+void View::renderFocus(const RenderContext &context, const View &control) {
+  // Draw inside the control, under the same scissor as its content. A dark
+  // keyline keeps the ring visible on filled choices in either theme.
+  const float size = std::min(control.getWidth(), control.getHeight()) * 0.5f;
+  if (size <= 0) return;
+  const auto outline = [&](float inset, float width, Color color) {
+    const float x = control.getX() + inset, y = control.getY() + inset;
+    const float w = control.getWidth() - 2 * inset, h = control.getHeight() - 2 * inset;
+    submitColoredRect(context, x, y, w, width, color);
+    submitColoredRect(context, x, y + h - width, w, width, color);
+    submitColoredRect(context, x, y + width, width, h - 2 * width, color);
+    submitColoredRect(context, x + w - width, y + width, width, h - 2 * width, color);
+  };
+  outline(0, std::min(size, 5.0f), {12, 17, 28, 240});
+  if (size > 1) outline(1, std::min(size - 1, 3.0f),
+                        control.isAdjusting() ? ui_theme::cyan() : ui_theme::amber());
+}
+
 void View::renderBoxDecoration(RenderContext &context) const {
   if ((!hasBackground && (!hasBorder || borderWidth <= 0) && !hasShadow) ||
       getWidth() <= 0 || getHeight() <= 0) {

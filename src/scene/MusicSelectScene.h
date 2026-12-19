@@ -79,6 +79,12 @@ public:
 
   void launchCourseStage(std::shared_ptr<CoursePlaySession> session,
                          const ChartMetaRecord &record, bool reminderSkipped);
+  bool controlNavigationEnabled() const override { return !launching_; }
+  bool requiresExplicitControlFocus() const override { return !failed_ && !selectorInputBlocked(); }
+  void appendNavigationRoots(std::vector<View *> &roots) override {
+    if (!requiresExplicitControlFocus()) Scene::appendNavigationRoots(roots);
+    else if (toolbar_) roots.push_back(toolbar_);
+  }
   void onInputQueueOverflow() override;
   void init() override;
   bool canPrepareForStorageMaintenance(std::string &error) override;

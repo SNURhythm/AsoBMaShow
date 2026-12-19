@@ -28,37 +28,43 @@ favorite or records controls in the details overflow.
 
 ### Keyboard and controller browsing
 
-PLAY and COURSE start with the chart list in focus. The filled folder supplies
-the current list. An outline shows which folder you are browsing. Moving the
-outline leaves the current chart and preview alone until you open a folder.
+PLAY and COURSE start with the chart list as the default for arrow keys
+and scratch. Tab and Shift+Tab use the [shared control order](input-and-controllers.md#navigating-controls).
+A filled folder supplies the current list. The outline marks the folder
+you are browsing. Moving the outline leaves the chart and preview alone
+until you open a folder.
 
 | Action | Keyboard | IIDX-style controls (7K or either side of 14K) |
 | --- | --- | --- |
-| Move one row, wrapping at the ends | ↑ / ↓ | Turn the scratch clockwise / counterclockwise |
+| Move one row, wrapping at the ends | ↑ / ↓ | Scratch clockwise / counterclockwise |
 | Jump to the first or last row | Home / End | |
 | Move one screen | Page Up / Page Down | |
-| Switch between folders and charts | Tab | |
+| Switch between folders and charts | F6 | Hold SELECT and turn to focus another control |
 | Go to folders, collapse a branch, or move to its parent | ← or Backspace | Key 2 or 4 |
-| Expand a branch, open a folder, or play the selected row | → or Enter | White keys (1, 3, 5, 7) or START |
-| Switch between PLAY and COURSE | Ctrl or ⌘ with 1 or 2 | SELECT |
+| Expand a branch or open a folder | → or Enter | White key or START |
+| Play the selected chart | Enter | White key or START |
+| Open or close Play Options | F2 | Key 6 |
+| Switch between PLAY and COURSE | Ctrl or ⌘ with 1 or 2 | Tap SELECT |
 | Search | Ctrl or ⌘ with F | |
 
-Enter or Tab in search selects the first matching chart, skipping random-play
-entries. Escape leaves the text field, closes the filter or sort panel, clears
-the current search, or goes back, depending on focus. Text entry and dialogs
-take priority over browsing. If no row is selected, confirm selects the first
-row. An empty list cannot launch a previously selected chart. On the Playback
-Unavailable screen, press confirm or back to return to the selector.
+Enter in search selects the first matching chart, skipping random-play
+entries. Escape leaves the field, closes the filter or sort panel, clears
+the current search, or goes back, depending on focus. When no row is
+selected, confirm selects the first row. An empty list cannot launch a
+previous chart. On the Playback Unavailable screen, confirm or go back
+to return to the selector.
 
-The selector uses the active profile's input bindings and music select layout.
-The default 7K keyboard bindings are left and right Shift for scratch, S D F
-Space J K L for keys 1–7, Q for START and W for SELECT. For an analog deck,
-bind both directions of the turntable in Input settings. In the 9K layout,
-keys 4 and 6 move, 3 goes back, and 5 or 7 confirms.
+The active profile and music select layout determine the deck bindings.
+The default 7K keyboard maps Shift keys to scratch, S F J L to white keys,
+D to Back, K to Play Options, Q to START and W to SELECT. A standalone
+Shift tap or hold moves the list. For an analog deck, bind both directions
+of the turntable in Input settings. In 9K, keys 4 and 6 move, 3 goes back,
+5 or 7 confirms, and 8 opens options.
 
-On standard gamepads, the D-pad follows the arrow keys. The bottom face
-button or Start confirms, the right face button goes back, and Back switches
-tabs. Profile bindings override the defaults for individual buttons.
+On standard gamepads the west button switches panes, north opens options,
+and Back switches PLAY and COURSE. The shoulder buttons cycle all tabs.
+Profile bindings override individual gamepad buttons. Ctrl or ⌘ with 1–5
+selects a tab directly.
 
 ## Difficulty labels and recent improvements
 

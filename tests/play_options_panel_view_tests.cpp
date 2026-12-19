@@ -18,6 +18,8 @@
 #pragma clang diagnostic pop
 #endif
 #include "view/PlayOptionsPanelView.h"
+#include "view/FocusNavigation.h"
+#include "scene/MainMenuPlayOptionsModal.h"
 #include "view/ScrollView.h"
 #include "view/StoragePolicyView.h"
 #include "view/OverlayPortal.h"
@@ -685,6 +687,103 @@ void choosePanelOption(PlayOptionsPanelView &panel, const char *name, const std:
   }
   View::dispatchDeferredEventCallbacks();
   panel.applyYogaLayout();
+}
+
+void testFocusNavigatesTheRetainedPlayOptionsModal() {
+  using A = NavigationAction;
+  for (int width : {420, 1280}) {
+    const auto oldWidth = std::exchange(rendering::window_width, width);
+    const auto oldHeight = std::exchange(rendering::window_height, 560);
+    const auto oldCompact = std::exchange(rendering::compactMenuCanvasActive, width < 600);
+    OverlayPortal portal(0, 0, width, 560);
+    View parent(0, 0, width, 560);
+    auto *opener = new Button(0, 0, 120, 48);
+    parent.addView(opener);
+    PlayOptionsPanelState state;
+    state.visibleTimeUseMilliseconds = true;
+    std::unique_ptr<MainMenuPlayOptionsModal> modal;
+    modal = MainMenuPlayOptionsModal::Create(&parent, {
+        .onPlayOptionSelected = [&](const std::string &id) {
+          state.playOption = id;
+          modal->refresh(state);
+        },
+        .isPlayOptionAllowed = [](const std::string &id) { return id != "RANDOM"; },
+        .onPlaybackRateSelected = [&](int percent) {
+          state.playbackRatePercent = percent;
+          modal->refresh(state);
+        },
+        .onVisibleTimeChanged = [&](int milliseconds) {
+          state.visibleTimeDurationMilliseconds = milliseconds;
+          modal->refresh(state);
+        }}, &portal);
+    opener->setOnClickListener([&] { modal->refresh(state); modal->show(); });
+    parent.applyYogaLayout();
+    View *roots[]{&parent, &portal};
+    FocusNavigation navigation;
+    auto press = [&](A action, int amount = 1) {
+      require(navigation.handle(roots, action, amount), "focused Play Options control handles input");
+      View::dispatchDeferredEventCallbacks();
+      navigation.refresh(roots);
+    };
+    auto reach = [&](View *target, A action) {
+      for (int i = 0; i < 150 && navigation.focused() != target; ++i) {
+        press(action);
+        require(navigation.focused() != opener, "Play Options keeps focus inside the modal");
+      }
+      require(navigation.focused() == target, "all Play Options controls are reachable");
+    };
+    press(A::Next);
+    require(navigation.focused() == opener, "focus starts on the launcher");
+    press(A::Confirm);
+    auto &dropdown = choiceDropdown(panelChoice(*modal->panel(), "play-option-choice"));
+    reach(dropdown.triggerButton, A::Next);
+    press(A::Confirm);
+    require(dropdown.current.open && FocusNavigation::activeScope(roots) == dropdown.menuScroll,
+            "confirm enters the popup above Play Options");
+    Button *mirror = nullptr, *random = nullptr, *normal = nullptr;
+    for (auto &item : dropdown.optionButtons) {
+      if (item.id == "MIRROR") mirror = item.button;
+      if (item.id == "RANDOM") random = item.button;
+      if (item.id == "NORMAL") normal = item.button;
+    }
+    require(normal && navigation.focused() == normal && mirror && random && !random->isFocusable(),
+            "dropdown starts at the saved value and excludes unavailable choices");
+    reach(mirror, A::Steps);
+    press(A::Confirm);
+    require(state.playOption == "MIRROR" && navigation.focused() == dropdown.triggerButton,
+            "turntable and confirm apply the new option and restore the trigger");
+    press(A::Confirm);
+    press(A::Back);
+    require(!dropdown.current.open && modal->root()->getVisible(), "Back dismisses only the dropdown");
+    auto *slider = modal->panel()->findViewByName("playback-rate-slider");
+    reach(slider, A::Steps);
+    auto *scroll = static_cast<ScrollView *>(modal->root()->findViewByName("playOptionsModalScroll"));
+    require(slider->getY() >= scroll->getContentY() &&
+            slider->getY() + slider->getHeight() <= scroll->getContentY() + scroll->getContentHeight(),
+            "the scroller reveals the entire focused slider");
+    press(A::Right);
+    require(state.playbackRatePercent == 105, "Right adjusts the playback rate one step");
+    press(A::Confirm);
+    press(A::Steps, -2);
+    require(state.playbackRatePercent == 95, "a turn adjusts the activated slider by the tick count");
+    press(A::Back);
+    require(modal->root()->getVisible() && navigation.focused() == slider,
+            "first Back leaves slider adjustment");
+    reach(modal->panel()->findViewByName("visible-time-input"), A::Next);
+    press(A::Right);
+    const int before = state.visibleTimeDurationMilliseconds;
+    press(A::Confirm);
+    require(state.visibleTimeDurationMilliseconds == before + 10, "the visible time stepper uses its normal callback");
+    press(A::Back);
+    require(!modal->root()->getVisible() && navigation.focused() == opener, "Back returns to the opener");
+    press(A::Confirm);
+    press(A::Options);
+    require(!modal->root()->getVisible() && state.playOption == "MIRROR",
+            "Play Options shortcut closes the retained modal without reverting changes");
+    rendering::window_width = oldWidth;
+    rendering::window_height = oldHeight;
+    rendering::compactMenuCanvasActive = oldCompact;
+  }
 }
 
 void testPlayOptionsChoiceCallbacksLocksAndPopupClosure() {
@@ -1969,6 +2068,7 @@ int main() {
   testViewerCanReselectRandomizedPlayOptions();
   testLaneOrderDraftTracksAuthoritativeSelectionAndProfile();
   testCustomLaneOrderRemainsVisibleInShuffleDropdown();
+  testFocusNavigatesTheRetainedPlayOptionsModal();
   testPlayOptionsChoiceCallbacksLocksAndPopupClosure();
   testScrollViewUsesPreciseWheelDeltaAndNaturalDirection();
   testScrollViewTargetsWheelEventPosition();

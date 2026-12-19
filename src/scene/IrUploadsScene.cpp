@@ -320,6 +320,7 @@ void IrUploadsScene::buildView() {
       ->setPadding(Edge::Top, embeddedTab ? tabTopInset : 0)
       ->setThemedBackgroundColor(app_theme::mainMenuBackdrop);
   addView(rootLayout);
+  rootLayout->setOnNavigationBack([this] { goBack(); });
 
   auto *header = new View();
   headerLayout = header;
@@ -479,8 +480,7 @@ void IrUploadsScene::buildView() {
     controller.toggle(attemptId);
     refreshUi();
   };
-  candidateList->onSelected = [this](const ir::IrUploadCandidateSummary &candidate,
-                                     int) {
+  candidateList->onActivated = [this](const ir::IrUploadCandidateSummary &candidate, int) {
     controller.toggle(candidate.result.attemptId);
     refreshUi();
   };

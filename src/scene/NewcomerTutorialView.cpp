@@ -144,6 +144,7 @@ NewcomerTutorialView::NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
   auto *skipButton = button(i18n::message("tutorial.controls.skip"));
   skipButton->setName("tutorialSkip");
   skipButton->setOnClickListener([this] { skip(); });
+  skipButton->setBackAction();
   footer->addView(skipButton);
   back_ = button(i18n::message("tutorial.controls.back"));
   back_->setName("tutorialBack");
@@ -156,6 +157,7 @@ NewcomerTutorialView::NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
                                   app_theme::primaryActionPressed);
   nextText_->setThemedColor([] { return app_theme::textOn(app_theme::primaryAction()); });
   next->setOnClickListener([this] { advance(); });
+  next->setDefaultFocus();
   footer->addView(next);
   panel_->addView(footer);
   addView(panel_);

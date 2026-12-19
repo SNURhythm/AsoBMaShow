@@ -24,7 +24,6 @@ target_sources(main PRIVATE
     IrUploadsScene.cpp
     KomboScene.cpp
     LibraryTasksScene.cpp
-    MainMenuBrowseInput.cpp
     MainMenuBrowsing.cpp
     MainMenuLibrary.cpp
     MainMenuPlayOptionsModal.cpp
@@ -55,6 +54,7 @@ target_sources(main PRIVATE
     ResultRecordsLoader.cpp
     ResultScene.cpp
     SceneManager.cpp
+    SceneNavigation.cpp
     SceneReturnTarget.cpp
     SettingsAudioVideoModel.cpp
     SettingsCacheMaintenance.cpp
