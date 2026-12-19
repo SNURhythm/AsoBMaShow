@@ -15,6 +15,14 @@ For eligible missing charts, **Download** replaces **PLAY**. The newcomer tour
 previews that button without starting a [GingerRush download](find-bms-and-downloads.md).
 Local import stays available and becomes the primary action when no table has charts.
 
+When indexing finishes, the built-in selector updates the selected chart's
+details and switches **Download** to **PLAY**. If the player kept that chart
+selected during the download, its preview starts once, even if a list update
+temporarily hid the row. The list centers the new row only if the old row was
+visible. Moving the selection, even away and back, cancels both the automatic
+scroll and the preview. A search or filter can hide the installed row while
+its details and **PLAY** remain available.
+
 The built-in selector's **Scroll** shortcut opens **Scroll Speed** in Play
 Options. It edits the same profile-wide Visible Time as Settings, in the
 selected Green Number or millisecond unit. Shorter times make notes scroll

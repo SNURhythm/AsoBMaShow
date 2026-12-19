@@ -7,6 +7,7 @@
 #include "SqliteRAII.h"
 #include "../Utils.h"
 #include "../path.h"
+#include "../targets.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -25,7 +26,7 @@ constexpr const char *kPlaylistDatabaseFileName = "music_playlist.db";
 constexpr const char *kChartDatabaseFileName = "chart.db";
 constexpr const char *kChartDatabaseSchema = "chart_library";
 constexpr const char *kChartMetaTable = "chart_library.chart_meta";
-constexpr int kMusicPlaylistDatabaseSchemaVersion = 1;
+constexpr int kMusicPlaylistDatabaseSchemaVersion = 2;
 
 using asobmshow::bms_metadata::normalizedHash;
 using asobmshow::bms_metadata::trimCopy;
@@ -496,22 +497,31 @@ bool normalizePlaylistItemMusicKeys(sqlite3 *db) {
 }
 
 bool migrateMusicPlaylistDatabaseSchema(sqlite3 *db) {
-  if (databaseUserVersion(db) >= kMusicPlaylistDatabaseSchemaVersion) {
+  const int version = databaseUserVersion(db);
+  if (version >= kMusicPlaylistDatabaseSchemaVersion) {
     return true;
   }
 
-  if (!backfillStoredChartPathFromMusicKey(db, "music_playlist_items") ||
-      !backfillStoredChartPathFromMusicKey(db, "music_now_playing_items") ||
-      !normalizeStoredPathColumn(db, "music_playlist_items", "chart_path") ||
-      !normalizePlaylistItemMusicKeys(db) ||
-      !normalizeStoredPathColumn(db, "music_now_playing_items", "chart_path") ||
-      !normalizeStoredPathColumn(db, "music_now_playing_items", "music_key",
-                                 "music_key_type = 'path'") ||
-      !normalizeStoredHashColumn(db, "music_playlist_items", "chart_md5") ||
-      !normalizeStoredHashColumn(db, "music_playlist_items", "chart_sha256") ||
-      !normalizeStoredHashColumn(db, "music_now_playing_items", "chart_md5") ||
-      !normalizeStoredHashColumn(db, "music_now_playing_items",
-                                 "chart_sha256")) {
+  if (version < 1 &&
+      (!backfillStoredChartPathFromMusicKey(db, "music_playlist_items") ||
+       !backfillStoredChartPathFromMusicKey(db, "music_now_playing_items"))) {
+    return false;
+  }
+  // Version 1 on iOS could retain absolute paths containing an old app UUID.
+  // Repair both the lookup key and the fallback path in the same transaction.
+  if ((version < 1 || TARGET_OS_IOS || TARGET_OS_SIMULATOR) &&
+      (!normalizeStoredPathColumn(db, "music_playlist_items", "chart_path") ||
+       !normalizePlaylistItemMusicKeys(db) ||
+       !normalizeStoredPathColumn(db, "music_now_playing_items", "chart_path") ||
+       !normalizeStoredPathColumn(db, "music_now_playing_items", "music_key",
+                                  "music_key_type = 'path'"))) {
+    return false;
+  }
+  if (version < 1 &&
+      (!normalizeStoredHashColumn(db, "music_playlist_items", "chart_md5") ||
+       !normalizeStoredHashColumn(db, "music_playlist_items", "chart_sha256") ||
+       !normalizeStoredHashColumn(db, "music_now_playing_items", "chart_md5") ||
+       !normalizeStoredHashColumn(db, "music_now_playing_items", "chart_sha256"))) {
     return false;
   }
 

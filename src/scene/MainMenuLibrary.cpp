@@ -67,15 +67,6 @@ bool pathWithin(const std::filesystem::path &path,
          *first != std::filesystem::path(".");
 }
 
-bool identityMatches(const FindBmsChartIdentity &target,
-                     const bms_parser::ChartMeta &candidate) {
-  const FindBmsChartIdentity current = findBmsChartIdentity(candidate);
-  if (!target.sha256.empty()) {
-    return current.sha256 == target.sha256;
-  }
-  return !target.md5.empty() && current.md5 == target.md5;
-}
-
 std::optional<std::filesystem::path> downloadedChartPathImpl(
     const std::vector<bms_parser::ChartMeta> &matchingCharts,
     const std::filesystem::path &downloadedPath,
@@ -107,6 +98,15 @@ FindBmsChartIdentity findBmsChartIdentity(const bms_parser::ChartMeta &meta) {
       .sha256 = canonicalHash(meta.SHA256, 64),
       .md5 = canonicalHash(meta.MD5, 32),
   };
+}
+
+bool identityMatches(const FindBmsChartIdentity &target,
+                     const bms_parser::ChartMeta &candidate) {
+  const FindBmsChartIdentity current = findBmsChartIdentity(candidate);
+  if (!target.sha256.empty()) {
+    return current.sha256 == target.sha256;
+  }
+  return !target.md5.empty() && current.md5 == target.md5;
 }
 
 std::optional<ChartMetaRecord> unzipAllRecord(int archiveCount) {

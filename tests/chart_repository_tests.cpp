@@ -1,4 +1,5 @@
 #include "../src/repositories/ChartRepository.h"
+#include "../src/repositories/ChartRepositoryInternal.h"
 #include "../src/ScratchlessGameplayPolicy.h"
 #include "../src/LongNoteModeUtils.h"
 #include "../src/repositories/ChartStorageIdentity.h"
@@ -37,7 +38,7 @@
 
 namespace {
 
-constexpr int kExpectedChartSchemaVersion = 17;
+constexpr int kExpectedChartSchemaVersion = 18;
 
 static_assert(std::is_move_constructible_v<ChartRepository::Session>);
 static_assert(std::is_move_assignable_v<ChartRepository::Session>);
@@ -2777,6 +2778,87 @@ void testLegacyIosContainerPathRebasesToCurrentDocuments() {
       "2887ECDB-CE93-49A5-97F6-A75107EDD35D/File Provider Storage/BMSFILES";
   assert(!chart_storage_identity::RebaseLegacyIOSDocumentsPath(
       externalPath, currentDocuments));
+
+  // GetDocumentsPath() appends an empty subpath, leaving a trailing slash.
+  const auto root = currentDocuments / "";
+  const auto zip = "BMS/Pack.zip/Folder/song.bms";
+  using chart_storage_identity::StoredIOSDocumentsPath;
+  assert(StoredIOSDocumentsPath(currentDocuments, root) == "Documents");
+  assert(StoredIOSDocumentsPath(root / zip, root) ==
+         std::filesystem::path("Documents") / zip);
+  assert(StoredIOSDocumentsPath(legacyPath / "song.bms", root) ==
+         "Documents/BMS/song.bms");
+  assert(!StoredIOSDocumentsPath(externalPath, root));
+  assert(!StoredIOSDocumentsPath(root / "../Documents-copy/song.bms", root));
+  assert(!StoredIOSDocumentsPath("Documents/BMS/song.bms", root));
+  assert(!StoredIOSDocumentsPath(
+      "/var/mobile/Containers/Data/Application/not-a-uuid/Documents/BMS", root));
+}
+
+void testIosUpdateRepairsPersistedChartPaths() {
+  TempDirectory temporary;
+  const auto path = temporary.path() / "ios-upgrade.db";
+  assert(ChartRepository(path).EnsureReady());
+  auto db = openDatabase(path);
+  const std::string old =
+      "/var/mobile/Containers/Data/Application/"
+      "FEA6861E-8321-4800-8A2B-F79AC5C8E564/Documents/BMS";
+  assert(db && execute(db.get(),
+      "INSERT INTO chart_meta(path,folder,md5,sha256,add_date) VALUES"
+      "('" + old + "/a.zip/song.bms','" + old + "/a.zip','m','s',123),"
+      "('" + old + "/loose.bms','" + old + "','m2','s2',234),"
+      "('Documents/BMS/loose.bms','" + old + "','m2','s2',567);"
+      "INSERT INTO folder(path,adddate) VALUES('" + old + "',456),('Documents/BMS',890);"
+      "INSERT INTO entries VALUES('" + old + "','bookmark',1),"
+      "('Documents/BMS','',0),('/external/BMS','external',0);"
+      "INSERT INTO archive_scan_cache(path,chart_count) VALUES('" + old + "/a.zip',1);"
+      "INSERT INTO chart_favorites(chart_path) VALUES('" + old + "/a.zip/song.bms');"
+      "INSERT INTO archive_unzip_recovery VALUES('" + old + "/a','" + old + "/a.zip','identity',0);"
+      "INSERT INTO archive_unzip_recovery VALUES"
+      "('Documents/BMS/b','Documents/BMS/old.zip','superseded',0),"
+      "('" + old + "/b','" + old + "/b.zip','current',1);"
+      "INSERT INTO chart_scan_checkpoint(id,last_path) VALUES(1,'" + old + "/a.zip');"
+      "INSERT INTO chart_scan_completed_archive(archive_path) VALUES('" + old + "/a.zip');"
+      "CREATE TABLE chart_meta_rebuild_add_dates(path TEXT PRIMARY KEY,add_date INTEGER) WITHOUT ROWID;"
+      "INSERT INTO chart_meta_rebuild_add_dates VALUES('" + old + "/song.bms',789);"
+      "CREATE TRIGGER interrupt BEFORE UPDATE ON archive_unzip_recovery "
+      "BEGIN SELECT RAISE(ABORT,'interrupted'); END;"));
+
+  using chart_repository_detail::MigrateIOSDocumentsPaths;
+  assert(!MigrateIOSDocumentsPaths(db.get()));
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_meta WHERE path LIKE '/var/%'") == 2);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_unzip_recovery") == 3);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_scan_checkpoint") == 1);
+  assert(execute(db.get(), "DROP TRIGGER interrupt"));
+  assert(MigrateIOSDocumentsPaths(db.get()));
+  assert(MigrateIOSDocumentsPaths(db.get()));
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_meta") == 2);
+  assert(queryInt(db.get(), "SELECT add_date FROM chart_meta WHERE "
+                  "path='Documents/BMS/a.zip/song.bms' AND folder='Documents/BMS/a.zip'") == 123);
+  assert(queryInt(db.get(), "SELECT add_date FROM chart_meta WHERE "
+                  "path='Documents/BMS/loose.bms' AND folder='Documents/BMS'") == 234);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM folder") == 1);
+  assert(queryInt(db.get(), "SELECT adddate FROM folder WHERE path='Documents/BMS'") == 456);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_scan_checkpoint") == 0);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_scan_completed_archive") == 0);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM entries") == 2);
+  assert(queryInt(db.get(), "SELECT primary_storage_folder FROM entries "
+                  "WHERE path='Documents/BMS' AND ios_bookmark='bookmark'") == 1);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM entries "
+                  "WHERE path='/external/BMS' AND ios_bookmark='external'") == 1);
+  assert(queryInt(db.get(), "SELECT chart_count FROM archive_scan_cache "
+                  "WHERE path='Documents/BMS/a.zip'") == 1);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_favorites "
+                  "WHERE chart_path='Documents/BMS/a.zip/song.bms'") == 1);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_unzip_recovery "
+                  "WHERE output_folder='Documents/BMS/a' AND archive_path='Documents/BMS/a.zip' "
+                  "AND archive_key='identity'") == 1);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_unzip_recovery") == 2);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM archive_unzip_recovery "
+                  "WHERE output_folder='Documents/BMS/b' AND archive_path='Documents/BMS/b.zip' "
+                  "AND archive_key='current' AND delete_original=1") == 1);
+  assert(queryInt(db.get(), "SELECT add_date FROM chart_meta_rebuild_add_dates "
+                  "WHERE path='Documents/BMS/song.bms'") == 789);
 }
 
 const ChartEntry *entryAtPath(const std::vector<ChartEntry> &entries,
@@ -4922,6 +5004,7 @@ int main(int argc, char **argv) {
   testUnicodeSolidArchiveNameSurvivesScanAndBrowsing();
   testChartMigrationReleaseFailureDoesNotReportSuccess();
   testLegacyIosContainerPathRebasesToCurrentDocuments();
+  testIosUpdateRepairsPersistedChartPaths();
   testFindBmsDownloadEntrySelectionLifecycle();
   testFindBmsDownloadEntryRejectsIneligiblePaths();
   testFindBmsDownloadEntryMigratesLegacyAndNormalizesDuplicates();

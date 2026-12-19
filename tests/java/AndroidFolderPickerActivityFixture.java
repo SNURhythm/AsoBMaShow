@@ -115,6 +115,20 @@ public final class AndroidFolderPickerActivityFixture {
                     throw new AssertionError("Incomplete listing must preserve the previous cache: " + issue);
                 }
             }
+            provider.issue = null;
+            for (String[] row : new String[][] {
+                    {null, "song.bms", "file"}, {"", "folder", Document.MIME_TYPE_DIR},
+                    {"new", null, "file"}, {"new", "", Document.MIME_TYPE_DIR},
+                    {"new", "folder", null}, {"new", "folder", ""}}) {
+                provider.rows = new String[][] {{"other", "other.bms", "file"}, row};
+                String result = activity.visitChartTree("content://tree", (path, document) -> {
+                    throw new AssertionError("An incomplete directory reached the chart visitor");
+                }, () -> false);
+                if (!result.startsWith(PickerActivity.ERROR_PREFIX) || provider.openCursors != 0
+                        || !original.equals(activity.chartIdsByTree.get("content://tree"))) {
+                    throw new AssertionError("Missing provider metadata must prevent reconciliation");
+                }
+            }
             return;
         }
         if (scenario.equals("chart-stop")) {

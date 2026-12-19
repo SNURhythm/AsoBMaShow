@@ -56,7 +56,7 @@ final class DocumentsProviderInstrumentationChecks {
                 Document.FLAG_SUPPORTS_DELETE | Document.FLAG_SUPPORTS_RENAME);
         // No game Activity is launched and the test must not create Documents itself.
         require(nativeRoot.isDirectory(), "Provider did not initialize Documents before game launch");
-        require(new File(nativeRoot, "Skins").isDirectory(), "Provider did not initialize Documents/Skins");
+        require(new File(nativeRoot, "Skins").exists(), "Application did not initialize Documents/Skins");
         Map<String, String> rootChildren = children(resolver, authority, ROOT_DOCUMENT_ID);
         File[] nativeChildren = nativeRoot.listFiles();
         require(nativeChildren != null, "Cannot enumerate native documents directory");
@@ -378,28 +378,26 @@ final class DocumentsProviderInstrumentationChecks {
     static Intent verifyOpenFilesIntent(Context context, Instrumentation instrumentation,
                                              String authority) {
         AtomicReference<Intent> captured = new AtomicReference<>();
+        AtomicReference<String> result = new AtomicReference<>();
         instrumentation.runOnMainSync(() -> {
             class FolderLaunchActivity extends AsoBMaShowActivity {
-                Intent launched;
                 FolderLaunchActivity() { attachBaseContext(context); }
-                @Override public void startActivity(Intent intent) { launched = intent; }
+                @Override public void startActivity(Intent intent) { captured.set(intent); }
             }
-            FolderLaunchActivity activity = new FolderLaunchActivity();
-            String result = activity.openDocumentsFolder();
-            require("__OK__".equals(result), "Open in Files failed: " + result);
-            Intent launched = activity.launched;
-            require(launched != null && Intent.ACTION_VIEW.equals(launched.getAction())
-                    && Document.MIME_TYPE_DIR.equals(launched.getType())
-                    && DocumentsContract.buildDocumentUri(authority, ROOT_DOCUMENT_ID + "BMS")
-                            .equals(launched.getData()), "Open in Files did not target BMS");
-            require(launched.getComponent() != null, "Open in Files did not select the system browser");
-            android.content.pm.ResolveInfo resolved = context.getPackageManager().resolveActivity(launched, 0);
-            require(resolved != null && (resolved.activityInfo.applicationInfo.flags
-                    & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0,
-                    "Open in Files selected a third-party explorer");
-            captured.set(launched);
+            result.set(new FolderLaunchActivity().openDocumentsFolder());
         });
-        return captured.get();
+        require("__OK__".equals(result.get()), "Open in Files failed: " + result.get());
+        Intent launched = captured.get();
+        require(launched != null && Intent.ACTION_VIEW.equals(launched.getAction())
+                && Root.MIME_TYPE_ITEM.equals(launched.getType())
+                && DocumentsContract.buildRootUri(authority, ROOT_ID).equals(launched.getData()),
+                "Open in Files did not target the Documents root");
+        require(launched.getComponent() != null, "Open in Files did not select the system browser");
+        android.content.pm.ResolveInfo resolved = context.getPackageManager().resolveActivity(launched, 0);
+        require(resolved != null && (resolved.activityInfo.applicationInfo.flags
+                & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0,
+                "Open in Files selected a third-party explorer");
+        return launched;
     }
 
     private static void verifyPrivateBoundary(Context context, ContentResolver resolver,

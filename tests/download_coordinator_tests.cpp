@@ -105,10 +105,48 @@ static void testFullHistoryCallbacks(const std::filesystem::path &directory, nlo
   indexed["result"]["outputPath"] = indexed["result"]["artifact"]["destinationPath"];
   indexed["result"]["artifact"] = nullptr;
   active["state"] = State::Transferring;
+  active["revision"] = 9; // The next checkpoint needs another digit.
   active["result"] = nullptr;
   active.erase("publicationPrepared");
   constexpr auto limit = 4 * 1024 * 1024;
   rows.back()["message"].get_ref<std::string &>().append(limit - document.dump().size(), 'x');
+  std::ofstream(directory / "jobs.json") << document.dump();
+
+  {
+    // Background expiration stops the native task even if its message does
+    // not fit. Late callbacks must not bring that attempt back to life.
+    int cancelled = 0, finished = 0;
+    CoordinatorHooks expiry;
+    expiry.cancelTransfer = [&](const Job &job) { assert(job.id == transfer); ++cancelled; };
+    expiry.finishActivity = [&](const Job &job, bool success) {
+      assert(job.id == transfer && !success);
+      ++finished;
+    };
+    DownloadCoordinator service(directory, expiry);
+    service.setForeground(true);
+    service.interrupt(transfer, 0, "Paused in background. Retry when the app is open.");
+    assert(cancelled == 1 && finished == 1 && !service.isCurrentTransfer(transfer, 0));
+    service.transferFailed(transfer, 0, "Late cancellation callback");
+    assert(finished == 1 && service.get(transfer)->state == State::Failed);
+    assert(!service.error().empty());
+    assert(service.forget(rows.back().at("id").get<std::string>()));
+    assert(service.retry(transfer) && service.error().empty());
+    assert(service.get(transfer)->attempt == 1);
+  }
+  std::ofstream(directory / "jobs.json") << document.dump();
+  {
+    DownloadCoordinator service(directory, {});
+    assert(service.cancel(transfer));
+    const auto saved = JobStore(directory).get(transfer);
+    assert(saved && saved->state == State::Cancelled && saved->revision == 10);
+  }
+  std::ofstream(directory / "jobs.json") << document.dump();
+  {
+    DownloadCoordinator service(directory, {});
+    service.interrupt(transfer, 0, "Runtime expired");
+    assert(!service.error().empty() && service.forget(transfer));
+    assert(!JobStore(directory).get(transfer));
+  }
   std::ofstream(directory / "jobs.json") << document.dump();
 
   int reports = 0;
@@ -228,11 +266,51 @@ static void testFullHistoryRecovery(const std::filesystem::path &root) {
   assert(job.result->pendingArtifact->destinationPath == root / "library/song.zip");
 }
 
+static void testLongDiagnostics(const std::filesystem::path &root) {
+  const auto directory = root / "long-diagnostics";
+  const std::string prefix(8191, 'x');
+  const std::string message = prefix + "曲" + prefix + "曲";
+  std::string imported, failed;
+  {
+    std::promise<bool> finished;
+    auto completion = finished.get_future();
+    CoordinatorHooks hooks;
+    hooks.startTransfer = [](const Job &, const auto &) { return std::string{}; };
+    hooks.importArchive = [&](const Job &, const auto &, auto &, auto, auto) {
+      return BmsSearchResult{.status = BmsSearchResult::Status::Downloaded,
+                             .message = message, .outputPath = root / "library/song"};
+    };
+    hooks.finishActivity = [&](const Job &job, bool success) {
+      if (job.id == imported) finished.set_value(success);
+    };
+    DownloadCoordinator service(directory, hooks);
+    service.setForeground(true);
+    service.enableImports(true);
+    imported = service.submit(request(root)).id;
+    const auto file = root / "completed";
+    std::ofstream(file) << "archive";
+    assert(service.acceptFile(imported, 0, file));
+    assert(completion.wait_for(5s) == std::future_status::ready && completion.get());
+    assert(service.get(imported)->state == State::Complete);
+    assert(service.setLibraryError(imported, message));
+    failed = service.submit(request(root)).id;
+    service.transferFailed(failed, 0, message);
+    assert(service.error().empty());
+  }
+  DownloadCoordinator reopened(directory, {});
+  const auto job = reopened.get(imported);
+  assert(job && job->state == State::Complete && job->result && job->libraryError == prefix);
+  assert(!job->message.empty() && job->message.size() <= 16384 &&
+         job->message == job->result->message && message.starts_with(job->message));
+  assert(reopened.get(failed)->state == State::Failed && reopened.get(failed)->message == prefix);
+}
+
 int main() {
   const auto root = std::filesystem::temp_directory_path() /
       ("asobms-download-coordinator-" + std::to_string(std::random_device{}()));
   testRetireOldestIndexedDownload(root);
   testFullHistoryRecovery(root);
+  testLongDiagnostics(root);
   std::vector<std::string> started, stopped;
   CoordinatorHooks hooks;
   hooks.startTransfer = [&](const Job &job, const auto &) {
@@ -329,8 +407,9 @@ int main() {
     const auto job = service.submit(request(root));
     const auto queued = service.submit(request(root));
     assert(service.get(queued.id)->state == State::Queued);
-    service.interrupt(job.id, "Runtime expired");
+    service.interrupt(job.id, job.attempt, "Runtime expired");
     assert(service.get(job.id)->state == State::Failed);
+    assert(!service.setContinuedProcessing(job.id, job.attempt, true));
     assert(!service.isCurrentTransfer(job.id, job.attempt));
     assert(service.get(queued.id)->state == State::Transferring);
     service.transferFailed(job.id, job.attempt, "Late cancellation callback");
@@ -338,6 +417,14 @@ int main() {
     service.cancel(queued.id);
     assert(service.retry(job.id));
     assert(service.get(job.id)->attempt == job.attempt + 1);
+    // A delayed iOS task enumeration can deliver the old attempt after Retry.
+    const auto stopCount = stopped.size();
+    assert(!service.setContinuedProcessing(job.id, job.attempt, true));
+    assert(service.setContinuedProcessing(job.id, job.attempt + 1, true));
+    assert(!service.setContinuedProcessing(job.id, job.attempt, false));
+    service.interrupt(job.id, job.attempt, "Previous runtime expired");
+    assert(service.isCurrentTransfer(job.id, job.attempt + 1));
+    assert(stopped.size() == stopCount);
     service.cancel(job.id);
   }
   {
@@ -357,7 +444,7 @@ int main() {
     service.acceptFile(job.id, job.attempt, file);
     service.enableImports(true);
     assert(entered.get_future().wait_for(5s) == std::future_status::ready);
-    service.interrupt(job.id, "Runtime expired");
+    service.interrupt(job.id, job.attempt, "Runtime expired");
     released.set_value();
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (service.get(job.id)->state == State::Importing && std::chrono::steady_clock::now() < deadline)

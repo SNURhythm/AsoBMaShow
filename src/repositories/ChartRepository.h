@@ -426,6 +426,9 @@ public:
     int CountChartMeta(const ChartMetaQuery &query);
     int FindChartMetaIndex(const ChartMetaQuery &query,
                            const std::filesystem::path &path);
+    // Lookup across missing and installed table/course entries in display order.
+    int FindDifficultyEntryIndex(const ChartMetaQuery &query,
+                                 const std::string &hash);
     bool DeleteChartMeta(std::filesystem::path path);
     int DeleteChartMetaInDirectory(const std::filesystem::path &directory);
     bool DeleteArchiveRecords(const std::filesystem::path &archivePath);

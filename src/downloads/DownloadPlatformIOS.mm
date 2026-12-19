@@ -127,10 +127,9 @@ AsoDownloadHost *host() {
       BOOL registered = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:identifier
           usingQueue:dispatch_get_main_queue() launchHandler:^(__kindof BGTask *task) {
         try {
-          auto owner = downloads::service(); const auto current = owner->get(job.id);
+          auto owner = downloads::service();
           if (![self.runtimeRevisions[description] isEqualToNumber:revision] ||
-              !current || current->attempt != job.attempt || downloads::terminal(current->state) ||
-              current->state == downloads::State::NeedsAttention) {
+              !owner->setContinuedProcessing(job.id, job.attempt, true)) {
             [task setTaskCompletedWithSuccess:NO]; return;
           }
           self.continued[description] = task;
@@ -138,15 +137,12 @@ AsoDownloadHost *host() {
             dispatch_async(dispatch_get_main_queue(), ^{
               if (![self.runtimeRevisions[description] isEqualToNumber:revision]) return;
               try {
-                const auto current = downloads::service()->get(job.id);
-                if (current && current->attempt == job.attempt)
-                  downloads::service()->interrupt(job.id, "Background runtime ended. Retry to continue.");
+                downloads::service()->interrupt(job.id, job.attempt, "Background runtime ended. Retry to continue.");
               } catch (...) {}
               [self stop:description];
               [self finishRuntime:description success:NO];
             });
           };
-          owner->setContinuedProcessing(job.id, true);
           if ([task isKindOfClass:BGContinuedProcessingTask.class]) {
             auto continued = (BGContinuedProcessingTask *)task;
             continued.progress.totalUnitCount = 1000;
@@ -182,9 +178,7 @@ AsoDownloadHost *host() {
   const auto key = identity(description);
   if (key) {
     try {
-      const auto current = downloads::service()->get(key->first);
-      if (current && current->attempt == key->second)
-        downloads::service()->setContinuedProcessing(key->first, false);
+      downloads::service()->setContinuedProcessing(key->first, key->second, false);
     } catch (...) {}
   }
 }
@@ -400,15 +394,13 @@ void prepareApplicationLaunch() {
   [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
       usingBlock:^(NSNotification *) {
     try { setGameForeground(false); } catch (...) {}
-    try {
-
-    } catch (...) {}
     [host().foreground getAllTasksWithCompletionHandler:^(NSArray<__kindof NSURLSessionTask *> *tasks) {
       dispatch_async(dispatch_get_main_queue(), ^{
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) return;
         for (NSURLSessionTask *task in tasks) {
           if (host().continued[task.taskDescription]) continue;
           const auto key = identity(task.taskDescription); if (!key) continue;
-          try { service()->interrupt(key->first, "Paused in background. Retry when the app is open."); } catch (...) {}
+          try { service()->interrupt(key->first, key->second, "Paused in background. Retry when the app is open."); } catch (...) {}
         }
       });
     }];

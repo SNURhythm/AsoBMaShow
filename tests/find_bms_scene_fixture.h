@@ -101,6 +101,7 @@ public:
   struct { std::atomic_bool storageMaintenanceActive = false, backgroundTasksPausedForForegroundScene = false, appInBackground = false;
     struct { bool findBmsSkipUnarchivingForNonSolidArchives = true; storage_management::StoragePreferences storagePreferences; } settings; } context;
   bool queuedDownloadRunning_ = false, queuedDownloadRetry_ = false;
+  bool queuedDownloadAwaitingIndex_ = false;
   std::chrono::steady_clock::time_point queuedDownloadUpdateAt_{};
   std::string queuedDownloadSnapshot_;
   bool findBmsAwaitingConfirmation = false;
@@ -225,6 +226,10 @@ void testConfirmationReopenPreservesPendingArtifact() {
   assert(scene.findBmsModalChart.meta.SHA256 == "original");
   assert(scene.findBmsResult.pendingArtifact->sourcePath == "staged.zip");
   assert(calls.lookups == 0 && calls.resolutions == 0);
+  scene.findBmsResult.queuedDownloadId = "awaiting-decision";
+  scene.callbacks_.readDownload = [](const auto &) { return std::optional<downloads::Job>{}; };
+  scene.showFindBmsModal(scene.findBmsModalChart, true);
+  assert(scene.findBmsResult.pendingArtifact && !scene.findBmsAwaitingConfirmation);
 }
 
 void testImmediateArtifactCompletionKeepsActionsGatedUntilHandoff() {
@@ -441,6 +446,27 @@ void testSharedDownloadStaysInFindBms() {
   scene.updateQueuedDownload(true);
   assert(!scene.inProgress() && scene.modal.visible && scene.indexed.empty());
   assert(navigations == 0); // Completion never opens Tasks or indexes the shared job twice.
+
+  // A successful transfer can finish before the library publishes its rows.
+  // Reopening that chart must not offer a second transfer in the meantime.
+  const ChartMetaRecord selected{{"sha", "md5", "Title", "Artist"}};
+  scene.findBmsModalChart = selected;
+  job.result->status = BmsSearchResult::Status::Downloaded;
+  ++job.revision;
+  scene.updateQueuedDownload(true);
+  scene.hideFindBmsModal();
+  scene.showFindBmsModal(selected, true);
+  assert(scene.modal.visible && !scene.findBmsAwaitingConfirmation);
+  assert(scene.findBmsResult.queuedDownloadId == job.id);
+  scene.hideFindBmsModal();
+  scene.showFindBmsModal({{"other", "different", "Title", "Artist"}}, true);
+  assert(scene.findBmsAwaitingConfirmation && scene.findBmsResult.queuedDownloadId.empty());
+  scene.hideFindBmsModal();
+  job.libraryAcknowledged = true;
+  scene.findBmsResult.queuedDownloadId = job.id;
+  scene.findBmsModalChart = selected;
+  scene.showFindBmsModal(selected, true);
+  assert(scene.findBmsAwaitingConfirmation && scene.findBmsResult.queuedDownloadId.empty());
 }
 
 void testQueuedDownloadHandoffDoesNotIndexOrCancelOnSceneClose() {

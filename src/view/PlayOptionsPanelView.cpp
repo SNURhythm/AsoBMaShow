@@ -4,7 +4,6 @@
 
 #include "../AssistOptionUtils.h"
 #include "../scene/SettingsSceneShared.h"
-#include "../settings/NumericInput.h"
 #include "../LongNoteModeUtils.h"
 #include "../scene/play/Pacemaker.h"
 #include "Button.h"
@@ -343,16 +342,8 @@ PlayOptionsPanelView::PlayOptionsPanelView(
   visibleTimeInput = settings_scene::makeTextInput(metrics, 96);
   visibleTimeInput->setName("visible-time-input");
   visibleTimeInput->onEditingFinished([this](const std::string &text) {
-    const auto value = player_settings::parseInteger(text);
-    // Multiple millisecond durations can display the same green number.
-    const int current = state.visibleTimeDurationMilliseconds;
-    if (!value || text == settings_scene::formatVisibleTimeInputValue(current, state.visibleTimeUseMilliseconds)) {
-      changeVisibleTime(current);
-      return;
-    }
-    changeVisibleTime(state.visibleTimeUseMilliseconds
-        ? std::clamp(*value, AppSettings::kMinVisibleTimeMs, AppSettings::kMaxVisibleTimeMs)
-        : AppSettings::greenNumberToDurationMilliseconds(*value));
+    changeVisibleTime(settings_scene::editedVisibleTimeMilliseconds(
+        text, state.visibleTimeDurationMilliseconds, state.visibleTimeUseMilliseconds));
   });
   auto *reset = settings_scene::makeResetButton(metrics);
   reset->setName("visible-time-reset");

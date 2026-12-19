@@ -2,14 +2,12 @@
 #include "LegacyScancodeMigration.h"
 
 #include "../AtomicFile.h"
-
-#include "../../yoga/lib/nlohmann/json.hpp"
+#include "../VersionedJson.h"
 
 #include <algorithm>
-#include <fstream>
+#include <cstdint>
 #include <stdexcept>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace {
@@ -437,39 +435,32 @@ InputProfileLoadResult defaultsResult(InputProfileLoadStatus status,
 
 InputProfileLoadResult
 InputProfileStore::load(const std::filesystem::path &path) {
-  std::error_code filesystemError;
-  const bool exists = std::filesystem::exists(path, filesystemError);
-  if (filesystemError) {
-    return defaultsResult(InputProfileLoadStatus::InvalidDocument,
-                          "Unable to inspect input profile: " +
-                              filesystemError.message());
-  }
-  if (!exists) {
+  const auto loaded = versioned_json::loadObject(path);
+  if (loaded.status == versioned_json::LoadStatus::Missing) {
     return defaultsResult(InputProfileLoadStatus::MissingDefaults,
                           "Input profile is missing; using defaults.");
   }
 
+  if (loaded.status == versioned_json::LoadStatus::IoError) {
+    return defaultsResult(InputProfileLoadStatus::IoError,
+                          "Unable to read input profile.");
+  }
+  if (loaded.status != versioned_json::LoadStatus::Loaded) {
+    return defaultsResult(InputProfileLoadStatus::InvalidDocument,
+                          "Invalid input profile document.");
+  }
   try {
-    std::ifstream input(path, std::ios::binary);
-    if (!input.is_open()) {
+    const auto &document = loaded.document;
+    const auto &version = document.at("schemaVersion");
+    if (!version.is_number_integer() ||
+        (!version.is_number_unsigned() && version.get<std::int64_t>() < 0)) {
       return defaultsResult(InputProfileLoadStatus::InvalidDocument,
-                            "Unable to open input profile.");
+                            "Input profile schema version is unsupported.");
     }
-
-    const Json document = Json::parse(input);
-    if (!document.is_object()) {
-      return defaultsResult(InputProfileLoadStatus::InvalidDocument,
-                            "Input profile root must be an object.");
-    }
-
-    const int schemaVersion = document.at("schemaVersion").get<int>();
+    const auto schemaVersion = version.get<std::uint64_t>();
     if (schemaVersion > InputProfile::kSchemaVersion) {
       return defaultsResult(InputProfileLoadStatus::FutureVersion,
                             "Input profile uses a future schema version.");
-    }
-    if (schemaVersion < 0 || schemaVersion > InputProfile::kSchemaVersion) {
-      return defaultsResult(InputProfileLoadStatus::InvalidDocument,
-                            "Input profile schema version is unsupported.");
     }
 
     const auto &bindings = document.at("bindings");

@@ -103,12 +103,18 @@ inline std::string chartArtworkOrderBy(std::string_view alias) {
          aliasText + ".banner), '') IS NOT NULL THEN 1 ELSE 2 END";
 }
 
+// Match normalizedHash on imported text. SQLite's default trim only removes
+// spaces, leaving tabs and line endings in otherwise identical chart IDs.
+inline std::string trimmedSqlText(std::string_view expression) {
+  return "trim(" + std::string(expression) + ", char(9,10,11,12,13,32))";
+}
+
 inline std::string normalizedSqlHash(std::string_view expression) {
-  return "lower(trim(" + std::string(expression) + "))";
+  return "lower(" + trimmedSqlText(expression) + ")";
 }
 
 inline std::string sqlTextHasValue(std::string_view expression) {
-  return "NULLIF(TRIM(" + std::string(expression) + "), '') IS NOT NULL";
+  return "NULLIF(" + trimmedSqlText(expression) + ", '') IS NOT NULL";
 }
 
 inline std::string legacyBmsRelativePathExpr(std::string_view expression) {
@@ -124,11 +130,13 @@ inline std::string storedOrLegacyBmsPathMatchCondition(
     std::string_view chartPathExpression) {
   const std::string storedPath(storedPathExpression);
   const std::string chartPath(chartPathExpression);
-  return storedPath + " != '' AND " + chartPath + " != '' AND (" +
-         chartPath + " = " + storedPath + " OR " + chartPath + " = '" +
-         std::string(kStoredDocumentsBmsPrefix) + "' || " + storedPath +
-         " OR " + storedPath + " = '" +
-         std::string(kStoredDocumentsBmsPrefix) + "' || " + chartPath + ")";
+  const std::string prefix = "'" + std::string(kStoredDocumentsBmsPrefix) + "'";
+  // Derive both spellings from the outer row so SQLite can seek by chart
+  // path. The old prefix comparison was case sensitive, unlike LIKE.
+  return storedPath + " != '' AND " + chartPath + " != '' AND " + chartPath +
+         " IN (" + storedPath + ", " + prefix + " || " + storedPath +
+         ", CASE WHEN instr(" + storedPath + ", " + prefix + ") = 1 THEN substr(" +
+         storedPath + ", length(" + prefix + ") + 1) ELSE " + storedPath + " END)";
 }
 
 inline std::string boundNormalizedHashMatchCondition(

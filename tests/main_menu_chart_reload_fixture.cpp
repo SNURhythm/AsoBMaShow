@@ -4,14 +4,24 @@
 #include <atomic>
 #include <array>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_set>
 constexpr int kNoClearTypeRank=-1;
 using path_t = std::filesystem::path;
 path_t fspath_to_path_t(const std::filesystem::path &path) { return path; }
+namespace bms_parser {
+struct ChartMeta {
+  std::filesystem::path BmsPath;
+  std::string Title, Artist, SubTitle, SHA256, MD5;
+};
+}
+struct BmsSearchService {
+  static bool canDownload(const std::string &hash) { return hash.size()==32; }
+};
 struct ChartMetaRecord {
-  struct { std::filesystem::path BmsPath; std::string Title, Artist; } meta;
+  bms_parser::ChartMeta meta;
   std::string difficultyTableLabels;
   bool unzipAll=false, courseStart=false, unavailable=false, solidArchive=false, addRecommendedGoals=false;
   std::optional<int> randomSelect;
@@ -27,9 +37,17 @@ struct ChartMetaQuery {
   bool operator==(const ChartMetaQuery &) const = default;
 };
 namespace i18n { std::string tr(const char *key) { return key; } }
+namespace kombo { int today() { return 1; } }
+namespace archive_file { void appendDebugLogLine(const char *) {} }
+struct ImageView { static void dropAllCache() {} };
 void SDL_Log(const char *, ...) {}
 namespace main_menu_library {
 // AVAILABILITY_CACHE
+// IDENTITY_HELPERS
+std::optional<ChartMetaRecord> findBmsUnfilteredHandoffRecord(
+    const std::optional<ChartMetaRecord> &row, const std::filesystem::path &path) {
+  return row && row->meta.BmsPath==path ? row : std::nullopt;
+}
 // SELECTION_HELPERS
 ChartMetaRecord unzipAllRecord(int) { return {.unzipAll=true}; }
 constexpr std::array kChartSelectorRandomFilters{0, 1, 2};
@@ -63,6 +81,24 @@ struct ChartRepository {
         if (rows[i].meta.BmsPath==path) return i;
       return -1;
     }
+    int FindDifficultyEntryIndex(const ChartMetaQuery &query, const std::string &hash) const {
+      if (!query.scopeAllowed) return -1;
+      for (int i=0; i<int(rows.size()); ++i)
+        if (rows[i].meta.MD5==hash || rows[i].meta.SHA256==hash) return i;
+      return -1;
+    }
+    std::vector<bms_parser::ChartMeta> SelectChartMetaByHash(
+        const std::string &sha, const std::string &md5) const {
+      for (const auto &row : rows)
+        if (!row.unavailable && main_menu_library::identityMatches({sha,md5},row.meta))
+          return {row.meta};
+      return {};
+    }
+    std::optional<ChartMetaRecord> SelectChartMetaByPaths(
+        const std::array<std::filesystem::path,1> &paths) const {
+      for (const auto &row : rows) if (row.meta.BmsPath==paths.front()) return row;
+      return std::nullopt;
+    }
   };
 };
 struct Recycler {
@@ -71,7 +107,8 @@ struct Recycler {
   std::function<const ChartMetaRecord &(int)> provider;
   std::function<void(const ChartMetaRecord &, int)> onSelected;
   int size() const { return count; }
-  int getHeight() const { return 300; }
+  int height=300;
+  int getHeight() const { return height; }
   const ChartMetaRecord &get(int i) const { return provider(i); }
   void setItemProvider(int size, decltype(provider) value) {
     count=size; provider=std::move(value); selectedIndex=-1; scrollOffset=0;
@@ -116,7 +153,33 @@ struct MainMenuScene {
   void reloadChartListForFolderSelection() { reloadChartList(); }
   std::atomic_bool willStart=false;
   std::optional<std::filesystem::path> pendingSelectChartPath;
+  struct PendingFindBmsSelectionHandoff {
+    std::filesystem::path chartPath;
+    main_menu_library::FindBmsChartIdentity targetIdentity;
+    std::uint64_t selectionGeneration;
+  };
+  struct Tasks {
+    std::vector<PendingFindBmsSelectionHandoff> completions;
+    auto takeDownloadedIndexCompletions() { return std::exchange(completions, {}); }
+  } tasks;
+  std::mutex findBmsSelectionHandoffMutex;
+  std::optional<PendingFindBmsSelectionHandoff> pendingFindBmsSelectionHandoff;
+  std::atomic_bool tasksModalOpenRequested=false;
+  int assignmentDayId=kombo::today();
+  bool selectorTabActive() const { return true; }
+  void showTasksModal() {}
+  void reloadScoreClearRanks() {}
+  void requestLibraryReload(bool);
+  void applyPendingUiUpdates();
+  enum class AutoSelectionPreview { Suppress, Load };
+  void selectChartByPathAfterReload(const std::filesystem::path &, AutoSelectionPreview) {
+    assert(false && "a stale completion must not take over a resolved selection");
+  }
+  int downloadRequests=0;
+  void showFindBmsModal(const ChartMetaRecord &) { ++downloadRequests; }
+  void openFindBmsForSelection();
   struct {
+    Tasks *chartLibraryTasks=nullptr;
     std::atomic_bool chartLibraryListReloadRequested=false,
                      chartLibraryFoldersReloadRequested=false;
     struct Repository {
@@ -126,9 +189,18 @@ struct MainMenuScene {
     } chartRepository, scoreRepository;
   } context;
   unsigned libraryRevision=1, scoreClearRanksRevision=1;
+  std::uint64_t chartSelectionGeneration=0, findBmsSelectionGenerationAtDownloadStart=0;
   struct { bool inProgress() const { return false; } } replayExportJob_;
   bool archiveUnzipInProgress() const { return false; }
-  std::filesystem::path playedPath, previewPath;
+  std::filesystem::path playedPath, previewPath, artworkForChart;
+  bool loadChartArtworkIfAllowed(const bms_parser::ChartMeta &meta) {
+    artworkForChart=meta.BmsPath;
+    return true;
+  }
+  void requestChartPreview(const bms_parser::ChartMeta &meta, bool bypassDebounce) {
+    assert(bypassDebounce && previewPath.empty());
+    previewPath=meta.BmsPath;
+  }
   struct Records { std::filesystem::path path;
     void showChart(const ChartMetaRecord &record) { path=record.meta.BmsPath; }
   } records;
@@ -164,15 +236,155 @@ struct MainMenuScene {
   void refreshPlayOptionButtons() {}
   void refreshLongNoteModeButtons() {}
   void refreshAssistOptionButtons() {}
-  void refreshSelectedChartActionState() {}
+  bool downloadVisible=false, playable=false;
+  void refreshRankingsButton() {}
+  void refreshReplayAvailability(const ChartMetaRecord *) {}
+  void setPlayableChartActionsVisible(bool visible, bool=true) { playable=visible; }
+  void setUnzipButtonVisible(bool) {}
+  void refreshUnzipButtonForSelection(const ChartMetaRecord *) {}
+  void setFindBmsButtonVisible(bool visible) { downloadVisible=visible; }
+  void refreshStartButtonForActiveFolder() {}
+  void refreshSelectedChartActionState();
   void refreshChartListActions(int) {}
   void reloadFolderItems(bool) { assignmentAllowlistReady=false; }
   void refreshLongNoteModeClearRankViews();
   void prepareAssignmentChartQuery() { assignmentAllowlistReady=true; }
   void reloadChartList(bool preserveViewState=false);
+  int restoreMissingChartSelection(const ChartMetaQuery &, ChartMetaRecord &);
 };
 // PRODUCTION_METHODS
+void checkDownloadReload() {
+  enum class Move { None, ToPlayable, ToMissing, AwayAndBack, ScrolledAway,
+                    RebuiltList, BeforeLayout, FilteredOut, Untracked };
+  for (auto move : {Move::None, Move::ToPlayable, Move::ToMissing, Move::AwayAndBack,
+                    Move::ScrolledAway, Move::RebuiltList, Move::BeforeLayout,
+                    Move::FilteredOut, Move::Untracked}) {
+    MainMenuScene scene;
+    auto &rows=scene.chartSession->rows;
+    constexpr int available=148; // Cross a page boundary on installation.
+    for (int i=0; i<available; ++i) {
+      ChartMetaRecord song;
+      song.meta.BmsPath=std::to_string(i)+".bms";
+      rows.push_back(song);
+    }
+    ChartMetaRecord target;
+    target.meta.Title="Missing";
+    target.meta.MD5=std::string(32, 'a');
+    target.unavailable=true;
+    auto other=target;
+    other.meta.MD5=std::string(32, 'b');
+    rows.push_back(other);
+    rows.push_back(target);
+    scene.reloadChartList();
+    scene.list.onSelected=[&](const ChartMetaRecord &record, int) {
+      scene.chartSelectionGeneration=main_menu_library::chartSelectionGenerationAfter(
+          scene.chartSelectionGeneration, scene.selectedChartRecord, record);
+      scene.selectedChartRecord=record;
+      scene.loadChartArtworkIfAllowed(record.meta);
+      scene.refreshSelectedChartActionState();
+    };
+    const auto select=[&](int index) {
+      scene.list.selectedIndex=index;
+      scene.list.onSelected(scene.list.get(index),index);
+    };
+    scene.list.scrollOffset=(available-1)*scene.list.itemHeight;
+    select(available+1);
+    assert(scene.downloadVisible && !scene.playable);
+    scene.openFindBmsForSelection();
+    assert(scene.downloadRequests==1);
+    if (move!=Move::Untracked)
+      scene.findBmsSelectionGenerationAtDownloadStart=scene.chartSelectionGeneration;
+    // The transfer finished. A manual selection can still arrive before the
+    // queued library refresh, including a move to another pathless row.
+    scene.requestLibraryReload(true);
+    if (move==Move::ToPlayable) select(available-1);
+    if (move==Move::ToMissing || move==Move::AwayAndBack) select(available);
+    if (move==Move::AwayAndBack) select(available+1);
+    if (move==Move::ScrolledAway) {
+      scene.list.scrollOffset=650;
+      // Populate the visible page, as the real recycler does while scrolling.
+      assert(scene.list.get(6).meta.BmsPath=="6.bms");
+    }
+    if (move==Move::RebuiltList) {
+      // A sort rebuilds the provider without changing the selected song.
+      scene.activeQuery.sortCriterion=ChartRecordSortCriterion::Rate;
+      scene.reloadChartList();
+      assert(scene.list.selectedIndex==-1 && scene.selectedChartRecord->unavailable);
+    }
+    if (move==Move::BeforeLayout) {
+      // Even when the scroll offset falls inside the row, a collapsed
+      // viewport cannot show that row or provide a center for scrolling.
+      scene.list.height=0;
+      scene.list.scrollOffset=(available+1)*scene.list.itemHeight+5;
+    }
+    scene.list.onSelected=[](const auto &, int) {
+      assert(false && "finishing a download must not synthesize a row selection");
+    };
+    if (move!=Move::ScrolledAway && move!=Move::BeforeLayout) scene.chartListCache.releasePages();
+    rows.pop_back();
+    target.meta.BmsPath="installed.bms";
+    target.meta.Title="Installed";
+    target.meta.SHA256=std::string(64,'c');
+    target.unavailable=false;
+    rows.insert(rows.begin()+2,target);
+    if (move==Move::FilteredOut) scene.activeQuery.scopeAllowed=false;
+    scene.chartSession->randomIndices={0,0,-1};
+    ++scene.context.chartRepository.revision;
+    if (move==Move::None) {
+      // A tap can be dispatched before the next frame consumes the refresh.
+      scene.openFindBmsForSelection();
+      assert(scene.downloadRequests==1 && "do not request an already indexed chart");
+    }
+    scene.context.chartLibraryTasks=&scene.tasks;
+    const MainMenuScene::PendingFindBmsSelectionHandoff completion{
+        target.meta.BmsPath,{{},target.meta.MD5},scene.findBmsSelectionGenerationAtDownloadStart};
+    if (move==Move::FilteredOut || move==Move::ToPlayable)
+      scene.tasks.completions.push_back(completion);
+    scene.applyPendingUiUpdates();
+    if (move==Move::ToPlayable) {
+      assert(scene.list.selectedIndex==available+2 && scene.details.path=="147.bms");
+      assert(scene.artworkForChart=="147.bms");
+      assert(!scene.downloadVisible && scene.playable && scene.previewPath.empty());
+    } else if (move==Move::ToMissing) {
+      assert(scene.list.selectedIndex==available+3 && scene.selectedChartRecord->meta.MD5==other.meta.MD5);
+      assert(scene.artworkForChart.empty());
+      assert(scene.downloadVisible && !scene.playable && scene.previewPath.empty());
+    } else {
+      const int expectedIndex=move==Move::FilteredOut ? -1 : 4;
+      assert(scene.list.selectedIndex==expectedIndex && scene.list.boundSelection==expectedIndex);
+      assert(scene.selectedChartRecord->meta.Title=="Installed");
+      assert(scene.details.path=="installed.bms" && !scene.downloadVisible && scene.playable);
+      assert(scene.artworkForChart=="installed.bms");
+      if (move==Move::AwayAndBack || move==Move::Untracked) {
+        assert(scene.previewPath.empty());
+      } else {
+        assert(scene.previewPath=="installed.bms" && "unchanged selection must preview without another tap");
+      }
+      if (move==Move::None) {
+        assert(scene.list.scrollOffset==300);
+      } else if (move==Move::FilteredOut) {
+        assert(scene.list.size()==0 && !scene.activeQuery.scopeAllowed);
+      } else if (move==Move::ScrolledAway) {
+        assert(scene.list.scrollOffset==950 && scene.list.get(9).meta.BmsPath=="6.bms");
+      } else if (move==Move::BeforeLayout) {
+        assert(scene.list.scrollOffset==(available+1)*scene.list.itemHeight+5);
+      } else if (move==Move::RebuiltList) {
+        assert(scene.list.get(int(scene.list.scrollOffset / scene.list.itemHeight)).meta.BmsPath=="0.bms");
+      } else {
+        assert(scene.list.scrollOffset==(available+1)*scene.list.itemHeight);
+      }
+      scene.clickPlayButton();
+      assert(scene.playedPath=="installed.bms");
+    }
+    scene.previewPath.clear();
+    scene.tasks.completions.push_back(completion);
+    scene.requestLibraryReload(true);
+    scene.applyPendingUiUpdates();
+    assert(scene.previewPath.empty() && "another refresh must not restart the preview");
+  }
+}
 int main() {
+  checkDownloadReload();
   {
     MainMenuScene scene;
     scene.activeFolder.type = MainMenuScene::LibraryFolderItem::Type::Goals;

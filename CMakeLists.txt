@@ -5883,6 +5883,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     add_executable(input_profile_tests
         tests/input_profile_tests.cpp
         src/AtomicFile.cpp
+        src/VersionedJson.cpp
         src/input/GyroscopeTurntable.cpp
         src/input/InputProfile.cpp
         src/input/VirtualControllerConfig.cpp
@@ -6095,6 +6096,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     add_executable(music_select_toolbar_view_tests
         tests/music_select_toolbar_view_tests.cpp
         tests/tasks_modal_mobile_fixture.cpp
+        src/VersionedJson.cpp
         src/scene/FindBmsProgressPresentation.cpp
         src/downloads/DownloadCoordinator.cpp
         src/downloads/DownloadJobs.cpp

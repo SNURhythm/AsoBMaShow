@@ -958,12 +958,13 @@ void SettingsScene::syncVolumeInputText(bool force) {
 
 void SettingsScene::commitVolumeInput(VolumeMember member, std::optional<int> percent) {
   if (!audioVideoSession) return;
-  if (percent) {
-    auto volumes = audio::VolumesFromSettings(context.settings.audioVideo.audio);
+  auto volumes = audio::VolumesFromSettings(context.settings.audioVideo.audio);
+  if (percent && *percent != volumePercent(volumes.*member)) {
+    // Volumes apply immediately. Keep the pending device, rate and buffer
+    // in audioDraft until the player applies those stream changes.
     volumes.*member = static_cast<float>(std::clamp(*percent, 0, 100)) / 100.0F;
     const auto result = audioVideoSession->applyVolumes(
         volumes.master, volumes.bgm, volumes.keysound, volumes.menuSfx, volumes.gameplaySfx);
-    audioDraft = context.settings.audioVideo.audio;
     if (result.status != audio::ApplyStatus::Applied) {
       setAudioStatus(audioApplyMessage(result), audioApplyColor(result.status));
     }

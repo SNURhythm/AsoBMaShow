@@ -4,16 +4,29 @@
 #include "../AtomicFile.h"
 #include "../ArchiveFile.h"
 #include "../RAII.h"
-#include "../../yoga/lib/nlohmann/json.hpp"
+#include "../VersionedJson.h"
 #include <algorithm>
-#include <fstream>
 #include <limits>
 #include <random>
 #include <stdexcept>
+#include <type_traits>
 
 namespace downloads {
 namespace {
 using json = nlohmann::json;
+// The manifest reserves UINT64_MAX. A write must leave a readable revision.
+constexpr auto maxRevision = std::numeric_limits<std::uint64_t>::max() - 1;
+
+// The JSON converter narrows numbers before enum validation. Check the
+// original value first, especially for retirement and publication decisions.
+template <class T>
+T savedNumber(const json &field) {
+  using Storage = std::conditional_t<std::is_enum_v<T>, int, T>;
+  if (!field.is_number_unsigned() || field.get<std::uint64_t>() >
+          static_cast<std::uint64_t>(std::numeric_limits<Storage>::max()))
+    throw std::runtime_error("Invalid number in download manifest.");
+  return static_cast<T>(field.get<std::uint64_t>());
+}
 void mapJobPaths(json &record, const DownloadPathCodec &codec, bool encode) {
   const auto map = [&](json &path) { path = encode ? codec.encode(path) : codec.decode(path); };
   map(record.at("request").at("libraryRoot"));
@@ -68,11 +81,12 @@ json policyJson(const storage_management::StoragePolicy &p) {
           {"videoCodec", p.videoCodec}, {"reencodeEfficientVideo", p.reencodeEfficientVideo}};
 }
 storage_management::StoragePolicy readPolicy(const json &j) {
-  return {j.at("audio").get<storage_management::AudioAction>(),
-          j.at("bga").get<storage_management::BgaAction>(),
-          j.at("videoQuality").get<storage_management::VideoQuality>(),
-          j.at("resolution").get<storage_management::ResolutionCap>(),
-          j.at("maxFps").get<int>(), j.at("videoCodec").get<storage_management::VideoCodec>(),
+  return {savedNumber<storage_management::AudioAction>(j.at("audio")),
+          savedNumber<storage_management::BgaAction>(j.at("bga")),
+          savedNumber<storage_management::VideoQuality>(j.at("videoQuality")),
+          savedNumber<storage_management::ResolutionCap>(j.at("resolution")),
+          savedNumber<int>(j.at("maxFps")),
+          savedNumber<storage_management::VideoCodec>(j.at("videoCodec")),
           j.at("reencodeEfficientVideo").get<bool>()};
 }
 json requestJson(const Request &r) {
@@ -107,7 +121,7 @@ json artifactJson(const BmsSearchPendingArtifact &a) {
 }
 BmsSearchPendingArtifact readArtifact(const json &j) {
   BmsSearchPendingArtifact a;
-  a.kind = j.at("kind").get<BmsSearchPendingArtifactKind>();
+  a.kind = savedNumber<BmsSearchPendingArtifactKind>(j.at("kind"));
   if (a.kind != BmsSearchPendingArtifactKind::Archive && a.kind != BmsSearchPendingArtifactKind::ExtractedDirectory)
     throw std::runtime_error("Invalid saved download artifact.");
   a.stagingRoot = pathAt(j, "stagingRoot"); a.sourcePath = pathAt(j, "sourcePath");
@@ -126,7 +140,7 @@ json resultJson(const BmsSearchResult &r) {
 }
 BmsSearchResult readResult(const json &j) {
   BmsSearchResult r;
-  r.status = j.at("status").get<BmsSearchResult::Status>();
+  r.status = savedNumber<BmsSearchResult::Status>(j.at("status"));
   if (r.status < BmsSearchResult::Status::NotFound || r.status > BmsSearchResult::Status::DownloadFailed)
     throw std::runtime_error("Invalid saved download result.");
   j.at("message").get_to(r.message); r.outputPath = pathAt(j, "outputPath");
@@ -156,12 +170,16 @@ json jobJson(const Job &j) {
 }
 Job readJob(const json &j) {
   Job result;
-  j.at("id").get_to(result.id); j.at("revision").get_to(result.revision);
-  j.at("order").get_to(result.order); j.at("attempt").get_to(result.attempt);
-  j.at("state").get_to(result.state); result.request = readRequest(j.at("request"));
-  j.at("downloadedBytes").get_to(result.downloadedBytes); j.at("totalBytes").get_to(result.totalBytes);
+  j.at("id").get_to(result.id);
+  result.revision = savedNumber<std::uint64_t>(j.at("revision"));
+  result.order = savedNumber<std::uint64_t>(j.at("order"));
+  result.attempt = savedNumber<std::uint64_t>(j.at("attempt"));
+  result.state = savedNumber<State>(j.at("state"));
+  result.request = readRequest(j.at("request"));
+  result.downloadedBytes = savedNumber<std::uint64_t>(j.at("downloadedBytes"));
+  result.totalBytes = savedNumber<std::uint64_t>(j.at("totalBytes"));
   j.at("message").get_to(result.message); j.at("libraryAcknowledged").get_to(result.libraryAcknowledged);
-  result.fallbackIndex = j.value("fallbackIndex", 0u);
+  if (j.contains("fallbackIndex")) result.fallbackIndex = savedNumber<std::uint32_t>(j.at("fallbackIndex"));
   result.confirmationUsed = j.value("confirmationUsed", false);
   if (result.fallbackIndex > result.request.fallbackUrls.size()) throw std::runtime_error("Invalid fallback index.");
   result.transferUrl = j.value("transferUrl", "");
@@ -170,14 +188,14 @@ Job readJob(const json &j) {
   result.libraryError = j.value("libraryError", "");
   result.publicationPrepared = j.value("publicationPrepared", false);
   if (j.contains("decision") && !j.at("decision").is_null()) {
-    result.decision = j.at("decision").get<BmsSearchPendingArtifactDecision>();
+    result.decision = savedNumber<BmsSearchPendingArtifactDecision>(j.at("decision"));
     if (*result.decision != BmsSearchPendingArtifactDecision::Keep &&
         *result.decision != BmsSearchPendingArtifactDecision::Delete)
       throw std::runtime_error("Invalid saved download decision.");
   }
   if (!j.at("result").is_null()) result.result = readResult(j.at("result"));
   if (!validId(result.id) || result.state < State::Queued || result.state > State::Failed ||
-      result.revision == std::numeric_limits<std::uint64_t>::max())
+      result.revision > maxRevision)
     throw std::runtime_error("Invalid saved download state.");
   return result;
 }
@@ -275,9 +293,11 @@ JobStore::JobStore(std::filesystem::path root, std::function<void(const Job &)> 
   if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(manifest)) ||
       std::filesystem::file_size(manifest) > maxManifestBytes)
     throw std::runtime_error("Download manifest is invalid or too large.");
-  std::ifstream input(manifest, std::ios::binary);
-  const json document = json::parse(input);
-  if ((document.at("version") != 1 && document.at("version") != 2) ||
+  const auto loaded = versioned_json::loadObject(manifest);
+  const auto &document = loaded.document;
+  if (loaded.status != versioned_json::LoadStatus::Loaded ||
+      !document.at("version").is_number_unsigned() ||
+      (document.at("version") != 1 && document.at("version") != 2) ||
       !document.at("jobs").is_array() || document.at("jobs").size() > maxJobs)
     throw std::runtime_error("Unsupported download manifest.");
   const DownloadPathCodec codec(root_);
@@ -380,7 +400,7 @@ bool JobStore::update(Job job) {
   std::lock_guard lock(mutex_);
   const auto found = std::find_if(jobs_.begin(), jobs_.end(), [&](const auto &j) { return j.id == job.id; });
   if (found == jobs_.end() || found->revision != job.revision || !transition(*found, job) ||
-      job.message.size() > 16384 || job.revision == std::numeric_limits<std::uint64_t>::max()) return false;
+      job.message.size() > maxJobMessageBytes || job.revision >= maxRevision) return false;
   ++job.revision;
   auto next = jobs_;
   const std::size_t index = found - jobs_.begin();

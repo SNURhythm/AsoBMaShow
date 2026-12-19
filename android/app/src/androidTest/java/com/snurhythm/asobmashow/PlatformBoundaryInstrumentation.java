@@ -84,7 +84,7 @@ public final class PlatformBoundaryInstrumentation extends Instrumentation {
                 Intent intent = DocumentsProviderInstrumentationChecks.verifyOpenFilesIntent(
                         getTargetContext(), this, BuildConfig.APPLICATION_ID + ".documents");
                 getTargetContext().startActivity(intent);
-                result.putString("result", "PASS opened BMS in system Files");
+                result.putString("result", "PASS opened the Documents root in system Files");
                 finish(Activity.RESULT_OK, result);
                 return;
             }

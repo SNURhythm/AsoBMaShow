@@ -1547,6 +1547,9 @@ AppSettings settingsFromJson(const json &document,
 }
 
 AppSettingsLoadStatus mapFailure(versioned_json::LoadStatus status) {
+  if (status == versioned_json::LoadStatus::IoError) {
+    return AppSettingsLoadStatus::IoError;
+  }
   if (status == versioned_json::LoadStatus::FutureVersion) {
     return AppSettingsLoadStatus::FutureVersion;
   }

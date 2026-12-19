@@ -7,9 +7,29 @@
 
 namespace downloads {
 namespace {
+std::string boundedMessage(const std::string &message, std::size_t limit) {
+  if (message.size() <= limit) return message;
+  // Cutting a UTF-8 character in half makes the entire manifest unwritable.
+  while (limit && (static_cast<unsigned char>(message[limit]) & 0xc0) == 0x80)
+    --limit;
+  return message.substr(0, limit);
+}
+void saveCheckpoint(JobStore &store, const Job &job) {
+  // Background transitions have no caller to handle a rejected update.
+  if (!store.update(job)) throw std::runtime_error("Download state update was rejected.");
+}
 bool completeFile(const std::filesystem::path &path) {
   std::error_code error;
   return std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error)) && !error;
+}
+void markCancelled(Job &job) {
+  job.state = State::Cancelled;
+  job.result.reset();
+  job.decision.reset();
+  job.message.clear();
+  // Like a completed deletion, cancellation has no library delivery pending.
+  // In a full legacy manifest, true also frees the byte a new revision digit needs.
+  job.libraryAcknowledged = true;
 }
 std::string persistenceMessage(std::exception_ptr error, const char *fallback) {
   try {
@@ -34,7 +54,7 @@ DownloadCoordinator::DownloadCoordinator(std::filesystem::path root, Coordinator
         job.state = State::NeedsAttention;
         job.message = interruptedImportMessage;
       } else continue;
-      store_.update(job);
+      saveCheckpoint(store_, job);
     } catch (...) {
       // Keep the persisted attempt and any prepared publication intact. Tasks
       // must still open so the user can free space and retry this job.
@@ -139,16 +159,22 @@ void DownloadCoordinator::releaseMaintenance() {
   }
   changed_.notify_all();
 }
-void DownloadCoordinator::setContinuedProcessing(const std::string &id, bool permitted) {
+bool DownloadCoordinator::setContinuedProcessing(const std::string &id, std::uint64_t attempt, bool permitted) {
   {
     std::lock_guard lock(mutex_);
-    if (permitted) continued_.insert(id);
-    else {
+    const auto job = store_.get(id);
+    if (!job || job->attempt != attempt) return false;
+    if (permitted) {
+      if (terminal(job->state) || job->state == State::NeedsAttention ||
+          persistenceErrors_.contains(id)) return false;
+      continued_.insert(id);
+    } else {
       continued_.erase(id);
       if (!foreground_ && activeImport_ == id) interrupted_ = true;
     }
   }
   changed_.notify_all();
+  return true;
 }
 bool DownloadCoordinator::cancel(const std::string &id) {
   Job cancelled;
@@ -156,11 +182,16 @@ bool DownloadCoordinator::cancel(const std::string &id) {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
     if (!job || job->state == State::Cancelled || job->state == State::Complete || job->publicationPrepared) return false;
-    job->state = State::Cancelled;
-    job->result.reset();
-    job->decision.reset();
+    markCancelled(*job);
     job->message = "Download cancelled.";
-    if (!store_.update(*job)) return false;
+    try {
+      if (!store_.update(*job)) return false;
+    } catch (const HistoryFull &) {
+      // The state alone is enough to show cancellation and allow removal
+      // when a legacy history has no room for the optional message.
+      job->message.clear();
+      if (!store_.update(*job)) return false;
+    }
     persistenceErrors_.erase(id);
     cancelled = *job;
     if (activeImport_ == id) interrupted_ = true;
@@ -172,18 +203,28 @@ bool DownloadCoordinator::cancel(const std::string &id) {
   pumpTransfers();
   return true;
 }
-void DownloadCoordinator::interrupt(const std::string &id, const std::string &message) {
+void DownloadCoordinator::interrupt(const std::string &id, std::uint64_t attempt, const std::string &message) {
   std::optional<Job> interrupted;
   {
     std::lock_guard lock(mutex_);
     auto job = store_.get(id);
-    if (!job || terminal(job->state) || persistenceErrors_.contains(id)) return;
+    if (!job || job->attempt != attempt || terminal(job->state) || persistenceErrors_.contains(id)) return;
     continued_.erase(id);
     explicitlyInterrupted_.insert(id);
     if (activeImport_ == id) interrupted_ = true;
     else job->state = job->state == State::Transferring ? State::Failed : State::NeedsAttention;
-    job->message = message;
-    if (store_.update(*job)) interrupted = *job;
+    job->message = boundedMessage(message, maxJobMessageBytes);
+    try {
+      saveCheckpoint(store_, *job);
+      interrupted = *job;
+    } catch (...) {
+      // Expiration still has to stop the native task. An active import saves
+      // its final state in importLoop once the worker observes interruption.
+      if (activeImport_ != id)
+        persistenceErrors_[id] = persistenceMessage(std::current_exception(),
+            "Could not save interrupted download state. Free storage and retry.");
+      interrupted = *job;
+    }
   }
   if (interrupted) {
     if (hooks_.cancelTransfer) hooks_.cancelTransfer(*interrupted);
@@ -226,6 +267,7 @@ bool DownloadCoordinator::retry(const std::string &id) {
     job->message.clear();
     if (!store_.update(*job)) return false;
     persistenceErrors_.erase(id);
+    continued_.erase(id);
     explicitlyInterrupted_.erase(id);
   }
   changed_.notify_all();
@@ -251,8 +293,7 @@ bool DownloadCoordinator::forget(const std::string &id) {
     if (activeImport_ == id) return false;
     auto job = store_.get(id);
     if (job && job->state == State::Transferring && persistenceErrors_.contains(id)) {
-      job->state = State::Cancelled;
-      job->message.clear();
+      markCancelled(*job);
       if (!store_.update(*job)) return false;
       persistenceErrors_.erase(id);
     }
@@ -351,9 +392,10 @@ void DownloadCoordinator::transferFailed(const std::string &id, std::uint64_t at
     if (!job || job->state != State::Transferring || job->attempt != attempt || persistenceErrors_.contains(id)) return;
     const auto failedAttempt = *job;
     job->state = State::Failed;
-    job->message = message.substr(0, 8192);
+    job->message = boundedMessage(message, 8192);
     try {
-      if (store_.update(*job)) failed = failedAttempt;
+      saveCheckpoint(store_, *job);
+      failed = failedAttempt;
     } catch (...) {
       persistenceErrors_[id] = persistenceMessage(std::current_exception(),
           "Could not retain download state. Free storage and retry to recover completed files.");
@@ -397,7 +439,7 @@ bool DownloadCoordinator::setLibraryError(const std::string &id, const std::stri
   std::lock_guard lock(mutex_);
   auto job = store_.get(id);
   if (!job || job->state != State::Complete || job->libraryAcknowledged) return false;
-  job->libraryError = message.substr(0, 8192);
+  job->libraryError = boundedMessage(message, 8192);
   return saveLibraryStateLocked(*job);
 }
 void DownloadCoordinator::pumpTransfers() {
@@ -414,7 +456,8 @@ void DownloadCoordinator::pumpTransfers() {
       if (persistenceErrors_.contains(job.id)) return;
       job.state = State::Transferring;
       try {
-        if (store_.update(job)) next = store_.get(job.id);
+        saveCheckpoint(store_, job);
+        next = store_.get(job.id);
       } catch (...) {
         persistenceErrors_[job.id] = persistenceMessage(std::current_exception(),
             "Could not save download state. Free storage and retry.");
@@ -462,7 +505,7 @@ void DownloadCoordinator::importLoop() {
       job = *importableLocked();
       job.state = State::Importing;
       try {
-        if (!store_.update(job)) continue;
+        saveCheckpoint(store_, job);
       } catch (...) {
         persistenceErrors_[job.id] = persistenceMessage(std::current_exception(),
             "Could not save import state. Free storage and retry.");
@@ -506,6 +549,7 @@ void DownloadCoordinator::importLoop() {
       result.status = BmsSearchResult::Status::DownloadFailed;
       result.message = "Import could not finish. Retry to recover the downloaded files.";
     }
+    result.message = boundedMessage(result.message, maxJobMessageBytes);
     bool success = false;
     {
       std::lock_guard lock(mutex_);
@@ -541,7 +585,9 @@ void DownloadCoordinator::importLoop() {
         }
         current->message = interrupted_ && !success ? "Import paused. Retry when ready." : result.message;
         if (success || job.decision != BmsSearchPendingArtifactDecision::Delete) current->decision.reset();
-        try { store_.update(*current); } catch (...) {
+        try {
+          saveCheckpoint(store_, *current);
+        } catch (...) {
           // The persisted Importing/prepare record and retained archive remain
           // the recovery authority; do not falsely report success to the OS.
           success = false;

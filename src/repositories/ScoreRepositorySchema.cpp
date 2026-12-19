@@ -1671,10 +1671,15 @@ bool scoreMigrationChartDatabaseIsAttached(sqlite3 *db) {
 // Both legacy migrations use the same chart identity and source preference.
 // Rank the candidates directly so duplicate charts need only one lookup per
 // score. Hashes can still contain whitespace or uppercase letters before v3.
-std::string scoreMigrationChartValue(std::string_view expression) {
-  const auto hashMatch = [](std::string_view score, std::string_view chart) {
+std::string scoreMigrationChartValue(sqlite3 *db, std::string_view expression) {
+  // Chart schema v2 normalized chart_meta hashes. Applying lower/trim to an
+  // indexed chart column forces a full library scan for every legacy score.
+  const bool canonical = selectScalarInt(
+      db, std::string("PRAGMA ") + kScoreMigrationChartSchema + ".user_version") >= 2;
+  const auto hashMatch = [canonical](std::string_view score, std::string_view chart) {
     return asobmshow::chart_sql::sqlTextHasValue(score) + " AND " +
-           normalizedSqlHash(chart) + " = " + normalizedSqlHash(score);
+           (canonical ? std::string(chart) : normalizedSqlHash(chart)) +
+           " = " + normalizedSqlHash(score);
   };
   const auto sha = hashMatch("scores.chart_sha256", "cm.sha256");
   const auto md5 = hashMatch("scores.chart_md5", "cm.md5");
@@ -1751,7 +1756,7 @@ bool migrateScoreDatabaseToVersion13(
           ", MAX(0, CAST(cm.length / 1000000 AS INTEGER)))";
       const std::string updateQuery =
           "UPDATE scores SET play_duration_seconds = COALESCE(" +
-          scoreMigrationChartValue(duration) + ", 0) WHERE score_source = " +
+          scoreMigrationChartValue(db, duration) + ", 0) WHERE score_source = " +
           std::to_string(static_cast<int>(ScoreStorageSource::LocalGameplay)) +
           " AND play_duration_seconds = 0";
       if (!execSql(db, updateQuery.c_str(),
@@ -1990,7 +1995,7 @@ bool migrateLegacyScoreLongNoteModes(
       std::to_string(long_note_mode::kLnValue) + " END";
   const std::string updateQuery =
       "UPDATE scores SET ln_mode = COALESCE(" +
-      scoreMigrationChartValue(effectiveModeExpr) +
+      scoreMigrationChartValue(db, effectiveModeExpr) +
       ", ln_mode) WHERE ln_mode = 0";
 
   bool ok = execSql(db, "SAVEPOINT score_lnmode_migration",

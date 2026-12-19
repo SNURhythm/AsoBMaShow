@@ -1176,6 +1176,44 @@ void testAddedDirectoryScanPreservesUnrelatedMissingChart() {
   assert(!noWorkResult.committed);
 }
 
+void testReusedArchivePathAfterRemovalIsIndexed(bool partial) {
+  TempDirectory temporary;
+  const auto root = temporary.path() / "library";
+  const auto sibling = temporary.path() / "library-backup";
+  const auto contents = chartText("Restored");
+  const auto archive = writeZip(root / "pack.zip", {{"song.txt", contents}});
+  const auto size = std::filesystem::file_size(archive);
+  const auto mtime = std::filesystem::last_write_time(archive);
+  TestChartRepository repository(temporary.path() / "chart.db");
+  auto session = repository.OpenSession();
+  assert(session && session->InsertEntry(root));
+  std::vector<std::filesystem::path> roots{root};
+  if (partial) {
+    writeZip(sibling / "other.zip", {{"other.txt", contents}});
+    assert(session->InsertEntry(sibling));
+    roots.push_back(sibling);
+  }
+  ChartLibraryScanner scanner;
+  assert(scanner.ScanWithResult(*session, roots).completed);
+  const auto original = session->LoadScanSnapshot();
+  assert(original.archiveCache.size() == roots.size());
+  assert(original.archiveCache.front().chartCount == 0);
+
+  std::filesystem::remove(archive);
+  if (partial) std::filesystem::remove(sibling / "other.zip");
+  assert(scanner.ScanWithResult(*session, {root}).completed);
+  const auto removed = session->LoadScanSnapshot();
+  assert(removed.archiveCache.size() == roots.size() - 1);
+  if (partial) assert(removed.archiveCache.front().path == sibling / "other.zip");
+  // A restored archive can reuse the old name, size and modification time.
+  writeZip(archive, {{"song.bms", contents}});
+  assert(std::filesystem::file_size(archive) == size);
+  std::filesystem::last_write_time(archive, mtime);
+  assert(scanner.ScanWithResult(*session, {root}).completed);
+  const auto restored = session->LoadScanSnapshot();
+  assert(restored.charts.size() == 1 && restored.charts.front().Title == "Restored");
+}
+
 void testAddedArchivePathIsIndexed() {
   TempDirectory temporary;
   const auto archive = writeZip(
@@ -3747,6 +3785,8 @@ int main(int argc, char **argv) {
   testArchiveFolderTextDocumentFlagMatchesBeatorajaScanScope();
   testKnownChartRefreshesFolderTextDocumentFlag();
   testAddedDirectoryScanPreservesUnrelatedMissingChart();
+  testReusedArchivePathAfterRemovalIsIndexed(false);
+  testReusedArchivePathAfterRemovalIsIndexed(true);
   testAddedArchivePathIsIndexed();
   testFullScanSkipsOnlyFindBmsPrivateStorageDirectory();
   testStopAndPauseBeforeWork();

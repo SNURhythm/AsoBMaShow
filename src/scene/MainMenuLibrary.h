@@ -87,6 +87,9 @@ downloadedPathScanEntries(const std::filesystem::path &path);
 FindBmsChartIdentity
 findBmsChartIdentity(const bms_parser::ChartMeta &meta);
 
+bool identityMatches(const FindBmsChartIdentity &target,
+                     const bms_parser::ChartMeta &candidate);
+
 bool sameChartSelection(const ChartMetaRecord &left,
                         const ChartMetaRecord &right);
 

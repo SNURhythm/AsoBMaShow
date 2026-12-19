@@ -28,6 +28,9 @@ class MainMenuPreviewLifecycleTests(unittest.TestCase):
         fixture = (ROOT / "tests/main_menu_preview_start_fixture.cpp").read_text()
         fixture = fixture.replace("START_METHOD", callback_body(
             source, "void MainMenuScene::startChartDirect(const ChartMetaRecord &record)"))
+        course = callback_body(source, "void MainMenuScene::startCourseDirect(")
+        fixture = fixture.replace("COURSE_PRESENTATION", course[
+            course.index("const auto *firstMeta"):course.index("startReplayLoadWorker(")])
         compiler = FixtureCompiler.from_environment(shared_headers=True)
         with tempfile.TemporaryDirectory() as directory:
             program = Path(directory) / "start.cpp"
@@ -78,6 +81,10 @@ class MainMenuPreviewLifecycleTests(unittest.TestCase):
         fixture = fixture.replace("SELECTION_CALLBACK", callback_body(
             source, "const auto selectChart = "
         ))
+        fixture = fixture.replace("ARTWORK_METHOD", callback_body(
+            source, "bool MainMenuScene::loadChartArtworkIfAllowed("))
+        fixture = fixture.replace("PREVIEW_METHOD", callback_body(
+            source, "void MainMenuScene::requestChartPreview("))
         wiring_start = source.index("  recyclerView->onSelected = [selectChart]")
         wiring_end = source.index("  recyclerView->onUnselected", wiring_start)
         fixture = fixture.replace("SELECTION_WIRING", source[wiring_start:wiring_end])

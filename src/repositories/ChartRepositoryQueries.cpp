@@ -1398,7 +1398,8 @@ void queryChartMeta(sqlite3 *database, const ChartMetaQuery &query,
                     std::stop_token stop = {});
 int countChartMeta(sqlite3 *database, const ChartMetaQuery &query);
 int findChartMetaIndex(sqlite3 *database, const ChartMetaQuery &query,
-                       const std::filesystem::path &path);
+                       const std::filesystem::path &path,
+                       const std::string &entryHash = {});
 std::string difficultyTableLabelsForChart(
     sqlite3 *database, const bms_parser::ChartMeta &meta);
 } // namespace
@@ -2504,8 +2505,25 @@ int ChartRepository::Session::FindChartMetaIndex(
       return -1;
     }
   }
-  return findChartMetaIndex(impl_->database(), query,
-                                                path);
+  return findChartMetaIndex(impl_->database(), query, path);
+}
+
+int ChartRepository::Session::FindDifficultyEntryIndex(
+    const ChartMetaQuery &query, const std::string &hash) {
+  if (query.solidArchivesOnly || (!chartMetaQueryUsesDifficultyEntries(query) &&
+      !chartMetaQueryUsesCourseEntries(query)) ||
+      (!canonical_digest::isCanonicalLowerHex(hash, 64) &&
+       !canonical_digest::isCanonicalLowerHex(hash, 32))) return -1;
+  std::optional<ScoreRepository::PreparedScoreQueryDatabase> prepared;
+  if (chartMetaQueryNeedsScoreCache(query)) {
+    prepared.emplace(impl_->scoreRepository(), *this);
+    if (const auto &error = prepared->error()) {
+      SDL_Log("SQL error while preparing score query database: %s",
+              error->c_str());
+      return -1;
+    }
+  }
+  return findChartMetaIndex(impl_->database(), query, {}, hash);
 }
 std::string ChartRepository::Session::DifficultyTableLabelsForChart(
     const bms_parser::ChartMeta &meta) {
@@ -3024,23 +3042,33 @@ int countChartMeta(sqlite3 *db,
 }
 
 int findChartMetaIndex(sqlite3 *db,
-                                        const ChartMetaQuery &chartQuery,
-                                        const std::filesystem::path &path) {
-  if (db == nullptr || path.empty()) {
+                       const ChartMetaQuery &chartQuery,
+                       const std::filesystem::path &path,
+                       const std::string &entryHash) {
+  if (db == nullptr || (entryHash.empty() && path.empty())) {
     return -1;
   }
 
-  const std::string targetPath = chart_storage_identity::StoredPathText(path);
-  if (targetPath.empty()) {
+  const std::string targetPath = path.empty() ? "" : chart_storage_identity::StoredPathText(path);
+  if (entryHash.empty() && targetPath.empty()) {
     return -1;
   }
 
-  if (chartQuery.sortCriterion != ChartRecordSortCriterion::Default) {
-    // Use the list's exact filters and tie breakers, but transport only paths.
+  if (!entryHash.empty() || chartQuery.sortCriterion != ChartRecordSortCriterion::Default) {
+    // Use the list's exact filters and tie breakers without hydrating full rows.
     // Pagination never changes the index within the complete filtered list.
     const bool table = chartMetaQueryUsesDifficultyEntries(chartQuery);
     const bool course = chartMetaQueryUsesCourseEntries(chartQuery);
     std::string query = "SELECT COALESCE(cm.path, '')";
+    if (!entryHash.empty()) {
+      // Missing entries have no path. Once installed, require the actual
+      // local chart to match the same digest, even if the title has changed.
+      const std::string column = entryHash.size() == 64 ? "sha256" : "md5";
+      query = "SELECT CASE WHEN cm.path IS NOT NULL THEN cm." + column + " ELSE ";
+      if (course) query += "COALESCE(NULLIF(dce." + column + ", ''), dte." + column + ")";
+      else query += "dte." + column;
+      query += " END = @entry_hash";
+    }
     if (chartQuery.solidArchivesOnly) {
       query = "SELECT sa.path FROM solid_archives sa WHERE 1 = 1";
       if (!chartQuery.keyword.empty()) {
@@ -3073,17 +3101,21 @@ int findChartMetaIndex(sqlite3 *db,
     if (!prepareSqliteStatementLogged(db, query, stmt, "finding chart index",
                                       logSqlErrorText)) return -1;
     int bindIndex = 1;
+    if (!entryHash.empty() && !bindSqliteText(stmt, bindIndex++, entryHash)) return -1;
     if (chartQuery.solidArchivesOnly) {
       if (!chartQuery.keyword.empty()) bindSqliteText(stmt, bindIndex++, "%" + chartQuery.keyword + "%");
     } else if (table) bindDifficultyEntryFilterParameters(stmt, bindIndex, chartQuery);
     else if (course) bindDifficultyCourseEntryFilterParameters(stmt, bindIndex, chartQuery);
     else bindChartMetaFilterParameters(stmt, bindIndex, chartQuery);
     int index = 0;
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    for (; sqlite3_step(stmt) == SQLITE_ROW; ++index) {
+      if (!entryHash.empty()) {
+        if (sqlite3_column_int(stmt, 0)) return index;
+        continue;
+      }
       std::filesystem::path rowPath(readPath(stmt, 0));
       if (!rowPath.empty()) chart_storage_identity::ToAbsolutePath(rowPath);
       if (chart_storage_identity::StoredPathText(rowPath) == targetPath) return index;
-      ++index;
     }
     return -1;
   }

@@ -913,6 +913,8 @@ void MainMenuScene::completeTabSwitch(Tab tab) {
           ((state.selected->courseStart && chartListCache.leadingRecord->courseStart) ||
            (state.selected->unzipAll && chartListCache.leadingRecord->unzipAll))) {
         index = 0;
+      } else if (state.selected->unavailable) {
+        index = restoreMissingChartSelection(chartQueryForActiveFolder(), *state.selected);
       } else if (!state.selected->meta.BmsPath.empty()) {
         index = chartSession->FindChartMetaIndex(chartQueryForActiveFolder(), state.selected->meta.BmsPath);
         if (index >= 0) index += chartListCache.leadingCount();
@@ -1596,8 +1598,8 @@ void MainMenuScene::initView(ApplicationContext &context) {
   };
 
   jacketView = new ImageView(0, 0, 0, 0);
-  const auto selectChart = [this, &context, updateSelectedGoalBubble](const ChartMetaRecord &record,
-                                          int idx, bool bypassDebounce) {
+  const auto selectChart = [this, updateSelectedGoalBubble](
+      const ChartMetaRecord &record, int idx, bool bypassDebounce) {
     if (willStart.load() || pendingTab_)
       return;
     const ChartMetaRecord item = record;
@@ -1652,47 +1654,16 @@ void MainMenuScene::initView(ApplicationContext &context) {
           " estimatedUnpacked=" + std::to_string(item.archiveUncompressedSize));
       return;
     }
-    bool archiveVirtualPath = archive_file::isVirtualPath(meta.BmsPath);
-#if TARGET_OS_ANDROID
-    if (archiveVirtualPath && IsAndroidTreePath(meta.BmsPath)) {
-      archiveVirtualPath = false;
-    }
-#endif
-    if (archiveVirtualPath && !context.settings.archiveChartPreviewEnabled) {
-      jacketView->freeImage();
-      archive_file::appendDebugLogLine(
-          "Preview skipped by archive chart preview setting: " +
-          fspath_to_utf8(meta.BmsPath));
-      return;
-    }
-    bool suppressPreview = false;
-    if (suppressPreviewForChartPath.has_value()) {
-      const path_t suppressPath =
-          fspath_to_path_t(suppressPreviewForChartPath.value());
-      suppressPreview = suppressPath == fspath_to_path_t(meta.BmsPath);
-    }
-    if (suppressPreview) {
+    if (!loadChartArtworkIfAllowed(meta)) return;
+    if (suppressPreviewForChartPath &&
+        fspath_to_path_t(*suppressPreviewForChartPath) == fspath_to_path_t(meta.BmsPath)) {
       suppressPreviewForChartPath.reset();
-    }
-    if (!meta.StageFile.empty()) {
-      jacketView->setImageAsync(meta.Folder / meta.StageFile, true);
-    } else {
-      jacketView->freeImage();
-    }
-    if (suppressPreview) {
       archive_file::appendDebugLogLine(
           "Preview suppressed for auto-selected unzipped chart: " +
           fspath_to_utf8(meta.BmsPath));
       return;
     }
-    if (restoringTabSelection_ || !selectorTabActive()) return;
-    std::string musicStopError;
-    context.musicPlayer.Stop(musicStopError);
-    if (previewWorker_ != nullptr) {
-      ChartMetaRecord previewRecord;
-      previewRecord.meta = std::move(meta);
-      previewWorker_->request(std::move(previewRecord), bypassDebounce);
-    }
+    requestChartPreview(meta, bypassDebounce);
   };
   recyclerView->onSelected = [selectChart](const ChartMetaRecord &record, int idx) {
     selectChart(record, idx, false);
@@ -4079,6 +4050,37 @@ void MainMenuScene::prepareAssignmentChartQuery() {
   }
 }
 
+int MainMenuScene::restoreMissingChartSelection(const ChartMetaQuery &query,
+                                                ChartMetaRecord &selection) {
+  const auto target = main_menu_library::findBmsChartIdentity(selection.meta);
+  if (!target.valid() || !chartSession || !recyclerView) return -1;
+  const int databaseIndex = chartSession->FindDifficultyEntryIndex(
+      query, target.sha256.empty() ? target.md5 : target.sha256);
+  if (databaseIndex >= 0) {
+    const int index = databaseIndex + chartListCache.leadingCount();
+    if (index < recyclerView->size()) {
+      const auto &row = recyclerView->get(index);
+      if (main_menu_library::identityMatches(target, row.meta)) {
+        selection = row;
+        return index;
+      }
+    }
+  }
+
+  // A newly indexed title or score can remove the row from the current
+  // filter. Keep the filter and update the retained details independently.
+  const auto matches = chartSession->SelectChartMetaByHash(target.sha256, target.md5);
+  if (!matches.empty()) {
+    const std::array paths{matches.front().BmsPath};
+    const auto record = main_menu_library::findBmsUnfilteredHandoffRecord(
+        chartSession->SelectChartMetaByPaths(paths), paths.front());
+    if (record && main_menu_library::identityMatches(target, record->meta)) {
+      selection = *record;
+    }
+  }
+  return -1;
+}
+
 void MainMenuScene::reloadChartList(bool preserveViewState) {
   if (recyclerView == nullptr || !chartSession.has_value()) {
     return;
@@ -4093,13 +4095,12 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   const bool selectionWasVisible =
       preserveViewState && previousSelectedIndex >= 0 &&
       previousSelectedIndex < recyclerView->size() &&
-      recyclerView->itemHeight > 0 &&
+      recyclerView->itemHeight > 0 && recyclerView->getHeight() > 0 &&
       previousSelectedIndex * recyclerView->itemHeight <
           previousScrollOffset + recyclerView->getHeight() &&
       (previousSelectedIndex + 1) * recyclerView->itemHeight > previousScrollOffset;
   std::filesystem::path visibleSelectedPath;
-  if (preserveViewState &&
-      (!selectedChartRecord || selectedChartRecord->meta.BmsPath.empty()) &&
+  if (preserveViewState && !selectedChartRecord &&
       previousSelectedIndex >= 0 &&
       previousSelectedIndex < recyclerView->size()) {
     visibleSelectedPath =
@@ -4187,6 +4188,15 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
         if (index == chartCount) return recommendedGoalsRow_;
         return chartListCache.get(index);
       });
+  // Mobile background imports can publish only a library invalidation. Resolve
+  // the live selection, including any other missing song chosen in the meantime.
+  const bool wasMissing = preserveViewState && selectedChartRecord &&
+                          selectedChartRecord->unavailable;
+  const int entryIndex = wasMissing
+      ? restoreMissingChartSelection(query, *selectedChartRecord) : -1;
+  const bool becamePlayable = wasMissing && !selectedChartRecord->unavailable &&
+                              !selectedChartRecord->solidArchive &&
+                              !selectedChartRecord->meta.BmsPath.empty();
   refreshChartListActions(count);
   refreshPlayOptionButtons();
   refreshLongNoteModeButtons();
@@ -4243,13 +4253,26 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
   }
   recyclerView->scrollOffset = restoredScrollOffset;
 
-  const int restoredSelectedIndex =
-      randomSelectedIndex >= 0 ? randomSelectedIndex :
-      selectedChartRecord && (selectedChartRecord->unzipAll || selectedChartRecord->courseStart) && leadingOffset > 0
-          ? 0 : findPathNear(previousSelectedPath, previousSelectedIndex);
+  int restoredSelectedIndex = randomSelectedIndex;
+  if (wasMissing) {
+    restoredSelectedIndex = entryIndex;
+  } else if (selectedChartRecord && leadingOffset > 0 &&
+             (selectedChartRecord->unzipAll || selectedChartRecord->courseStart)) {
+    restoredSelectedIndex = 0;
+  } else if (randomSelectedIndex < 0) {
+    restoredSelectedIndex = findPathNear(previousSelectedPath, previousSelectedIndex);
+  }
 
-  if (selectionWasVisible && restoredSelectedIndex >= 0 &&
-      restoredSelectedIndex != previousSelectedIndex) {
+  // A manual move, even away and back, revokes automatic scroll and preview.
+  // Rebuilding or laying out the list can lose the visible row without a move.
+  const bool followDownload = becamePlayable &&
+      findBmsSelectionGenerationAtDownloadStart != 0 &&
+      findBmsSelectionGenerationAtDownloadStart == chartSelectionGeneration;
+  if (followDownload && selectionWasVisible && restoredSelectedIndex >= 0) {
+    recyclerView->scrollOffset = main_menu_library::centeredScrollOffsetForItem(
+        restoredSelectedIndex, count, recyclerView->itemHeight, recyclerView->getHeight());
+  } else if (!becamePlayable && selectionWasVisible && restoredSelectedIndex >= 0 &&
+             restoredSelectedIndex != previousSelectedIndex) {
     // Keep the selected row at its previous screen position when a new score
     // moves it in the sorted list. Do not jump to an offscreen selection.
     recyclerView->scrollOffset = std::clamp(
@@ -4258,6 +4281,13 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
         0.0f, maxOffset);
   }
   recyclerView->selectedIndex = restoredSelectedIndex;
+  if (becamePlayable) {
+    const bool previewAllowed = loadChartArtworkIfAllowed(selectedChartRecord->meta);
+    if (followDownload && previewAllowed) {
+      // Start immediately, without reselecting the row or closing the drawer.
+      requestChartPreview(selectedChartRecord->meta, true);
+    }
+  }
   refreshPlayOptionButtons();
   refreshLongNoteModeButtons();
   refreshAssistOptionButtons();
@@ -4480,10 +4510,8 @@ void MainMenuScene::applyPendingUiUpdates() {
     findBmsHandoff = std::move(pendingFindBmsSelectionHandoff);
     pendingFindBmsSelectionHandoff.reset();
   }
-  std::optional<ChartMetaRecord> findBmsSelectionBeforeReload;
-  if (findBmsHandoff.has_value()) {
-    findBmsSelectionBeforeReload = selectedRecordSnapshot();
-  }
+  const auto findBmsSelectionBeforeReload =
+      findBmsHandoff ? selectedRecordSnapshot() : std::nullopt;
   if (shouldReloadFolders) {
     reloadScoreClearRanks();
     reloadFolderItems(true);
@@ -4500,16 +4528,21 @@ void MainMenuScene::applyPendingUiUpdates() {
     selectChartByPathAfterReload(path, AutoSelectionPreview::Suppress);
   }
   if (findBmsHandoff.has_value()) {
-    if (findBmsSelectionBeforeReload.has_value() &&
-        main_menu_library::findBmsSelectionHandoffAllowed(
-            findBmsHandoff->selectionGeneration, chartSelectionGeneration,
-            findBmsHandoff->targetIdentity,
-            *findBmsSelectionBeforeReload)) {
+    // A reload may already have resolved the placeholder or selected another
+    // chart. Never replay an earlier completion over that live selection.
+    const auto matchesTarget = [&](const ChartMetaRecord &record) {
+      return main_menu_library::findBmsSelectionHandoffAllowed(
+          findBmsHandoff->selectionGeneration, chartSelectionGeneration,
+          findBmsHandoff->targetIdentity, record);
+    };
+    const auto selection = selectedRecordSnapshot();
+    if (findBmsSelectionBeforeReload && matchesTarget(*findBmsSelectionBeforeReload) &&
+        selection && matchesTarget(*selection)) {
       selectChartByPathAfterReload(findBmsHandoff->chartPath,
                                    AutoSelectionPreview::Load);
     } else {
       archive_file::appendDebugLogLine(
-          "Skipped Find BMS preview handoff because chart selection changed.");
+          "Skipped Find BMS preview handoff because selection changed or was resolved.");
     }
   }
 }
@@ -4667,6 +4700,40 @@ std::optional<ChartMetaRecord> MainMenuScene::selectedRecordSnapshot() const {
     return std::nullopt;
   }
   return recyclerView->get(recyclerView->selectedIndex);
+}
+
+void MainMenuScene::requestChartPreview(const bms_parser::ChartMeta &meta,
+                                        bool bypassDebounce) {
+  if (willStart.load() || pendingTab_ || restoringTabSelection_ || !selectorTabActive() ||
+      context.appInBackground.load() || !previewWorker_) return;
+  std::string musicStopError;
+  context.musicPlayer.Stop(musicStopError);
+  ChartMetaRecord previewRecord;
+  previewRecord.meta = meta;
+  previewWorker_->request(previewRecord, bypassDebounce);
+}
+
+// The archive preview preference gates both cover reads and audio playback.
+bool MainMenuScene::loadChartArtworkIfAllowed(const bms_parser::ChartMeta &meta) {
+  bool archiveVirtualPath = archive_file::isVirtualPath(meta.BmsPath);
+#if TARGET_OS_ANDROID
+  if (archiveVirtualPath && IsAndroidTreePath(meta.BmsPath)) {
+    archiveVirtualPath = false;
+  }
+#endif
+  if (archiveVirtualPath && !context.settings.archiveChartPreviewEnabled) {
+    jacketView->freeImage();
+    archive_file::appendDebugLogLine(
+        "Preview skipped by archive chart preview setting: " +
+        fspath_to_utf8(meta.BmsPath));
+    return false;
+  }
+  if (!meta.StageFile.empty()) {
+    jacketView->setImageAsync(meta.Folder / meta.StageFile, true);
+  } else {
+    jacketView->freeImage();
+  }
+  return true;
 }
 
 void MainMenuScene::refreshSelectedChartActionState() {
@@ -5456,14 +5523,17 @@ void MainMenuScene::startCourseDirect(
     resetStartLoadingUi();
     return;
   }
-  showSelectedDecide(context, decideOverlay_, *firstMeta, {
+  if (decideOverlay_ && !showSelectedDecide(context, decideOverlay_, *firstMeta, {
       .gaugeType = session->gaugeType,
       .playOption = session->requestedPlayOption,
       .playOption2 = play_options::usesSeparatePlayer2Option(
                          firstMeta->IsDP, session->requestedPlayOption)
                          ? session->requestedPlayOption2 : "NORMAL",
       .doublePlayFlip = firstMeta->IsDP && session->doublePlayFlip,
-      .courseSession = session});
+      .courseSession = session})) {
+    decideOverlay_->setChart({.meta = *firstMeta});
+    decideOverlay_->setVisible(true);
+  }
   startReplayLoadWorker(
       [this, session, selectedLongNoteMode](std::shared_ptr<std::atomic_bool> cancelled) {
         if (previewWorker_) previewWorker_->stop();
@@ -5670,6 +5740,10 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
        options = std::move(options)](std::shared_ptr<std::atomic_bool> cancelled) mutable {
         if (previewWorker_) previewWorker_->stop();
         if (cancelled->load()) return;
+        const auto restoreSelection = [this] {
+          resetStartLoadingUi();
+          reselectCurrentChart();
+        };
         context.jukebox.setDecodedAssetCache(previewDecodedAssets_);
         ScopeExit releasePreparationCache([this] { context.jukebox.setDecodedAssetCache(nullptr); });
 
@@ -5681,7 +5755,7 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
                                           chartRandomInfo.values, *cancelled);
         }
         if (!chart || cancelled->load()) {
-          queueReplayLoadCompletion([this] { resetStartLoadingUi(); });
+          queueReplayLoadCompletion(restoreSelection);
           return;
         }
         context.jukebox.stop();
@@ -5689,7 +5763,7 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
           const auto loaded = context.jukebox.loadChart(*chart, true, *cancelled);
           if (!loaded.success || cancelled->load()) {
             SDL_Log("Gameplay preparation failed: %s", loaded.diagnostic.c_str());
-            queueReplayLoadCompletion([this] { resetStartLoadingUi(); });
+            queueReplayLoadCompletion(restoreSelection);
             return;
           }
         }
@@ -6313,6 +6387,12 @@ void MainMenuScene::openFindBmsForSelection() {
   const ChartMetaRecord record = *selection;
   if (record.solidArchive || !record.unavailable ||
       !BmsSearchService::canDownload(record.meta.MD5)) {
+    return;
+  }
+  // Input can run between the index commit and the next selector update.
+  if (chartSession && !chartSession->SelectChartMetaByHash(
+          record.meta.SHA256, record.meta.MD5).empty()) {
+    requestLibraryReload(true);
     return;
   }
   showFindBmsModal(record);

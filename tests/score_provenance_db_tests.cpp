@@ -760,6 +760,9 @@ void testLegacyScoreUpgradeReusesChartAttachment(
                       "',4000000,1,200,0,0),"
                       "('b.zip/chart.bms','','" + sha +
                       "',12999999,1,100,5,0)");
+      if (version == 0) {
+        execOrAbort(charts.get(), "UPDATE chart_meta SET sha256 = char(9) || upper(sha256)");
+      }
     }
     if (version >= 0) {
       auto scores = openDatabase(scorePath);
@@ -782,7 +785,9 @@ void testLegacyScoreUpgradeReusesChartAttachment(
       if (version == 1) {
         execOrAbort(scores.get(),
                     "ALTER TABLE scores ADD COLUMN ln_mode INTEGER "
-                    "NOT NULL DEFAULT 0; PRAGMA user_version = 1");
+                    "NOT NULL DEFAULT 0; PRAGMA user_version = 1;"
+                    "UPDATE scores SET chart_sha256 = "
+                    "char(9) || upper(chart_sha256) || char(13,10)");
       }
     }
     {
@@ -828,6 +833,7 @@ void testLegacyScoreUpgradeReusesChartAttachment(
              (version >= 0 ? 1 : 0));
       if (version >= 0) {
         assert(queryInt(scores.get(), "SELECT ln_mode FROM scores") == 1);
+        assert(queryText(scores.get(), "SELECT chart_sha256 FROM scores") == kShaA);
         assert(queryInt(scores.get(),
                         "SELECT play_duration_seconds FROM scores") == 12);
         assert(queryInt(scores.get(),
@@ -1774,6 +1780,56 @@ void createDurationChartTable(sqlite3 *charts) {
               "CREATE TABLE chart_meta(path TEXT, md5 TEXT, sha256 TEXT, "
               "length INTEGER, source_priority INTEGER, "
               "source_archive_size INTEGER)");
+}
+
+void testIndexedDurationBackfill(const std::filesystem::path &root) {
+  const auto scorePath = root / "indexed-duration" / "score.db";
+  const auto chartPath = root / "indexed-duration" / "chart.db";
+  const auto meta = seedDurationMigrationScore(scorePath, 12);
+  {
+    auto charts = openDatabase(chartPath);
+    createDurationChartTable(charts.get());
+    execOrAbort(charts.get(),
+        "PRAGMA user_version=17;"
+        "CREATE INDEX by_sha ON chart_meta(sha256);"
+        "CREATE INDEX by_md5 ON chart_meta(md5);"
+        "CREATE INDEX by_path ON chart_meta(path);"
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<512) "
+        "INSERT INTO chart_meta SELECT 'unused/'||i, '', '', 0, 0, 0 FROM n;"
+        "INSERT INTO chart_meta VALUES "
+        "('a.bms','','',1000000,0,0),"
+        "('Documents/BMS/b.bms','','',2000000,0,0),"
+        "('md5.bms','" + meta.MD5 + "','',3000000,1,0),"
+        "('sha.bms','','" + meta.SHA256 + "',4000000,2,0)");
+  }
+  auto scores = openDatabase(scorePath);
+  struct Work { int updates = 0, scans = 0; } work;
+  sqlite3_trace_v2(scores.get(), SQLITE_TRACE_PROFILE,
+      [](unsigned, void *count, void *raw, void *) {
+        auto *statement = static_cast<sqlite3_stmt *>(raw);
+        const auto *sql = sqlite3_sql(statement);
+        if (sql && std::string_view(sql).starts_with("UPDATE scores SET play_duration_seconds")) {
+          auto &stats = *static_cast<Work *>(count);
+          ++stats.updates;
+          stats.scans += sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0);
+        }
+        return 0;
+      }, &work);
+  const auto check = [&](const std::string &path, const std::string &md5,
+                         const std::string &sha, int expected) {
+    execOrAbort(scores.get(), "BEGIN IMMEDIATE; UPDATE scores SET chart_path='" + path +
+        "', chart_md5='" + md5 + "', chart_sha256='" + sha + "'");
+    assert(score_repository_detail::EnsureSchemaOnConnection(scores.get(), chartPath));
+    assert(queryInt(scores.get(), "SELECT play_duration_seconds FROM scores") == expected);
+    execOrAbort(scores.get(), "ROLLBACK");
+  };
+  check("Documents/BMS/a.bms", "", "", 1);
+  check("b.bms", "", "", 2);
+  check("documents/bms/a.bms", "", "", 0);
+  check("a.bms", meta.MD5, "", 3);
+  check("a.bms", meta.MD5, meta.SHA256, 4);
+  sqlite3_trace_v2(scores.get(), 0, nullptr, nullptr);
+  assert(work.updates == 5 && work.scans < 512);
 }
 
 void testUpgradeFromVersion11BackfillsLocalPlayDuration(
@@ -4258,6 +4314,7 @@ int main() {
   testRecentScoreImprovementsUseLocalCalendarDays(root);
   testChartScoreHistoryMatchesPinnedScoreDataUpdateRules(root);
   testPlayerHistoryUsesPinnedLastPlayableNoteDuration(root);
+  testIndexedDurationBackfill(root);
   testUpgradeFromVersion11BackfillsLocalPlayDuration(root);
   testVersion13RetriesDurationBackfillAfterChartMetadataRebuild(root);
   testVersion13RetriesDurationBackfillAfterEmptyChartLibrary(root);

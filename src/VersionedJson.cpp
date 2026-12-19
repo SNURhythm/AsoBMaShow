@@ -1,12 +1,12 @@
 #include "VersionedJson.h"
 
 #include <cstdint>
-#include <fstream>
+#include <cstdio>
 #include <limits>
+#include <memory>
 
 namespace versioned_json {
-LoadResult loadAndMigrate(const std::filesystem::path &path, int currentVersion,
-                          std::span<const Migration> migrations) {
+LoadResult loadObject(const std::filesystem::path &path) {
   LoadResult result;
   std::error_code ec;
   const auto status = std::filesystem::status(path, ec);
@@ -20,8 +20,16 @@ LoadResult loadAndMigrate(const std::filesystem::path &path, int currentVersion,
     return result;
   }
 
-  std::ifstream input(path, std::ios::binary);
-  if (!input.is_open()) {
+  // The JSON istream adapter reads the streambuf directly and reports EOF
+  // even on a failed read. Profile recovery needs to distinguish the two.
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> input(
+#ifdef _WIN32
+      _wfopen(path.c_str(), L"rb"),
+#else
+      std::fopen(path.c_str(), "rb"),
+#endif
+      &std::fclose);
+  if (!input) {
     result.status = LoadStatus::IoError;
     result.diagnostics.push_back("unable to open versioned JSON file");
     return result;
@@ -29,24 +37,24 @@ LoadResult loadAndMigrate(const std::filesystem::path &path, int currentVersion,
   try {
     // Stream extraction accepts a single value and ignores a second document.
     // The lexer also treats a raw NUL as end of input, so require real EOF.
-    result.document = nlohmann::json::parse(input);
+    result.document = nlohmann::json::parse(input.get());
   } catch (const nlohmann::json::parse_error &error) {
     result.status = LoadStatus::Malformed;
     // Parser exception messages may quote secrets from the input.
     result.diagnostics.push_back("malformed JSON at byte " +
                                  std::to_string(error.byte));
-    return result;
   } catch (const nlohmann::json::exception &) {
     result.status = LoadStatus::Malformed;
     result.diagnostics.push_back("invalid JSON value");
-    return result;
   }
-  if (input.bad()) {
+  if (std::ferror(input.get())) {
     result.status = LoadStatus::IoError;
-    result.diagnostics.push_back("I/O failure while reading versioned JSON");
+    result.document = nullptr;
+    result.diagnostics = {"I/O failure while reading versioned JSON"};
     return result;
   }
-  if (!input.eof()) {
+  if (result.status == LoadStatus::Malformed) return result;
+  if (!std::feof(input.get())) {
     result.status = LoadStatus::Malformed;
     result.document = nullptr;
     result.diagnostics.push_back("unexpected NUL in versioned JSON");
@@ -57,7 +65,14 @@ LoadResult loadAndMigrate(const std::filesystem::path &path, int currentVersion,
     result.diagnostics.push_back("versioned JSON root must be an object");
     return result;
   }
+  result.status = LoadStatus::Loaded;
+  return result;
+}
 
+LoadResult loadAndMigrate(const std::filesystem::path &path, int currentVersion,
+                          std::span<const Migration> migrations) {
+  auto result = loadObject(path);
+  if (result.status != LoadStatus::Loaded) return result;
   int version = 0;
   const auto versionIt = result.document.find("schemaVersion");
   if (versionIt != result.document.end()) {
@@ -116,7 +131,6 @@ LoadResult loadAndMigrate(const std::filesystem::path &path, int currentVersion,
     result.document["schemaVersion"] = version;
   }
 
-  result.status = LoadStatus::Loaded;
   return result;
 }
 

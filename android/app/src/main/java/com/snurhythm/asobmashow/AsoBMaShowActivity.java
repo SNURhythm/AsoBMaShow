@@ -3097,13 +3097,19 @@ public class AsoBMaShowActivity extends SDLActivity {
                         }
                         String id = cursor.getString(idColumn);
                         String name = cursor.getString(nameColumn);
-                        // A provider name must be a single synthetic path component.
+                        String mime = cursor.getString(mimeColumn);
+                        // A successful visit authorizes deletion of unseen charts.
+                        // Missing metadata can hide a whole subtree.
                         if (id == null || id.isEmpty() || name == null || name.isEmpty()
-                                || name.equals(".") || name.equals("..") || name.indexOf('/') >= 0
+                                || mime == null || mime.isEmpty()) {
+                            return ERROR_PREFIX + "Android chart folder listing is incomplete.";
+                        }
+                        // A provider name must be a single synthetic path component.
+                        if (name.equals(".") || name.equals("..") || name.indexOf('/') >= 0
                                 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0 || name.indexOf('\n') >= 0) {
                             continue;
                         }
-                        boolean directory = Document.MIME_TYPE_DIR.equals(cursor.getString(mimeColumn));
+                        boolean directory = Document.MIME_TYPE_DIR.equals(mime);
                         if (directory) {
                             for (ChartTreeEntry ancestor = folder; ancestor != null; ancestor = ancestor.parent) {
                                 if (ancestor.id.equals(id)) return ERROR_PREFIX + "Cyclic chart directory.";

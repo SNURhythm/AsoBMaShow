@@ -502,6 +502,8 @@ private:
   void setChartSortCriterion(ChartRecordSortCriterion criterion);
   void prepareAssignmentChartQuery();
   void reloadChartList(bool preserveViewState = false);
+  int restoreMissingChartSelection(const ChartMetaQuery &query,
+                                   ChartMetaRecord &selection);
   void reloadChartListForFolderSelection();
   std::optional<std::string> reloadScoreClearRanks();
   std::optional<std::string> prepareScoreQueryDatabase();
@@ -554,6 +556,8 @@ private:
   bool currentAssistOptionSelectionAllowed(const std::string &option) const;
   std::optional<ChartMetaRecord> selectedRecordSnapshot() const;
   void refreshSelectedChartActionState();
+  bool loadChartArtworkIfAllowed(const bms_parser::ChartMeta &meta);
+  void requestChartPreview(const bms_parser::ChartMeta &meta, bool bypassDebounce);
   void refreshRankingsButton();
   void openRankingsForSelection();
   EffectivePlayOptionSelection currentEffectivePlayOptionSelection() const;

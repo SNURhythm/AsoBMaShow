@@ -23,7 +23,12 @@ std::string pathUtf8(const std::filesystem::path &path) {
 }
 
 void setError(std::string &errorMessage, sqlite3 *database,
-              std::string_view operation, int result) {
+              std::string_view operation, int result,
+              bool *confirmedCorrupt = nullptr) {
+  if (confirmedCorrupt) {
+    const int primary = result & 0xff;
+    *confirmedCorrupt = primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB;
+  }
   errorMessage =
       std::string(operation) + " failed (" + std::to_string(result) + ")";
   if (database != nullptr) {
@@ -147,7 +152,8 @@ userTableRowCounts(sqlite3 *database, std::string &errorMessage) {
   return counts;
 }
 
-bool integrityCheck(sqlite3 *database, std::string &errorMessage) {
+bool integrityCheck(sqlite3 *database, std::string &errorMessage,
+                    bool *confirmedCorrupt = nullptr) {
   sqlite3_stmt *rawStatement = nullptr;
   int result = sqlite3_prepare_v2(database, "PRAGMA integrity_check", -1,
                                   &rawStatement, nullptr);
@@ -155,7 +161,7 @@ bool integrityCheck(sqlite3 *database, std::string &errorMessage) {
       rawStatement, sqlite3_finalize);
   if (result != SQLITE_OK) {
     setError(errorMessage, database, "preparing SQLite integrity check",
-             result);
+             result, confirmedCorrupt);
     return false;
   }
   bool sawOk = false;
@@ -169,10 +175,12 @@ bool integrityCheck(sqlite3 *database, std::string &errorMessage) {
       continue;
     }
     errorMessage = "SQLite integrity check failed: " + detail;
+    if (confirmedCorrupt) *confirmedCorrupt = !detail.empty();
     return false;
   }
   if (result != SQLITE_DONE) {
-    setError(errorMessage, database, "running SQLite integrity check", result);
+    setError(errorMessage, database, "running SQLite integrity check", result,
+             confirmedCorrupt);
     return false;
   }
   if (!sawOk) {
@@ -340,12 +348,13 @@ bool snapshotSqliteDatabase(const std::filesystem::path &source,
 }
 
 bool sqliteIntegrityCheck(const std::filesystem::path &database,
-                          std::string &errorMessage) {
+                          std::string &errorMessage, bool *confirmedCorrupt) {
   errorMessage.clear();
+  if (confirmedCorrupt) *confirmedCorrupt = false;
   Connection connection = openDatabase(
       database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, errorMessage);
   return connection != nullptr &&
-         integrityCheck(connection.get(), errorMessage);
+         integrityCheck(connection.get(), errorMessage, confirmedCorrupt);
 }
 
 std::optional<std::int64_t>
@@ -374,8 +383,9 @@ sqliteUserTableRowCounts(const std::filesystem::path &database,
 
 std::optional<int>
 sqliteDatabaseUserVersion(const std::filesystem::path &database,
-                          std::string &errorMessage) {
+                          std::string &errorMessage, bool *confirmedCorrupt) {
   errorMessage.clear();
+  if (confirmedCorrupt) *confirmedCorrupt = false;
   Connection connection = openDatabase(
       database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, errorMessage);
   if (!connection) {
@@ -388,20 +398,20 @@ sqliteDatabaseUserVersion(const std::filesystem::path &database,
       rawStatement, sqlite3_finalize);
   if (result != SQLITE_OK) {
     setError(errorMessage, connection.get(), "reading SQLite user version",
-             result);
+             result, confirmedCorrupt);
     return std::nullopt;
   }
   result = sqlite3_step(statement.get());
   if (result != SQLITE_ROW) {
     setError(errorMessage, connection.get(), "reading SQLite user version",
-             result);
+             result, confirmedCorrupt);
     return std::nullopt;
   }
   const int version = sqlite3_column_int(statement.get(), 0);
   result = sqlite3_step(statement.get());
   if (result != SQLITE_DONE) {
     setError(errorMessage, connection.get(), "finishing SQLite user version",
-             result);
+             result, confirmedCorrupt);
     return std::nullopt;
   }
   return version;

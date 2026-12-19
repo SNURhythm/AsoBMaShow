@@ -322,10 +322,42 @@ int main() {
 
   }
   {
-    std::ofstream(root / "jobs.json", std::ios::trunc) << "{broken";
-    bool rejected = false;
-    try { JobStore store(root); } catch (...) { rejected = true; }
-    assert(rejected); // Corruption must not be replaced by an empty queue.
+    const auto manifest = root / "jobs.json";
+    const auto saved = nlohmann::json::parse(std::ifstream(manifest));
+    const auto reject = [&](const std::string &bytes) {
+      std::ofstream(manifest, std::ios::binary) << bytes;
+      bool rejected = false;
+      try { JobStore store(root); } catch (...) { rejected = true; }
+      assert(rejected && std::filesystem::file_size(manifest) == bytes.size());
+    };
+    reject("{broken");
+    // A damaged state must never narrow to an acknowledged Complete row
+    // eligible for deletion the next time history is full.
+    auto damaged = saved;
+    auto &job = damaged.at("jobs").front();
+    job["libraryAcknowledged"] = true;
+    job["state"] = (1ULL << 32) + static_cast<int>(State::Complete);
+    reject(damaged.dump());
+    job["state"] = static_cast<int>(State::Complete) + 0.5;
+    reject(damaged.dump());
+    job = saved.at("jobs").front();
+    job["decision"] = (1ULL << 32) + static_cast<int>(BmsSearchPendingArtifactDecision::Delete);
+    reject(damaged.dump());
+    job = saved.at("jobs").front();
+    job["attempt"] = -1;
+    reject(damaged.dump());
+    job = saved.at("jobs").front();
+    job["request"]["storagePolicy"]["bga"] = (1ULL << 32) + 2;
+    reject(damaged.dump());
+    reject(saved.dump() + '\0' + "trailing");
+    job = saved.at("jobs").front();
+    job["revision"] = std::numeric_limits<std::uint64_t>::max();
+    reject(damaged.dump());
+    job["revision"] = std::numeric_limits<std::uint64_t>::max() - 1;
+    std::ofstream(manifest) << damaged.dump();
+    JobStore exhausted(root);
+    assert(!exhausted.update(exhausted.jobs().front()));
+    assert(JobStore(root).jobs().size() == saved.at("jobs").size());
   }
   {
     std::ofstream huge(root / "jobs.json", std::ios::binary | std::ios::trunc);

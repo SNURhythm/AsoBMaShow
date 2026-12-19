@@ -1,5 +1,6 @@
 add_executable(download_jobs_tests
     tests/download_jobs_tests.cpp
+    src/VersionedJson.cpp
     src/downloads/DownloadJobs.cpp
     src/downloads/DownloadUrlPolicy.cpp
     src/AtomicFile.cpp
@@ -12,6 +13,7 @@ asobmashow_register_test(download_jobs_tests)
 
 add_executable(download_coordinator_tests
     tests/download_coordinator_tests.cpp
+    src/VersionedJson.cpp
     src/downloads/DownloadCoordinator.cpp
     src/downloads/DownloadJobs.cpp
     src/downloads/DownloadUrlPolicy.cpp

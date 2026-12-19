@@ -1,12 +1,18 @@
-// Compiled through settings_audio_video_scene_extract.py. Only rendering and
-// the Test Sound backend are replaced; callback, status fields and methods are real.
+// Compiled through settings_audio_video_scene_extract.py with fake views and audio output.
 #include "view/AppTheme.h"
 #include "audio/AudioDeviceManager.h"
 #include "video/DisplaySettingsManager.h"
 #include "i18n/Localization.h"
+#include <algorithm>
+#include <cmath>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
+
+namespace audio {
+// READ_VOLUMES
+}
 
 namespace {
 struct StatusView {
@@ -18,6 +24,11 @@ struct StatusView {
 struct TestSoundSession {
   bool played = true;
   bool playTestSound() { return played; }
+  std::optional<audio::Volumes> applied;
+  audio::ApplyResult applyVolumes(float master, float bgm, float keysound, float menu, float gameplay) {
+    applied = audio::Volumes{master, bgm, keysound, menu, gameplay};
+    return {.status = audio::ApplyStatus::Applied};
+  }
 };
 struct Button {
   std::function<void()> click;
@@ -25,6 +36,13 @@ struct Button {
 };
 class SettingsScene {
 public:
+  using VolumeMember = float audio::Volumes::*;
+  struct {
+    struct { player_settings::AudioVideoSettings audioVideo; } settings;
+  } context;
+  player_settings::AudioSettings audioDraft;
+  void syncVolumeInputText(bool) {}
+  void refreshAudioVideoControls() {}
   // STATUS_FIELDS
   StatusView audio, display, preview;
   StatusView *audioStatusText = &audio;
@@ -43,6 +61,24 @@ public:
 
 void require(bool condition, const char *message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+void testVolumeEditsKeepStreamDraft() {
+  SettingsScene scene;
+  scene.context.settings.audioVideo.audio.masterVolume = 0.753F;
+  scene.audioDraft = {.outputDeviceId = "pending", .requestedSampleRate = 48000,
+                      .requestedBufferFrames = 256};
+  scene.commitVolumeInput(&audio::Volumes::bgm, 60);
+  require(scene.session.applied && scene.session.applied->bgm == 0.6F &&
+              scene.session.applied->master == 0.753F,
+          "a volume edit changes only the requested bus");
+  require(scene.audioDraft.outputDeviceId == "pending" &&
+              scene.audioDraft.requestedSampleRate == 48000 &&
+              scene.audioDraft.requestedBufferFrames == 256,
+          "volume changes preserve pending stream choices until Apply");
+  scene.session.applied.reset();
+  scene.commitVolumeInput(&audio::Volumes::master, 75);
+  require(!scene.session.applied, "leaving the displayed percentage unchanged retains precise volume");
 }
 
 void testTestSoundSurvivesLanguageSwitchAndTabRebuild() {
@@ -96,6 +132,7 @@ void testApplyStatusesAndRawDiagnosticsKeepTheirIdentity() {
 }
 } // namespace
 int main() {
+  testVolumeEditsKeepStreamDraft();
   testTestSoundSurvivesLanguageSwitchAndTabRebuild();
   testApplyStatusesAndRawDiagnosticsKeepTheirIdentity();
   i18n::setLanguage(i18n::Language::English);

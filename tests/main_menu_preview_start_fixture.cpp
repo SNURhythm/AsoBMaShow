@@ -22,6 +22,13 @@ struct ChartMetaRecord {
   struct { std::filesystem::path BmsPath = "chart.bms"; int LnMode = 0; bool IsDP = false; } meta;
   bool solidArchive = false, unavailable = false;
 };
+struct CoursePlaySession {
+  ChartMetaRecord first;
+  int gaugeType = 0;
+  std::string requestedPlayOption = "MIRROR", requestedPlayOption2 = "RANDOM";
+  bool doublePlayFlip = true;
+  const auto *currentMeta() const { return &first.meta; }
+};
 namespace audio { struct PlaybackRate { int percent, mode; }; }
 namespace i18n { std::string message(const char *text) { return text; } }
 namespace archive_file { void appendDebugLogLine(std::string) {} }
@@ -33,6 +40,7 @@ void applyEffectiveLongNoteModeToChart(bms_parser::Chart &, int) {}
 namespace pacemaker { std::string normalizeTargetId(std::string id) { return id; } }
 namespace play_options {
 int parses = 0;
+bool failParse = false;
 std::string normalizePlayOption(std::string option) { return option; }
 bool isNormalPlayOption(const std::string &option) { return option == "NORMAL"; }
 struct PlayOptionReplayInfo {
@@ -50,6 +58,7 @@ PlayOptionReplayInfo applySelectedPlayOptions(bms_parser::Chart &chart, const st
 std::unique_ptr<bms_parser::Chart> parseChart(const auto &, const auto &, const auto &,
                                             const auto &, std::atomic_bool &) {
   ++parses;
+  if (failParse) return nullptr;
   return std::make_unique<bms_parser::Chart>();
 }
 }
@@ -64,10 +73,12 @@ struct StartOptions {
   std::optional<long long> playOptionSeed;
   std::optional<std::string> playOption2;
   std::optional<long long> playOption2Seed;
+  bool doublePlayFlip = false;
   int longNoteMode = 0;
   std::string assistOption, pacemakerTarget, tableName, tableLevel;
   audio::PlaybackRate playback{};
   int ruleset = 0;
+  std::shared_ptr<CoursePlaySession> courseSession;
 };
 struct LibraryFolderItem {
   enum class Type { Folder, DifficultyTable, DifficultyLevel, DifficultyClearMark };
@@ -82,8 +93,9 @@ struct Overlay {
   bool selected = false, visible = false;
   int builtinBinds = 0;
   std::optional<StartOptions> initialDecide;
+  std::filesystem::path builtinPath;
   bool skin() { return selected; }
-  void setChart(const ChartMetaRecord &) { ++builtinBinds; }
+  void setChart(const ChartMetaRecord &record) { ++builtinBinds; builtinPath = record.meta.BmsPath; }
   void setVisible(bool value) { visible = value; }
 };
 bool showSelectedDecide(auto &, Overlay *overlay, const auto &, const StartOptions &options) {
@@ -135,6 +147,8 @@ struct Scene {
     launched = chart; launchedOptions = std::move(options); selectedChartReusableForStart = false;
   }
   void resetStartLoadingUi() { willStart = false; }
+  int previewRestarts = 0;
+  void reselectCurrentChart() { if (!willStart) ++previewRestarts; }
   std::function<void()> pendingLoad;
   void startReplayLoadWorker(auto work) {
     pendingLoad = [work = std::move(work)]() mutable { work(std::make_shared<std::atomic_bool>(false)); };
@@ -142,6 +156,7 @@ struct Scene {
   }
   void queueReplayLoadCompletion(auto completion) { completion(); }
   void startChartDirect(const ChartMetaRecord &record) START_METHOD
+  void presentCourse(std::shared_ptr<CoursePlaySession> session) { COURSE_PRESENTATION }
 };
 void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 int main() {
@@ -154,6 +169,7 @@ int main() {
       scene.startChartDirect({});
       require(scene.launched == previewChart && play_options::parses == 0,
               "Play must reuse the preview chart for lane modifiers without reparsing");
+      require(scene.previewRestarts == 0, "gameplay must keep ownership of the prepared audio");
       require(scene.context.jukebox.loads == 0,
               "completed preview must not reload resources for lane modifiers");
       require(scene.launched->modifierApplications == (option == "NORMAL" ? 0 : 1),
@@ -186,6 +202,22 @@ int main() {
               "only a custom Decide should hold the prepared launch for its fade");
     }
 
+    for (const bool custom : {false, true}) {
+      Scene scene;
+      Overlay overlay{.selected = custom};
+      scene.decideOverlay_ = &overlay;
+      auto session = std::make_shared<CoursePlaySession>();
+      session->first.meta.BmsPath = "first-stage.bms";
+      session->first.meta.IsDP = true;
+      scene.presentCourse(session);
+      require(overlay.visible, "course loading must block selector input before starting its worker");
+      require(custom ? overlay.builtinBinds == 0 && overlay.initialDecide &&
+                           overlay.initialDecide->courseSession == session &&
+                           overlay.initialDecide->playOption2 == "RANDOM"
+                     : overlay.builtinBinds == 1 && overlay.builtinPath == session->first.meta.BmsPath,
+              "course startup must present the first stage exactly once");
+    }
+
     Scene partial;
     partial.profileSelections.playOption = "RANDOM";
     partial.selectedChartMediaReady = false;
@@ -202,6 +234,15 @@ int main() {
     failed.startChartDirect({});
     require(!failed.launched && failed.selectedChart->modifierApplications == 0,
             "failed resource preparation must not mutate the reusable chart");
+    require(failed.previewRestarts == 1, "audio failure must restore the stopped preview");
+
+    Scene unreadable;
+    unreadable.selectedChart.reset();
+    play_options::failParse = true;
+    unreadable.startChartDirect({});
+    play_options::failParse = false;
+    require(!unreadable.launched && unreadable.previewRestarts == 1,
+            "parse failure must restore the selection after dismissing Decide");
 
     Scene consumed;
     consumed.profileSelections.playOption = "RANDOM";

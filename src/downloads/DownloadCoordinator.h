@@ -44,9 +44,9 @@ public:
   // loop calls enableImports(true). Transfers into private storage may continue.
   bool tryReserveMaintenance();
   void releaseMaintenance();
-  void setContinuedProcessing(const std::string &id, bool permitted);
+  bool setContinuedProcessing(const std::string &id, std::uint64_t attempt, bool permitted);
   bool cancel(const std::string &id);
-  void interrupt(const std::string &id, const std::string &message);
+  void interrupt(const std::string &id, std::uint64_t attempt, const std::string &message);
   bool retry(const std::string &id);
   bool decide(const std::string &id, BmsSearchPendingArtifactDecision decision);
   bool forget(const std::string &id);

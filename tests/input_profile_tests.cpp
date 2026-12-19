@@ -884,6 +884,8 @@ int main() {
                 mediaAgain.profile.bindings[1].control.index == media.profile.bindings[1].control.index,
             "SDL3 bindings are not migrated a second time");
 
+    require(InputProfileStore::load(testRoot).status == InputProfileLoadStatus::IoError,
+            "an unreadable input path does not prove profile corruption");
     const auto malformedPath = testRoot / "malformed.json";
     writeFile(malformedPath, "{ not valid json");
     const std::string malformedBefore = readFile(malformedPath);
@@ -892,6 +894,18 @@ int main() {
             "malformed JSON is rejected");
     require(readFile(malformedPath) == malformedBefore,
             "malformed JSON is never rewritten while loading");
+    const auto checkRejected = [&](const std::string &bytes, InputProfileLoadStatus status) {
+      writeFile(malformedPath, bytes);
+      require(InputProfileStore::load(malformedPath).status == status &&
+                  readFile(malformedPath) == bytes,
+              "input profile validation must reject invalid bytes without rewriting them");
+    };
+    checkRejected(R"({"schemaVersion":4294967308,"bindings":[]})",
+                  InputProfileLoadStatus::FutureVersion);
+    checkRejected(R"({"schemaVersion":12.7,"bindings":[]})",
+                  InputProfileLoadStatus::InvalidDocument);
+    checkRejected(versionZero + '\0' + "trailing data",
+                  InputProfileLoadStatus::InvalidDocument);
 
     const auto futurePath = fixturePath("input-future.json");
     const std::string futureBefore = readFile(futurePath);

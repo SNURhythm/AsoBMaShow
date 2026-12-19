@@ -360,7 +360,7 @@ void testVersionZeroMigration() {
   repository.Shutdown();
 
   auto database = openDatabase(playlistPath);
-  assert(queryInt(database.get(), "PRAGMA user_version") == 1);
+  assert(queryInt(database.get(), "PRAGMA user_version") == 2);
   constexpr std::array tables{"music_playlist_items",
                               "music_now_playing_items"};
   constexpr std::array columns{"chart_path", "chart_md5", "chart_sha256"};
@@ -447,7 +447,7 @@ void testInvalidInputsDoNotMutatePlaylistFamily() {
     execOrAbort(database.get(),
                 "CREATE TABLE sentinel(value TEXT);"
                 "INSERT INTO sentinel VALUES('unchanged');"
-                "PRAGMA user_version=2");
+                "PRAGMA user_version=3");
     database.reset();
     const auto before = repository_test::rawDatabaseFamilySnapshot(path);
     MusicPlaylistRepository repository(path, chartPath);
