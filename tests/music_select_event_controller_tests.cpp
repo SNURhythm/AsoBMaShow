@@ -39,15 +39,42 @@ void testSelectorAssistChords() {
   require(toggle(A::ToggleBpmGuide) && settings.selectedAssistOption == "DRAG+BPM-GUIDE" &&
           toggle(A::ToggleBpmGuide) && settings.selectedAssistOption == "DRAG",
           "BPM Guide preserves the separate drag setting");
-  require(toggle(A::ToggleCustomJudge) && settings.customJudge &&
-          toggle(A::ToggleShowJudgeArea) && settings.showJudgeArea &&
-          toggle(A::ToggleMarkProcessedNote) && settings.markProcessedNotes,
-          "the selector and the retained panel share judge and note switches");
-  require(toggle(A::ToggleConstant) && settings.scrollMode == 1 &&
-          toggle(A::ToggleLegacyNote) && settings.longNoteModifierMode == 1 &&
-          toggle(A::ToggleNoMine) && settings.mineMode == 1,
-          "SELECT changes the same modifier fields on either selector");
+  require(toggle(A::ToggleMarkProcessedNote) && settings.markProcessedNotes,
+          "SELECT can mark processed notes in compatible skins");
+  settings.showJudgeArea = true;
+  settings.scrollMode = 2;
+  settings.longNoteModifierMode = 3;
+  settings.mineMode = 4;
+  for (auto kind : {A::ToggleCustomJudge, A::ToggleConstant, A::ToggleShowJudgeArea,
+                    A::ToggleLegacyNote, A::ToggleNoMine}) {
+    require(!toggle(kind), "unsupported SELECT chords do not request a settings save");
+  }
+  require(!settings.customJudge && settings.showJudgeArea && settings.scrollMode == 2 &&
+          settings.longNoteModifierMode == 3 && settings.mineMode == 4,
+          "unused chords leave even non-default skin values intact");
   require(!toggle(A::Play), "unrelated actions never change settings");
+}
+
+void testShortcutCyclesUsePlayableModes() {
+  AppSettings settings;
+  MusicSelectEventContext skin{.settings = settings};
+  MusicSelectEventContext shortcut{.settings = settings, .source = MusicSelectEventSource::Shortcut};
+  (void)run(skin, 72);
+  require(settings.skinBgaMode == 1 && settings.bgaEnabled,
+          "a skin-authored BGA event retains its original AUTO index");
+  auto changed = run(shortcut, 72);
+  require(settings.skinBgaMode == 2 && !settings.bgaEnabled && changed.settingsChanged &&
+          has(changed, Effect::ApplyBgaEnabled, 0), "a shortcut turns an enabled BGA off from AUTO");
+  settings.skinBgaMode = 0;
+  changed = run(shortcut, 72);
+  require(settings.skinBgaMode == 0 && settings.bgaEnabled && has(changed, Effect::ApplyBgaEnabled, 1),
+          "a shortcut follows live playback even if a skin's saved index is stale");
+  for (int expected : {1, 0, 1}) {
+    (void)run(shortcut, 54);
+    require(settings.skinDoublePlayOption == expected, "DP shortcuts only cycle Normal and Flip");
+  }
+  (void)run(skin, 54);
+  require(settings.skinDoublePlayOption == 2, "explicit DP skin events keep the full index range");
 }
 
 void testFilterAndSortEventsUseLiteralSourceOrders() {
@@ -346,6 +373,7 @@ void testRivalAndNameResolution() {
 
 int main(int argc, char **argv) {
   testSelectorAssistChords();
+  testShortcutCyclesUsePlayableModes();
   testFilterAndSortEventsUseLiteralSourceOrders();
   testLaunchAndExternalEventsEmitSourceActions();
   testPlayerAndApplicationOptionsUseExactDomains();

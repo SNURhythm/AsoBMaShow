@@ -115,6 +115,7 @@ MainMenuPlayOptionsModal::Create(View *parent,
   header->setJustifyContent(YGJustifyCenter);
   auto *title = new TextView(app_theme::boldFont, 26, TextView::FontWeight::Bold);
   modal->title_ = title;
+  title->setName("playOptionsModalTitle");
   title->setAutoFitText(true);
   title->setLocalizedText(i18n::message("menu.play_options.play_options.label"));
   title->setThemedColor(app_theme::textPrimary);
@@ -190,8 +191,7 @@ void MainMenuPlayOptionsModal::bindSelectorSettings(
   settingChanged_ = std::move(changed);
 }
 
-// Options without a dedicated control use the same settings and cycles as
-// the skinned selector. Show the result in the heading until the next chord.
+// Show the result of a supported shortcut without a dedicated control.
 void MainMenuPlayOptionsModal::applySelectorSetting(const MusicSelectInputAction &action) {
   using A = MusicSelectInputActionKind;
   auto &settings = *settings_;
@@ -208,7 +208,9 @@ void MainMenuPlayOptionsModal::applySelectorSetting(const MusicSelectInputAction
     case 75: break;
     default: return;
     }
-    MusicSelectEventContext context{.settings = settings, .hasSelectedPlayConfig = true};
+    MusicSelectEventContext context{.settings = settings,
+                                    .source = MusicSelectEventSource::Shortcut,
+                                    .hasSelectedPlayConfig = true};
     auto result = MusicSelectEventController::execute(
         context, action.value, {}, action.argument1, action.argument2);
     if (!result.settingsChanged) return;
@@ -218,8 +220,6 @@ void MainMenuPlayOptionsModal::applySelectorSetting(const MusicSelectInputAction
           replay::beatorajaReplayOptionName(settings.skinPlayer2RandomOption).value_or("NORMAL")));
       break;
     case 54:
-      // Battle has no native gameplay equivalent. Keep the two playable states.
-      if (settings.skinDoublePlayOption > 1) settings.skinDoublePlayOption = 0;
       title_->setText(settings.skinDoublePlayOption ? "DP   FLIP" : "DP   NORMAL");
       break;
     case 55: {
@@ -227,27 +227,16 @@ void MainMenuPlayOptionsModal::applySelectorSetting(const MusicSelectInputAction
       title_->setText(std::string("HS-FIX   ") + modes[static_cast<int>(settings.hispeedFixMode)]);
       break;
     }
-    case 72: {
-      constexpr std::array modes{"ON", "AUTO", "OFF"};
-      title_->setText(std::string("BGA   ") + modes[settings.skinBgaMode]);
-      break;
-    }
+    case 72: showSwitch("BGA", settings.bgaEnabled); break;
     case 74:
       title_->setText("TIMING   " + std::to_string(settings.notesDisplayTimingMilliseconds) + " ms");
       break;
     case 75: showSwitch("AUTO TIMING", settings.notesDisplayTimingAutoAdjust); break;
     }
   } else {
-    if (assistLocked_ || !MusicSelectEventController::toggle(settings, action.kind)) return;
-    switch (action.kind) {
-    case A::ToggleCustomJudge: showSwitch("CUSTOM JUDGE", settings.customJudge); break;
-    case A::ToggleConstant: showSwitch("CONSTANT", settings.scrollMode == 1); break;
-    case A::ToggleShowJudgeArea: showSwitch("JUDGE AREA", settings.showJudgeArea); break;
-    case A::ToggleLegacyNote: showSwitch("LEGACY NOTE", settings.longNoteModifierMode == 1); break;
-    case A::ToggleMarkProcessedNote: showSwitch("MARK NOTE", settings.markProcessedNotes); break;
-    case A::ToggleNoMine: showSwitch("NO MINE", settings.mineMode == 1); break;
-    default: break;
-    }
+    if (assistLocked_ || action.kind != A::ToggleMarkProcessedNote ||
+        !MusicSelectEventController::toggle(settings, action.kind)) return;
+    showSwitch("MARK NOTE", settings.markProcessedNotes);
   }
   if (settingChanged_) settingChanged_(action);
 }

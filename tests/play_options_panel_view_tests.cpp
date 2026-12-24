@@ -825,22 +825,40 @@ void testFocusNavigatesTheRetainedPlayOptionsModal() {
             settings.hispeedFixMode == AppSettings::HiSpeedFixMode::Min && changes == 3,
             "START uses the selector's second-side, DP and Hi-Speed settings");
     shortcut(S::SetPanel, 2);
-    shortcut(S::ToggleShowJudgeArea);
-    require(settings.showJudgeArea && changes == 4, "SELECT applies advanced assist options");
+    auto *title = dynamic_cast<TextView *>(modal->root()->findViewByName("playOptionsModalTitle"));
+    require(title, "the option panel has a heading");
+    const auto assistHeading = title->getText();
+    for (auto kind : {S::ToggleCustomJudge, S::ToggleConstant, S::ToggleShowJudgeArea,
+                      S::ToggleLegacyNote, S::ToggleNoMine}) {
+      shortcut(kind);
+      require(title->getText() == assistHeading, "unused SELECT chords leave the heading alone");
+    }
+    require(!settings.customJudge && !settings.showJudgeArea && !settings.scrollMode &&
+            !settings.longNoteModifierMode && !settings.mineMode && changes == 3,
+            "unsupported assist chords are consumed without changing or saving options");
+    shortcut(S::ToggleMarkProcessedNote);
+    require(settings.markProcessedNotes && changes == 4, "SELECT and key 5 mark processed notes");
     shortcut(S::ToggleBpmGuide);
     require(assist_options::isBpmGuide(state.assistOption), "SELECT and key 6 toggle BPM Guide");
     state.assistOptionLocked = state.scrollSpeedLocked = true;
     modal->refresh(state);
     shortcut(S::ToggleBpmGuide);
-    shortcut(S::ToggleShowJudgeArea);
+    shortcut(S::ToggleMarkProcessedNote);
     shortcut(S::Event, 55, 1);
-    require(settings.showJudgeArea && changes == 4, "locked assists and speed cannot be modified");
+    require(settings.markProcessedNotes && changes == 4, "locked assists and speed cannot be modified");
     shortcut(S::SetPanel, 3);
     shortcut(S::Event, 72);
+    require(!settings.bgaEnabled && settings.skinBgaMode == 2 && changes == 5 &&
+            title->getText() == "BGA   OFF",
+            "the BGA shortcut switches directly from ON to OFF");
+    shortcut(S::Event, 72);
+    require(settings.bgaEnabled && settings.skinBgaMode == 0 && changes == 6 &&
+            title->getText() == "BGA   ON",
+            "the next BGA press switches directly back to ON");
     shortcut(S::Event, 74, -1);
     shortcut(S::Event, 75);
-    require(settings.skinBgaMode == 1 && settings.notesDisplayTimingMilliseconds == -1 &&
-            settings.notesDisplayTimingAutoAdjust && changes == 7, "detail keys adjust BGA and timing");
+    require(settings.notesDisplayTimingMilliseconds == -1 &&
+            settings.notesDisplayTimingAutoAdjust && changes == 8, "detail keys adjust timing");
     shortcut(S::Event, 59, -1);
     require(assist_options::isBpmGuide(state.assistOption) &&
             state.visibleTimeDurationMilliseconds == before + 10, "course locks also apply to shortcuts");
@@ -860,10 +878,20 @@ void testFocusNavigatesTheRetainedPlayOptionsModal() {
     press(A::Back);
     state.assistOptionLocked = false;
     modal->refresh(state);
-    NavigationInput deck(makeDefaultInputProfile(), {});
+    auto profile = makeDefaultInputProfile();
+    const auto button = [](int index) -> input::PhysicalControl {
+      return {.deviceId = "iidx", .deviceClass = input::DeviceClass::Joystick,
+              .kind = input::ControlKind::Button, .index = index};
+    };
+    using Kind = input::LogicalActionKind;
+    profile.bindings.push_back({.action = {Kind::Select}, .control = button(8)});
+    profile.bindings.push_back({.action = {Kind::Lane, 2}, .control = button(2)});
+    profile.bindings.push_back({.action = {Kind::Lane, 5}, .control = button(5)});
+    NavigationInput deck(profile, {});
     auto key = [&](SDL_Scancode code, bool down) {
       SDL_KeyboardEvent event{};
       event.scancode = code;
+      if (code == SDL_SCANCODE_SPACE) event.key = SDLK_SPACE;
       event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
       deck.consumeKey(event);
     };
@@ -885,6 +913,16 @@ void testFocusNavigatesTheRetainedPlayOptionsModal() {
             navigation.focused()->getY() >= scroll->getContentY() &&
             navigation.focused()->getY() < scroll->getContentY() + scroll->getContentHeight(),
             "SELECT focuses a visible assist control");
+    auto *assistFocus = navigation.focused();
+    const int savedChanges = changes;
+    for (auto code : {SDL_SCANCODE_S, SDL_SCANCODE_D, SDL_SCANCODE_F,
+                      SDL_SCANCODE_SPACE, SDL_SCANCODE_L}) {
+      key(code, true);
+      key(code, false);
+      process(1150);
+      require(changes == savedChanges && title->getText() == assistHeading && navigation.focused() == assistFocus,
+              "unused keyboard chords cannot change options or move focus");
+    }
     key(SDL_SCANCODE_Q, true);
     process(1200);
     require(navigation.focused() == modal->panel()->findViewByName("visible-time-input"),
@@ -893,6 +931,16 @@ void testFocusNavigatesTheRetainedPlayOptionsModal() {
     process(1300);
     require(!modal->root()->getVisible() && navigation.focused() == opener,
             "focus loss cancels the held chord without leaving the dialog stuck");
+    // Both lane taps can arrive during one controller pump.
+    for (auto [index, down] : {std::pair{8, true}, {2, true}, {2, false},
+                               {5, true}, {5, false}, {8, false}}) {
+      deck.consumeController({.control = button(index), .normalizedValue = down ? 1.0F : 0.0F});
+    }
+    process(1400);
+    require(changes == savedChanges && !settings.showJudgeArea &&
+            !assist_options::isBpmGuide(state.assistOption) &&
+            !modal->root()->getVisible() && navigation.focused() == opener,
+            "a deck ignores SELECT+3 and still applies SELECT+6 before release");
     rendering::window_width = oldWidth;
     rendering::window_height = oldHeight;
     rendering::compactMenuCanvasActive = oldCompact;

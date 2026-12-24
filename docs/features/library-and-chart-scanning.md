@@ -75,15 +75,19 @@ the number 5). Press a lane while holding the modifier. Release to return
 to the list. A manually opened Play Options dialog stays open after release.
 Course limits and disabled choices still apply.
 
-| Lane | START | SELECT | START + SELECT or 5 |
-| --- | --- | --- | --- |
-| 1 | Next P1 option | Custom judge | BGA |
-| 2 | Previous P1 option | Constant | Gauge auto-shift |
-| 3 | Gauge | Judge area | Automatic timing adjustment |
-| 4 | DP Normal / Flip | Legacy note | Decrease duration |
-| 5 | Hi-Speed fix | Mark processed notes | Timing −1 ms |
-| 6 | Previous P2 option | BPM Guide | Increase duration |
-| 7 | Next P2 option | No mine | Timing +1 ms |
+Hold SELECT and press lane 5 (W+J) to mark processed notes in compatible
+gameplay skins. SELECT with lane 6 (W+K) toggles BPM Guide. The other
+lanes have no action while only SELECT is held.
+
+| Lane | START | START + SELECT or 5 |
+| --- | --- | --- |
+| 1 | Next P1 option | Toggle BGA on or off |
+| 2 | Previous P1 option | Gauge auto-shift |
+| 3 | Gauge | Automatic timing adjustment |
+| 4 | DP Normal / Flip | Decrease duration |
+| 5 | Hi-Speed fix | Timing −1 ms |
+| 6 | Previous P2 option | Increase duration |
+| 7 | Next P2 option | Timing +1 ms |
 
 Turn the scratch with START held to cycle pacemaker targets. The Up and
 Down arrows work too. In 9K, use START with 8 or 9. The built-in selector

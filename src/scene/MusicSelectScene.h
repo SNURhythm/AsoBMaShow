@@ -139,7 +139,8 @@ private:
   void applyInputAction(const MusicSelectInputAction &);
   void startInputListening();
   void stopInputListening();
-  void executeEvent(const skin::MusicSelectSkinAction &);
+  void executeEvent(const skin::MusicSelectSkinAction &,
+                    MusicSelectEventSource source = MusicSelectEventSource::Skin);
   void launchSelected(bool autoplay = false, bool practice = false);
   void resetFailedLaunch(std::uint64_t generation);
   void startArchiveUnzip(const ChartMetaRecord &record);

@@ -148,22 +148,9 @@ AppSettings::NotePriorityMode notePriorityAt(int index) {
 
 bool MusicSelectEventController::toggle(AppSettings &settings,
                                         MusicSelectInputActionKind kind) {
+  // The input processor recognizes all deck chords so unused keys cannot
+  // fall through to Play or Back. Only save assists with a gameplay effect.
   switch (kind) {
-  case MusicSelectInputActionKind::ToggleCustomJudge:
-    settings.customJudge = !settings.customJudge;
-    break;
-  case MusicSelectInputActionKind::ToggleConstant:
-    // Pinned MusicSelectInputProcessor toggles PlayerConfig.scrollMode here;
-    // this shortcut is distinct from event 400's enableConstant setting.
-    settings.scrollMode = settings.scrollMode == 1 ? 0 : 1;
-    break;
-  case MusicSelectInputActionKind::ToggleShowJudgeArea:
-    settings.showJudgeArea = !settings.showJudgeArea;
-    break;
-  case MusicSelectInputActionKind::ToggleLegacyNote:
-    settings.longNoteModifierMode =
-        settings.longNoteModifierMode == 1 ? 0 : 1;
-    break;
   case MusicSelectInputActionKind::ToggleMarkProcessedNote:
     settings.markProcessedNotes = !settings.markProcessedNotes;
     break;
@@ -173,9 +160,6 @@ bool MusicSelectEventController::toggle(AppSettings &settings,
                                        !assist_options::isBpmGuide(option));
     break;
   }
-  case MusicSelectInputActionKind::ToggleNoMine:
-    settings.mineMode = settings.mineMode == 1 ? 0 : 1;
-    break;
   default:
     return false;
   }
@@ -260,8 +244,10 @@ MusicSelectEventOutcome MusicSelectEventController::execute(
     changedWithSound(outcome);
     break;
   case 54:
-    settings.skinDoublePlayOption =
-        cycleInteger(settings.skinDoublePlayOption, 4, argument1);
+    // Skin events retain their full index range. Shortcuts offer Normal and Flip.
+    settings.skinDoublePlayOption = context.source == MusicSelectEventSource::Shortcut
+        ? (settings.skinDoublePlayOption == 0 ? 1 : 0)
+        : cycleInteger(settings.skinDoublePlayOption, 4, argument1);
     changedWithSound(outcome);
     break;
   case 55:
@@ -294,7 +280,11 @@ MusicSelectEventOutcome MusicSelectEventController::execute(
     break;
   }
   case 72:
-    settings.skinBgaMode = cycleInteger(settings.skinBgaMode, 3, argument1);
+    // Settings can change playback independently of the skin's ON/AUTO/OFF
+    // index. A shortcut always flips the effective playback state.
+    settings.skinBgaMode = context.source == MusicSelectEventSource::Shortcut
+        ? (settings.bgaEnabled ? 2 : 0)
+        : cycleInteger(settings.skinBgaMode, 3, argument1);
     settings.bgaEnabled = settings.skinBgaMode != 2;
     changedWithSound(outcome);
     effect(outcome, Effect::ApplyBgaEnabled, settings.bgaEnabled ? 1 : 0);

@@ -8,6 +8,8 @@
 
 enum class MusicSelectInputActionKind;
 
+enum class MusicSelectEventSource { Skin, Shortcut };
+
 enum class MusicSelectEventEffectKind {
   RefreshBars,
   OptionChangeSound,
@@ -35,6 +37,7 @@ struct MusicSelectEventEffect {
 
 struct MusicSelectEventContext {
   AppSettings &settings;
+  MusicSelectEventSource source = MusicSelectEventSource::Skin;
   int sortIndex = 0;
   bool hasSelectedPlayConfig = false;
   bool selectedSongHasPath = false;

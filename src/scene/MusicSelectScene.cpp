@@ -3142,7 +3142,8 @@ void MusicSelectScene::applyInputAction(
   case MusicSelectInputActionKind::Event:
     executeEvent({.kind = skin::MusicSelectSkinActionKind::Event,
                   .selector = {.value = action.value},
-                  .arguments = {action.argument1, action.argument2}});
+                  .arguments = {action.argument1, action.argument2}},
+                 MusicSelectEventSource::Shortcut);
     break;
   case MusicSelectInputActionKind::SetPanel:
     setPanelState(action.value);
@@ -3223,7 +3224,7 @@ void MusicSelectScene::applyInputAction(
 }
 
 void MusicSelectScene::executeEvent(
-    const skin::MusicSelectSkinAction &action) {
+    const skin::MusicSelectSkinAction &action, MusicSelectEventSource source) {
   const auto id = numericSelector(action.selector);
   const auto name = selectorName(action.selector);
   const auto snapshot = bars_.readView();
@@ -3233,6 +3234,7 @@ void MusicSelectScene::executeEvent(
           : nullptr;
   MusicSelectEventContext eventContext{
       .settings = context.settings,
+      .source = source,
       .sortIndex = sortIndex_,
       .hasSelectedPlayConfig = selected != nullptr,
       .selectedSongHasPath =
