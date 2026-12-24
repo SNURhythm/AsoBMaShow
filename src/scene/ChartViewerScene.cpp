@@ -2416,6 +2416,10 @@ void ChartViewerScene::setPracticeLaunchRequest(
   pendingPracticeLaunchRequest = std::move(request);
 }
 
+bool ChartViewerScene::controlNavigationEnabled() const {
+  return !sourceOverlay || !sourceOverlay->ownsNativeInput();
+}
+
 EventHandleResult ChartViewerScene::handleEvents(SDL_Event &event) {
   if (sourceOverlay != nullptr && sourceOverlay->consumeEvent(event)) return {};
   if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
@@ -2891,6 +2895,7 @@ void ChartViewerScene::rebuildRandomDrawer() {
 
     auto *closeButton = makeButton(i18n::tr("chart_viewer.random.close.label"), 92, 19);
     closeButton->setOnClickListener([this]() { hideRandomDrawer(); });
+    closeButton->setBackAction();
     drawerHeader->addView(closeButton);
     panel->addView(drawerHeader);
 
@@ -3415,6 +3420,7 @@ void ChartViewerScene::rebuildGhostModal() {
       ->setFlexBasis(0)
       ->setMinWidth(0);
   closeButton->setOnClickListener([this]() { hideGhostModal(); });
+  closeButton->setBackAction();
   clearButton->setOnClickListener([this]() { clearGhostReplay(); });
   loadButton->setOnClickListener([this]() { loadSelectedGhostReplay(); });
   footer->addView(closeButton);
@@ -3744,6 +3750,7 @@ void ChartViewerScene::rebuildOptionsDrawer() {
 
   auto *closeButton = makeButton(i18n::tr("chart_viewer.play_options.close.label"), 98, 19);
   closeButton->setOnClickListener([this]() { hideOptionsDrawer(); });
+  closeButton->setBackAction();
   header->addView(closeButton);
   panel->addView(header);
 

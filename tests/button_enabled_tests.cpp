@@ -2,6 +2,8 @@
 #include "../src/view/ScrollView.h"
 #include "../src/view/RecyclerView.h"
 #include "../src/view/OverlayPortal.h"
+#include "../src/view/BlockingOverlayView.h"
+#include "../src/view/FocusNavigation.h"
 #include "../src/view/KeybombPreviewView.h"
 #include "../src/view/SnappedSlider.h"
 #include "../src/ui/PresentationSchedule.h"
@@ -749,7 +751,7 @@ static void testRecyclerDistinguishesDirectSelectionFromBrowsing() {
   int direct = 0;
   int browsed = 0;
   list.onSelected = [&](const int &, int) { ++browsed; };
-  list.onSelectedByPointer = [&](const int &, int) { ++direct; };
+  list.onActivated = [&](const int &, int) { ++direct; };
   auto click = mouseEvent(SDL_EVENT_MOUSE_BUTTON_DOWN, 80, 90);
   list.handleEvents(click);
   REQUIRE(direct == 1 && browsed == 0);
@@ -762,6 +764,8 @@ static void testRecyclerDistinguishesDirectSelectionFromBrowsing() {
   key.type = SDL_EVENT_KEY_DOWN;
   key.key.key = SDLK_DOWN;
   list.handleEvents(key);
+  REQUIRE(direct == 2 && browsed == 0); // Raw events no longer move unfocused lists.
+  REQUIRE(list.navigate(NavigationAction::Down, 1));
   REQUIRE(direct == 2 && browsed == 1);
   SDL_Event wheel{};
   wheel.type = SDL_EVENT_MOUSE_WHEEL;
@@ -775,6 +779,282 @@ static void testRecyclerDistinguishesDirectSelectionFromBrowsing() {
   auto dragEnd = fingerEvent(SDL_EVENT_FINGER_UP, 80, 50);
   list.handleEvents(dragEnd);
   REQUIRE(direct == 2 && browsed == 1);
+  REQUIRE(list.navigate(NavigationAction::Confirm, 1));
+  REQUIRE(direct == 3 && browsed == 1);
+  // A checklist has activation callbacks only. Moving its cursor should
+  // never toggle the rows traversed to reach the target.
+  list.onSelected = {};
+  list.selectedIndex = -1;
+  REQUIRE(list.navigate(NavigationAction::Steps, 4));
+  REQUIRE(list.selectedIndex == 3 && direct == 3);
+  REQUIRE(list.navigate(NavigationAction::Confirm, 1) && direct == 4);
+}
+
+static void testRecyclerBrowsingEmptyAndSingleRows() {
+  RecyclerView<int> list([](int a, int b) { return a == b; });
+  list.setSize(200, 120);
+  list.itemHeight = 40;
+  list.onCreateView = [](const int &) { return new View(); };
+  int selections = 0;
+  list.onSelected = [&](const int &, int) { ++selections; };
+  REQUIRE(!list.navigate(NavigationAction::Down, 1));
+  REQUIRE(list.selectedIndex == -1 && selections == 0);
+  list.setItems(std::vector<int>{1});
+  REQUIRE(list.navigate(NavigationAction::Down, 1));
+  REQUIRE(list.navigate(NavigationAction::Down, 1));
+  REQUIRE(list.selectedIndex == 0 && selections == 1);
+}
+
+static void testSceneOwnedBrowsing() {
+  RecyclerView<int> list([](int a, int b) { return a == b; });
+  list.setSize(200, 120);
+  list.itemHeight = 40;
+  list.onCreateView = [](const int &) { return new View(); };
+  list.setItems(std::vector<int>{1, 2, 3, 4, 5, 6});
+  list.keyboardNavigationEnabled = false;
+  std::vector<int> changes;
+  list.onActivated = [&](const int &, int) { REQUIRE(false); };
+  list.onSelected = [&](const int &item, int) { changes.push_back(item); };
+  list.onUnselected = [&](const int &item, int) { changes.push_back(-item); };
+  SDL_Event key{};
+  key.type = SDL_EVENT_KEY_DOWN;
+  key.key.key = SDLK_DOWN;
+  list.handleEvents(key);
+  REQUIRE(changes.empty() && list.selectedIndex == -1);
+  list.browseTo(5);
+  REQUIRE(list.scrollOffset == 120 && list.getViewByIndex(5));
+  list.revealIndex(1);
+  REQUIRE(list.scrollOffset == 40 && list.selectedIndex == 5);
+  list.browseTo(1);
+  list.browseTo(6);
+  REQUIRE((changes == std::vector<int>{6, -6, 2}));
+  REQUIRE(list.selectedIndex == 1);
+}
+
+static Button *navigationButton(View &parent, int x, int y, int w = 96, int h = 44) {
+  auto *button = new Button(x, y, w, h);
+  button->setPosition(x, y, YGPositionTypeAbsolute);
+  button->setOnClickListener([] {});
+  parent.addView(button);
+  return button;
+}
+
+static void testGeometricFocusOrderAndDirections() {
+  using A = NavigationAction;
+  View root(0, 0, 720, 420);
+  const std::array<View *, 1> roots{&root};
+  FocusNavigation navigation;
+  auto move = [&](A action) { return navigation.handle(roots, action); };
+  auto *d = navigationButton(root, 198, 90);
+  auto *b = navigationButton(root, 200, 10, 84, 56);
+  auto *a = navigationButton(root, 14, 16);
+  auto *c = navigationButton(root, 10, 90);
+  auto *disabled = navigationButton(root, 120, 16, 60);
+  disabled->setEnabled(false);
+  auto *hidden = new View(0, 0, 320, 300);
+  hidden->setPosition(0, 0, YGPositionTypeAbsolute);
+  root.addView(hidden);
+  navigationButton(*hidden, 4, 0);
+  hidden->setVisible(false);
+  navigationButton(root, 110, 0)->setDisplay(YGDisplayNone);
+  navigationButton(root, 10, 1, 0);
+  navigationButton(root, 100, 0)->setOnClickListener({});
+  root.applyYogaLayout();
+  for (auto *expected : {a, b, c, d, a}) {
+    REQUIRE(move(A::Next));
+    REQUIRE(navigation.focused() == expected && expected->hasKeyboardFocus());
+  }
+  REQUIRE(move(A::Previous) && navigation.focused() == d);
+  REQUIRE(move(A::Up) && navigation.focused() == b);
+  REQUIRE(move(A::Left) && navigation.focused() == a);
+  REQUIRE(move(A::Down) && navigation.focused() == c);
+  REQUIRE(move(A::Right) && navigation.focused() == d);
+  REQUIRE(move(A::Right) && navigation.focused() == d);
+  int backs = 0;
+  a->setBackAction();
+  a->setOnClickListener([&] { ++backs; });
+  REQUIRE(move(A::Back) && backs == 1 && navigation.focused() == d);
+  a->setEnabled(false);
+  REQUIRE(!move(A::Back) && backs == 1);
+  a->setEnabled(true);
+  int clicks = 0;
+  d->setOnClickListener([&] { ++clicks; });
+  REQUIRE(move(A::Confirm) && clicks == 1);
+  d->setEnabled(false);
+  move(A::Confirm);
+  REQUIRE(clicks == 1 && !d->hasKeyboardFocus());
+  d->setEnabled(true);
+  d->setFocusOrder(1);
+  b->setFocusOrder(2);
+  navigation.reset();
+  for (auto *expected : {d, b, a, c}) {
+    REQUIRE(move(A::Next) && navigation.focused() == expected);
+  }
+  REQUIRE(move(A::Right) && navigation.focused() == d);
+  navigation.reset();
+  b->setFocusOrder(1);
+  REQUIRE(move(A::Next) && navigation.focused() == b);
+  REQUIRE(move(A::Next) && navigation.focused() == d);
+  b->setFocusOrder(std::nullopt);
+  d->setFocusOrder(std::nullopt);
+  navigation.reset();
+  REQUIRE(move(A::Next) && navigation.focused() == a);
+  navigation.reset();
+  a->setPosition(16, 180, YGPositionTypeAbsolute);
+  root.applyYogaLayout();
+  REQUIRE(move(A::Previous) && navigation.focused() == a);
+}
+
+static void testFocusScopesAndLifetimes() {
+  using A = NavigationAction;
+  View root(0, 0, 640, 480);
+  auto *opener = navigationButton(root, 20, 20);
+  auto *dialog = new BlockingOverlayView(0, 0, 640, 480);
+  root.addView(dialog);
+  dialog->setVisible(false);
+  auto *first = navigationButton(*dialog, 100, 100);
+  auto *second = navigationButton(*dialog, 210, 100);
+  auto *portal = new OverlayPortal(0, 0, 640, 480);
+  portal->setPosition(0, 0, YGPositionTypeAbsolute);
+  root.addView(portal);
+  View menu(0, 0, 320, 200);
+  auto *choice = navigationButton(menu, 20, 20);
+  opener->setOnClickListener([&] { dialog->setVisible(true); });
+  second->setOnClickListener([&] { portal->present(&menu); });
+  choice->setOnClickListener([&] { portal->dismiss(&menu); });
+  dialog->setOnNavigationBack([&] { dialog->setVisible(false); });
+  const std::array<View *, 1> roots{&root};
+  FocusNavigation navigation;
+  int shortcuts = 0;
+  const auto extension = root.addNavigationExtension([&](A action, int, View *target) {
+    if (action != A::SwitchTab) return false;
+    REQUIRE(target == opener);
+    ++shortcuts;
+    return true;
+  });
+  opener->addNavigationExtension([](A, int, View *) { return false; });
+  auto move = [&](A action) {
+    navigation.handle(roots, action);
+    navigation.refresh(roots);
+    return navigation.focused();
+  };
+  REQUIRE(move(A::Next) == opener);
+  REQUIRE(move(A::SwitchTab) == opener && shortcuts == 1);
+  const auto local = opener->addNavigationExtension([](A action, int, View *) {
+    return action == A::SwitchTab;
+  });
+  REQUIRE(move(A::SwitchTab) == opener && shortcuts == 1);
+  opener->removeNavigationExtension(local);
+  REQUIRE(move(A::Confirm) == first);
+  REQUIRE(move(A::SwitchTab) == first && shortcuts == 1);
+  opener->setBackAction();
+  REQUIRE(move(A::Previous) == second);
+  REQUIRE(move(A::Confirm) == choice);
+  REQUIRE(move(A::Next) == choice);
+  REQUIRE(move(A::Confirm) == second);
+  REQUIRE(move(A::Back) == opener);
+  opener->setBackAction(false);
+  root.removeNavigationExtension(extension);
+  REQUIRE(move(A::SwitchTab) == opener && shortcuts == 1);
+  // Pointer-opened dialogs have no keyboard opener. Their first Tab should
+  // enter at the edge, and Confirm should not fire an arbitrary action.
+  navigation.reset();
+  dialog->setVisible(true);
+  REQUIRE(move(A::Next) == first);
+  navigation.reset();
+  REQUIRE(move(A::Previous) == second);
+  navigation.reset();
+  int clicks = 0;
+  first->setOnClickListener([&] { ++clicks; });
+  REQUIRE(move(A::Confirm) == first && clicks == 0);
+  REQUIRE(move(A::Confirm) == first && clicks == 1);
+  REQUIRE(move(A::Back) == nullptr);
+  REQUIRE(move(A::Next) == opener);
+
+  std::uint64_t stateful = 0, later = 0;
+  int seen = 0;
+  stateful = opener->addNavigationExtension([&, count = 0](A, int, View *) mutable {
+    seen = ++count;
+    if (seen == 2) {
+      opener->removeNavigationExtension(stateful);
+      opener->removeNavigationExtension(later);
+    }
+    return false;
+  });
+  later = opener->addNavigationExtension([&](A, int, View *) {
+    REQUIRE(seen == 1);
+    return false;
+  });
+  REQUIRE(move(A::CycleTab) == opener && seen == 1);
+  REQUIRE(move(A::CycleTab) == opener && seen == 2);
+  REQUIRE(move(A::CycleTab) == opener && seen == 2);
+  opener->setOnClickListener([&] { root.clearChildren(); });
+  REQUIRE(move(A::Confirm) == nullptr);
+  auto *replacement = navigationButton(root, 120, 10);
+  REQUIRE(move(A::Next) == replacement);
+  replacement->addNavigationExtension([&](A, int, View *) {
+    root.clearChildren();
+    return false;
+  });
+  REQUIRE(move(A::Next) == nullptr);
+}
+
+static void testFocusAfterRebuildingControls() {
+  using A = NavigationAction;
+  View root(0, 0, 400, 500);
+  const std::array<View *, 1> roots{&root};
+  FocusNavigation navigation;
+  auto build = [&](int y) {
+    root.clearChildren();
+    navigationButton(root, 10, 10)->setDefaultFocus();
+    auto *button = navigationButton(root, 10, y);
+    button->setName("retained-setting");
+    root.applyYogaLayout();
+    return button;
+  };
+  auto *old = build(120);
+  REQUIRE(navigation.handle(roots, A::Down) && navigation.focused() == old);
+  auto *replacement = build(180);
+  navigation.refresh(roots);
+  REQUIRE(navigation.focused() == replacement);
+  replacement->setEnabled(false);
+  int otherClicks = 0;
+  static_cast<Button *>(root.getChildren().front())->setOnClickListener([&] { ++otherClicks; });
+  navigation.handle(roots, A::Confirm);
+  REQUIRE(otherClicks == 0 && !replacement->hasKeyboardFocus());
+  navigation.reset();
+  navigation.refresh(roots);
+  REQUIRE(navigation.focused() == nullptr);
+}
+
+static void testScrollingAndSliderFocus() {
+  using A = NavigationAction;
+  View root(0, 0, 600, 400);
+  auto *scroll = new ScrollView(0, 0, 400, 150);
+  root.addView(scroll);
+  auto *content = new View(0, 0, 400, 600);
+  auto *first = navigationButton(*content, 10, 8);
+  auto *last = navigationButton(*content, 10, 520);
+  scroll->setContentView(content);
+  int change = 0, finish = 0;
+  auto *slider = new SnappedSlider([&](int value) { change = value; }, [&] { ++finish; });
+  slider->refresh({.minimum = 10, .maximum = 30, .step = 5, .value = 20});
+  slider->setSize(260, 50);
+  root.addView(slider);
+  root.applyYogaLayout();
+  const std::array<View *, 1> roots{&root};
+  FocusNavigation navigation;
+  auto move = [&](A action, int count = 1) { return navigation.handle(roots, action, count); };
+  REQUIRE(move(A::Next) && navigation.focused() == first);
+  REQUIRE(move(A::Down) && navigation.focused() == last);
+  REQUIRE(last->getY() >= scroll->getY() && last->getY() + last->getHeight() <= scroll->getY() + scroll->getHeight());
+  REQUIRE(move(A::Next) && navigation.focused() == slider);
+  REQUIRE(move(A::Right) && change == 25 && finish == 1);
+  REQUIRE(move(A::Confirm));
+  REQUIRE(move(A::Steps, -4) && change == 10 && finish == 2);
+  REQUIRE(move(A::Left) && finish == 2);
+  REQUIRE(move(A::Back) && navigation.focused() == slider);
+  REQUIRE(move(A::Steps) && navigation.focused() == first && scroll->getScrollOffset() <= 8);
 }
 
 static void testNavigationMayDestroyDispatchingViews() {
@@ -852,15 +1132,11 @@ void testRecyclerSkipsSectionHeadings() {
   int selected = -1;
   list.onSelected = [&](const int &, int index) { selected = index; };
   list.selectedIndex = 0;
-  SDL_Event key{};
-  key.type = SDL_EVENT_KEY_DOWN;
-  key.key.key = SDLK_DOWN;
-  list.handleEvents(key);
+  list.navigate(NavigationAction::Down, 1);
   REQUIRE(selected == 2 && list.selectedIndex == 2);
-  key.key.key = SDLK_UP;
-  list.handleEvents(key);
+  list.navigate(NavigationAction::Up, 1);
   REQUIRE(selected == 0 && list.selectedIndex == 0);
-  list.handleEvents(key);
+  list.navigate(NavigationAction::Up, 1);
   REQUIRE(selected == 2 && list.selectedIndex == 2);
   auto down = mouseEvent(SDL_EVENT_MOUSE_BUTTON_DOWN, 30, 60);
   auto up = mouseEvent(SDL_EVENT_MOUSE_BUTTON_UP, 30, 60);
@@ -868,7 +1144,7 @@ void testRecyclerSkipsSectionHeadings() {
   list.handleEvents(up);
   REQUIRE(list.selectedIndex == 2);
   list.isSelectable = [](const int &, int) { return false; };
-  list.handleEvents(key);
+  list.navigate(NavigationAction::Up, 1);
   REQUIRE(list.selectedIndex == -1);
 }
 
@@ -980,9 +1256,17 @@ void testHiddenAndClippedPreviewsDoNotKeepDrawing() {
   REQUIRE(!demandFor(true, true).animation);
 }
 
+static void testControlNavigation() {
+  testGeometricFocusOrderAndDirections();
+  testFocusScopesAndLifetimes();
+  testFocusAfterRebuildingControls();
+  testScrollingAndSliderFocus();
+  testNavigationMayDestroyDispatchingViews();
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && std::string(argv[1]) == "--navigation-only") {
-    testNavigationMayDestroyDispatchingViews();
+    testControlNavigation();
     return 0;
   }
   const bool renderOnly = argc == 2 && std::string(argv[1]) == "--render-only";
@@ -992,8 +1276,10 @@ int main(int argc, char **argv) {
     testSliderCompletesChangedInteractionsOnce();
     testProgrammaticWidgetChangesWakePresentationOnce();
     testThemedButtonChangesWakePresentationAndThenSettle();
-    testNavigationMayDestroyDispatchingViews();
+    testControlNavigation();
     testRecyclerDistinguishesDirectSelectionFromBrowsing();
+    testRecyclerBrowsingEmptyAndSingleRows();
+    testSceneOwnedBrowsing();
     testRecyclerSkipsSectionHeadings();
     testCancelledTouchDoesNotClick();
     testDisabledSiblingDoesNotLeaveCoveredButtonGesturesStuck();

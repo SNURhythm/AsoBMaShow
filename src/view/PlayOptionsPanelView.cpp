@@ -5,6 +5,7 @@
 #include "../AssistOptionUtils.h"
 #include "../scene/SettingsSceneShared.h"
 #include "../LongNoteModeUtils.h"
+#include "../music_select/MusicSelectInputProcessor.h"
 #include "../scene/play/Pacemaker.h"
 #include "Button.h"
 #include "ActionButtonContent.h"
@@ -576,6 +577,45 @@ void PlayOptionsPanelView::refresh(const PlayOptionsPanelState &newState) {
     pacemakerChoice->refresh({.selectedId = pacemaker::normalizeTargetId(state.pacemakerTarget),
                                .options = std::move(options)});
   }
+}
+
+void PlayOptionsPanelView::focusSection(PlayOptionsSection section) {
+  if (section == PlayOptionsSection::Gauge && gaugeChoice) gaugeChoice->focusSelection();
+  if (section == PlayOptionsSection::Assist && !state.assistOptionLocked) bpmGuideCheckbox->requestFocus();
+  if (section == PlayOptionsSection::Speed && !state.scrollSpeedLocked) visibleTimeInput->requestFocus();
+}
+
+bool PlayOptionsPanelView::handleShortcut(const MusicSelectInputAction &action) {
+  using A = MusicSelectInputActionKind;
+  if (action.kind == A::ToggleBpmGuide) {
+    if (!state.assistOptionLocked) {
+      bpmGuideCheckbox->requestFocus();
+      changeAssists(assist_options::isDragMode(state.assistOption),
+                    !assist_options::isBpmGuide(state.assistOption));
+    }
+    return true;
+  }
+  if (action.kind != A::Event) return false;
+  const int direction = action.argument1 >= 0 ? 1 : -1;
+  switch (action.value) {
+  case 40: if (gaugeChoice) gaugeChoice->cycleSelection(direction); break;
+  case 42: playOptionSection->cycleSelection(direction); break;
+  case 59:
+    if (!state.scrollSpeedLocked) {
+      visibleTimeInput->requestFocus();
+      changeVisibleTime(std::clamp(state.visibleTimeDurationMilliseconds +
+          direction * std::max(1, action.argument2), AppSettings::kMinVisibleTimeMs,
+          AppSettings::kMaxVisibleTimeMs));
+    }
+    break;
+  case 77:
+    if (pacemakerChoice) pacemakerChoice->cycleSelection(direction * std::max(1, action.argument2));
+    break;
+  case 78: if (gaugeAutoShiftChoice) gaugeAutoShiftChoice->cycleSelection(direction); break;
+  case 308: longNoteModeChoice->cycleSelection(direction); break;
+  default: return false;
+  }
+  return true;
 }
 
 void PlayOptionsPanelView::changeAssists(bool drag, bool bpmGuide) {

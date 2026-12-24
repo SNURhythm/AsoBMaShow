@@ -244,6 +244,7 @@ void FolderGoalsScene::build() {
   scroll_=nullptr; navigationScroll_=nullptr;
   progressPanel_=nullptr;
   root_=new View(0,0,rendering::window_width,rendering::window_height);
+  root_->setOnNavigationBack([this] { back(); });
   root_->setFlexDirection(FlexDirection::Column)->setGap(12)->setPadding(Edge::All,18)->setThemedBackgroundColor(app_theme::mainMenuBackdrop);
   addView(root_);
   auto *top=row(root_);

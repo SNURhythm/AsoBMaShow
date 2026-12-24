@@ -47,6 +47,7 @@ public:
   ~DropdownView() override;
 
   void refresh(const State &state);
+  void focusTrigger();
   // A positive width fixes the trigger allocation; the popup can remain wider.
   void setTriggerWidth(float width);
   void onLayout() override;

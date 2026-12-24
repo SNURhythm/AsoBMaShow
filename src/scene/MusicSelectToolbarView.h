@@ -74,6 +74,7 @@ public:
   void activateControl(MusicSelectToolbarControl control);
   void setControlEnabled(MusicSelectToolbarControl control, bool enabled);
   [[nodiscard]] bool isControlEnabled(MusicSelectToolbarControl control) const;
+  [[nodiscard]] bool hasControlFocus() const;
   void setQuickRetryEnabled(bool enabled);
   void setTaskCount(int count);
   void setViewportSize(int width, int height);

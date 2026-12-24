@@ -156,6 +156,26 @@ void TextInputBox::beginEditing() {
 
 void TextInputBox::endEditing() { finishEditing(); }
 
+bool TextInputBox::navigate(NavigationAction action, int) {
+  if (hasComposition()) return false;
+  if (isSelected && (action == NavigationAction::Back || action == NavigationAction::Confirm)) {
+    if (action == NavigationAction::Confirm) {
+      EventDispatchLifetime lifetime(*this);
+      const auto text = displayedText();
+      const auto callbacks = onSubmitCallbacks;
+      for (const auto &submit : callbacks) {
+        submit(text);
+        if (!lifetime.alive()) return true;
+      }
+    }
+    endEditing();
+    return true;
+  }
+  if (action != NavigationAction::Confirm) return false;
+  beginEditing();
+  return true;
+}
+
 void TextInputBox::setClearable(bool value) {
   if (clearable == value) return;
   clearable = value;
@@ -1195,15 +1215,22 @@ void TextInputBox::finishEditing() {
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
   hideNativeTextEditor(false);
 #endif
+  EventDispatchLifetime lifetime(*this);
   commitComposition();
+  if (!lifetime.alive()) return;
   notifyEditingFinished();
+  if (!lifetime.alive()) return;
   onUnselected();
   platform::stopFocusedTextInput();
 }
 
 void TextInputBox::notifyEditingFinished() {
-  for (auto &callback : onEditingFinishedCallbacks) {
-    callback(getText());
+  EventDispatchLifetime lifetime(*this);
+  const auto callbacks = onEditingFinishedCallbacks;
+  for (const auto &callback : callbacks) {
+    const auto text = getText();
+    callback(text);
+    if (!lifetime.alive()) return;
   }
 }
 

@@ -79,6 +79,12 @@ public:
 
   void launchCourseStage(std::shared_ptr<CoursePlaySession> session,
                          const ChartMetaRecord &record, bool reminderSkipped);
+  bool controlNavigationEnabled() const override { return !launching_; }
+  bool requiresExplicitControlFocus() const override { return !failed_ && !selectorInputBlocked(); }
+  void appendNavigationRoots(std::vector<View *> &roots) override {
+    if (!requiresExplicitControlFocus()) Scene::appendNavigationRoots(roots);
+    else if (toolbar_) roots.push_back(toolbar_);
+  }
   void onInputQueueOverflow() override;
   void init() override;
   bool canPrepareForStorageMaintenance(std::string &error) override;
@@ -133,7 +139,8 @@ private:
   void applyInputAction(const MusicSelectInputAction &);
   void startInputListening();
   void stopInputListening();
-  void executeEvent(const skin::MusicSelectSkinAction &);
+  void executeEvent(const skin::MusicSelectSkinAction &,
+                    MusicSelectEventSource source = MusicSelectEventSource::Skin);
   void launchSelected(bool autoplay = false, bool practice = false);
   void resetFailedLaunch(std::uint64_t generation);
   void startArchiveUnzip(const ChartMetaRecord &record);

@@ -3,8 +3,7 @@
 #include "input/SDLPointerEvent.h"
 #include "view/ScrollMomentum.h"
 #include <SDL3/SDL.h>
-#include "music_select/MusicSelectInputBindingAdapter.h"
-#include "scene/IntroSceneNavigation.h"
+#include "input/NavigationInput.h"
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -66,13 +65,11 @@ struct Scene {
   std::vector<View *> views;
   SCENE_RECOVERY
 };
-struct IntroScene : Scene {
-  std::unique_ptr<MusicSelectInputBindingAdapter> inputBindingAdapter_;
-  IntroSceneNavigation navigation_{MusicSelectKeyLayout::Beat7K};
-  struct { struct { int skinMusicSelectInput = 0; } settings; } context;
-  void onInputQueueOverflow() override;
+struct SceneNavigation {
+  std::unique_ptr<NavigationInput> input_;
+  void resetInput();
 };
-INTRO_CANCEL
+NAVIGATION_CANCEL
 struct InputCaptureController {
   enum class State { Listening, AwaitingConflictConfirmation };
   State state_ = State::Listening;
@@ -140,24 +137,23 @@ void testDroppedReleaseRecoversWithoutClick() {
   CHECK(!button->mousePressedInside);
   CHECK(clicks == 1);
 }
-void testIntroOverflowStopsRepeatAndAcceptsNextStart() {
-  IntroScene scene;
-  InputProfile profile;
-  scene.inputBindingAdapter_ = std::make_unique<MusicSelectInputBindingAdapter>(profile, MusicSelectKeyLayout::Beat7K);
-  auto &state = scene.inputBindingAdapter_->state();
-  state.controlHeld.insert(MusicSelectControlKey::Down);
-  (void)scene.navigation_.process(state, 1000);
-  CHECK(scene.navigation_.choice() == IntroSceneChoice::Settings);
-  state.start = true;
-  CHECK(scene.navigation_.process(state, 1001).activated.has_value());
-  scene.onInputQueueOverflow();
-  CHECK(state.controlHeld.empty());
-  CHECK(!state.start);
-  CHECK(!scene.navigation_.process(state, 3000).selectionChanged);
-  CHECK(scene.navigation_.choice() == IntroSceneChoice::Settings);
+void testNavigationOverflowStopsRepeatAndAcceptsNextStart() {
+  SceneNavigation navigation;
+  navigation.input_ = std::make_unique<NavigationInput>(InputProfile{}, MusicSelectInputProcessorConfig{});
+  auto &input = *navigation.input_;
+  auto press = [&](int index) {
+    input.consumeController({.control = {"gamepad", input::DeviceClass::GameController,
+                             input::ControlKind::Button, index}, .normalizedValue = 1.F});
+  };
+  press(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+  CHECK(input.takeFrame(1000).command == NavigationAction::Down);
+  press(SDL_GAMEPAD_BUTTON_START);
+  CHECK(input.takeFrame(1001).command == NavigationAction::Confirm);
+  navigation.resetInput();
+  CHECK(input.takeFrame(3000).command == NavigationAction::None);
   // A fresh Start is accepted even if no intermediate frame saw a release.
-  state.start = true;
-  CHECK(scene.navigation_.process(state, 3001).activated == IntroSceneChoice::Settings);
+  press(SDL_GAMEPAD_BUTTON_START);
+  CHECK(input.takeFrame(3001).command == NavigationAction::Confirm);
 }
 void testBindingCaptureRearmsWithoutEndingEditing() {
   InputCaptureController capture;
@@ -207,6 +203,6 @@ void testDetachedContentAndScrollingRecoverTogether() {
 int main() {
   testDetachedContentAndScrollingRecoverTogether();
   testDroppedReleaseRecoversWithoutClick();
-  testIntroOverflowStopsRepeatAndAcceptsNextStart();
+  testNavigationOverflowStopsRepeatAndAcceptsNextStart();
   testBindingCaptureRearmsWithoutEndingEditing();
 }

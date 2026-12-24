@@ -288,13 +288,19 @@ struct MainMenuScene {
     deferred.clear();
     for (auto &callback : callbacks) callback();
   }
+  struct DoublePlayOptions {
+    std::string player2 = "NORMAL";
+    bool flip = false;
+  };
+  DoublePlayOptions dp{"RANDOM", false};
+  DoublePlayOptions doublePlayOptions(bool isDP) const { return isDP ? dp : DoublePlayOptions{}; }
   bool prepareAutoPlayChartForRecord(const ChartMetaRecord &record, std::unique_ptr<bms_parser::Chart> &chart,
                                     play_options::PlayOptionReplayInfo &info, std::atomic_bool &,
-                                    const ProfileSelections &selections, int) {
+                                    const ProfileSelections &selections, int, const DoublePlayOptions &lanes) {
     if (preparationFails) return false;
     chart = std::make_unique<bms_parser::Chart>();
     info.option = selections.playOption;
-    info.option2 = record.meta.IsDP ? selections.playOption : "NORMAL";
+    info.option2 = lanes.player2;
     return true;
   }
   bms_parser::Chart *setSelectedChart(std::unique_ptr<bms_parser::Chart> chart, bool, bool) {
@@ -389,6 +395,18 @@ void testReplayDecide() {
   }
 }
 void testAutoPlay() {
+  {
+    MainMenuScene scene;
+    scene.dp = {"MIRROR", true};
+    ChartMetaRecord record;
+    record.meta.IsDP = true;
+    scene.callbacks().watchAutoPlay(record);
+    scene.dp = {"NORMAL", false};
+    while (scene.replayLoadTask_.active()) { scene.applyReplayLoadCompletion(); std::this_thread::yield(); }
+    expect(scene.initialDecide && scene.startOptions && scene.initialDecide->playOption2 == "MIRROR" &&
+           scene.startOptions->playOption2 == "MIRROR" && scene.initialDecide->doublePlayFlip &&
+           scene.startOptions->doublePlayFlip, "Records AutoPlay keeps the same DP snapshot as Decide");
+  }
   for (int outcome = 0; outcome < 4; ++outcome) {
     MainMenuScene scene;
     scene.preparationFails = outcome == 1;

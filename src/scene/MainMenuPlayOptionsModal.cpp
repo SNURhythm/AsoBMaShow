@@ -2,6 +2,9 @@
 #include "../rendering/UiSafeArea.h"
 #include "../i18n/Localization.h"
 #include "MainMenuPlayOptionsModal.h"
+#include "../music_select/MusicSelectEventController.h"
+#include "../music_select/MusicSelectInputProcessor.h"
+#include "../replay/ReplayOption.h"
 
 #include "../rendering/common.h"
 #include "../view/BlockingOverlayView.h"
@@ -68,6 +71,17 @@ MainMenuPlayOptionsModal::Create(View *parent,
   root->setPosition(Edge::Top, 0);
   root->setZIndex(1000);
   root->setVisible(false);
+  root->addNavigationExtension([raw = modal.get()](const MusicSelectInputAction &action, View *) {
+    return raw->handleShortcut(action);
+  });
+  root->addNavigationExtension([raw = modal.get()](NavigationAction action, int, View *) {
+    // Held chords own the deck. A repeated key must not also move the
+    // cursor or press the focused control between two adjustment ticks.
+    if (raw->heldPanel_) return true;
+    if (action != NavigationAction::Options) return false;
+    raw->hide();
+    return true;
+  });
   root->setFlexDirection(FlexDirection::Column);
   root->setAlignItems(YGAlignCenter);
   root->setJustifyContent(YGJustifyCenter);
@@ -100,6 +114,9 @@ MainMenuPlayOptionsModal::Create(View *parent,
   header->setPadding(Edge::Right, kPanelPadding);
   header->setJustifyContent(YGJustifyCenter);
   auto *title = new TextView(app_theme::boldFont, 26, TextView::FontWeight::Bold);
+  modal->title_ = title;
+  title->setName("playOptionsModalTitle");
+  title->setAutoFitText(true);
   title->setLocalizedText(i18n::message("menu.play_options.play_options.label"));
   title->setThemedColor(app_theme::textPrimary);
   title->setHeight(36);
@@ -149,6 +166,7 @@ MainMenuPlayOptionsModal::Create(View *parent,
   auto *close = makeCloseButton();
   close->setName("playOptionsModalClose");
   close->setOnClickListener([raw = modal.get()] { raw->hide(); });
+  close->setBackAction();
   footer->addView(close);
   panel->addView(footer);
 
@@ -161,7 +179,88 @@ MainMenuPlayOptionsModal::Create(View *parent,
 }
 
 void MainMenuPlayOptionsModal::refresh(const PlayOptionsPanelState &state) {
+  assistLocked_ = state.assistOptionLocked;
+  speedLocked_ = state.scrollSpeedLocked;
+  doublePlayLocked_ = state.doublePlayLocked;
   if (panel_ != nullptr) panel_->refresh(state);
+}
+
+void MainMenuPlayOptionsModal::bindSelectorSettings(
+    AppSettings &settings, std::function<void(const MusicSelectInputAction &)> changed) {
+  settings_ = &settings;
+  settingChanged_ = std::move(changed);
+}
+
+// Show the result of a supported shortcut without a dedicated control.
+void MainMenuPlayOptionsModal::applySelectorSetting(const MusicSelectInputAction &action) {
+  using A = MusicSelectInputActionKind;
+  auto &settings = *settings_;
+  const auto showSwitch = [this](std::string label, bool enabled) {
+    title_->setText(label + (enabled ? "   ON" : "   OFF"));
+  };
+  if (action.kind == A::Event) {
+    switch (action.value) {
+    case 43:
+    case 54: if (doublePlayLocked_) return; break;
+    case 55: if (speedLocked_) return; break;
+    case 72:
+    case 74:
+    case 75: break;
+    default: return;
+    }
+    MusicSelectEventContext context{.settings = settings,
+                                    .source = MusicSelectEventSource::Shortcut,
+                                    .hasSelectedPlayConfig = true};
+    auto result = MusicSelectEventController::execute(
+        context, action.value, {}, action.argument1, action.argument2);
+    if (!result.settingsChanged) return;
+    switch (action.value) {
+    case 43:
+      title_->setText("2P   " + std::string(
+          replay::beatorajaReplayOptionName(settings.skinPlayer2RandomOption).value_or("NORMAL")));
+      break;
+    case 54:
+      title_->setText(settings.skinDoublePlayOption ? "DP   FLIP" : "DP   NORMAL");
+      break;
+    case 55: {
+      constexpr std::array modes{"OFF", "START", "MAX", "MAIN", "MIN"};
+      title_->setText(std::string("HS-FIX   ") + modes[static_cast<int>(settings.hispeedFixMode)]);
+      break;
+    }
+    case 72: showSwitch("BGA", settings.bgaEnabled); break;
+    case 74:
+      title_->setText("TIMING   " + std::to_string(settings.notesDisplayTimingMilliseconds) + " ms");
+      break;
+    case 75: showSwitch("AUTO TIMING", settings.notesDisplayTimingAutoAdjust); break;
+    }
+  } else {
+    if (assistLocked_ || action.kind != A::ToggleMarkProcessedNote ||
+        !MusicSelectEventController::toggle(settings, action.kind)) return;
+    showSwitch("MARK NOTE", settings.markProcessedNotes);
+  }
+  if (settingChanged_) settingChanged_(action);
+}
+
+bool MainMenuPlayOptionsModal::handleShortcut(const MusicSelectInputAction &action) {
+  using A = MusicSelectInputActionKind;
+  if (action.kind == A::SetPanel) {
+    if (!action.value && !heldPanel_) return false;
+    if (!heldPanel_) temporary_ = !root_->getVisible();
+    heldPanel_ = action.value;
+    title_->setLocalizedText(i18n::message("menu.play_options.play_options.label"));
+    if (!heldPanel_) {
+      if (temporary_) hide();
+    } else {
+      show(heldPanel_ == 1 ? PlayOptionsSection::Gauge :
+           heldPanel_ == 2 ? PlayOptionsSection::Assist : PlayOptionsSection::Speed);
+    }
+    return true;
+  }
+  if (!heldPanel_ && !(action.kind == A::Event && action.value == 308)) return false;
+  if (panel_->handleShortcut(action)) {
+    title_->setLocalizedText(i18n::message("menu.play_options.play_options.label"));
+  } else if (settings_) applySelectorSetting(action);
+  return true;
 }
 
 void MainMenuPlayOptionsModal::show(PlayOptionsSection section) {
@@ -170,10 +269,13 @@ void MainMenuPlayOptionsModal::show(PlayOptionsSection section) {
   root_->setVisible(true);
   root_->applyYogaLayout();
   panel_->scrollToSection(*scroll_, section);
+  if (heldPanel_) panel_->focusSection(section);
 }
 
 void MainMenuPlayOptionsModal::hide() {
   if (root_ == nullptr) return;
+  heldPanel_ = 0;
+  temporary_ = false;
   if (panel_ != nullptr) panel_->closeDropdowns();
   root_->setVisible(false);
 }

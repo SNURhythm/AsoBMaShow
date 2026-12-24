@@ -112,6 +112,11 @@ class OverlayPortal : public View {
 public:
   using View::View;
 
+  void visitNavigationChildren(const std::function<void(View *)> &visit) override {
+    View::visitNavigationChildren(visit);
+    for (auto *overlay : presented) visit(overlay);
+  }
+
   void present(View *overlay) {
     if (overlay == nullptr || isPresented(overlay)) {
       return;

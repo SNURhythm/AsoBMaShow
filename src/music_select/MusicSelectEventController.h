@@ -6,6 +6,10 @@
 #include <string_view>
 #include <vector>
 
+enum class MusicSelectInputActionKind;
+
+enum class MusicSelectEventSource { Skin, Shortcut };
+
 enum class MusicSelectEventEffectKind {
   RefreshBars,
   OptionChangeSound,
@@ -33,6 +37,7 @@ struct MusicSelectEventEffect {
 
 struct MusicSelectEventContext {
   AppSettings &settings;
+  MusicSelectEventSource source = MusicSelectEventSource::Skin;
   int sortIndex = 0;
   bool hasSelectedPlayConfig = false;
   bool selectedSongHasPath = false;
@@ -48,6 +53,7 @@ struct MusicSelectEventOutcome {
 
 class MusicSelectEventController final {
 public:
+  [[nodiscard]] static bool toggle(AppSettings &, MusicSelectInputActionKind);
   [[nodiscard]] static MusicSelectEventOutcome
   execute(MusicSelectEventContext &, int eventId, std::string_view eventName,
           int argument1, int argument2);

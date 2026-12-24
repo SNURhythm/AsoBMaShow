@@ -156,6 +156,14 @@ void Button::setOnClickListener(std::function<void()> listener) {
   this->onClickListener = listener;
 }
 
+bool Button::navigate(NavigationAction action, int) {
+  if (action != NavigationAction::Confirm || !isFocusable()) return false;
+  // A click can destroy this button and its owning scene.
+  auto click = onClickListener;
+  click();
+  return true;
+}
+
 void Button::setEnabled(bool value) {
   if (enabled == value) return;
   enabled = value;

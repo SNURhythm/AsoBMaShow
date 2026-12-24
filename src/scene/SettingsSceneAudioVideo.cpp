@@ -706,6 +706,7 @@ void SettingsScene::buildDisplayPreviewOverlay(const LayoutMetrics &metrics) {
                TextView::CENTER, TextView::MIDDLE),
       app_theme::coral());
   revertButton->setOnClickListener([this]() { revertDisplayPreview(); });
+  revertButton->setBackAction();
   actions->addView(revertButton);
   displayPreviewKeepButton = makeAccentButton(
       metrics.actionButtonWidth, metrics.actionButtonHeight,

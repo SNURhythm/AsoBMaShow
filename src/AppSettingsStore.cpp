@@ -931,6 +931,7 @@ json settingsToJson(const AppSettings &settings) {
       {"skinSelectSoundSetPath", settings.skinSelectSoundSetPath},
       {"skinSelectSoundSetBookmark", settings.skinSelectSoundSetBookmark},
       {"skinPlayer2RandomOption", settings.skinPlayer2RandomOption},
+      {"independentPlayer2Option", settings.independentPlayer2Option},
       {"skinDoublePlayOption", settings.skinDoublePlayOption},
       {"skinBgaMode", settings.skinBgaMode},
       {"skinBgaExpandMode", settings.skinBgaExpandMode},
@@ -1374,6 +1375,8 @@ AppSettings settingsFromJson(const json &document,
             settings.skinSelectSoundSetBookmark, diagnostics);
   readValue(document, "skinPlayer2RandomOption",
             settings.skinPlayer2RandomOption, diagnostics);
+  readValue(document, "independentPlayer2Option",
+            settings.independentPlayer2Option, diagnostics);
   readValue(document, "skinDoublePlayOption", settings.skinDoublePlayOption,
             diagnostics);
   if (document.contains("skinBgaMode")) {

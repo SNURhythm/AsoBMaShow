@@ -90,11 +90,13 @@ void MusicSelectSkinErrorScene::init() {
       ->setAlignItems(YGAlignCenter)
       ->setGap(12);
   auto *back = makeButton(i18n::tr("music_select.skin_error.back.label"));
+  back->setBackAction();
   back->setOnClickListener(
       [this] { context.sceneManager->changeScene("Intro"); });
   actions->addView(back);
   auto *settings = makeButton(i18n::tr("music_select.skin_error.settings.label"));
   settings->setOnClickListener([this] { openSettings(); });
+  settings->setDefaultFocus();
   actions->addView(settings);
   rootLayout_->addView(actions);
   rootLayout_->applyYogaLayout();

@@ -16,6 +16,7 @@ public:
                int clearRank, bool clearMarkFolder, bool expandable,
                bool expanded, uint32_t icon = 0, bool section = false);
   void setGoalAction(std::function<void()> action);
+  void setBrowseFocus(bool focused) { focusOutline_->setVisible(focused); }
   void setGoalState(bool present, bool achieved = false);
   void setGoalTarget(int lampRank, const std::string &lamp, const std::string &score, const std::string &coverage = {});
   void onSelected() override;
@@ -37,6 +38,7 @@ private:
   bool goalAchieved = false;
   bool selected = false;
   View *contentCard;
+  View *focusOutline_;
   TextView *disclosureView;
   View *clearLamp;
   TextView *labelView;

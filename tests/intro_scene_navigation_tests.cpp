@@ -1,137 +1,275 @@
-#include "scene/IntroSceneNavigation.h"
+#include "scene/SceneNavigation.h"
+#include "input/InputDeviceRegistry.h"
+#include "view/Button.h"
+#include "view/BlockingOverlayView.h"
 
 #include <cstdlib>
 #include <iostream>
-#include <string_view>
+
+namespace rendering {
+bgfx::VertexLayout PosTexCoord0Vertex::ms_decl;
+bgfx::VertexLayout PosColorVertex::ms_decl;
+bgfx::VertexLayout PosTexVertex::ms_decl;
+int window_width = design_width, window_height = design_height;
+int render_width = design_width, render_height = design_height;
+float widthScale = 1, heightScale = 1, ui_scale_x = 1, ui_scale_y = 1;
+int ui_offset_x = 0, ui_offset_y = 0;
+int ui_view_width = design_width, ui_view_height = design_height;
+}
+
+class Backend final : public IInputBackend {
+public:
+  explicit Backend(input::InputBackendSink sink) : IInputBackend(std::move(sink)) {}
+  bool start(std::string &) override { return true; }
+  void stop() override {}
+  void pump() override {}
+  void send(const input::PhysicalControl &control, bool down) {
+    publishInput({.control = control, .normalizedValue = down ? 1.F : 0.F});
+  }
+};
+
+class ApplicationContext {
+public:
+  std::atomic<bool> appInBackground = false;
+  struct {
+    int skinMusicSelectInput = 0, skinMusicSelectScrollDurationLow = 300;
+    int skinMusicSelectScrollDurationHigh = 50, skinMusicSelectAnalogTicksPerScroll = 3;
+  } settings;
+  InputProfile inputProfile = makeDefaultInputProfile();
+  Backend *backend = nullptr;
+  InputDeviceRegistry inputDeviceRegistry{{[this](input::InputBackendSink sink) {
+    auto result = std::make_unique<Backend>(std::move(sink));
+    backend = result.get();
+    return result;
+  }}};
+};
+
+class Scene {
+public:
+  bool interactive = true;
+  bool explicitFocus = false;
+  std::vector<View *> views;
+  bool controlNavigationEnabled() const { return interactive; }
+  bool requiresExplicitControlFocus() const { return explicitFocus; }
+  void appendNavigationRoots(std::vector<View *> &roots) {
+    roots.insert(roots.end(), views.begin(), views.end());
+  }
+};
+
+#include "scene_navigation.inc"
 
 namespace {
+#define CHECK(expression) do { if (!(expression)) { \
+  std::cerr << "line " << __LINE__ << ": " #expression << '\n'; std::exit(1); \
+} } while (false)
 
-void require(bool condition, std::string_view message) {
-  if (!condition) {
-    std::cerr << message << '\n';
-    std::exit(1);
+input::PhysicalControl button(int index, input::DeviceClass device = input::DeviceClass::Joystick) {
+  return {.deviceId = "controller", .deviceClass = device,
+          .kind = input::ControlKind::Button, .index = index};
+}
+
+struct Menu {
+  ApplicationContext context;
+  Button start{0, 0, 180, 45}, settings{0, 50, 180, 45};
+  Button tutorial{0, 100, 180, 45}, notice{0, 150, 180, 45};
+  Scene scene{.views = {&notice, &tutorial, &settings, &start}};
+  SceneNavigation navigation{context};
+  int starts = 0, opens = 0, replays = 0, notices = 0;
+  Menu() {
+    start.setDefaultFocus();
+    start.setOnClickListener([this] { ++starts; });
+    settings.setOnClickListener([this] { ++opens; });
+    tutorial.setOnClickListener([this] { ++replays; });
+    notice.setOnClickListener([this] { ++notices; });
+    using Kind = input::LogicalActionKind;
+    context.inputProfile.bindings.push_back({.action = {Kind::ScratchCounterClockwise}, .control = button(0)});
+    context.inputProfile.bindings.push_back({.action = {Kind::Start}, .control = button(1)});
+    context.inputProfile.bindings.push_back({.action = {Kind::Lane, 0}, .control = button(2)});
+    navigation.attach(&scene);
+  }
+
+  bool key(SDL_Keycode key, SDL_Keymod mod = 0, bool repeat = false) {
+    SDL_Event event{};
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.key = key;
+    if (key == SDLK_S) event.key.scancode = SDL_SCANCODE_S;
+    event.key.mod = mod;
+    event.key.repeat = repeat;
+    const bool handled = navigation.handleEvent(event);
+    navigation.refresh();
+    event.type = SDL_EVENT_KEY_UP;
+    navigation.handleEvent(event);
+    navigation.refresh();
+    return handled;
+  }
+  void tap(input::PhysicalControl control) {
+    context.backend->send(control, true);
+    context.backend->send(control, false);
+    context.inputDeviceRegistry.pump();
+    navigation.update();
+  }
+};
+
+void keyboardAndReplayVisibility() {
+  Menu menu;
+  menu.tutorial.setVisible(false);
+  CHECK(menu.key(SDLK_RETURN) && menu.starts == 1);
+  CHECK(menu.key(SDLK_DOWN) && menu.settings.hasKeyboardFocus() && !menu.opens);
+  CHECK(menu.key(SDLK_KP_ENTER) && menu.opens == 1);
+  CHECK(menu.key(SDLK_DOWN) && menu.notice.hasKeyboardFocus());
+  CHECK(menu.key(SDLK_SPACE) && menu.notices == 1 && !menu.replays);
+  CHECK(menu.key(SDLK_UP) && menu.settings.hasKeyboardFocus());
+  menu.tutorial.setVisible(true);
+  CHECK(menu.key(SDLK_DOWN) && menu.tutorial.hasKeyboardFocus());
+  CHECK(menu.key(SDLK_RETURN) && menu.replays == 1);
+  menu.navigation.attach(&menu.scene);
+  CHECK(menu.key(SDLK_TAB) && menu.start.hasKeyboardFocus());
+  CHECK(menu.key(SDLK_TAB, SDL_KMOD_SHIFT) && menu.notice.hasKeyboardFocus());
+}
+
+void controllerAndSceneChanges() {
+  Menu menu;
+  menu.tap(button(0));
+  CHECK(menu.settings.hasKeyboardFocus());
+  menu.context.backend->send(button(1), true);
+  menu.context.inputDeviceRegistry.pump();
+  menu.navigation.update();
+  menu.navigation.update();
+  CHECK(menu.opens == 1);
+  menu.tap(button(SDL_GAMEPAD_BUTTON_DPAD_DOWN, input::DeviceClass::GameController));
+  menu.tap(button(SDL_GAMEPAD_BUTTON_SOUTH, input::DeviceClass::GameController));
+  CHECK(menu.replays == 1 && menu.opens == 1);
+  menu.scene.interactive = false;
+  menu.tap(button(2));
+  CHECK(!menu.key(SDLK_RETURN) && menu.replays == 1 && !menu.starts);
+  menu.scene.interactive = true;
+  menu.tap(button(2));
+  CHECK(menu.starts == 1);
+  menu.navigation.detach(&menu.scene);
+  menu.tap(button(2));
+  CHECK(menu.starts == 1 && !menu.start.hasKeyboardFocus());
+}
+
+void nativeSurfaceRetainsInputUntilTab() {
+  Menu menu;
+  menu.scene.explicitFocus = true;
+  CHECK(!menu.key(SDLK_DOWN) && !menu.key(SDLK_S) && !menu.key(SDLK_F2));
+  CHECK(!menu.key(SDLK_RIGHT, 0, true));
+  menu.tap(button(2));
+  CHECK(!menu.starts && !menu.opens);
+  CHECK(menu.key(SDLK_TAB) && menu.start.hasKeyboardFocus());
+  CHECK(menu.key(SDLK_DOWN, 0, true) && menu.start.hasKeyboardFocus());
+  menu.tap(button(0));
+  menu.tap(button(2));
+  CHECK(menu.opens == 1);
+  CHECK(menu.key(SDLK_ESCAPE) && !menu.settings.hasKeyboardFocus());
+  CHECK(!menu.key(SDLK_S) && !menu.starts);
+}
+
+void shortcutPrecedence() {
+  Menu menu;
+  using S = MusicSelectInputActionKind;
+  int plays = 0;
+  menu.start.addNavigationExtension([&](const MusicSelectInputAction &action, View *focused) {
+    if (action.kind != S::Play) return false;
+    CHECK(focused == &menu.start);
+    ++plays;
+    return true;
+  });
+  menu.tap(button(2));
+  CHECK(plays == 1 && !menu.starts);
+  CHECK(menu.key(SDLK_S) && plays == 2 && !menu.starts);
+  CHECK(menu.key(SDLK_DOWN) && menu.settings.hasKeyboardFocus());
+  menu.tap(button(2));
+  CHECK(menu.opens == 1 && plays == 2);
+  BlockingOverlayView dialog(0, 0, 400, 200);
+  auto *ok = new Button(0, 0, 120, 44);
+  ok->setDefaultFocus();
+  ok->setOnClickListener([&] { ++menu.notices; });
+  dialog.addView(ok);
+  menu.scene.views.push_back(&dialog);
+  menu.navigation.attach(&menu.scene);
+  menu.tap(button(2));
+  CHECK(menu.notices == 1 && plays == 2);
+  menu.scene.views.pop_back();
+  menu.navigation.attach(&menu.scene);
+  menu.scene.explicitFocus = true;
+  CHECK(!menu.key(SDLK_S) && plays == 2 && !menu.starts);
+}
+
+void keyboardLossAndPlaybackRecovery() {
+  for (auto key : {SDLK_ESCAPE, SDLK_RETURN, SDLK_KP_ENTER, SDLK_S}) {
+    Menu menu;
+    BlockingOverlayView error(0, 0, 300, 200);
+    auto *back = new Button(0, 0, 200, 50);
+    int returns = 0;
+    auto leave = [&] { ++returns; };
+    back->setOnClickListener(leave);
+    back->setDefaultFocus();
+    error.setOnNavigationBack(leave);
+    error.addView(back);
+    menu.scene.views.push_back(&error);
+    SDL_Event event{};
+    event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    menu.navigation.handleEvent(event);
+    menu.key(key);
+    event.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+    menu.navigation.handleEvent(event);
+    menu.context.appInBackground = true;
+    menu.key(key);
+    menu.context.appInBackground = false;
+    menu.key(key, 0, true);
+    menu.tap(button(0));
+    CHECK(!returns && !menu.starts);
+    CHECK(menu.key(key) && returns == 1 && !menu.starts);
+    menu.tap(button(2));
+    CHECK(returns == 2 && !menu.starts);
   }
 }
 
-std::size_t assignedLane(MusicSelectKeyLayout layout,
-                         MusicSelectAssignedKey key) {
-  const std::size_t count = layout == MusicSelectKeyLayout::Beat14K ? 18 : 9;
-  for (std::size_t lane = 0; lane < count; ++lane) {
-    if (musicSelectKeyAssigned(layout, lane, key)) return lane;
+struct Editor final : Button {
+  using Button::Button;
+  bool composing = true;
+  bool editing = true;
+  bool isEditingText() const override { return editing; }
+  bool hasComposition() const override { return composing; }
+  bool navigate(NavigationAction action, int count) override {
+    if (action != A::Back) return Button::navigate(action, count);
+    editing = false;
+    return true;
   }
-  std::cerr << "required intro navigation lane is not assigned\n";
-  std::exit(1);
+};
+
+void editorOwnsText() {
+  Menu menu;
+  Editor input(0, 200, 150, 45);
+  int submissions = 0, switches = 0;
+  input.setOnClickListener([&] { ++submissions; });
+  menu.scene.views.push_back(&input);
+  menu.start.addNavigationExtension([&](A action, int index, View *) {
+    if (action != A::SelectTab || index != 2) return false;
+    CHECK(!input.isEditingText());
+    ++switches;
+    return true;
+  });
+  CHECK(!menu.key(SDLK_RETURN) && !menu.key(SDLK_TAB) && !menu.key(SDLK_3, SDL_KMOD_CTRL));
+  CHECK(input.isEditingText());
+  input.composing = false;
+  CHECK(!menu.key(SDLK_S) && !menu.key(SDLK_SPACE) && !menu.key(SDLK_DOWN));
+  CHECK(!menu.key(SDLK_LEFT, 0, true));
+  menu.tap(button(0));
+  CHECK(menu.key(SDLK_3, SDL_KMOD_CTRL) && switches == 1);
+  input.editing = true;
+  CHECK(menu.key(SDLK_RETURN) && submissions == 1);
+  CHECK(!menu.starts && !menu.opens);
 }
-
-MusicSelectLogicalInput logicalInput(MusicSelectKeyLayout layout) {
-  const std::size_t count = layout == MusicSelectKeyLayout::Beat14K ? 18 : 9;
-  MusicSelectLogicalInput input;
-  input.keys.resize(count);
-  input.changed.resize(count);
-  input.analog.resize(count);
-  input.analogDelta.resize(count);
-  return input;
-}
-
-void testKeyboardNavigationAndEnterActivateSettings() {
-  IntroSceneNavigation navigation(MusicSelectKeyLayout::Beat7K);
-  auto down = logicalInput(MusicSelectKeyLayout::Beat7K);
-  down.controlHeld.insert(MusicSelectControlKey::Down);
-  const auto moved = navigation.process(down, 1'000);
-  require(moved.selectionChanged &&
-              navigation.choice() == IntroSceneChoice::Settings &&
-              !moved.activated,
-          "Down selects Settings without activating it");
-
-  auto enter = logicalInput(MusicSelectKeyLayout::Beat7K);
-  enter.controlPressed.insert(MusicSelectControlKey::Enter);
-  const auto activated = navigation.process(enter, 1'001);
-  require(activated.activated &&
-              *activated.activated == IntroSceneChoice::Settings,
-          "Enter activates the keyboard-selected Settings button");
-}
-
-void testFirstVisitHasOneTourEntryAndKeepsNoticeReachable() {
-  constexpr auto layout = MusicSelectKeyLayout::Beat7K;
-  IntroSceneNavigation navigation(layout);
-  navigation.reset(layout, false);
-  int time = 0;
-  auto press = [&](MusicSelectControlKey key) {
-    auto input = logicalInput(layout);
-    input.controlHeld.insert(key);
-    input.controlPressed.insert(key);
-    const auto result = navigation.process(input, ++time);
-    time += 1000;
-    (void)navigation.process(logicalInput(layout), time);
-    return result;
-  };
-  require(!navigation.showsTutorialReplay() &&
-              press(MusicSelectControlKey::Enter).activated == IntroSceneChoice::Start,
-          "Get started is the sole entry to the initial tour");
-  press(MusicSelectControlKey::Down);
-  press(MusicSelectControlKey::Down);
-  require(press(MusicSelectControlKey::Enter).activated == IntroSceneChoice::PublicApology,
-          "the notice follows Settings on first visit");
-  navigation.cancelInput(layout);
-  press(MusicSelectControlKey::Up);
-  require(navigation.choice() == IntroSceneChoice::Settings,
-          "returning from the notice must also skip the hidden replay action");
-  navigation.reset(layout, true);
-  press(MusicSelectControlKey::Down);
-  press(MusicSelectControlKey::Down);
-  require(navigation.showsTutorialReplay() && navigation.choice() == IntroSceneChoice::Tutorial,
-          "returning players can replay the tour");
-}
-
-void testConfiguredNavigationAndStartArePointerIndependent() {
-  constexpr auto layout = MusicSelectKeyLayout::Beat7K;
-  IntroSceneNavigation navigation(layout);
-  auto configuredDown = logicalInput(layout);
-  const auto lane = assignedLane(layout, MusicSelectAssignedKey::Up);
-  configuredDown.keys[lane] = true;
-  configuredDown.changed[lane] = true;
-  const auto moved = navigation.process(configuredDown, 2'000);
-  require(moved.selectionChanged &&
-              navigation.choice() == IntroSceneChoice::Settings,
-          "the configured selector navigation key reaches Settings");
-
-  auto start = logicalInput(layout);
-  start.start = true;
-  const auto firstStart = navigation.process(start, 2'001);
-  const auto heldStart = navigation.process(start, 2'002);
-  require(firstStart.activated &&
-              *firstStart.activated == IntroSceneChoice::Settings &&
-              !heldStart.activated,
-          "configured Start activates once on its pressed edge");
-}
-
 } // namespace
 
 int main() {
-  {
-    IntroSceneNavigation navigation(MusicSelectKeyLayout::Beat7K);
-    auto down = logicalInput(MusicSelectKeyLayout::Beat7K);
-    down.controlHeld.insert(MusicSelectControlKey::Down);
-    (void)navigation.process(down, 1000);
-    (void)navigation.process(logicalInput(MusicSelectKeyLayout::Beat7K), 2000);
-    (void)navigation.process(down, 2001);
-    require(navigation.choice() == IntroSceneChoice::Tutorial,
-            "keyboard navigation must reach the replayable tutorial button");
-    (void)navigation.process(logicalInput(MusicSelectKeyLayout::Beat7K), 3000);
-    (void)navigation.process(down, 3001);
-    require(static_cast<int>(navigation.choice()) == 3,
-            "keyboard navigation must reach the public apology after Tutorial");
-    auto enter = logicalInput(MusicSelectKeyLayout::Beat7K);
-    enter.controlPressed.insert(MusicSelectControlKey::Enter);
-    const auto opened = navigation.process(enter, 3002);
-    require(opened.activated && static_cast<int>(*opened.activated) == 3,
-            "Enter must activate the public apology action");
-    (void)navigation.process(down, 4000);
-    require(static_cast<int>(navigation.choice()) == 3,
-            "navigation must stop at the last start-screen action");
-  }
-  testKeyboardNavigationAndEnterActivateSettings();
-  testFirstVisitHasOneTourEntryAndKeepsNoticeReachable();
-  testConfiguredNavigationAndStartArePointerIndependent();
-  return 0;
+  keyboardAndReplayVisibility();
+  controllerAndSceneChanges();
+  nativeSurfaceRetainsInputUntilTab();
+  shortcutPrecedence();
+  keyboardLossAndPlaybackRecovery();
+  editorOwnsText();
 }

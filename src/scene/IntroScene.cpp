@@ -54,12 +54,7 @@ Button *button(std::string label) {
 IntroScene::~IntroScene() { cleanup(); }
 
 void IntroScene::init() {
-  navigation_.reset(
-      musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput),
-      context.applicationUiState.newcomerTutorialCompleted);
   buildView();
-  startInputListening();
-  syncNavigationSelection();
 }
 
 void IntroScene::buildView() {
@@ -82,14 +77,18 @@ void IntroScene::buildView() {
   menu_->setFlexDirection(FlexDirection::Column)->setGap(1)
       ->setJustifyContent(YGJustifyCenter);
   content_->addView(menu_);
-  startButton_ = button(i18n::tr(navigation_.showsTutorialReplay()
+  startButton_ = button(i18n::tr(context.applicationUiState.newcomerTutorialCompleted
       ? "intro.start.label" : "tutorial.get_started.label"));
   startButton_->setOnClickListener([this] { start(); });
+  startButton_->setDefaultFocus();
+  startButton_->setThemedBackgroundColors(app_theme::primaryAction,
+      app_theme::primaryActionHover, app_theme::primaryActionPressed);
+  static_cast<TextView *>(startButton_->getContentView())->setThemedColor(app_theme::onAction);
   menu_->addView(startButton_);
   settingsButton_ = button(i18n::tr("intro.settings.label"));
   settingsButton_->setOnClickListener([this] { openSettings(); });
   menu_->addView(settingsButton_);
-  if (navigation_.showsTutorialReplay()) {
+  if (context.applicationUiState.newcomerTutorialCompleted) {
     tutorialButton_ = button(i18n::tr("tutorial.replay.label"));
     tutorialButton_->setOnClickListener([this] { startTutorial(); });
     menu_->addView(tutorialButton_);
@@ -97,6 +96,13 @@ void IntroScene::buildView() {
   apologyButton_ = button(i18n::tr("intro.apology.label"));
   apologyButton_->setName("introPublicApology");
   apologyButton_->setOnClickListener([this] { openPublicApology(); });
+  apologyButton_->setThemedBackgroundColors(
+      [] { return app_theme::withAlpha(app_theme::amber(), 0); },
+      [] { return app_theme::withAlpha(app_theme::amber(), 36); },
+      [] { return app_theme::withAlpha(app_theme::amber(), 64); });
+  apologyButton_->setThemedBorderColors(app_theme::amber, app_theme::amber, app_theme::amber);
+  apologyButton_->setStyledBorderWidth(2);
+  static_cast<TextView *>(apologyButton_->getContentView())->setThemedColor(app_theme::amber);
   menu_->addView(apologyButton_);
   apologyModal_ = new PublicApologyModal();
   rootLayout_->addView(apologyModal_);
@@ -194,35 +200,11 @@ void IntroScene::startTutorial() {
 void IntroScene::openPublicApology() {
   pendingStart_ = false;
   rootLayout_->cancelPointerInput();
-  stopInputListening();
-  navigation_.cancelInput(musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput));
   apologyModal_->show();
 }
 
 EventHandleResult IntroScene::handleEvents(SDL_Event &event) {
   if (apologyModal_ && apologyModal_->consumeEvent(event)) return {};
-  if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
-      event.key.repeat == 0 && inputBindingAdapter_) {
-    const bool down = event.type == SDL_EVENT_KEY_DOWN;
-    std::optional<MusicSelectControlKey> key;
-    switch (event.key.key) {
-    case SDLK_UP: key = MusicSelectControlKey::Up; break;
-    case SDLK_DOWN: key = MusicSelectControlKey::Down; break;
-    case SDLK_RETURN:
-    case SDLK_KP_ENTER: key = MusicSelectControlKey::Enter; break;
-    default: break;
-    }
-    if (key) {
-      auto &input = inputBindingAdapter_->state();
-      if (down) {
-        input.controlPressed.insert(*key);
-        input.controlHeld.insert(*key);
-      } else {
-        input.controlHeld.erase(*key);
-      }
-      return {};
-    }
-  }
   return Scene::handleEvents(event);
 }
 
@@ -235,9 +217,6 @@ void IntroScene::update(float) {
     return;
   }
 #endif
-  if (apologyModal_ && !apologyModal_->getVisible() && !inputBindingAdapter_)
-    startInputListening();
-  processNavigationInput();
   const auto safe = rendering::uiSafeAreaInsets();
   if (rootLayout_ != nullptr &&
       (layoutWidth_ != rendering::window_width ||
@@ -252,7 +231,6 @@ void IntroScene::renderScene() {}
 
 void IntroScene::cleanupScene() {
   pendingStart_ = false;
-  stopInputListening();
   rootLayout_ = nullptr;
   content_ = nullptr;
   menu_ = nullptr;
@@ -264,91 +242,4 @@ void IntroScene::cleanupScene() {
   apologyModal_ = nullptr;
   layoutWidth_ = -1;
   layoutHeight_ = -1;
-}
-
-void IntroScene::startInputListening() {
-  if (inputSubscription_ != 0 || inputDeviceSubscription_ != 0) return;
-  const auto layout =
-      musicSelectKeyLayoutForConfig(context.settings.skinMusicSelectInput);
-  inputBindingAdapter_ = std::make_unique<MusicSelectInputBindingAdapter>(
-      context.inputProfile, layout);
-  inputSubscription_ = context.inputDeviceRegistry.subscribeInput(
-      [this](const input::PhysicalInputEvent &event) {
-        if (inputBindingAdapter_) inputBindingAdapter_->consume(event);
-      });
-  inputDeviceSubscription_ = context.inputDeviceRegistry.subscribeDevices(
-      [this](const input::InputDeviceSnapshot &device) {
-        if (!device.connected && inputBindingAdapter_) {
-          inputBindingAdapter_->disconnectDevice(device.stableId);
-        }
-      });
-}
-
-void IntroScene::stopInputListening() {
-  if (inputSubscription_ != 0) {
-    context.inputDeviceRegistry.unsubscribe(inputSubscription_);
-    inputSubscription_ = 0;
-  }
-  if (inputDeviceSubscription_ != 0) {
-    context.inputDeviceRegistry.unsubscribe(inputDeviceSubscription_);
-    inputDeviceSubscription_ = 0;
-  }
-  if (inputBindingAdapter_) inputBindingAdapter_->reset();
-  inputBindingAdapter_.reset();
-}
-
-void IntroScene::syncNavigationSelection() {
-  const std::array buttons{startButton_, settingsButton_, tutorialButton_, apologyButton_};
-  for (std::size_t i = 0; i < buttons.size(); ++i) {
-    if (buttons[i] == nullptr) continue;
-    const bool selected = static_cast<std::size_t>(navigation_.choice()) == i;
-    buttons[i]->setSelected(selected);
-    if (buttons[i] == apologyButton_) {
-      buttons[i]->setThemedBackgroundColors(
-          [selected] { return app_theme::withAlpha(app_theme::amber(), selected ? 48 : 0); },
-          [] { return app_theme::withAlpha(app_theme::amber(), 36); },
-          [] { return app_theme::withAlpha(app_theme::amber(), 64); });
-      buttons[i]->setThemedBorderColors(app_theme::amber, app_theme::amber, app_theme::amber);
-      buttons[i]->setStyledBorderWidth(selected ? 4 : 2);
-      if (auto *label = dynamic_cast<TextView *>(buttons[i]->getContentView()))
-        label->setThemedColor(app_theme::amber);
-      continue;
-    }
-    const bool primary = selected && buttons[i] == startButton_;
-    buttons[i]->setThemedBackgroundColors(
-        primary ? app_theme::primaryAction : selected ? app_theme::mainMenuItemSelected : app_theme::control,
-        primary ? app_theme::primaryActionHover : app_theme::controlHover,
-        primary ? app_theme::primaryActionPressed : app_theme::controlPressed);
-    buttons[i]->setStyledBorderWidth(selected && !primary ? 3 : 0);
-    if (auto *label = dynamic_cast<TextView *>(buttons[i]->getContentView()))
-      label->setThemedColor(primary ? app_theme::onAction : app_theme::textPrimary);
-    buttons[i]->setThemedBorderColors(
-        selected ? app_theme::accentBorderStrong : app_theme::hairlineStrong,
-        app_theme::accentBorder, app_theme::accentBorderStrong);
-  }
-}
-
-void IntroScene::processNavigationInput() {
-  if (!inputBindingAdapter_) return;
-  const auto result = navigation_.process(inputBindingAdapter_->state(),
-                                          SDL_GetTicks());
-  inputBindingAdapter_->clearFrameEdges();
-  if (result.selectionChanged) syncNavigationSelection();
-  if (!result.activated) return;
-  if (*result.activated == IntroSceneChoice::Settings) {
-    openSettings();
-  } else if (*result.activated == IntroSceneChoice::Tutorial) {
-    startTutorial();
-  } else if (*result.activated == IntroSceneChoice::PublicApology) {
-    openPublicApology();
-  } else {
-    start();
-  }
-}
-
-void IntroScene::onInputQueueOverflow() {
-  Scene::onInputQueueOverflow();
-  if (inputBindingAdapter_) inputBindingAdapter_->reset();
-  navigation_.cancelInput(musicSelectKeyLayoutForConfig(
-      context.settings.skinMusicSelectInput));
 }

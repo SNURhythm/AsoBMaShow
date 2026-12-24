@@ -4605,6 +4605,16 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     target_link_libraries(main_menu_library_tests PRIVATE SDL3::SDL3)
 
+    add_executable(navigation_input_tests
+        tests/navigation_input_tests.cpp
+        src/input/NavigationInput.cpp
+        src/music_select/MusicSelectInputBindingAdapter.cpp
+        src/music_select/MusicSelectInputProcessor.cpp
+        src/input/InputBindingResolver.cpp
+        src/input/InputDefaults.cpp
+    )
+    target_link_libraries(navigation_input_tests PRIVATE input_registry_test_support)
+
     add_executable(chart_library_task_service_tests
         tests/chart_library_task_service_tests.cpp
         tests/support/AllocationFailure.cpp
@@ -5501,6 +5511,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
 
     add_executable(button_enabled_tests
         tests/button_enabled_tests.cpp
+        src/view/FocusNavigation.cpp
         src/rendering/Color.cpp
         src/rendering/common.cpp
         src/rendering/UniformCache.cpp
@@ -5529,6 +5540,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME readme_translation_tests COMMAND readme_translation_tests)
     add_executable(text_input_box_tests
         tests/text_input_box_tests.cpp
+        src/view/FocusNavigation.cpp
         src/view/SelectableDocumentView.cpp
         src/view/BmsSyntax.cpp
         src/platform/NativeDocument.cpp
@@ -5648,6 +5660,15 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
 
     add_executable(play_options_panel_view_tests
         tests/play_options_panel_view_tests.cpp
+        src/scene/MainMenuPlayOptionsModal.cpp
+        src/input/NavigationInput.cpp
+        src/input/InputBindingResolver.cpp
+        src/input/InputDefaults.cpp
+        src/music_select/MusicSelectInputBindingAdapter.cpp
+        src/music_select/MusicSelectInputProcessor.cpp
+        src/music_select/MusicSelectEventController.cpp
+        src/settings/AudioVideoSettings.cpp
+        src/view/FocusNavigation.cpp
         src/scene/PracticePanelView.cpp
         src/practice/PracticeConfiguration.cpp
         src/scene/play/GameplayGaugeRules.cpp
@@ -6049,7 +6070,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         VERBATIM
     )
     add_executable(scene_language_lifecycle_tests ${scene_language_lifecycle_source})
-    target_include_directories(scene_language_lifecycle_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_include_directories(scene_language_lifecycle_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(scene_language_lifecycle_tests PRIVATE cxx_std_23)
     add_test(NAME practice_panel_message_tests
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/practice_panel_message_tests.py)
@@ -7515,9 +7536,10 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         DEPENDS tests/ui_input_overflow_extract.py tests/ui_input_overflow_fixture.cpp
             tests/gameplay_terminal_scene_extract.py src/scene/Scene.h src/view/View.h
             src/view/Button.cpp src/view/ScrollView.cpp src/view/RecyclerView.h src/view/OverlayPortal.h
-            src/scene/IntroScene.cpp src/input/InputCaptureController.cpp
+            src/scene/SceneNavigation.cpp src/input/InputCaptureController.cpp
         VERBATIM)
     add_executable(ui_input_overflow_tests ${ui_input_overflow_source}
+        src/input/NavigationInput.cpp
         src/platform/ApplicationEventQueue.cpp
         src/music_select/MusicSelectInputBindingAdapter.cpp
         src/music_select/MusicSelectInputProcessor.cpp src/input/InputBindingResolver.cpp)
@@ -8826,6 +8848,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         view_layout_tests
         view_layout_threading_tests
         button_enabled_tests
+        intro_scene_navigation_tests
         text_input_box_tests
         text_view_font_lifetime_tests
         play_options_panel_view_tests
@@ -9126,6 +9149,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         difficulty_table_importer_tests
         result_persistence_model_tests
         chart_record_filters_tests
+        navigation_input_tests
         main_menu_library_tests
         chart_library_task_service_tests
         chart_library_operations_tests
@@ -9599,6 +9623,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         VERBATIM
     )
     add_executable(result_skin_timeout_tests ${result_skin_timeout_source})
+    target_include_directories(result_skin_timeout_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
     target_compile_features(result_skin_timeout_tests PRIVATE cxx_std_23)
     asobmashow_register_test(result_skin_timeout_tests)
     set(settings_event_lifetime_source
@@ -9621,7 +9646,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     add_executable(settings_event_lifetime_tests ${settings_event_lifetime_source})
     target_compile_features(settings_event_lifetime_tests PRIVATE cxx_std_23)
-    target_include_directories(settings_event_lifetime_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_include_directories(settings_event_lifetime_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/src)
     asobmashow_register_test(settings_event_lifetime_tests)
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/replay_result_skin_fixture.cpp

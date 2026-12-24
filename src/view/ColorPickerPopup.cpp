@@ -110,6 +110,7 @@ ColorPickerPopup::ColorPickerPopup(color_picker::Hsv initial, std::vector<Sample
   modal_view::styleThemedActionButton(cancel, buttonText, true, app_theme::panelSubtle,
       app_theme::panelStrong, app_theme::panelSubtle, app_theme::hairlineStrong);
   cancel->setOnClickListener([this] { outcome = Result{false, draft}; });
+  cancel->setBackAction();
   panel->addView(cancel);
   confirm = modal_view::makeModalButton(i18n::message("settings.color_picker.confirm"), 24, &buttonText);
   modal_view::styleThemedActionButton(confirm, buttonText, true, app_theme::primaryAction,

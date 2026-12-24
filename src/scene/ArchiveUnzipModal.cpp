@@ -187,6 +187,7 @@ void ArchiveUnzipModal::build(View *parent) {
   cancelButton_ = makeModalButton(i18n::message("library.archive.cancel.label"), 20, &cancelText_);
   cancelButton_->setWidth(130);
   cancelButton_->setOnClickListener([this]() { cancelOrClose(); });
+  cancelButton_->setBackAction();
   footer->addView(cancelButton_);
   panel->addView(footer);
 }

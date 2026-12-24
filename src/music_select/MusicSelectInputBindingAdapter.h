@@ -24,6 +24,9 @@ public:
   MusicSelectInputBindingAdapter(const InputProfile &, MusicSelectKeyLayout);
 
   void consume(const input::PhysicalInputEvent &);
+  // For list browsing, only a scratch axis is relative. All other controls
+  // use the profile's digital press and release thresholds.
+  void consumeForBrowsing(const input::PhysicalInputEvent &);
   void disconnectDevice(std::string_view stableId);
   void reset();
 
@@ -41,7 +44,7 @@ private:
   };
 
   void apply(std::span<const input::LogicalInputTransition>);
-  void consumeAnalog(const input::PhysicalInputEvent &);
+  bool consumeAnalog(const input::PhysicalInputEvent &, bool scratchOnly);
 
   const InputProfile profile_;
   const MusicSelectKeyLayout layout_;

@@ -150,6 +150,18 @@ void ScrollView::setScrollOffset(float offset) {
   if (scrollOffset != previousOffset) ui::invalidate();
 }
 
+void ScrollView::revealControl(const View &control) {
+  touchMomentum.stop();
+  const int top = getScrollContentY();
+  const int bottom = top + getScrollContentHeight();
+  const int y = control.getY();
+  if (y < top || control.getHeight() > bottom - top) {
+    setScrollOffset(getScrollOffset() + y - top);
+  } else if (y + control.getHeight() > bottom) {
+    setScrollOffset(getScrollOffset() + y + control.getHeight() - bottom);
+  }
+}
+
 void ScrollView::renderImpl(RenderContext &context) {
   if (contentView == nullptr) {
     return;
