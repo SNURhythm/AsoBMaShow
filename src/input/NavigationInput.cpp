@@ -31,10 +31,22 @@ void NavigationInput::keyboardBinding(SDL_Scancode code, bool down) {
                   .normalizedValue = down ? 1.0F : 0.0F});
 }
 
+NavigationInput::Command NavigationInput::arrowDirection(SDL_Keycode key) {
+  switch (key) {
+  case SDLK_UP: return Command::Up;
+  case SDLK_DOWN: return Command::Down;
+  case SDLK_LEFT: return Command::Left;
+  case SDLK_RIGHT: return Command::Right;
+  default: return Command::None;
+  }
+}
+
 void NavigationInput::consumeKey(const SDL_KeyboardEvent &event) {
   const bool down = event.type == SDL_EVENT_KEY_DOWN;
-  // Do not inherit repeats from a previous screen, dialog or text field.
-  if (down && event.repeat && event.key != repeatKey_) return;
+  // Only page keys use native repeat. A new press takes over from a held arrow.
+  if (down && event.repeat && (event.key != repeatKey_ || arrowDirection(event.key) != Command::None))
+    return;
+  if (down && !event.repeat) repeatKey_ = SDLK_UNKNOWN;
   auto &state = bindings_.state();
   // A cabinet encoder may send digits or function keys. Give a mapped
   // lane one action, never a filter change followed by a launch.
@@ -90,11 +102,16 @@ void NavigationInput::consumeKey(const SDL_KeyboardEvent &event) {
     keyboardBinding(event.scancode, true);
     return;
   }
+  if (const auto direction = arrowDirection(event.key); direction != Command::None) {
+    pending_.command = direction;
+    // Held panels have their own timing for pacemaker and option changes.
+    if (!state.start && !state.select && !state.controlHeld.contains(MusicSelectControlKey::Num5)) {
+      repeatKey_ = event.key;
+      firstArrowRepeat_ = 0;
+    }
+    return;
+  }
   switch (event.key) {
-  case SDLK_UP: pending_.command = Command::Up; break;
-  case SDLK_DOWN: pending_.command = Command::Down; break;
-  case SDLK_LEFT: pending_.command = Command::Left; break;
-  case SDLK_RIGHT: pending_.command = Command::Right; break;
   case SDLK_PAGEUP: pending_.command = Command::PageUp; break;
   case SDLK_PAGEDOWN: pending_.command = Command::PageDown; break;
   default:
@@ -318,6 +335,21 @@ NavigationInput::Frame NavigationInput::takeFrame(std::uint64_t now) {
     }
   }
   auto result = std::exchange(pending_, {});
+  if (const auto direction = arrowDirection(repeatKey_); direction != Command::None) {
+    if (!firstArrowRepeat_) {
+      firstArrowRepeat_ = nextArrowRepeat_ = now + std::max(1, config_.scrollDurationLowMillis);
+    } else if (now >= nextArrowRepeat_ && result.command == Command::None) {
+      // Repeat movement only. Replaying the original Right press could start a chart.
+      result.command = direction;
+      constexpr int rampMillis = 1000;
+      const int fast = std::max(1, config_.scrollDurationHighMillis);
+      const int slow = std::max(fast, std::min(120, config_.scrollDurationLowMillis));
+      const int elapsed = static_cast<int>(std::min<std::uint64_t>(now - firstArrowRepeat_, rampMillis));
+      const int interval = slow - (slow - fast) * elapsed / rampMillis;
+      nextArrowRepeat_ += interval;
+      if (nextArrowRepeat_ <= now) nextArrowRepeat_ = now + interval;
+    }
+  }
   if (repeatingPad_) {
     if (!nextPadRepeat_) nextPadRepeat_ = now + config_.scrollDurationLowMillis;
     else if (now >= nextPadRepeat_ && result.command == Command::None) {

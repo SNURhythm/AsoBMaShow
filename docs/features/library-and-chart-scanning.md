@@ -36,7 +36,7 @@ until you open a folder.
 
 | Action | Keyboard | IIDX-style controls (7K or either side of 14K) |
 | --- | --- | --- |
-| Move one row, wrapping at the ends | ↑ / ↓ | Scratch clockwise / counterclockwise |
+| Move one row, wrapping at the ends | ↑ / ↓ (hold to speed up) | Scratch clockwise / counterclockwise |
 | Jump to the first or last row | Home / End | |
 | Move one screen | Page Up / Page Down | |
 | Switch between folders and charts | F6 | Hold SELECT and turn to focus another control |

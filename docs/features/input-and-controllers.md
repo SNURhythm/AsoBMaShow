@@ -15,6 +15,11 @@ starting at the top left. Shift+Tab reverses the order. Arrow keys and the
 D-pad move toward a nearby control in the chosen direction. Focus scrolls
 into view and stays inside the frontmost dialog or dropdown.
 
+Tap an arrow to move one step. Hold it to speed up gradually. By default,
+the first repeat comes after 300 ms, then the interval drops from 120 ms
+to 50 ms over one second. Releasing the key stops movement. Changing
+direction moves one step immediately and restarts the delay.
+
 | Action | Keyboard | Standard gamepad | 7K / 14K deck |
 | --- | --- | --- | --- |
 | Previous or next control | Shift+Tab / Tab | D-pad | Turn the scratch, holding SELECT inside lists |

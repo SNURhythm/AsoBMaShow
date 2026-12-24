@@ -154,9 +154,11 @@ void nativeSurfaceRetainsInputUntilTab() {
   Menu menu;
   menu.scene.explicitFocus = true;
   CHECK(!menu.key(SDLK_DOWN) && !menu.key(SDLK_S) && !menu.key(SDLK_F2));
+  CHECK(!menu.key(SDLK_RIGHT, 0, true));
   menu.tap(button(2));
   CHECK(!menu.starts && !menu.opens);
   CHECK(menu.key(SDLK_TAB) && menu.start.hasKeyboardFocus());
+  CHECK(menu.key(SDLK_DOWN, 0, true) && menu.start.hasKeyboardFocus());
   menu.tap(button(0));
   menu.tap(button(2));
   CHECK(menu.opens == 1);
@@ -254,6 +256,7 @@ void editorOwnsText() {
   CHECK(input.isEditingText());
   input.composing = false;
   CHECK(!menu.key(SDLK_S) && !menu.key(SDLK_SPACE) && !menu.key(SDLK_DOWN));
+  CHECK(!menu.key(SDLK_LEFT, 0, true));
   menu.tap(button(0));
   CHECK(menu.key(SDLK_3, SDL_KMOD_CTRL) && switches == 1);
   input.editing = true;

@@ -85,7 +85,8 @@ bool SceneNavigation::handleEvent(const SDL_Event &event) {
   }
   if (!enabled() || !input_) return false;
   if (event.type == SDL_EVENT_KEY_DOWN) {
-    if (auto *editor = FocusNavigation::editingControl(roots())) {
+    const auto controls = roots();
+    if (auto *editor = FocusNavigation::editingControl(controls)) {
       resetInput();
       if (editor->hasComposition()) return false;
       switch (event.key.key) {
@@ -100,6 +101,13 @@ bool SceneNavigation::handleEvent(const SDL_Event &event) {
             event.key.key < SDLK_1 || event.key.key > SDLK_5) return false;
         break;
       }
+    }
+    if (NavigationInput::arrowDirection(event.key.key) != A::None) {
+      // Native surfaces keep their own arrows until Tab enters the controls.
+      if (scene_->requiresExplicitControlFocus() && !focus_.active() &&
+          !FocusNavigation::activeScope(controls)) return false;
+      // Swallow native repeats so they cannot also reach a scene's key handler.
+      if (event.key.repeat) return true;
     }
   }
   input_->consumeKey(event.key);

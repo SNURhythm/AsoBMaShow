@@ -44,7 +44,7 @@ void testKeyboard() {
   require(frame.rows == 0 && frame.command == Command::Down, "an arrow moves once even when bound to play");
   key.repeat = true;
   input.consumeKey(key);
-  require(input.takeFrame(2).command == Command::Down, "held arrow repeats");
+  require(input.takeFrame(2).command == Command::None, "OS repeat cannot bypass the initial delay");
   key.key = SDLK_KP_ENTER;
   key.scancode = SDL_SCANCODE_KP_ENTER;
   input.consumeKey(key);
@@ -116,6 +116,61 @@ void testKeyboard() {
   frame = input.takeFrame(110);
   require(frame.shortcuts.empty() && frame.command == Command::SelectTab,
           "the explicit tab shortcut retains precedence over a mapped number");
+}
+
+void testArrowRepeat() {
+  NavigationInput input(makeDefaultInputProfile(), {.scrollDurationLowMillis = 300,
+                                                    .scrollDurationHighMillis = 50});
+  auto key = [&](SDL_Keycode code, bool down, bool repeat = false) {
+    SDL_KeyboardEvent event{};
+    event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    event.key = code;
+    event.repeat = repeat;
+    input.consumeKey(event);
+  };
+  key(SDLK_DOWN, true);
+  require(input.takeFrame(0).command == Command::Down, "immediate first step");
+  key(SDLK_DOWN, true, true);
+  require(input.takeFrame(299).command == Command::None &&
+          input.takeFrame(300).command == Command::Down, "repeat starts on the configured delay");
+  int last = 300;
+  int interval = 300;
+  int faster = 0;
+  for (int now = 301; now <= 1600; ++now) {
+    const auto frame = input.takeFrame(now);
+    if (frame.command == Command::None) continue;
+    require(frame.command == Command::Down && frame.argument == 1 && frame.shortcuts.empty(),
+            "repeat issues one directional step");
+    const int elapsed = now - last;
+    require(elapsed <= interval && elapsed >= 50, "arrow acceleration stays within the speed limit");
+    if (elapsed < interval) ++faster;
+    interval = elapsed;
+    last = now;
+  }
+  require(faster >= 3 && interval == 50, "holding an arrow gradually reaches the fast interval");
+  key(SDLK_UP, true);
+  key(SDLK_DOWN, false);
+  require(input.takeFrame(1601).command == Command::Up &&
+          input.takeFrame(1900).command == Command::None &&
+          input.takeFrame(1901).command == Command::Up, "reversal starts a fresh delay");
+  key(SDLK_UP, false);
+  require(input.takeFrame(2300).command == Command::None, "release stops repeat");
+  key(SDLK_LEFT, true);
+  key(SDLK_LEFT, false);
+  require(input.takeFrame(2400).command == Command::Left &&
+          input.takeFrame(2900).command == Command::None, "a short tap moves exactly once");
+  key(SDLK_RIGHT, true);
+  require(input.takeFrame(3000).command == Command::Right, "right starts immediately");
+  const auto late = input.takeFrame(5000);
+  require(late.command == Command::Right && late.shortcuts.empty() &&
+          input.takeFrame(5001).command == Command::None, "a late frame neither relaunches nor bursts");
+  input.reset();
+  key(SDLK_RIGHT, true, true);
+  require(input.takeFrame(6000).command == Command::None, "focus loss cancels a held arrow");
+  key(SDLK_PAGEDOWN, true);
+  require(input.takeFrame(6100).command == Command::PageDown, "page navigation still works");
+  key(SDLK_PAGEDOWN, true, true);
+  require(input.takeFrame(6200).command == Command::PageDown, "page keys retain native repeat");
 }
 
 void testSelectorShortcuts() {
@@ -461,6 +516,7 @@ void testOtherLayoutsAndGamepad() {
 
 int main() {
   testKeyboard();
+  testArrowRepeat();
   testSelectorShortcuts();
   testCabinetButtons();
   testTurntable();

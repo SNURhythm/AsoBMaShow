@@ -698,6 +698,22 @@ int main(int argc,char **argv) {
     press(SDLK_KP_ENTER);
     press(SDLK_RETURN,0,true);
     assert(scene.chartStarts==1 && scene.courseStarts==0);
+  } else if(scenario=="browse-held-arrow") {
+    scene.reloadFolderItems();
+    scene.reloadChartList();
+    press(SDLK_DOWN);
+    press(SDLK_DOWN,0,true);
+    assert(scene.songs.selectedIndex==0 && scene.previewRequests==1);
+    assert(dispatch(keyboard.takeFrame(1120)));
+    assert(scene.songs.selectedIndex==1 && scene.previewRequests==2);
+    assert(dispatch(keyboard.takeFrame(2120)));
+    assert(dispatch(keyboard.takeFrame(2160)));
+    assert(scene.songs.selectedIndex==3 && scene.previewRequests==4);
+    auto release=keyEvent(SDLK_DOWN);
+    release.type=SDL_EVENT_KEY_UP;
+    keyboard.consumeKey(release.key);
+    assert(!dispatch(keyboard.takeFrame(2500)));
+    assert(scene.songs.selectedIndex==3 && !scene.chartStarts);
   } else if(scenario=="browse-hierarchy") {
     scene.reloadFolderItems();
     scene.reloadChartList();
@@ -1184,8 +1200,8 @@ int main(int argc,char **argv) {
         subprocess.run([str(self.binary), "shell-shortcuts"], check=True)
 
     def test_browsing_routes_to_one_pane_and_opens_folders_without_playing(self):
-        for scenario in ("browse", "browse-hierarchy", "browse-blocked", "browse-search", "browse-cabinet",
-                         "selector-shortcuts"):
+        for scenario in ("browse", "browse-held-arrow", "browse-hierarchy", "browse-blocked",
+                         "browse-search", "browse-cabinet", "selector-shortcuts"):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binary), scenario], check=True, timeout=5)
 

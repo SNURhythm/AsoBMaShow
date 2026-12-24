@@ -25,6 +25,7 @@ public:
   };
 
   NavigationInput(const InputProfile &, MusicSelectInputProcessorConfig);
+  [[nodiscard]] static Command arrowDirection(SDL_Keycode);
   void consumeKey(const SDL_KeyboardEvent &);
   void consumeController(const input::PhysicalInputEvent &);
   void disconnectDevice(std::string_view id);
@@ -47,6 +48,8 @@ private:
   std::set<input::PhysicalControl> heldPadButtons_;
   Frame pending_;
   SDL_Keycode repeatKey_ = SDLK_UNKNOWN;
+  std::uint64_t firstArrowRepeat_ = 0;
+  std::uint64_t nextArrowRepeat_ = 0;
   SDL_Scancode pendingShift_ = SDL_SCANCODE_UNKNOWN;
   SDL_Scancode heldShift_ = SDL_SCANCODE_UNKNOWN;
   std::uint64_t shiftDeadline_ = 0;
