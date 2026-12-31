@@ -834,6 +834,8 @@ json settingsToJson(const AppSettings &settings) {
           {"download", storagePolicyToJson(settings.storagePreferences.download)},
           {"afterDownload", settings.storagePreferences.afterDownload}}},
       {"notePriorityMode", static_cast<int>(settings.notePriorityMode)},
+      {"chatteringPreventionEnabled", settings.chatteringPreventionEnabled},
+      {"chatteringThresholdMs", settings.chatteringThresholdMs},
       {"audioTimingProfiles", {
           {"nonBluetooth", timingJson(timingProfiles[0])},
           {"bluetooth", timingJson(timingProfiles[1])}}},
@@ -1184,6 +1186,9 @@ AppSettings settingsFromJson(const json &document,
     settings.selectedGaugeAutoShiftMode = "none";
   }
   readEnum(document, "notePriorityMode", settings.notePriorityMode, diagnostics);
+  readValue(document, "chatteringPreventionEnabled",
+            settings.chatteringPreventionEnabled, diagnostics);
+  readValue(document, "chatteringThresholdMs", settings.chatteringThresholdMs, diagnostics);
   readValue(document, "audioOffsetMs", settings.audioOffsetMs, diagnostics);
   readValue(document, "visualOffsetMs", settings.visualOffsetMs, diagnostics);
   if (document.contains("visibleTimeDurationMilliseconds")) {

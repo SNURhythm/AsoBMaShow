@@ -638,6 +638,14 @@ RealtimeGameplayWorker::coalesceOwnedInput(
   };
 
   const bool wasHeld = anyHeld();
+  // Reject before granting ownership. A rejected press cannot hold the lane,
+  // and its release cannot release a later press from another source.
+  if (config_.chatteringWindowMicros > 0 && !wasHeld && !input.replayOnly &&
+      input.type == RealtimeGameplayInputType::Press &&
+      laneState.pressHistory.repeats(input.steadyTimestampMicros, config_.chatteringWindowMicros,
+          input.hasReplayControl ? input.replayControl.kind : replay::LogicalControlKind::Lane)) {
+    return decision;
+  }
   const auto previousReplayControl = activeReplayControl();
   auto &source = laneState.sources[*sourceIndex];
   if (!input.replayOnly) {
@@ -659,6 +667,18 @@ RealtimeGameplayWorker::coalesceOwnedInput(
 
   const bool held = anyHeld();
   const auto replayControl = activeReplayControl();
+  if (config_.chatteringWindowMicros > 0) {
+    // A handoff can switch the active scratch direction without lifting the lane.
+    const bool turned = replayControl && replay::isDirectionalScratchControl(replayControl->kind) &&
+                        previousReplayControl != replayControl;
+    if (held && (!wasHeld || turned)) {
+      laneState.pressHistory = {input.steadyTimestampMicros,
+          replayControl ? replayControl->kind : replay::LogicalControlKind::Lane};
+    } else if (wasHeld && !held && input.backSpin && !input.hasReplayControl) {
+      // Without a directional mapping only the backspin release identifies the turn.
+      laneState.pressHistory = {};
+    }
+  }
   if (wasHeld != held) {
     auto &effective = decision.gameplay[decision.gameplayCount++];
     effective = input;

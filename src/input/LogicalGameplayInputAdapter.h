@@ -5,6 +5,7 @@
 #include "InputBindingResolver.h"
 #include "InputProfile.h"
 #include "InputTypes.h"
+#include "LanePressHistory.h"
 #include "../replay/ReplayPlayback.h"
 
 #include <functional>
@@ -90,6 +91,7 @@ private:
   CommandCallback commandCallback_;
   AppliedTransitionCallback appliedTransitionCallback_;
   std::map<int, std::set<LaneOwner>> heldLaneOwners_;
+  std::map<int, input::LanePressHistory> pressHistory_;
   std::map<int, ScratchLaneState> scratchLaneStates_;
   std::map<int, replay::LogicalControl> recordedScratchControls_;
   std::map<int, std::size_t> pendingPhysicalEdges_;

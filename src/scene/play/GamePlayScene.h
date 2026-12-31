@@ -111,6 +111,7 @@ public:
   [[nodiscard]] GameplaySkinSessionStopHandle
   gameplaySkinPreparationCancellationHandle() const noexcept;
   void cancelGameplaySkinPreparation() noexcept;
+  [[nodiscard]] std::int64_t chatteringWindowMicros() const override;
   bms_parser::Note *pressLaneAt(int lane, std::int64_t timestampMicros) override;
   bms_parser::Note *releaseLaneAt(int lane, std::int64_t timestampMicros,
                                   bool backSpin = false) override;

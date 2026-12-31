@@ -9,6 +9,7 @@
 
 #include <SDL3/SDL_scancode.h>
 
+#include <algorithm>
 #include <limits>
 #include <chrono>
 #include <stdexcept>
@@ -32,6 +33,8 @@ struct ControlCall {
 
 class RecordingControl final : public IRhythmControl {
 public:
+  std::int64_t chatteringWindowMicros() const override { return windowMicros; }
+  std::int64_t windowMicros = 0;
   bms_parser::Note *pressLane(int mainLane, int compensateLane,
                               double inputDelay) override {
     (void)compensateLane;
@@ -458,6 +461,63 @@ void testLegacyPipelinePreservesSourceEventAge() {
   pipeline.consumeRegistryEvent(release);
   require(control.timestamps == std::vector<std::int64_t>{now - 100000, now - 50000},
           "legacy press and release retain source age after delayed dispatch");
+}
+
+void testLegacyChatteringSkipsBothEdgesAndResets() {
+  RecordingControl control;
+  control.windowMicros = 12'000;
+  std::vector<std::uint64_t> replayTimes;
+  LogicalGameplayInputAdapter adapter(control, {}, [&](const auto &applied) {
+    replayTimes.push_back(applied.source.timestampMicros);
+  });
+  const auto tap = [&](std::uint64_t at) {
+    auto key = transition({1, 7}, input::LogicalActionKind::Lane, true, 1);
+    key.timestampMicros = at;
+    adapter.apply(std::span(&key, 1));
+    key.pressed = false;
+    key.timestampMicros = at + 1;
+    adapter.apply(std::span(&key, 1));
+  };
+  tap(100'000);
+  tap(111'998);
+  tap(112'000);
+  adapter.reset();
+  tap(112'002);
+  require(control.timestamps == std::vector<std::int64_t>{
+              100'000, 100'001, 112'000, 112'001, 112'002, 112'003} &&
+              std::ranges::equal(control.timestamps, replayTimes),
+          "fallback gameplay and replay omit a bounce and start fresh after reset");
+}
+
+void testLegacyChatteringFollowsActiveScratchDirection() {
+  using Action = input::LogicalActionKind;
+  RecordingControl control;
+  control.windowMicros = 20'000;
+  std::vector<replay::InputTransition> raw;
+  LogicalGameplayInputAdapter adapter(control, {}, [&](const auto &applied) {
+    raw.push_back({static_cast<std::int64_t>(applied.source.timestampMicros),
+                   applied.control, applied.pressed, applied.replayOnly});
+  });
+  const auto edge = [&](Action action, bool down, std::uint64_t time) {
+    auto value = transition({1, 7}, action, down);
+    value.timestampMicros = time;
+    adapter.apply(std::span(&value, 1));
+  };
+  edge(Action::ScratchClockwise, true, 100'000);
+  edge(Action::ScratchCounterClockwise, true, 101'000);
+  edge(Action::ScratchClockwise, false, 102'000);
+  edge(Action::ScratchCounterClockwise, false, 103'000);
+  edge(Action::ScratchCounterClockwise, true, 104'000);
+  edge(Action::ScratchCounterClockwise, false, 105'000);
+  edge(Action::ScratchClockwise, true, 106'000);
+  edge(Action::ScratchClockwise, false, 107'000);
+  const replay::LogicalControl cw{.kind = replay::LogicalControlKind::ScratchClockwise};
+  const replay::LogicalControl ccw{.kind = replay::LogicalControlKind::ScratchCounterClockwise};
+  require(raw == std::vector<replay::InputTransition>{
+              {100'000, cw, true}, {101'000, cw, false}, {101'000, ccw, true},
+              {103'000, ccw, false}, {106'000, cw, true}, {107'000, cw, false}} &&
+              control.calls.size() == 6 && control.calls[1].backSpin && !control.calls.back().backSpin,
+          "the current scratch direction determines which repeat is chatter after a reversal");
 }
 
 void testLegacyScratchAndReplayKeepTheTriggerTimestamp() {
@@ -1894,6 +1954,8 @@ void testPlaybackClearPolicyCapsEverySuccessfulClearPath() {
 } // namespace
 
 int main() {
+  testLegacyChatteringFollowsActiveScratchDirection();
+  testLegacyChatteringSkipsBothEdgesAndResets();
   testLegacyPipelinePreservesSourceEventAge();
   testLegacyScratchAndReplayKeepTheTriggerTimestamp();
   testLaneTransitionsPreserveDpLaneNumbers();

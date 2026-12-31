@@ -111,6 +111,7 @@ public:
   void renderScene() override;
   void cleanupScene() override;
   EventHandleResult handleEvents(SDL_Event &event) override;
+  [[nodiscard]] std::int64_t chatteringWindowMicros() const override;
   bms_parser::Note *pressLaneAt(int lane, std::int64_t timestampMicros) override;
   bms_parser::Note *releaseLaneAt(int lane, std::int64_t timestampMicros, bool backSpin = false) override;
   bms_parser::Note *pressLane(int lane, double inputDelay = 0) override;

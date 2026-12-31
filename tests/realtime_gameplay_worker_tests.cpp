@@ -153,13 +153,13 @@ gameplay::GameplayDefinition makeMultiBadDefinition() {
   return gameplay::buildGameplayDefinition(chart, 0);
 }
 
-gameplay::GameplayDefinition makeScratchLongDefinition() {
+gameplay::GameplayDefinition makeScratchLongDefinition(long long tailMicros = 2'000'000) {
   bms_parser::Chart chart;
   chart.Meta.TotalNotes = 2;
   chart.Meta.KeyMode = 7;
   auto *measure = new bms_parser::Measure();
   auto *headTimeline = addTimeline(*measure, 1'000'000);
-  auto *tailTimeline = addTimeline(*measure, 2'000'000);
+  auto *tailTimeline = addTimeline(*measure, tailMicros);
   auto *head = new bms_parser::LongNote(
       41, bms_parser::LongNoteType::ChargeNote);
   auto *tail = new bms_parser::LongNote(
@@ -558,6 +558,92 @@ void testAndroidSpinScratchExpiresWithoutRenderDrain() {
     require(replay && replay->size() == 3 && (*replay)[0].pressed &&
                 !(*replay)[1].pressed && (*replay)[2].pressed,
             "worker expiry records the matching release and renewed press");
+  }
+}
+
+void testChatteringPreservesTouchScratchDirections() {
+  using Phase = gameplay::RealtimeTouchPhase;
+  using Type = gameplay::RealtimeGameplayInputType;
+  enum class Gesture { Flick, InvertedFlick, Spin };
+  const replay::LogicalControl cw{.kind = replay::LogicalControlKind::ScratchClockwise};
+  const replay::LogicalControl ccw{.kind = replay::LogicalControlKind::ScratchCounterClockwise};
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    for (const auto gesture : {Gesture::Flick, Gesture::InvertedFlick, Gesture::Spin}) {
+      const bool spin = gesture == Gesture::Spin;
+      FakeClock clock;
+      FakeAudio audio;
+      auto config = makeConfig(clock, audio);
+      config.chatteringWindowMicros = 20'000;
+      config.simulation.judge = gameplay::CompiledGameplayJudge::from(
+          gameplay::compileGameplayJudgeRules(ruleset, 2));
+      gameplay::RealtimeGameplayWorker worker(makeRapidDefinition(7), config);
+      RealtimeGameplaySession session;
+      session.worker = &worker;
+      gameplay::RealtimeTouchLayout layout;
+      layout.laneRegions = {{
+          .bottomLeft = {.2F, .8F}, .bottomRight = {.8F, .8F},
+          .topLeft = {.2F, .2F}, .topRight = {.8F, .2F},
+          .lane = 7, .scratch = true, .spinScratch = spin,
+          .invertFlickScratchDirection = gesture == Gesture::InvertedFlick, .requiresInside = true,
+          .circle = gameplay::RealtimeTouchCircle{.center = {.5F, .5F}, .radiusX = .3F, .radiusY = .3F}}};
+      gameplay::RealtimeTouchInputRouter router(7, layout,
+          {.context = &session, .emit = &RealtimeGameplaySession::emitTouchInput});
+      const auto touch = [&](Phase phase, float offset, std::int64_t time) {
+        require(router.consume({.fingerId = 1, .phase = phase, .normalizedX = .75F,
+            .normalizedY = .5F + (gesture == Gesture::Flick ? -offset : offset),
+            .steadyTimestampMicros = time}),
+            "scratch gesture reaches worker");
+      };
+      const auto hardware = [&](Type type, std::int64_t time) {
+        require(worker.enqueueInput({.epoch = 7, .type = type,
+            .source = gameplay::RealtimeGameplayInputSource::Physical, .lane = 7,
+            .steadyTimestampMicros = time, .hasReplayControl = true, .replayControl = ccw}),
+            "hardware shares the scratch lane");
+      };
+      // Touch takes over from a held counterclockwise key, then reverses
+      // twice within the window. The first reversal returns to the key's direction.
+      hardware(Type::Press, 1'000'000);
+      touch(Phase::Down, 0, 1'000'500);
+      touch(Phase::Move, .04F, 1'001'000);
+      hardware(Type::Release, 1'001'500);
+      touch(Phase::Move, -.04F, 1'002'000);
+      touch(Phase::Move, .04F, 1'003'000);
+      touch(Phase::Move, .06F, 1'004'000);
+      require(worker.start() && worker.suspend(), "scratch reversals drain");
+      std::vector<replay::InputTransition> expected{
+          {1'000'000, ccw, true}, {1'001'000, ccw, false, true},
+          {1'001'000, cw, true, true}, {1'002'000, cw, false},
+          {1'002'000, ccw, true}, {1'003'000, ccw, false}, {1'003'000, cw, true}};
+      const auto raw = worker.copyAcceptedReplayInputWhileQuiescent();
+      require(worker.acquireLatestSnapshot()->lanePressed[7] && raw && *raw == expected,
+              "flick and spin release the old direction before holding the new one");
+      if (spin) {
+        require(router.advanceSpinScratch(1'154'000), "stopped spin releases the current direction");
+        touch(Phase::Move, -.04F, 1'155'000);
+        expected.push_back({1'154'000, cw, false});
+        expected.push_back({1'155'000, ccw, true});
+      }
+      const auto lift = spin ? 1'156'000 : 1'005'000;
+      touch(Phase::Up, 0, lift);
+      expected.push_back({lift, spin ? ccw : cw, false});
+      // The next contact repeats the last direction, then turns without lifting.
+      const float same = spin ? -.04F : .04F;
+      touch(Phase::Down, 0, lift + 1'000);
+      touch(Phase::Move, same, lift + 2'000);
+      require(worker.resume() && worker.suspend(), "same-direction bounce drains");
+      const auto bounced = worker.copyAcceptedReplayInputWhileQuiescent();
+      require(!worker.acquireLatestSnapshot()->lanePressed[7] && bounced && *bounced == expected,
+              "a repeated contact does not re-hold the last direction");
+      touch(Phase::Move, -same, lift + 3'000);
+      touch(Phase::Up, 0, lift + 4'000);
+      expected.push_back({lift + 3'000, spin ? cw : ccw, true});
+      expected.push_back({lift + 4'000, spin ? cw : ccw, false});
+      require(worker.resume() && worker.suspend(), "final scratch lift drains");
+      const auto released = worker.copyAcceptedReplayInputWhileQuiescent();
+      require(!worker.acquireLatestSnapshot()->lanePressed[7] && released && *released == expected,
+              "a turn after a rejected press still holds and releases the opposite direction once");
+      worker.stop();
+    }
   }
 }
 
@@ -1066,6 +1152,95 @@ void testRapidInputsCommitStateAndSoundWithoutFramePump() {
   require(worker.fault() == gameplay::RealtimeGameplayFault::None,
           "normal rapid input remains valid");
   worker.stop();
+}
+
+void testChatteringUsesLastAcceptedPressPerLane() {
+  using Source = gameplay::RealtimeGameplayInputSource;
+  using Type = gameplay::RealtimeGameplayInputType;
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    FakeClock clock;
+    FakeAudio audio;
+    auto config = makeConfig(clock, audio);
+    config.simulation.judge = gameplay::CompiledGameplayJudge::from(
+        gameplay::compileGameplayJudgeRules(ruleset, 2));
+    config.chatteringWindowMicros = 20'000;
+    // The chart clock runs faster. A 20 ms physical interval spans both notes.
+    config.clock.mapSteadyToSong = [](void *, std::int64_t time) -> std::optional<std::int64_t> {
+      return 1'000'000 + (time - 1'000'000) * 5;
+    };
+    gameplay::RealtimeGameplayWorker worker(makeRapidDefinition(), config);
+    const replay::LogicalControl key{.lane = 1}, other{.lane = 2};
+    const auto edge = [&](Source source, replay::LogicalControl control, Type type, long long time) {
+      require(worker.enqueueInput({.epoch = 7, .type = type, .source = source,
+          .lane = control.lane, .steadyTimestampMicros = time,
+          .hasReplayControl = true, .replayControl = control}), "chattering input queues");
+    };
+    edge(Source::Physical, key, Type::Press, 1'000'000);
+    edge(Source::Touch, other, Type::Press, 1'000'000);
+    edge(Source::Physical, key, Type::Release, 1'001'000);
+    edge(Source::Touch, other, Type::Release, 1'002'000);
+    // A late callback from a second device can carry a slightly earlier timestamp.
+    edge(Source::Touch, key, Type::Press, 999'999);
+    edge(Source::Touch, key, Type::Release, 1'002'500);
+    edge(Source::LegacyAdapter, key, Type::Press, 1'003'000);
+    edge(Source::LegacyAdapter, key, Type::Release, 1'004'000);
+    edge(Source::Touch, key, Type::Press, 1'019'999);
+    edge(Source::Physical, key, Type::Press, 1'020'000);
+    edge(Source::Touch, key, Type::Release, 1'021'000);
+    edge(Source::Physical, key, Type::Release, 1'022'000);
+    require(worker.start() && worker.suspend(), "worker drains the repeated presses");
+    const auto raw = worker.copyAcceptedReplayInputWhileQuiescent();
+    require(raw && *raw == std::vector<replay::InputTransition>{
+                {1'000'000, key, true}, {1'000'000, other, true},
+                {1'005'000, key, false}, {1'010'000, other, false},
+                {1'100'000, key, true}, {1'110'000, key, false}},
+            "only genuine presses and matching releases enter the replay at the exact threshold");
+    const auto snapshot = worker.acquireLatestSnapshot();
+    require(!snapshot->lanePressed[1] && !snapshot->lanePressed[2] &&
+                snapshot->attempt.judgeCounts[PGreat] == 2 &&
+                snapshot->transactionCount == 6 && audio.commitCount.load() == 2,
+            "rejected taps cannot claim a lane, judge, light the beam or trigger a keysound");
+    worker.stop();
+  }
+}
+
+void testChatteringPreservesChargeScratchReversals() {
+  using Type = gameplay::RealtimeGameplayInputType;
+  using Kind = replay::LogicalControlKind;
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    for (const auto first : {Kind::ScratchClockwise, Kind::ScratchCounterClockwise, Kind::Lane}) {
+      FakeClock clock;
+      FakeAudio audio;
+      auto config = makeConfig(clock, audio);
+      config.chatteringWindowMicros = 20'000;
+      config.simulation.judge = gameplay::CompiledGameplayJudge::from(
+          gameplay::compileGameplayJudgeRules(ruleset, 2));
+      gameplay::RealtimeGameplayWorker worker(makeScratchLongDefinition(1'010'000), config);
+      // Without a replay mapping only the release carries the backspin signal.
+      const bool mapped = first != Kind::Lane;
+      const auto next = first == Kind::ScratchClockwise ? Kind::ScratchCounterClockwise
+                                                        : Kind::ScratchClockwise;
+      const auto edge = [&](Type type, std::int64_t at, Kind kind, bool backSpin = false) {
+        require(worker.enqueueInput({.epoch = 7, .type = type,
+            .source = gameplay::RealtimeGameplayInputSource::LegacyAdapter, .lane = 7,
+            .backSpin = backSpin, .steadyTimestampMicros = at,
+            .hasReplayControl = mapped, .replayControl = {.kind = kind}}), "scratch input queues");
+      };
+      edge(Type::Press, 1'000'000, first);
+      edge(Type::Release, 1'010'000, first, true);
+      edge(Type::Press, 1'010'000, next);
+      require(worker.start() && worker.suspend(), "charge scratch drains");
+      const auto snapshot = worker.acquireLatestSnapshot();
+      require(snapshot->lanePressed[7] && !snapshot->longNoteHoldingByLane[7] &&
+                  snapshot->attempt.judgeCounts[PGreat] == 2,
+              "a fast backspin scores the charge tail and holds the new direction");
+      edge(Type::Release, 1'011'000, next);
+      edge(Type::Press, 1'012'000, next);
+      require(worker.resume() && worker.suspend() && !worker.acquireLatestSnapshot()->lanePressed[7],
+              "an ordinary lift still filters a same-direction bounce");
+      worker.stop();
+    }
+  }
 }
 
 void testRealtimeSnapshotPublishesFlatGaugeSamplesWithoutInput() {
@@ -3758,6 +3933,9 @@ void testWorkerBmsonReleaseAudio() {
 } // namespace
 
 int main() {
+  testChatteringPreservesTouchScratchDirections();
+  testChatteringPreservesChargeScratchReversals();
+  testChatteringUsesLastAcceptedPressPerLane();
   testCompletedChartKeepsLaneFeedbackLive();
   testLatePressDuringFailedHcn();
   testWorkerAdjacentHcnReplayAudio();

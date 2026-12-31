@@ -923,6 +923,10 @@ void SettingsScene::advancePreviewSimulation() {
       previewElapsedMicros, previewElapsedMicros).transactions);
 }
 
+std::int64_t SettingsScene::chatteringWindowMicros() const {
+  return context.settings.chatteringWindowMicros();
+}
+
 bms_parser::Note *SettingsScene::pressLane(int lane, double inputDelay) {
   return pressLane(lane, lane, inputDelay);
 }

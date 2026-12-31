@@ -2568,6 +2568,7 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
       .inputMaintenance = {.context = session.get(),
                             .run = &RealtimeGameplaySession::maintainTouchInput},
       .inputTriggeredKeysounds = !options.autoKeySound,
+      .chatteringWindowMicros = context.settings.chatteringWindowMicros(),
       .publishQuickRetryProjection = !quickRetryTargets.empty() ||
           pacemaker::displayModeFromId(context.settings.pacemakerDisplayMode) == pacemaker::DisplayMode::ScoreMinus,
       .activationSongTimeMicros = policy.activationSongTimeMicros,
@@ -8362,6 +8363,13 @@ void GamePlayScene::cleanupScene() {
   skinResetLayoutButton = nullptr;
   SDL_Log("Cleaned up GamePlayScene");
 }
+std::int64_t GamePlayScene::chatteringWindowMicros() const {
+  // The worker filters all live sources together. Only filter locally when
+  // this scene is judging inputs itself, outside of practice menu navigation.
+  return realtimeGameplayAuthorityActive() || practiceMenuActive
+      ? 0 : context.settings.chatteringWindowMicros();
+}
+
 bms_parser::Note *GamePlayScene::pressLaneAt(int lane, std::int64_t timestampMicros) {
   const auto previous = legacyInputTimestampMicros;
   legacyInputTimestampMicros = timestampMicros;

@@ -527,6 +527,40 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
       notePriorityControls, metrics.modeCardHeight,
       metrics.cardsWidth));
 
+  auto *chatteringControls = new View();
+  chatteringControls->setFlexDirection(FlexDirection::Column);
+  chatteringControls->setGap(metrics.compact ? 12.0F : 16.0F);
+  const bool chatteringEnabled = context.settings.chatteringPreventionEnabled;
+  auto *chatteringToggle = makeControlButton(metrics.actionButtonWidth, metrics.actionButtonHeight,
+      makeText(i18n::message(chatteringEnabled ? "settings.audio_video.on.label"
+                                              : "settings.audio_video.off.label"),
+               metrics.bodyTextSize + 6, app_theme::textPrimary()), true);
+  chatteringToggle->setName("chatteringPreventionToggle");
+  toggle_button::style(chatteringToggle, chatteringEnabled);
+  chatteringToggle->setOnClickListener([this] {
+    context.settings.chatteringPreventionEnabled = !context.settings.chatteringPreventionEnabled;
+    persistSettings();
+    requestInputViewRebuild();
+  });
+  chatteringControls->addView(chatteringToggle);
+  if (chatteringEnabled) {
+    appendNumericSetting(chatteringControls, metrics,
+        i18n::message("settings.input.chattering.threshold",
+                      {{"min", std::to_string(AppSettings::kMinChatteringThresholdMs)},
+                       {"max", std::to_string(AppSettings::kMaxChatteringThresholdMs)}}),
+        [this] { return std::to_string(context.settings.chatteringThresholdMs); },
+        std::to_string(AppSettings::kDefaultChatteringThresholdMs), 1.0F, 0,
+        [this](const std::string &text) {
+          if (const auto value = player_settings::parseInteger(text)) {
+            context.settings.chatteringThresholdMs = *value;
+            persistSettings();
+          }
+        });
+  }
+  cards->addView(makeCard(metrics, i18n::message("settings.input.chattering.label"),
+      i18n::message("settings.input.chattering.help"), chatteringControls,
+      metrics.modeCardHeight, metrics.cardsWidth));
+
   auto *touchVisualizationControls = new View();
   touchVisualizationControls->setFlexDirection(FlexDirection::Column);
   touchVisualizationControls->setGap(metrics.compact ? 12.0f : 16.0f);

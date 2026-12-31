@@ -45,6 +45,7 @@ inline constexpr auto entries = std::to_array<Result>({
   {Destination::Calibration, "settings.timing.audio_offset.label", "audio offset delay"},
   {Destination::Calibration, "settings.timing.visual_offset.label", "visual offset delay"},
   {Destination::Input, "settings.timing.note_priority.label", "note priority"},
+  {Destination::Input, "settings.input.chattering.label", "chattering debounce double input threshold ms"},
   {Destination::Input, "settings.visual.touch_points.label", "touch points"},
   {Destination::Display, "settings.display.window_mode.label", "window mode fullscreen"},
   {Destination::Display, "settings.display.resolution.label", "resolution"},

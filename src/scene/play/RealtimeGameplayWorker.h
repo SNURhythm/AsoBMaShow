@@ -2,6 +2,7 @@
 
 #include "GameplaySimulation.h"
 #include "CompletionCelebration.h"
+#include "../../input/LanePressHistory.h"
 #include "../../replay/ReplayPlayback.h"
 
 #include <array>
@@ -90,6 +91,7 @@ struct RealtimeGameplayWorkerConfig {
     void (*run)(void *, std::int64_t steadyTimestampMicros) = nullptr;
   } inputMaintenance;
   bool inputTriggeredKeysounds = true;
+  std::int64_t chatteringWindowMicros = 0;
   bool publishQuickRetryProjection = false;
   std::size_t maximumReplayInputTransitions =
       replay::kReplayLimits.maxInputTransitions;
@@ -262,6 +264,7 @@ private:
 
   struct OwnedLaneState {
     std::array<OwnedInputSourceState, kOwnedInputSourceCount> sources{};
+    input::LanePressHistory pressHistory;
   };
 
   struct OwnedInputDecision {
