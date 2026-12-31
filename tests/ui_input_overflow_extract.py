@@ -19,7 +19,7 @@ for marker, path, signature in (
 for marker, path, signature in (
     ('VIEW_CANCEL', 'src/view/View.h', '  void cancelPointerInput()'),
     ('CAPTURE_RESET', 'src/input/InputCaptureController.cpp', 'void InputCaptureController::resetInputState()'),
-    ('INTRO_CANCEL', 'src/scene/IntroScene.cpp', 'void IntroScene::onInputQueueOverflow()'),
+    ('NAVIGATION_CANCEL', 'src/scene/SceneNavigation.cpp', 'void SceneNavigation::resetInput()'),
     ('BUTTON_CANCEL', 'src/view/Button.cpp', 'void Button::onPointerInputCancelled()'),
 ):
     fixture = fixture.replace(marker, extract((args.root / path).read_text(), signature))

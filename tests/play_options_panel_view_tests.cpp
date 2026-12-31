@@ -18,6 +18,10 @@
 #pragma clang diagnostic pop
 #endif
 #include "view/PlayOptionsPanelView.h"
+#include "view/FocusNavigation.h"
+#include "scene/MainMenuPlayOptionsModal.h"
+#include "input/NavigationInput.h"
+#include "music_select/MusicSelectInputProcessor.h"
 #include "view/ScrollView.h"
 #include "view/StoragePolicyView.h"
 #include "view/OverlayPortal.h"
@@ -685,6 +689,262 @@ void choosePanelOption(PlayOptionsPanelView &panel, const char *name, const std:
   }
   View::dispatchDeferredEventCallbacks();
   panel.applyYogaLayout();
+}
+
+void testFocusNavigatesTheRetainedPlayOptionsModal() {
+  using A = NavigationAction;
+  for (int width : {420, 1280}) {
+    const auto oldWidth = std::exchange(rendering::window_width, width);
+    const auto oldHeight = std::exchange(rendering::window_height, 560);
+    const auto oldCompact = std::exchange(rendering::compactMenuCanvasActive, width < 600);
+    OverlayPortal portal(0, 0, width, 560);
+    View parent(0, 0, width, 560);
+    auto *opener = new Button(0, 0, 120, 48);
+    parent.addView(opener);
+    PlayOptionsPanelState state;
+    state.visibleTimeUseMilliseconds = true;
+    std::unique_ptr<MainMenuPlayOptionsModal> modal;
+    modal = MainMenuPlayOptionsModal::Create(&parent, {
+        .onGaugeSelected = [&](GaugeType gauge, GaugeAutoShiftMode mode) {
+          state.gaugeType = gauge;
+          state.gaugeAutoShift = mode;
+          modal->refresh(state);
+        },
+        .onPlayOptionSelected = [&](const std::string &id) {
+          state.playOption = id;
+          modal->refresh(state);
+        },
+        .isPlayOptionAllowed = [](const std::string &id) { return id != "RANDOM"; },
+        .onAssistOptionSelected = [&](const std::string &id) {
+          state.assistOption = id;
+          modal->refresh(state);
+        },
+        .onPlaybackRateSelected = [&](int percent) {
+          state.playbackRatePercent = percent;
+          modal->refresh(state);
+        },
+        .onVisibleTimeChanged = [&](int milliseconds) {
+          state.visibleTimeDurationMilliseconds = milliseconds;
+          modal->refresh(state);
+        },
+        .onPacemakerSelected = [&](const std::string &id) {
+          state.pacemakerTarget = id;
+          modal->refresh(state);
+        }}, &portal);
+    parent.addNavigationExtension([&](const MusicSelectInputAction &action, View *) {
+      return modal->handleShortcut(action);
+    });
+    AppSettings settings;
+    int changes = 0;
+    modal->bindSelectorSettings(settings, [&](const auto &) { ++changes; });
+    opener->setOnClickListener([&] { modal->refresh(state); modal->show(); });
+    parent.applyYogaLayout();
+    View *roots[]{&parent, &portal};
+    FocusNavigation navigation;
+    auto press = [&](A action, int amount = 1) {
+      require(navigation.handle(roots, action, amount), "focused Play Options control handles input");
+      View::dispatchDeferredEventCallbacks();
+      navigation.refresh(roots);
+    };
+    auto reach = [&](View *target, A action) {
+      for (int i = 0; i < 150 && navigation.focused() != target; ++i) {
+        press(action);
+        require(navigation.focused() != opener, "Play Options keeps focus inside the modal");
+      }
+      require(navigation.focused() == target, "all Play Options controls are reachable");
+    };
+    press(A::Next);
+    require(navigation.focused() == opener, "focus starts on the launcher");
+    press(A::Confirm);
+    auto &dropdown = choiceDropdown(panelChoice(*modal->panel(), "play-option-choice"));
+    reach(dropdown.triggerButton, A::Next);
+    press(A::Confirm);
+    require(dropdown.current.open && FocusNavigation::activeScope(roots) == dropdown.menuScroll,
+            "confirm enters the popup above Play Options");
+    Button *mirror = nullptr, *random = nullptr, *normal = nullptr;
+    for (auto &item : dropdown.optionButtons) {
+      if (item.id == "MIRROR") mirror = item.button;
+      if (item.id == "RANDOM") random = item.button;
+      if (item.id == "NORMAL") normal = item.button;
+    }
+    require(normal && navigation.focused() == normal && mirror && random && !random->isFocusable(),
+            "dropdown starts at the saved value and excludes unavailable choices");
+    reach(mirror, A::Steps);
+    press(A::Confirm);
+    require(state.playOption == "MIRROR" && navigation.focused() == dropdown.triggerButton,
+            "turntable and confirm apply the new option and restore the trigger");
+    press(A::Confirm);
+    press(A::Back);
+    require(!dropdown.current.open && modal->root()->getVisible(), "Back dismisses only the dropdown");
+    auto *slider = modal->panel()->findViewByName("playback-rate-slider");
+    reach(slider, A::Steps);
+    auto *scroll = static_cast<ScrollView *>(modal->root()->findViewByName("playOptionsModalScroll"));
+    require(slider->getY() >= scroll->getContentY() &&
+            slider->getY() + slider->getHeight() <= scroll->getContentY() + scroll->getContentHeight(),
+            "the scroller reveals the entire focused slider");
+    press(A::Right);
+    require(state.playbackRatePercent == 105, "Right adjusts the playback rate one step");
+    press(A::Confirm);
+    press(A::Steps, -2);
+    require(state.playbackRatePercent == 95, "a turn adjusts the activated slider by the tick count");
+    press(A::Back);
+    require(modal->root()->getVisible() && navigation.focused() == slider,
+            "first Back leaves slider adjustment");
+    reach(modal->panel()->findViewByName("visible-time-input"), A::Next);
+    press(A::Right);
+    const int before = state.visibleTimeDurationMilliseconds;
+    press(A::Confirm);
+    require(state.visibleTimeDurationMilliseconds == before + 10, "the visible time stepper uses its normal callback");
+    press(A::Back);
+    require(!modal->root()->getVisible() && navigation.focused() == opener, "Back returns to the opener");
+    press(A::Confirm);
+    press(A::Options);
+    require(!modal->root()->getVisible() && state.playOption == "MIRROR",
+            "Play Options shortcut closes the retained modal without reverting changes");
+    using S = MusicSelectInputActionKind;
+    auto shortcut = [&](S kind, int value = 0, int argument = 0, int step = 0) {
+      require(navigation.handleShortcut(roots, {kind, value, argument, step}),
+              "held panels consume their own key commands");
+      View::dispatchDeferredEventCallbacks();
+      navigation.refresh(roots);
+    };
+    shortcut(S::SetPanel, 1);
+    require(modal->root()->getVisible(), "START shows the play options while held");
+    shortcut(S::Event, 42, 1);
+    require(state.playOption == "R-RANDOM", "random cycles past disallowed options");
+    shortcut(S::Event, 42, -1);
+    shortcut(S::Event, 40, 1);
+    shortcut(S::Event, 77, -1);
+    require(state.playOption == "MIRROR" && state.gaugeType == GaugeType::Hard &&
+            state.pacemakerTarget == "OFF", "START keys and scratch change the active profile");
+    shortcut(S::Event, 43, -1);
+    shortcut(S::Event, 54, 1);
+    shortcut(S::Event, 55, 1);
+    require(settings.independentPlayer2Option && settings.skinPlayer2RandomOption == 9 &&
+            settings.skinDoublePlayOption == 1 &&
+            settings.hispeedFixMode == AppSettings::HiSpeedFixMode::Min && changes == 3,
+            "START uses the selector's second-side, DP and Hi-Speed settings");
+    shortcut(S::SetPanel, 2);
+    auto *title = dynamic_cast<TextView *>(modal->root()->findViewByName("playOptionsModalTitle"));
+    require(title, "the option panel has a heading");
+    const auto assistHeading = title->getText();
+    for (auto kind : {S::ToggleCustomJudge, S::ToggleConstant, S::ToggleShowJudgeArea,
+                      S::ToggleLegacyNote, S::ToggleNoMine}) {
+      shortcut(kind);
+      require(title->getText() == assistHeading, "unused SELECT chords leave the heading alone");
+    }
+    require(!settings.customJudge && !settings.showJudgeArea && !settings.scrollMode &&
+            !settings.longNoteModifierMode && !settings.mineMode && changes == 3,
+            "unsupported assist chords are consumed without changing or saving options");
+    shortcut(S::ToggleMarkProcessedNote);
+    require(settings.markProcessedNotes && changes == 4, "SELECT and key 5 mark processed notes");
+    shortcut(S::ToggleBpmGuide);
+    require(assist_options::isBpmGuide(state.assistOption), "SELECT and key 6 toggle BPM Guide");
+    state.assistOptionLocked = state.scrollSpeedLocked = true;
+    modal->refresh(state);
+    shortcut(S::ToggleBpmGuide);
+    shortcut(S::ToggleMarkProcessedNote);
+    shortcut(S::Event, 55, 1);
+    require(settings.markProcessedNotes && changes == 4, "locked assists and speed cannot be modified");
+    shortcut(S::SetPanel, 3);
+    shortcut(S::Event, 72);
+    require(!settings.bgaEnabled && settings.skinBgaMode == 2 && changes == 5 &&
+            title->getText() == "BGA   OFF",
+            "the BGA shortcut switches directly from ON to OFF");
+    shortcut(S::Event, 72);
+    require(settings.bgaEnabled && settings.skinBgaMode == 0 && changes == 6 &&
+            title->getText() == "BGA   ON",
+            "the next BGA press switches directly back to ON");
+    shortcut(S::Event, 74, -1);
+    shortcut(S::Event, 75);
+    require(settings.notesDisplayTimingMilliseconds == -1 &&
+            settings.notesDisplayTimingAutoAdjust && changes == 8, "detail keys adjust timing");
+    shortcut(S::Event, 59, -1);
+    require(assist_options::isBpmGuide(state.assistOption) &&
+            state.visibleTimeDurationMilliseconds == before + 10, "course locks also apply to shortcuts");
+    state.scrollSpeedLocked = false;
+    modal->refresh(state);
+    shortcut(S::Event, 59, 1, 10);
+    shortcut(S::Event, 78);
+    require(state.visibleTimeDurationMilliseconds == before + 20 &&
+            state.gaugeAutoShift == GaugeAutoShiftMode::Continue, "detail panel applies repeat increments");
+    shortcut(S::SetPanel, 0);
+    require(!modal->root()->getVisible() && navigation.focused() == opener,
+            "release dismisses a transient panel and restores its opener");
+    press(A::Confirm);
+    shortcut(S::SetPanel, 1);
+    shortcut(S::SetPanel, 0);
+    require(modal->root()->getVisible(), "release keeps a manually opened panel visible");
+    press(A::Back);
+    state.assistOptionLocked = false;
+    modal->refresh(state);
+    auto profile = makeDefaultInputProfile();
+    const auto button = [](int index) -> input::PhysicalControl {
+      return {.deviceId = "iidx", .deviceClass = input::DeviceClass::Joystick,
+              .kind = input::ControlKind::Button, .index = index};
+    };
+    using Kind = input::LogicalActionKind;
+    profile.bindings.push_back({.action = {Kind::Select}, .control = button(8)});
+    profile.bindings.push_back({.action = {Kind::Lane, 2}, .control = button(2)});
+    profile.bindings.push_back({.action = {Kind::Lane, 5}, .control = button(5)});
+    NavigationInput deck(profile, {});
+    auto key = [&](SDL_Scancode code, bool down) {
+      SDL_KeyboardEvent event{};
+      event.scancode = code;
+      if (code == SDL_SCANCODE_SPACE) event.key = SDLK_SPACE;
+      event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+      deck.consumeKey(event);
+    };
+    const auto process = [&](std::uint64_t time) {
+      auto frame = deck.takeFrame(time);
+      for (const auto &action : frame.shortcuts)
+        shortcut(action.kind, action.value, action.argument1, action.argument2);
+    };
+    key(SDL_SCANCODE_Q, true);
+    key(SDL_SCANCODE_F, true);
+    key(SDL_SCANCODE_F, false);
+    key(SDL_SCANCODE_Q, false);
+    process(1000);
+    require(state.gaugeType == GaugeType::ExHard && !modal->root()->getVisible() &&
+            navigation.focused() == opener, "a complete START chord adjusts gauge and restores focus");
+    key(SDL_SCANCODE_W, true);
+    process(1100);
+    require(modal->root()->getVisible() && navigation.focused() &&
+            navigation.focused()->getY() >= scroll->getContentY() &&
+            navigation.focused()->getY() < scroll->getContentY() + scroll->getContentHeight(),
+            "SELECT focuses a visible assist control");
+    auto *assistFocus = navigation.focused();
+    const int savedChanges = changes;
+    for (auto code : {SDL_SCANCODE_S, SDL_SCANCODE_D, SDL_SCANCODE_F,
+                      SDL_SCANCODE_SPACE, SDL_SCANCODE_L}) {
+      key(code, true);
+      key(code, false);
+      process(1150);
+      require(changes == savedChanges && title->getText() == assistHeading && navigation.focused() == assistFocus,
+              "unused keyboard chords cannot change options or move focus");
+    }
+    key(SDL_SCANCODE_Q, true);
+    process(1200);
+    require(navigation.focused() == modal->panel()->findViewByName("visible-time-input"),
+            "the detail chord moves focus to the newly shown section");
+    deck.reset();
+    process(1300);
+    require(!modal->root()->getVisible() && navigation.focused() == opener,
+            "focus loss cancels the held chord without leaving the dialog stuck");
+    // Both lane taps can arrive during one controller pump.
+    for (auto [index, down] : {std::pair{8, true}, {2, true}, {2, false},
+                               {5, true}, {5, false}, {8, false}}) {
+      deck.consumeController({.control = button(index), .normalizedValue = down ? 1.0F : 0.0F});
+    }
+    process(1400);
+    require(changes == savedChanges && !settings.showJudgeArea &&
+            !assist_options::isBpmGuide(state.assistOption) &&
+            !modal->root()->getVisible() && navigation.focused() == opener,
+            "a deck ignores SELECT+3 and still applies SELECT+6 before release");
+    rendering::window_width = oldWidth;
+    rendering::window_height = oldHeight;
+    rendering::compactMenuCanvasActive = oldCompact;
+  }
 }
 
 void testPlayOptionsChoiceCallbacksLocksAndPopupClosure() {
@@ -1969,6 +2229,7 @@ int main() {
   testViewerCanReselectRandomizedPlayOptions();
   testLaneOrderDraftTracksAuthoritativeSelectionAndProfile();
   testCustomLaneOrderRemainsVisibleInShuffleDropdown();
+  testFocusNavigatesTheRetainedPlayOptionsModal();
   testPlayOptionsChoiceCallbacksLocksAndPopupClosure();
   testScrollViewUsesPreciseWheelDeltaAndNaturalDirection();
   testScrollViewTargetsWheelEventPosition();

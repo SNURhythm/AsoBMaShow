@@ -103,6 +103,31 @@ void SnappedSlider::refresh(const State &state) {
   if (current != previous) ui::invalidate();
 }
 
+bool SnappedSlider::navigate(NavigationAction action, int count) {
+  using A = NavigationAction;
+  if (!isFocusable()) return false;
+  if (action == A::Confirm || (isAdjusting() && action == A::Back)) {
+    setAdjusting(!isAdjusting());
+    return true;
+  }
+  int steps = 0;
+  if (action == A::Left) steps = -1;
+  else if (action == A::Right) steps = 1;
+  else if (isAdjusting() && action == A::Steps) steps = count;
+  else return false;
+  const auto next = std::clamp<std::int64_t>(
+      current.value + std::int64_t(steps) * current.step, current.minimum, current.maximum);
+  if (next == current.value) return true;
+  current.value = static_cast<int>(next);
+  ui::invalidate();
+  EventDispatchLifetime lifetime(*this);
+  auto change = onValueChanged;
+  auto finish = onInteractionFinished;
+  change(current.value);
+  if (lifetime.alive() && finish) finish();
+  return true;
+}
+
 void SnappedSlider::renderImpl(RenderContext &context) {
   const float width = static_cast<float>(getWidth());
   const float height = static_cast<float>(getHeight());

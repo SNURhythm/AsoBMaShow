@@ -6,6 +6,7 @@ target_sources(main PRIVATE
     InputProfile.cpp
     VirtualControllerConfig.cpp
     InputDefaults.cpp
+    NavigationInput.cpp
     InputProfileStore.cpp
     InputBindingResolver.cpp
     InputCaptureController.cpp

@@ -44,7 +44,11 @@ struct Scene {
 };
 int main() {
   Scene scene;
-  struct { Scene *currentScene; } sceneManager{&scene};
+  struct {
+    Scene *currentScene;
+    int navigationResets = 0;
+    void resetNavigationInput() { ++navigationResets; }
+  } sceneManager{&scene};
   struct {
     struct UiBatchRenderer { void invalidateFrame() {} } uiBatchRenderer;
     struct Registry {
@@ -62,13 +66,14 @@ int main() {
   bool ranApplicationWork = false;
   const auto recoverExportInput = [&] { PRODUCTION_EXPORT_RECOVERY };
   recoverExportInput();
-  assert(scene.cancellations == 0 && context.inputDeviceRegistry.clears == 0);
+  assert(scene.cancellations == 0 && context.inputDeviceRegistry.clears == 0 &&
+         sceneManager.navigationResets == 0);
   ranApplicationWork = true;
   recoverExportInput();
   assert(scene.cancellations == 1 && context.inputDeviceRegistry.clears == 1 && scene.playing);
   sceneManager.currentScene = nullptr;
   recoverExportInput();
-  assert(context.inputDeviceRegistry.clears == 2);
+  assert(context.inputDeviceRegistry.clears == 2 && sceneManager.navigationResets == 2);
   sceneManager.currentScene = &scene;
   PRODUCTION_WAIT;
   for (int frame = 0; frame < 1; ++frame) {

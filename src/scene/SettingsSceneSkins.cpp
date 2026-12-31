@@ -1725,6 +1725,8 @@ void SettingsScene::buildGameplaySkinSafetyOverlay(
     gameplaySkinSettingsController->cancelSafetyLevelChange();
     lastLayoutWidth = -1;
   });
+  cancel->setDefaultFocus();
+  cancel->setBackAction();
   actions->addView(cancel);
   auto *enable = makeAccentButton(
       metrics.actionButtonWidth, metrics.actionButtonHeight,

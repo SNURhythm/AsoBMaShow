@@ -5,6 +5,19 @@
 
 #include <ranges>
 
+MusicSelectReplayAvailability musicSelectInspectReplaySlots(
+    const std::array<replay::ReplayPathIdentity, 4> &paths,
+    const std::filesystem::path &profileRoot) {
+  MusicSelectReplayAvailability result;
+  for (std::size_t index = 0; index < paths.size(); ++index) {
+    std::error_code error;
+    result.exists[index] =
+        std::filesystem::exists(profileRoot / paths[index].relativePath, error);
+    if (error) result.complete = false;
+  }
+  return result;
+}
+
 std::optional<std::array<replay::ReplayPathIdentity, 4>>
 musicSelectChartReplaySlotPaths(const ChartMetaRecord &record,
                                 int selectedLongNoteMode) {
@@ -30,17 +43,10 @@ musicSelectChartReplaySlotPaths(const ChartMetaRecord &record,
 std::array<bool, 4> musicSelectExistingChartReplaySlots(
     const ChartMetaRecord &record, int selectedLongNoteMode,
     const std::filesystem::path &profileRoot) {
-  std::array<bool, 4> result{};
   const auto paths =
       musicSelectChartReplaySlotPaths(record, selectedLongNoteMode);
-  if (!paths) return result;
-  for (std::size_t index = 0; index < result.size(); ++index) {
-    std::error_code error;
-    result[index] =
-        std::filesystem::exists(profileRoot / (*paths)[index].relativePath,
-                                error);
-  }
-  return result;
+  if (!paths) return {};
+  return musicSelectInspectReplaySlots(*paths, profileRoot).exists;
 }
 
 std::optional<int> musicSelectChartReplayResultId(
@@ -86,17 +92,10 @@ musicSelectCourseReplaySlotPaths(const MusicSelectBar &course,
 std::array<bool, 4> musicSelectExistingCourseReplaySlots(
     const MusicSelectBar &course, int selectedLongNoteMode,
     const std::filesystem::path &profileRoot) {
-  std::array<bool, 4> result{};
   const auto paths =
       musicSelectCourseReplaySlotPaths(course, selectedLongNoteMode);
-  if (!paths) return result;
-  for (std::size_t index = 0; index < result.size(); ++index) {
-    std::error_code error;
-    result[index] =
-        std::filesystem::exists(profileRoot / (*paths)[index].relativePath,
-                                error);
-  }
-  return result;
+  if (!paths) return {};
+  return musicSelectInspectReplaySlots(*paths, profileRoot).exists;
 }
 
 std::optional<int> musicSelectCourseReplayResultId(

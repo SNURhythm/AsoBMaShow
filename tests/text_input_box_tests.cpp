@@ -3,6 +3,7 @@
 #include "scene/ChartSourceOverlay.h"
 #include "view/LegalNoticeReader.h"
 #include "scene/PublicApologyModal.h"
+#include "view/FocusNavigation.h"
 #include "library/DocumentLinks.h"
 #include "library/ReadmeTranslation.h"
 #include "rendering/ResponsiveUi.h"
@@ -1574,21 +1575,25 @@ void testPublicApologyIsOfflineScrollableAndClosable() {
     expect(original->getVisible() == (language != i18n::Language::Korean),
         "translations offer the Korean original");
     const auto translatedFirstLine = reader->get(0).text;
-    SDL_Event key{}; key.type = SDL_EVENT_KEY_DOWN; key.key.key = SDLK_END;
-    expect(modal->consumeEvent(key) && reader->scrollOffset > 0, "End reaches the end of the long notice");
-    key.key.key = SDLK_HOME;
-    modal->consumeEvent(key);
+    FocusNavigation navigation;
+    View *roots[]{&root};
+    auto press = [&](NavigationAction action) {
+      expect(navigation.handle(roots, action), "notice handles navigation inside its scope");
+      navigation.refresh(roots);
+    };
+    press(NavigationAction::Last);
+    expect(reader->scrollOffset > 0, "End reaches the end of the long notice");
+    press(NavigationAction::First);
     expect(reader->scrollOffset == 0, "Home returns to the beginning");
-    key.key.key = SDLK_DOWN;
-    modal->consumeEvent(key);
+    press(NavigationAction::Down);
     expect(reader->scrollOffset == reader->itemHeight, "arrow keys scroll the notice");
     if (language != i18n::Language::Korean) {
-      key.key.key = SDLK_TAB; modal->consumeEvent(key);
-      key.key.key = SDLK_RETURN; modal->consumeEvent(key);
+      press(NavigationAction::Next);
+      press(NavigationAction::Confirm);
       expect(modal->getVisible() && reader->get(0).text.starts_with("안녕하세요"),
           "keyboard action opens the Korean original without closing");
       expect(reader->scrollOffset == 0, "changing language resets the document position");
-      modal->consumeEvent(key);
+      press(NavigationAction::Confirm);
       expect(reader->get(0).text == translatedFirstLine, "the original toggles back to the app language");
     }
     for (auto [width, height] : {std::pair{390, 844}, std::pair{844, 390}, std::pair{1280, 720}}) {
@@ -1601,8 +1606,9 @@ void testPublicApologyIsOfflineScrollableAndClosable() {
           close->getX() + close->getWidth() <= width && close->getY() + close->getHeight() <= height,
           "the close action stays in the viewport");
     }
-    key.key.key = SDLK_ESCAPE;
-    expect(modal->consumeEvent(key) && !modal->getVisible(), "Escape closes the notice");
+    press(NavigationAction::Back);
+    expect(!modal->getVisible(), "Escape closes the notice");
+    SDL_Event key{}; key.type = SDL_EVENT_KEY_DOWN; key.key.key = SDLK_ESCAPE;
     expect(!modal->consumeEvent(key), "closed notice releases scene input");
     root.setSize(390, 844);
     modal->resize(390, 844);

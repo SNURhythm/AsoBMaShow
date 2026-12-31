@@ -433,6 +433,9 @@ public:
   // pinned source's integer domains because the native settings model cannot
   // losslessly represent BGA AUTO or every DP option.
   int skinPlayer2RandomOption = 0;
+  // Native DP historically mirrored P1. Remember an explicit P2 choice,
+  // including NORMAL, without changing the behavior of existing profiles.
+  bool independentPlayer2Option = false;
   int skinDoublePlayOption = 0;
   int skinBgaMode = 0;
   int skinBgaExpandMode = 1;

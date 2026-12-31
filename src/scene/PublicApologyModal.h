@@ -1,7 +1,6 @@
 #pragma once
 
 #include "PublicApology.h"
-#include <tuple>
 #include "../ArchiveFile.h"
 #include "../rendering/UiSafeArea.h"
 #include "../view/BlockingOverlayView.h"
@@ -42,7 +41,17 @@ public:
       actions->addView(button);
     }
     addView(actions);
-    styleActions();
+    close_->setDefaultFocus();
+    close_->setBackAction();
+    addNavigationExtension([this](NavigationAction action, int, View *) {
+      if (action != NavigationAction::SwitchPane) return reader_->scrollForNavigation(action);
+      toggleOriginal();
+      return true;
+    });
+    modal_view::styleThemedActionButton(original_, originalLabel_, true, app_theme::control,
+        app_theme::controlHover, app_theme::controlPressed, app_theme::hairlineStrong);
+    modal_view::styleThemedActionButton(close_, closeLabel_, true, app_theme::primaryAction,
+        app_theme::primaryActionHover, app_theme::primaryActionPressed, app_theme::hairlineStrong);
   }
 
   void show() {
@@ -51,8 +60,6 @@ public:
     originalShown_ = language_ == i18n::Language::Korean;
     original_->setVisible(!originalShown_);
     original_->setDisplay(originalShown_ ? YGDisplayNone : YGDisplayFlex);
-    originalFocused_ = false;
-    styleActions();
     setVisible(true);
     loadText();
   }
@@ -72,52 +79,11 @@ public:
   }
   bool consumeEvent(SDL_Event &event) {
     if (!getVisible()) return false;
-    if (event.type == SDL_EVENT_KEY_DOWN) {
-      switch (event.key.key) {
-      case SDLK_ESCAPE:
-      case SDLK_AC_BACK: hide(); return true;
-      case SDLK_TAB:
-        if (!event.key.repeat && language_ != i18n::Language::Korean) {
-          originalFocused_ = !originalFocused_;
-          styleActions();
-        }
-        return true;
-      case SDLK_RETURN:
-      case SDLK_KP_ENTER:
-        if (!event.key.repeat) {
-          if (originalFocused_) toggleOriginal(); else hide();
-        }
-        return true;
-      case SDLK_UP: scroll(-reader_->itemHeight); return true;
-      case SDLK_DOWN: scroll(reader_->itemHeight); return true;
-      case SDLK_PAGEUP: scroll(-reader_->getHeight()); return true;
-      case SDLK_PAGEDOWN: scroll(reader_->getHeight()); return true;
-      case SDLK_HOME: scroll(-reader_->size() * reader_->itemHeight); return true;
-      case SDLK_END: scroll(reader_->size() * reader_->itemHeight); return true;
-      default: break;
-      }
-    }
-    if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-      switch (event.gbutton.button) {
-      case SDL_GAMEPAD_BUTTON_EAST: hide(); return true;
-      case SDL_GAMEPAD_BUTTON_DPAD_UP: scroll(-reader_->itemHeight); return true;
-      case SDL_GAMEPAD_BUTTON_DPAD_DOWN: scroll(reader_->itemHeight); return true;
-      case SDL_GAMEPAD_BUTTON_WEST: toggleOriginal(); return true;
-      default: break;
-      }
-    }
     handleEvents(event);
     return true;
   }
 
 private:
-  void scroll(double delta) {
-    reader_->cancelPointerInput();
-    reader_->scrollOffset = std::clamp(reader_->scrollOffset + delta, 0.0,
-        static_cast<double>(std::max(0, reader_->size() * reader_->itemHeight - reader_->getContentHeight())));
-    reader_->onLayout();
-    ui::invalidate();
-  }
   void toggleOriginal() {
     if (language_ == i18n::Language::Korean) return;
     originalShown_ = !originalShown_;
@@ -135,21 +101,9 @@ private:
       reader_->setDocumentText(i18n::tr("intro.apology.read_error"));
     applyYogaLayout();
   }
-  void styleActions() {
-    for (auto [button, label, selected] : {
-        std::tuple{original_, originalLabel_, originalFocused_},
-        std::tuple{close_, closeLabel_, !originalFocused_}}) {
-      button->setSelected(selected);
-      modal_view::styleThemedActionButton(button, label, true,
-          selected ? app_theme::primaryAction : app_theme::control,
-          selected ? app_theme::primaryActionHover : app_theme::controlHover,
-          selected ? app_theme::primaryActionPressed : app_theme::controlPressed,
-          app_theme::hairlineStrong);
-    }
-  }
   DocumentTextReader *reader_ = nullptr;
   Button *original_ = nullptr, *close_ = nullptr;
   TextView *originalLabel_ = nullptr, *closeLabel_ = nullptr;
   i18n::Language language_ = i18n::Language::English;
-  bool originalShown_ = false, originalFocused_ = false;
+  bool originalShown_ = false;
 };

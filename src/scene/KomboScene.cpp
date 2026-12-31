@@ -327,6 +327,7 @@ void KomboScene::build() {
   views.clear();
   resetOverlay_ = nullptr;
   root_ = new View(0, 0, rendering::window_width, rendering::window_height);
+  root_->setOnNavigationBack([this] { back(); });
   root_->setFlexDirection(FlexDirection::Column)->setAlignItems(YGAlignStretch)
       ->setPadding(Edge::All, 18)->setGap(12)->setThemedBackgroundColor(app_theme::mainMenuBackdrop);
   addView(root_);
@@ -540,6 +541,7 @@ void KomboScene::resetChallengeModal() {
   if (progress == day->second.assignments.end()) { pendingResetAssignment_.clear(); return; }
   const auto *original = &progress->originalRequirement;
   resetOverlay_ = new BlockingOverlayView();
+  resetOverlay_->setOnNavigationBack([this] { later([this] { pendingResetAssignment_.clear(); }); });
   resetOverlay_->setName("komboResetChallengeModal");
   resetOverlay_->setPositionType(YGPositionTypeAbsolute);
   resetOverlay_->setPosition(Edge::Left, 0)->setPosition(Edge::Top, 0)->setZIndex(1000);

@@ -94,6 +94,10 @@ public:
                          StartOptions options);
   ~GamePlayScene() override;
   bool pausesBackgroundTasksForPerformance() const override { return true; }
+  bool controlNavigationEnabled() const override {
+    return playbackInitializationFailed || guidedAccessReminderPending ||
+           (pauseLayout && pauseLayout->getVisible());
+  }
   bool needsContinuousPresentation() const override;
   void init() override;
   void update(float dt) override;

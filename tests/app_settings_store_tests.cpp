@@ -717,12 +717,14 @@ void testMusicSelectOptionConfigurationUsesBeatorajaDefaultsAndBounds() {
   const auto path = temp.path() / "music-select-options.json";
   AppSettings defaults;
   expect(defaults.skinPlayer2RandomOption == 0 &&
+             !defaults.independentPlayer2Option &&
              defaults.skinDoublePlayOption == 0 &&
              defaults.skinBgaMode == 0 && defaults.skinBgaExpandMode == 1,
          "music-select option configuration uses Beatoraja defaults");
 
   AppSettings configured;
   configured.skinPlayer2RandomOption = 9;
+  configured.independentPlayer2Option = true;
   configured.skinDoublePlayOption = 3;
   configured.skinBgaMode = 2;
   configured.skinBgaExpandMode = 2;
@@ -732,6 +734,7 @@ void testMusicSelectOptionConfigurationUsesBeatorajaDefaultsAndBounds() {
   const auto loaded = AppSettingsStore::Load(path);
   expect(loaded.status == AppSettingsLoadStatus::Loaded &&
              loaded.settings.skinPlayer2RandomOption == 9 &&
+             loaded.settings.independentPlayer2Option &&
              loaded.settings.skinDoublePlayOption == 3 &&
              loaded.settings.skinBgaMode == 2 &&
              loaded.settings.skinBgaExpandMode == 2,

@@ -64,6 +64,7 @@ void LibraryTasksScene::buildView() {
                                   app_theme::controlPressed);
   back->setContentView(makeText(i18n::tr("library.tasks.back.label"), 20, app_theme::textPrimary));
   back->setOnClickListener([this] { goBack(); });
+  back->setBackAction();
   auto *title = makeText(i18n::tr("library.tasks.library_tasks.label"), 34, app_theme::textPrimary);
   title->setFlex(1)->setHeight(52);
   header->addView(title);

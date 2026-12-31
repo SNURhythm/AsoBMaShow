@@ -5,6 +5,7 @@
 class BlockingOverlayView : public View {
 public:
   using View::View;
+  [[nodiscard]] bool isFocusScope() const override { return true; }
 
 private:
   bool handleEventsImpl(SDL_Event &event) override {

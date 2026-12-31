@@ -3926,6 +3926,8 @@ void GamePlayScene::init() {
   pauseLayout =
       new View(0, 0, rendering::window_width, rendering::window_height);
   addView(pauseLayout);
+  pauseLayout->setFocusScope();
+  pauseLayout->setOnNavigationBack([this] { closePauseMenu(); });
   pauseLayout->setFlexDirection(FlexDirection::Column);
   pauseLayout->setAlignItems(YGAlignCenter);
   pauseLayout->setJustifyContent(YGJustifyCenter);
@@ -4624,6 +4626,8 @@ void GamePlayScene::showGuidedAccessReminder() {
   if (guidedAccessReminderLayout == nullptr) {
     auto *overlay = new View();
     guidedAccessReminderLayout = overlay;
+    overlay->setFocusScope();
+    overlay->setOnNavigationBack([this] { returnFromGuidedAccessReminder(); });
     addView(overlay);
     overlay->setThemedBackgroundColor(app_theme::backdrop);
     overlay->setFlexDirection(FlexDirection::Column);
@@ -4942,7 +4946,9 @@ void GamePlayScene::showPlaybackInitializationFailure(
       context.sceneManager->backgroundScenes.contains(options.returnScene);
   const auto returnTarget =
       gameplay_startup::failureReturnTarget(requestedReturnSceneIsLive);
-  returnButton->setOnClickListener([this, returnTarget]() {
+  const auto returnToSelector = [this, returnTarget, returnButton]() {
+    if (!returnButton->isEnabled()) return;
+    returnButton->setEnabled(false);
     defer(
         [this, returnTarget]() {
           if (context.sceneManager == nullptr) {
@@ -4960,7 +4966,11 @@ void GamePlayScene::showPlaybackInitializationFailure(
           return false;
         },
         0, true);
-  });
+  };
+  playbackFailureLayout->setFocusScope();
+  playbackFailureLayout->setOnNavigationBack(returnToSelector);
+  returnButton->setDefaultFocus();
+  returnButton->setOnClickListener(returnToSelector);
   playbackFailureLayout->addView(returnButton);
 }
 

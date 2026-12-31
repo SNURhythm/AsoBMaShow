@@ -59,6 +59,12 @@ public:
   void propagateLanguageChange() override;
 
   void setOnClickListener(std::function<void()> listener);
+  [[nodiscard]] bool isFocusable() const override { return enabled && bool(onClickListener); }
+  bool navigate(NavigationAction action, int count) override;
+  void visitNavigationChildren(const std::function<void(View *)> &visit) override {
+    if (enabled && contentView) visit(contentView.get());
+    View::visitNavigationChildren(visit);
+  }
   void setEnabled(bool enabled);
   [[nodiscard]] bool isEnabled() const { return enabled; }
   void setSelected(bool selected) {

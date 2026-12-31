@@ -38,6 +38,7 @@ public:
                const std::string &defaultLaneOrder, bool laneOrderEnabled);
   void setLaneOrderMessage(i18n::Text message, bool error = false);
   void closeDropdowns();
+  void cycleSelection(int steps);
   void resetLaneOrderDraft() { laneOrderSnapshotInitialized = false; }
 
 private:

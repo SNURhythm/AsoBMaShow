@@ -44,6 +44,10 @@ struct SDL_Window {};
 SDL_Window *SDL_GetKeyboardFocus() { return nullptr; }
 bool SDL_StopTextInput(SDL_Window *) { return true; }
 struct View {
+  struct EventDispatchLifetime {
+    explicit EventDispatchLifetime(View &) {}
+    bool alive() const { return true; }
+  };
   virtual ~View() = default;
   std::vector<View *> children;
   auto &getChildren() { return children; }

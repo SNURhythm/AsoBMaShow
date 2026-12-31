@@ -266,6 +266,12 @@ void MusicSelectToolbarView::onLanguageChanged() {
         state_.hasPosition ? state_.y : kDefaultPosition);
 }
 
+bool MusicSelectToolbarView::hasControlFocus() const {
+  return std::ranges::any_of(controls_, [](const auto &control) {
+    return control.button && control.button->hasKeyboardFocus();
+  });
+}
+
 void MusicSelectToolbarView::activateControl(
     MusicSelectToolbarControl control) {
   if (!isControlEnabled(control)) return;

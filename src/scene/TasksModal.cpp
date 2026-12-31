@@ -123,6 +123,7 @@ TasksModal::TasksModal(View *parent, std::function<void()> refreshLibrary,
   });
   static_cast<TextView *>(clearCompleted_->getContentView())->setAutoFitText(true);
   auto *close = action(footer, i18n::message("menu.tasks.close.label"), [this] { hide(); });
+  close->setBackAction();
   for (auto *button : {refreshLibrary_, clearCompleted_, close}) button->setWidth(0)->setFlex(1)->setMinWidth(0);
   panel_->addView(footer); root_->addView(panel_); parent->addView(root_);
   selectTab(Tab::Library);

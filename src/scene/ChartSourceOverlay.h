@@ -45,6 +45,7 @@ public:
     modal_view::styleThemedActionButton(close, closeLabel, true,
         app_theme::control, app_theme::controlHover, app_theme::controlPressed, app_theme::hairline);
     close->setOnClickListener([this] { hide(); });
+    close->setBackAction();
     actions->addView(close);
     addView(actions);
     status_ = new TextView(app_theme::font, 18);
@@ -58,6 +59,20 @@ public:
     reader_->setName("chartSourceDocument");
     reader_->setFlex(1)->setMinHeight(0)->setWidthPercent(100);
     addView(reader_);
+    addNavigationExtension([this](NavigationAction action, int, View *) {
+      using A = NavigationAction;
+      using Scroll = native_document::Scroll;
+      switch (action) {
+      case A::Up: reader_->scroll(Scroll::LineUp); break;
+      case A::Down: reader_->scroll(Scroll::LineDown); break;
+      case A::PageUp: reader_->scroll(Scroll::PageUp); break;
+      case A::PageDown: reader_->scroll(Scroll::PageDown); break;
+      case A::First: reader_->scroll(Scroll::Start); break;
+      case A::Last: reader_->scroll(Scroll::End); break;
+      default: return false;
+      }
+      return true;
+    });
   }
 
   void show(std::string text, std::vector<text_range::Range> ranges,
@@ -83,6 +98,7 @@ public:
       hide();
     }
   }
+  bool ownsNativeInput() const { return getVisible() && reader_->hasNativeSurface(); }
   void resize() {
     const auto safe = rendering::uiSafeAreaInsets();
     setPadding(Edge::Top, safe.top + 12);

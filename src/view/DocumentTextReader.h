@@ -53,6 +53,26 @@ public:
       }
     };
   }
+  bool scrollForNavigation(NavigationAction action) {
+    using A = NavigationAction;
+    double offset = scrollOffset;
+    switch (action) {
+    case A::Up: offset -= itemHeight; break;
+    case A::Down: offset += itemHeight; break;
+    case A::PageUp: offset -= getContentHeight(); break;
+    case A::PageDown: offset += getContentHeight(); break;
+    case A::First: offset = 0; break;
+    case A::Last: offset = size() * itemHeight; break;
+    default: return false;
+    }
+    cancelPointerInput();
+    scrollOffset = std::clamp(offset, 0.0, static_cast<double>(
+        std::max(0, size() * itemHeight - getContentHeight())));
+    rebindVisibleItems();
+    ui::invalidate();
+    return true;
+  }
+
   void setDocumentText(std::string text, bool resetScroll = true) {
     if (text != text_) {
       cancelPointerInput();

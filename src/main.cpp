@@ -1167,6 +1167,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
       s_fullscreenBgaCache.invalidate();
       context.uiBatchRenderer.invalidateFrame();
       context.inputDeviceRegistry.clearSdlInputState();
+      sceneManager.resetNavigationInput();
       if (sceneManager.currentScene) sceneManager.currentScene->onInputQueueOverflow();
     }
     if (
@@ -1605,6 +1606,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
     const bool pressureRecovery = TakeIOSApplicationOverflow();
     if (pressureRecovery) {
       context.inputDeviceRegistry.clearSdlInputState();
+      sceneManager.resetNavigationInput();
       if (sceneManager.currentScene) sceneManager.currentScene->onInputQueueOverflow();
       context.inputDeviceRegistry.reconcileSdlDevices();
     }
@@ -1619,6 +1621,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
     const bool pressureRecovery = platform::takeApplicationOverflow();
     if (pressureRecovery) {
       context.inputDeviceRegistry.clearSdlInputState();
+      sceneManager.resetNavigationInput();
       if (sceneManager.currentScene) sceneManager.currentScene->onInputQueueOverflow();
       context.inputDeviceRegistry.reconcileSdlDevices();
       int width = 0, height = 0;

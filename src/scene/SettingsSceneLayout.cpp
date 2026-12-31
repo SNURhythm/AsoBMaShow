@@ -15,6 +15,7 @@
 #include "../view/OverlayPortal.h"
 #include "../view/ScrollView.h"
 #include "../view/LegalNoticeReader.h"
+#include "../view/NavigationExtensions.h"
 #include "../ArchiveFile.h"
 #include "../PlatformOpen.h"
 #include "play/BMSRenderer.h"
@@ -2224,6 +2225,7 @@ void SettingsScene::buildDifficultyTableImportModal(
                TextView::CENTER, TextView::MIDDLE));
   difficultyTableImportCloseButton->setOnClickListener(
       [this]() { hideDifficultyTableImportModal(); });
+  difficultyTableImportCloseButton->setBackAction();
   modalActions->addView(difficultyTableImportCloseButton);
   importPanel->addView(modalActions);
 
@@ -2370,6 +2372,7 @@ void SettingsScene::initView() {
     });
     headerActions->addView(searchButton);
   }
+  backButton->setBackAction();
   headerActions->addView(backButton);
   header->addView(headerActions);
   rootLayout->addView(header);
@@ -2425,8 +2428,10 @@ void SettingsScene::initView() {
     return ui_icons::kSettings;
   };
   std::vector<DropdownView::Option> navigationOptions;
+  std::vector<SettingsTab> tabOrder;
   auto makeTabButton = [&](SettingsTab tab, const i18n::Text &label,
                            TextView **labelOut) {
+    tabOrder.push_back(tab);
     navigationOptions.push_back({.id = std::to_string(static_cast<int>(tab)), .label = label});
     auto *labelText =
         makeText(label, metrics.bodyTextSize, app_theme::textPrimary(),
@@ -2435,6 +2440,8 @@ void SettingsScene::initView() {
       *labelOut = labelText;
     }
     auto *button = new Button(0, 0, tabColumnWidth, tabHeight);
+    button->setName("settingsTab:" + navigationOptions.back().id);
+    button->setDefaultFocus(tab == activeTab);
     button->setFlexShrink(0);
     labelText->setWrap(true);
     labelText->setMinWidth(0);
@@ -2467,6 +2474,14 @@ void SettingsScene::initView() {
   irTabButton = makeTabButton(SettingsTab::Ir, "IR", &irTabText);
   generalTabButton = makeTabButton(SettingsTab::General, i18n::message("settings.navigation.general.label"), &generalTabText);
   legalTabButton = makeTabButton(SettingsTab::Legal, i18n::message("settings.legal.title"), &legalTabText);
+  rootLayout->addNavigationExtension(navigation::tabSwitcher(
+      std::move(tabOrder), activeTab, [this, tabControls, portrait](SettingsTab tab) {
+        if (!selectSettingsTab(tab) || portrait) return;
+        // The active page is rebuilt on the next update. Move to the new
+        // tab now so that focus and the rail's scroll offset follow it.
+        const auto name = "settingsTab:" + std::to_string(static_cast<int>(tab));
+        if (auto *button = tabControls->findViewByName(name)) button->requestFocus();
+      }));
   tabControls->addView(profileTabButton);
   tabControls->addView(inputTabButton);
   tabControls->addView(timingTabButton);

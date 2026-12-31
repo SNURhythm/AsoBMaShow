@@ -22,6 +22,7 @@
 #include "../audio/ChartPreviewHighlight.h"
 #include "../audio/MusicSelectPreviewFilePlayer.h"
 #include "../music_select/MusicSelectPreview.h"
+#include "../music_select/MusicSelectInputProcessor.h"
 #include "../tinyfiledialogs.h"
 #include <fstream>
 #include <algorithm>
@@ -756,24 +757,6 @@ EventHandleResult MainMenuScene::handleEvents(SDL_Event &event) {
     return {};
   }
 #endif
-  const bool shellModalOpen =
-      (playOptionsModalRoot && playOptionsModalRoot->getVisible()) ||
-      (parseLogModalRoot && parseLogModalRoot->getVisible()) ||
-      (musicModalRoot && musicModalRoot->getVisible()) ||
-      (tasksModalRoot && tasksModalRoot->getVisible()) ||
-      (rankingsModal && rankingsModal->isOpen())
-#if TARGET_OS_ANDROID
-      || (fileActionsModalRoot_ && fileActionsModalRoot_->getVisible())
-#endif
-      ;
-  if (!shellModalOpen &&
-      (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
-      (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0 &&
-      event.key.key >= SDLK_1 && event.key.key <= SDLK_5) {
-    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
-      selectTab(static_cast<Tab>(event.key.key - SDLK_1));
-    return {};
-  }
   if (auto *scene = activeUtilityTab()) {
     if (activeTab_ == Tab::Music && musicTab_->coversTabHeader())
       return scene->handleEvents(event);
@@ -801,6 +784,8 @@ bool MainMenuScene::renderViewBeforeScene(const View *) const {
 
 void MainMenuScene::selectTab(Tab tab) {
   if (!rootLayout || tab == activeTab_ || willStart.load() || pendingTab_) return;
+  focusFolder(-1);
+  setLibraryDrawerOpen(false);
   if (selectorTabActive()) {
     // Joining a preview and closing its audio device can take hundreds of
     // milliseconds. Keep every selector-tab transition asynchronous, including
@@ -1358,6 +1343,7 @@ void MainMenuScene::refreshTasksButton() {
 
 void MainMenuScene::resetViewBindings() {
   tutorial_ = nullptr;
+  browseFolderKey_.clear();
   addFolderButton_ = nullptr;
   tutorialRightScroll_ = nullptr;
   detailsContent_ = nullptr;
@@ -1403,7 +1389,6 @@ void MainMenuScene::resetViewBindings() {
   replayButtonText = nullptr;
   startButtonText = nullptr;
   playOptionsModalRoot = nullptr;
-  playOptionsPanel = nullptr;
   musicModalRoot = nullptr;
   parseLogModalRoot = nullptr;
   tasksModalRoot = nullptr;
@@ -1524,6 +1509,8 @@ void MainMenuScene::initView(ApplicationContext &context) {
       [](const LibraryFolderItem &a, const LibraryFolderItem &b) {
         return a.key == b.key;
       });
+  recyclerView->keyboardNavigationEnabled = false;
+  folderRecyclerView->keyboardNavigationEnabled = false;
   chartSession->EnsureSchema();
   chart_library_platform::refreshFolderAccess(
       chartSession->SelectEffectiveEntries());
@@ -1668,7 +1655,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
   recyclerView->onSelected = [selectChart](const ChartMetaRecord &record, int idx) {
     selectChart(record, idx, false);
   };
-  recyclerView->onSelectedByPointer = [this, selectChart](const ChartMetaRecord &record, int idx) {
+  recyclerView->onActivated = [this, selectChart](const ChartMetaRecord &record, int idx) {
     if (record.addRecommendedGoals) {
       defer([this] { openChartGoals({}, {}, true); return true; }, 0, true);
       return;
@@ -1693,6 +1680,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
                                       int idx, bool isSelected) {
     auto *folderView = dynamic_cast<LibraryFolderItemView *>(view);
     if (folderView != nullptr) {
+      folderView->setBrowseFocus(item.key == browseFolderKey_);
       // Folder metadata stays raw; only application-owned folder kinds have
       // translated labels. Rebinding preserves the list's selection and scroll.
       std::string label = item.label;
@@ -2226,7 +2214,11 @@ void MainMenuScene::initView(ApplicationContext &context) {
     reloadChartList();
   };
   searchBox->onTextChanged(onSearchChanged);
-  searchBox->onSubmit(onSearchChanged);
+  searchBox->onSubmit([this, onSearchChanged](const auto &text) {
+    onSearchChanged(text);
+    focusSongs(true);
+  });
+  installNavigationExtensions();
   filterRow->addView(searchField);
 
   auto *done = makeModalIconButton(0xf00c, 24);
@@ -2440,18 +2432,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
   startButton = playStart;
   startButtonText = playStart->label();
   startButton->setName("mainMenuStart");
-  startButton->setOnClickListener([this]() {
-    if (willStart.load()) {
-      return;
-    }
-    const auto selectedRecord = selectedRecordSnapshot();
-    if (activeFolder.type == LibraryFolderItem::Type::Course &&
-        (!selectedRecord.has_value() || selectedRecord->courseStart)) {
-      startSelectedCourse();
-      return;
-    }
-    startSelectedChart();
-  });
+  startButton->setOnClickListener([this] { activateSelection(); });
   replayButtonSlot = new View();
   replayButtonSlot->setFlex(1)->setMinWidth(0)->setHeight(kMenuActionHeight);
   replayButtonSlot->setAlignItems(YGAlignStretch);
@@ -2748,12 +2729,7 @@ void MainMenuScene::buildEmptyLibraryView(View *parent) {
       ->setOnClickListener([this] { handleSelectorAction("add-folder"); });
 #endif
   add(actions, "emptyClear", "menu.selector.clear_search", ui_icons::kXmark, true)
-      ->setOnClickListener([this] {
-        searchText.clear();
-        searchBox->setEditingText({});
-        rootLayout->findViewByName("mainMenuSearchHint")->setVisible(true);
-        reloadChartList();
-      });
+      ->setOnClickListener([this] { clearSearch(); });
   add(actions, "emptyReset", "menu.selector.reset_filters", kIconFilter, false)
       ->setOnClickListener([this] {
         const auto sort = chartRecordFilters.sort;
@@ -3538,7 +3514,7 @@ void MainMenuScene::reloadFolderItems(bool preserveViewState) {
 
   const int folderCount = static_cast<int>(folders.size());
   folderRecyclerView->setItems(std::move(folders));
-  const bool sidebarFolderSelected = !temporaryChartFolder.has_value();
+  const bool sidebarFolderSelected = folderCount > 0 && !temporaryChartFolder.has_value();
   folderRecyclerView->selectedIndex = sidebarFolderSelected ? activeIndex : -1;
   if (preserveViewState) {
     const float maxOffset =
@@ -4629,7 +4605,7 @@ void MainMenuScene::selectChartByPathAfterReload(
   }
 }
 
-void MainMenuScene::selectFolder(LibraryFolderItem item) {
+void MainMenuScene::selectFolder(LibraryFolderItem item, bool toggleExpansion) {
   const bool clearedSameFolderScope = clearSameFolderScope();
   auto toggleExpandedFolder = [this](const std::string &key) {
     const auto it = expandedLibraryFolders.find(key);
@@ -4653,7 +4629,7 @@ void MainMenuScene::selectFolder(LibraryFolderItem item) {
   const bool chartQueryUnchanged = activeFolder.key == item.key;
   activeFolder = item;
   refreshChartFilterPanel();
-  if (item.expandable) {
+  if (item.expandable && toggleExpansion) {
     toggleExpandedFolder(item.key);
     reloadFolderItems(true);
   }
@@ -4866,6 +4842,7 @@ MainMenuScene::currentEffectivePlayOptionSelection() const {
     const CourseConstraintSettings constraintSettings =
         courseConstraintSettingsFromJson(activeFolder.courseConstraintJson);
     if (coursePlayOptionLocksSelection(constraintSettings)) {
+      selection.doublePlayLocked = true;
       selection.playOption = coursePlayOptionForConstraints(
           profileSelections.playOption, constraintSettings);
     }
@@ -5090,7 +5067,7 @@ void MainMenuScene::refreshPlaybackSelectionControls() {
 
 void MainMenuScene::refreshPlayOptionsPanel() {
   refreshQuickRetryStartButton();
-  if (playOptionsPanel == nullptr) {
+  if (playOptionsModal == nullptr) {
     return;
   }
   const EffectivePlayOptionSelection effective =
@@ -5099,13 +5076,14 @@ void MainMenuScene::refreshPlayOptionsPanel() {
   const int playbackRate =
       playbackLocked ? course_rules::kRequiredPlaybackRate.percent
                      : context.settings.selectedPlaybackRatePercent;
-  playOptionsPanel->refresh(
+  playOptionsModal->refresh(
       {.ruleset = profileSelections.ruleset,
        .gaugeType = profileSelections.gaugeType,
        .gaugeAutoShift = profileSelections.gaugeAutoShift,
        .gaugeAutoShiftLowerBound =
            profileSelections.gaugeAutoShiftLowerBound,
        .playOption = effective.playOption,
+       .doublePlayLocked = effective.doublePlayLocked,
        .defaultLaneOrder = {},
        .laneOrderEnabled = false,
        .longNoteMode = effective.longNoteMode,
@@ -5419,7 +5397,7 @@ void MainMenuScene::refreshStartButtonForActiveFolder() {
                                                              : i18n::message("library.folders.start_course.label"));
 }
 
-void MainMenuScene::startSelectedCourse() {
+void MainMenuScene::startSelectedCourse(bool autoplay) {
   if (willStart.load() || archiveUnzipInProgress() ||
       pendingSelectChartPath.has_value() ||
       context.chartLibraryListReloadRequested.load() ||
@@ -5454,19 +5432,7 @@ void MainMenuScene::startSelectedCourse() {
     } else if (searchText.empty()) {
       visibleMissingIndex = firstMissingIndex + 1;
     }
-    if (visibleMissingIndex >= 0) {
-      const int previous = recyclerView->selectedIndex;
-      if (previous >= 0 && previous < recyclerView->size() &&
-          previous != visibleMissingIndex && recyclerView->onUnselected) {
-        recyclerView->onUnselected(recyclerView->get(previous), previous);
-      }
-      recyclerView->selectedIndex = visibleMissingIndex;
-      recyclerView->rebindVisibleItems();
-      if (recyclerView->onSelected) {
-        recyclerView->onSelected(recyclerView->get(visibleMissingIndex),
-                                 visibleMissingIndex);
-      }
-    }
+    recyclerView->browseTo(visibleMissingIndex);
     refreshStartButtonForActiveFolder();
     return;
   }
@@ -5489,6 +5455,7 @@ void MainMenuScene::startSelectedCourse() {
                .value_or("NORMAL")),
        .doublePlayFlip = context.settings.skinDoublePlayOption == 1,
        .inputKeysoundEnabled = context.settings.inputKeysoundEnabled});
+  session->autoPlay = autoplay;
   startCourseDirect(std::move(session));
 }
 
@@ -5524,6 +5491,7 @@ void MainMenuScene::startCourseDirect(
     return;
   }
   if (decideOverlay_ && !showSelectedDecide(context, decideOverlay_, *firstMeta, {
+      .autoPlay = session->autoPlay,
       .gaugeType = session->gaugeType,
       .playOption = session->requestedPlayOption,
       .playOption2 = play_options::usesSeparatePlayer2Option(
@@ -5574,7 +5542,7 @@ void MainMenuScene::startCourseDirect(
           StartOptions options;
           options.startPosition = 0;
           options.autoKeySound = session->autoKeySound;
-          options.autoPlay = false;
+          options.autoPlay = session->autoPlay;
           options.gaugeType = session->gaugeType;
           options.gaugeProfile = session->gaugeProfile;
           options.gaugeAutoShift = session->gaugeAutoShift;
@@ -5601,7 +5569,7 @@ void MainMenuScene::startCourseDirect(
       });
 }
 
-void MainMenuScene::startSelectedChart() {
+void MainMenuScene::startSelectedChart(LaunchMode mode) {
   if (willStart.load() || archiveUnzipInProgress() ||
       pendingSelectChartPath.has_value() ||
       context.chartLibraryListReloadRequested.load() ||
@@ -5619,17 +5587,17 @@ void MainMenuScene::startSelectedChart() {
     return;
   }
   if (record->randomSelect) {
-    startRandomChart(*record);
+    startRandomChart(*record, mode);
     return;
   }
   if (record->solidArchive || record->unavailable ||
       record->meta.BmsPath.empty()) {
     return;
   }
-  startChartDirect(*record);
+  startChartDirect(*record, mode);
 }
 
-void MainMenuScene::startRandomChart(const ChartMetaRecord &record) {
+void MainMenuScene::startRandomChart(const ChartMetaRecord &record, LaunchMode mode) {
   if (!chartSession || !record.randomSelect ||
       context.chartRepository.GetLibraryRevision() != libraryRevision ||
       context.scoreRepository.GetRevision() != scoreClearRanksRevision) return;
@@ -5648,14 +5616,26 @@ void MainMenuScene::startRandomChart(const ChartMetaRecord &record) {
         context.scoreRepository.GetRevision() != scoreClearRanksRevision) return;
     if (chosen.size() == 1 && !chosen.front().unavailable &&
         !chosen.front().solidArchive && !chosen.front().meta.BmsPath.empty()) {
-      startChartDirect(chosen.front());
+      startChartDirect(chosen.front(), mode);
     }
   } catch (const std::exception &error) {
     SDL_Log("Random chart selection failed: %s", error.what());
   }
 }
 
-void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
+MainMenuScene::DoublePlayOptions MainMenuScene::doublePlayOptions(bool isDP) const {
+  if (!isDP) return {};
+  DoublePlayOptions dp{.flip = context.settings.skinDoublePlayOption == 1};
+  if (play_options::usesSeparatePlayer2Option(isDP, profileSelections.playOption)) {
+    dp.player2 = context.settings.independentPlayer2Option
+        ? std::string(replay::beatorajaReplayOptionName(context.settings.skinPlayer2RandomOption)
+                          .value_or("NORMAL"))
+        : profileSelections.playOption;
+  }
+  return dp;
+}
+
+void MainMenuScene::startChartDirect(const ChartMetaRecord &record, LaunchMode mode) {
   if (context.storageMaintenanceActive) return;
   if (willStart.exchange(true)) {
     return;
@@ -5680,6 +5660,7 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
   context.refreshAudioTimingProfile(true);
   const bool autoKeySound = !context.settings.inputKeysoundEnabled;
   const std::string playOption = profileSelections.playOption;
+  const auto dp = doublePlayOptions(record.meta.IsDP);
   int selectedLongNoteMode = normalizeChartLongNoteModeValue(record.meta.LnMode);
   if (selectedLongNoteMode == 0) {
     selectedLongNoteMode =
@@ -5715,17 +5696,19 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
 
   StartOptions options{
       .autoKeySound = autoKeySound,
+      .autoPlay = mode == LaunchMode::Autoplay,
       .gaugeType = gaugeType,
       .gaugeAutoShift = gaugeAutoShift,
       .gaugeAutoShiftLowerBound = gaugeAutoShiftLowerBound,
       .playOption = playOption,
-      .playOption2 = play_options::usesSeparatePlayer2Option(record.meta.IsDP, playOption)
-                         ? playOption : "NORMAL",
+      .playOption2 = dp.player2,
+      .doublePlayFlip = dp.flip,
       .longNoteMode = selectedLongNoteMode,
       .assistOption = assistOption,
       .pacemakerTarget = pacemakerTarget,
       .tableName = std::move(tableName),
       .tableLevel = std::move(tableLevel),
+      .practiceMode = mode == LaunchMode::Practice,
       .playback = playback,
       .ruleset = ruleset};
   if (decideOverlay_ && !showSelectedDecide(context, decideOverlay_, record.meta, options)) {
@@ -5772,7 +5755,8 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record) {
               setSelectedChart(chart, true, false);
               previewDecodedAssets_.reset();
               // Only mutate the pristine chart after all media has loaded.
-              const auto playInfo = play_options::applySelectedPlayOptions(*chart, playOption);
+              const auto playInfo = play_options::applySelectedPlayOptions(
+                  *chart, playOption, options.playOption2.value_or("NORMAL"), options.doublePlayFlip);
               applyEffectiveLongNoteModeToChart(*chart, options.longNoteMode);
               options.playOption = playInfo.option;
               options.playOptionSeed = playInfo.seed;
@@ -6190,6 +6174,10 @@ void MainMenuScene::reselectCurrentChart() {
 }
 
 void MainMenuScene::refreshReplayAvailability(const ChartMetaRecord *record) {
+  if (selectedReplaySlot_) {
+    selectedReplaySlot_.reset();
+    if (replayButtonText) replayButtonText->setLocalizedText(i18n::message("menu.records.label"));
+  }
   if (record != nullptr && record->courseStart &&
       activeFolder.type == LibraryFolderItem::Type::Course &&
       (!activeFolder.courseKey.empty() || activeFolder.courseId > 0)) {
@@ -6848,6 +6836,7 @@ void MainMenuScene::buildParseLogModal() {
   parseLogCloseButton = makeModalButton(i18n::message("menu.parse_log.close.label"), 20, &parseLogCloseButtonText);
   parseLogCloseButton->setWidth(130);
   parseLogCloseButton->setOnClickListener([this]() { hideParseLogModal(); });
+  parseLogCloseButton->setBackAction();
   styleThemedActionButton(parseLogCloseButton, parseLogCloseButtonText, true,
                           app_theme::infoAction, app_theme::infoActionHover,
                           app_theme::infoActionPressed, app_theme::accentBorder);
@@ -7121,6 +7110,7 @@ void MainMenuScene::buildMusicModal() {
   musicCloseButton = makeModalButton(i18n::message("menu.music_player.close.label"), 20, &musicCloseButtonText);
   musicCloseButton->setWidth(130);
   musicCloseButton->setOnClickListener([this]() { hideMusicModal(); });
+  musicCloseButton->setBackAction();
   footer->addView(musicCloseButton);
   panel->addView(footer);
 
@@ -7765,8 +7755,14 @@ void MainMenuScene::buildPlayOptionsModal() {
          refreshPlayOptionsPanel();
        }}, overlayPortal);
   if (!playOptionsModal) return;
+  playOptionsModal->bindSelectorSettings(context.settings, [this](const MusicSelectInputAction &action) {
+    if (action.kind == MusicSelectInputActionKind::Event && action.value == 72)
+      context.jukebox.setVisualsEnabled(context.settings.bgaEnabled);
+    if (!context.saveSettings()) SDL_Log("Failed to save play option shortcut");
+    refreshPlayOptionsPanel();
+    refreshReadySettingsSummary();
+  });
   playOptionsModalRoot = playOptionsModal->root();
-  playOptionsPanel = playOptionsModal->panel();
   refreshGaugeSelectionButtons();
   refreshPlayOptionButtons();
   refreshLongNoteModeButtons();
@@ -7987,9 +7983,12 @@ MainMenuScene::autoPlayReplaySummary(const ChartMetaRecord &record) const {
   if (!play_options::isNormalPlayOption(profileSelections.playOption)) {
     playOption = profileSelections.playOption;
   }
+  const auto dp = doublePlayOptions(record.meta.IsDP);
+  std::optional<std::string> playOption2;
+  if (!play_options::isNormalPlayOption(dp.player2)) playOption2 = dp.player2;
   return replay_autoplay::BuildSummary(
       replayLoadMetaForRecord(record), profileSelections.gaugeType,
-      profileSelections.gaugeAutoShift, playOption, std::nullopt, std::nullopt,
+      profileSelections.gaugeAutoShift, playOption, std::nullopt, playOption2,
       std::nullopt, profileSelections.assistOption,
       {.percent = context.settings.selectedPlaybackRatePercent,
        .mode = context.settings.selectedPlaybackMode},
@@ -8002,7 +8001,8 @@ bool MainMenuScene::prepareAutoPlayChartForRecord(
     play_options::PlayOptionReplayInfo &playInfo,
     std::atomic_bool &parseCancelled,
     const main_menu_profile::Selections &selections,
-    const SelectedChartRandomInfo &chartRandomInfo) const {
+    const SelectedChartRandomInfo &chartRandomInfo,
+    const DoublePlayOptions &dp) const {
   if (record.solidArchive || record.unavailable || record.meta.BmsPath.empty()) {
     return false;
   }
@@ -8023,7 +8023,7 @@ bool MainMenuScene::prepareAutoPlayChartForRecord(
   }
 
   playInfo = play_options::applySelectedPlayOptions(
-      *preparedChart, selections.playOption);
+      *preparedChart, selections.playOption, dp.player2, dp.flip);
   applyEffectiveLongNoteModeToChart(
       *preparedChart,
       long_note_mode::valueFromId(selections.longNoteMode));
@@ -8042,19 +8042,20 @@ void MainMenuScene::startAutoPlayPlayback(const ChartMetaRecord &record) {
       .percent = context.settings.selectedPlaybackRatePercent,
       .mode = context.settings.selectedPlaybackMode};
   const auto autoPlayRuleset = selections.ruleset;
+  const auto dp = doublePlayOptions(record.meta.IsDP);
   showSelectedDecide(context, decideOverlay_, record.meta, {
       .autoPlay = true,
       .gaugeType = selections.gaugeType,
       .playOption = selections.playOption,
-      .playOption2 = play_options::usesSeparatePlayer2Option(record.meta.IsDP, selections.playOption)
-                         ? selections.playOption : "NORMAL"});
-  startReplayLoadWorker([this, record, selections, randomInfo, autoPlayPlayback,
+      .playOption2 = dp.player2,
+      .doublePlayFlip = dp.flip});
+  startReplayLoadWorker([this, record, selections, dp, randomInfo, autoPlayPlayback,
                          autoPlayRuleset](std::shared_ptr<std::atomic_bool> cancelled) {
     if (previewWorker_) previewWorker_->stop();
     std::unique_ptr<bms_parser::Chart> autoPlayChart;
     play_options::PlayOptionReplayInfo playInfo;
     if (!prepareAutoPlayChartForRecord(record, autoPlayChart, playInfo,
-                                      *cancelled, selections, randomInfo)) {
+                                      *cancelled, selections, randomInfo, dp)) {
       if (!cancelled->load()) {
         queueReplayLoadCompletion([this] {
           (void)finishReplayLoadFailure(i18n::tr("menu.auto_play_failed.label"), {}, i18n::tr("menu.autoplay_chart_failed_prepared.message"));
@@ -8066,7 +8067,7 @@ void MainMenuScene::startAutoPlayPlayback(const ChartMetaRecord &record) {
     context.jukebox.loadChart(*autoPlayChart, true, *cancelled);
     if (cancelled->load()) return;
     auto preparedChart = std::make_shared<std::unique_ptr<bms_parser::Chart>>(std::move(autoPlayChart));
-    queueReplayLoadCompletion([this, preparedChart, playInfo, selections,
+    queueReplayLoadCompletion([this, preparedChart, playInfo, selections, dp,
                                autoPlayPlayback, autoPlayRuleset]() mutable {
       auto *chart = setSelectedChart(std::move(*preparedChart), true, false);
       if (!chart) {
@@ -8090,6 +8091,7 @@ void MainMenuScene::startAutoPlayPlayback(const ChartMetaRecord &record) {
                          .playOptionSeed = playInfo.seed,
                          .playOption2 = playInfo.option2,
                          .playOption2Seed = playInfo.seed2,
+                         .doublePlayFlip = dp.flip,
                          .longNoteMode = long_note_mode::valueFromId(
                              selections.longNoteMode),
                          .assistOption = selections.assistOption,
@@ -8647,6 +8649,7 @@ void MainMenuScene::startAutoPlayVideoExport(
   }
 
   const auto selections = profileSelections;
+  const auto dp = doublePlayOptions(record.meta.IsDP);
   const audio::PlaybackRate playback{
       .percent = context.settings.selectedPlaybackRatePercent,
       .mode = context.settings.selectedPlaybackMode,
@@ -8656,7 +8659,7 @@ void MainMenuScene::startAutoPlayVideoExport(
       selectedChartRandomInfoForPath(record.meta.BmsPath);
 
   replayExportJob_.start(std::move(options),
-      [this, record, selections, playback, clubMode, randomInfo](
+      [this, record, selections, dp, playback, clubMode, randomInfo](
           const ReplayVideoExportOptions &options,
           std::atomic_bool &cancelled) -> ReplayVideoExportResult {
         preparePreviewForReplayExport();
@@ -8684,7 +8687,7 @@ void MainMenuScene::startAutoPlayVideoExport(
         }
 
         const auto playInfo =
-            play_options::applySelectedPlayOptions(*chart, selections.playOption);
+            play_options::applySelectedPlayOptions(*chart, selections.playOption, dp.player2, dp.flip);
         applyEffectiveLongNoteModeToChart(
             *chart, long_note_mode::valueFromId(selections.longNoteMode));
         ReplayData replay = replay_autoplay::BuildReplayData(

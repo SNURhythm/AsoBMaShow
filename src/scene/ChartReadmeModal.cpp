@@ -302,6 +302,7 @@ ChartReadmeModal::ChartReadmeModal(View *parent) : impl_(std::make_unique<Impl>(
   translationActions->addView(v.translationCancel); translationActions->addView(v.translationStart);
   v.translationPanel->addView(translationActions);
   v.translationCancel->setOnClickListener([this] { impl_->closeTranslationOptions(); });
+  v.translationCancel->setBackAction();
   v.translationStart->setOnClickListener([this] {
     auto &v = *impl_;
     v.closeTranslationOptions();
@@ -388,6 +389,10 @@ ChartReadmeModal::ChartReadmeModal(View *parent) : impl_(std::make_unique<Impl>(
       true, app_theme::control, app_theme::controlHover, app_theme::controlPressed, app_theme::hairlineStrong);
   v.close->setHeight(40)->setFlexShrink(0)->setWidthPercent(100);
   v.close->setOnClickListener([this] { hide(); });
+  v.close->setBackAction();
+  v.root->addNavigationExtension([lines = v.lines](NavigationAction action, int, View *) {
+    return lines->scrollForNavigation(action);
+  });
   v.panel->addView(v.close);
 }
 std::unique_ptr<ChartReadmeModal> ChartReadmeModal::Create(View *parent) {

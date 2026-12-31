@@ -15,6 +15,7 @@
 #include "../ResultRecordSummary.h"
 #include "../ReplayVideoExportTypes.h"
 #include "../replay/ReplayExportJob.h"
+#include "../replay/BeatorajaReplayPath.h"
 #include "../PlatformDocumentHandoff.h"
 #include "../replay/ReplayFileActionSelection.h"
 #include "../repositories/ScoreRepository.h"
@@ -103,6 +104,8 @@ public:
   void queueSelectedSkinHandoff();
   void onApplicationBackgroundChanged(bool background) override;
   EventHandleResult handleEvents(SDL_Event &event) override;
+  bool controlNavigationEnabled() const override;
+  void appendNavigationRoots(std::vector<View *> &roots) override;
 
   void update(float dt) override;
   void renderScene() override;
@@ -120,6 +123,21 @@ private:
   std::future<void> tabPreviewStop_;
   View *tabLoadingOverlay_ = nullptr;
   bool selectorTabActive() const;
+  enum class LaunchMode { Play, Practice, Autoplay };
+  bool selectorCommand(const MusicSelectInputAction &, View *focused);
+  std::optional<replay::ReplayPathIdentity> selectedReplaySlot_;
+  bool selectReplaySlot(const ChartMetaRecord &, bool advance);
+  bool playSelectedReplay(const ChartMetaRecord &);
+  void installNavigationExtensions();
+  bool navigateLibrary(NavigationAction action, int count, View *focused);
+  bool navigateSelector(const MusicSelectInputAction &, View *focused);
+  int browseFolderIndex() const;
+  void focusFolder(int index);
+  void focusSongs(bool searchSubmitted = false);
+  void clearSearch();
+  void browseFolder(int index, bool back);
+  void activateSelection(LaunchMode mode = LaunchMode::Play);
+  std::string browseFolderKey_;
   Scene *activeUtilityTab() const;
   void selectTab(Tab tab);
   void openKomboAssignment(const std::string &id);
@@ -324,7 +342,6 @@ private:
   TextView *replayButtonText = nullptr;
   TextView *startButtonText = nullptr;
   View *playOptionsModalRoot = nullptr;
-  PlayOptionsPanelView *playOptionsPanel = nullptr;
   std::unique_ptr<MainMenuPlayOptionsModal> playOptionsModal;
   View *parseLogModalRoot = nullptr;
   View *musicModalRoot = nullptr;
@@ -450,6 +467,7 @@ private:
     bool longNoteModeLocked = false;
     bool assistOptionLocked = false;
     bool scrollSpeedLocked = false;
+    bool doublePlayLocked = false;
   };
   int lastLayoutWidth = -1;
   int lastLayoutHeight = -1;
@@ -533,7 +551,7 @@ private:
   int clearMarkCountForFolder(const std::string &key, int clearMarkRank) const;
   void requestLibraryReload(bool includeFolders);
   void applyPendingUiUpdates();
-  void selectFolder(LibraryFolderItem item);
+  void selectFolder(LibraryFolderItem item, bool toggleExpansion = true);
   bool toggleChartFavorite(const ChartMetaRecord &record, bool favorite);
   void setGameplayRulesetSelection(GameplayRuleset ruleset);
   void setGaugeSelection(GaugeType gaugeType, GaugeAutoShiftMode autoShift);
@@ -581,9 +599,14 @@ private:
   bool finishReplayLoadFailure(const char *action, std::string diagnostic,
                                const char *fallback);
   void changeToGameplayScene(bms_parser::Chart *chart, StartOptions options);
-  void startSelectedChart();
-  void startRandomChart(const ChartMetaRecord &record);
-  void startChartDirect(const ChartMetaRecord &record);
+  void startSelectedChart(LaunchMode mode = LaunchMode::Play);
+  void startRandomChart(const ChartMetaRecord &record, LaunchMode mode);
+  struct DoublePlayOptions {
+    std::string player2 = "NORMAL";
+    bool flip = false;
+  };
+  DoublePlayOptions doublePlayOptions(bool isDP) const;
+  void startChartDirect(const ChartMetaRecord &record, LaunchMode mode);
   const CourseValidationCache &courseValidationForActiveFolder();
   [[nodiscard]] std::optional<CurrentCourseSelection>
   currentCourseSelectionFor(
@@ -593,7 +616,7 @@ private:
   std::optional<std::tuple<std::string, std::string, std::uint64_t>> quickRetryGoalsKey_;
   std::vector<chart_goals::GoalProgress> quickRetryGoals_;
   bool quickRetryGoalsLoaded_ = false;
-  void startSelectedCourse();
+  void startSelectedCourse(bool autoplay);
   void startCourseDirect(std::shared_ptr<CoursePlaySession> session);
   void openChartViewerForSelection();
   void openChartViewerDirect(const ChartMetaRecord &record);
@@ -689,7 +712,8 @@ private:
       play_options::PlayOptionReplayInfo &playInfo,
       std::atomic_bool &parseCancelled,
       const main_menu_profile::Selections &selections,
-      const SelectedChartRandomInfo &chartRandomInfo) const;
+      const SelectedChartRandomInfo &chartRandomInfo,
+      const DoublePlayOptions &dp) const;
   void startAutoPlayPlayback(const ChartMetaRecord &record);
   void startModernReplayPlayback(const ChartMetaRecord &record,
                                  ModernChartResultRecord modern);

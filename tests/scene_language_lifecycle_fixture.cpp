@@ -72,6 +72,7 @@ struct View {
 };
 
 PRODUCTION_SCENE_HEADER
+#include "support/StubSceneNavigation.h"
 PRODUCTION_MANAGER_HEADER
 PRODUCTION_MANAGER_METHODS
 

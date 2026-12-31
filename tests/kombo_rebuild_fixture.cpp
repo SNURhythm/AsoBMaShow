@@ -19,6 +19,8 @@ enum class Edge { All, Left, Top, Bottom };
 constexpr int YGAlignStretch=0,YGAlignCenter=1,YGPositionTypeAbsolute=2;
 struct View {
   std::vector<View *> children;
+  std::function<void()> navigationBack;
+  void setOnNavigationBack(std::function<void()> handler) { navigationBack = std::move(handler); }
   bool enabled=true;
   View(int=0,int=0,int=0,int=0) {}
   virtual ~View() { for (auto *child : children) delete child; }
@@ -82,7 +84,9 @@ struct KomboScene {
   std::optional<std::string> rangeStartLevel_,rangeEndLevel_;
   ~KomboScene() { for(auto *view:views)delete view; }
   void addView(View *view) { views.push_back(view); }
-  void back() {} void reload() {} void later(std::function<void()> callback) { callback(); }
+  int returns = 0;
+  void back() { ++returns; }
+  void reload() {} void later(std::function<void()> callback) { callback(); }
   void dashboard(View *) {} void routine(View *) {} void editor(View *) {} void reminderSettings(View *) {} void reminderPrompt(View *) {}
   void resetChallengeModal() {}
   void layout() { scroll_->maximum=maximum; }
@@ -94,6 +98,8 @@ RANGE_PICKER
 int main() {
   KomboScene scene;
   scene.build(); assert(backActions==0);
+  scene.root_->navigationBack();
+  assert(scene.returns == 1);
   scene.scroll_->setScrollOffset(400); scene.build();
   assert(scene.scroll_->getScrollOffset()==400 && backActions==0);
   scene.page_=KomboScene::Page::Routine; scene.build();
@@ -104,6 +110,8 @@ int main() {
   assert(scene.scroll_->getScrollOffset()==400);
   scene.maximum=120; scene.build(); assert(scene.scroll_->getScrollOffset()==120);
   backActions=0; scene.embeddedTab_=false; scene.build(); assert(backActions==1);
+  scene.root_->navigationBack();
+  assert(scene.returns == 2);
 
   const std::vector<kombo::Level> levels{{"table","2","sl2"},{"table","10","sl10"},
                                         {"table","EX","slEX"}};

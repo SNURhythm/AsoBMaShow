@@ -847,6 +847,7 @@ void MusicPlayerScene::buildView() {
   if (embeddedTab) safe.top = 0;
   rootLayout =
       new View(0, 0, rendering::window_width, rendering::window_height);
+  rootLayout->setOnNavigationBack([this] { goBack(); });
   rootLayout->setFlexDirection(FlexDirection::Column);
   rootLayout->setAlignItems(YGAlignStretch);
   rootLayout->setPadding(Edge::Top, embeddedTab ? tabTopInset : safe.top);
@@ -968,6 +969,8 @@ void MusicPlayerScene::buildVideoOverlay() {
   const SafeAreaInsets safe = getSafeAreaInsetsUi();
   videoOverlayRoot =
       new View(0, 0, rendering::window_width, rendering::window_height);
+  videoOverlayRoot->setFocusScope();
+  videoOverlayRoot->setOnNavigationBack([this] { exitVideoFullscreen(); });
   videoOverlayRoot->setFlexDirection(FlexDirection::Column)
       ->setAlignItems(YGAlignStretch)
       ->setJustifyContent(YGJustifyFlexEnd)
@@ -1132,6 +1135,26 @@ void MusicPlayerScene::buildVideoOverlay() {
               app_theme::warningActionHover, app_theme::warningActionPressed,
               app_theme::accentBorder);
   closeButton->setOnClickListener([this]() { exitVideoFullscreen(); });
+  videoOverlayRoot->addNavigationExtension([this, playPauseButton](
+      NavigationAction action, int, View *focused) {
+    using A = NavigationAction;
+    if (action == A::Back) return false;
+    const bool wasVisible = videoControlsVisible;
+    showVideoControls();
+    // Keep transport shortcuts while watching. Once the controls have
+    // focus, arrows and Confirm navigate them like any other button row.
+    if (focused) return false;
+    if (action == A::Left || action == A::Right) {
+      seekRelative(action == A::Left ? -10000000LL : 10000000LL);
+      return true;
+    }
+    if (action == A::Confirm) return playPauseButton->navigate(action, 1);
+    if (!wasVisible) {
+      playPauseButton->requestFocus();
+      return true;
+    }
+    return false;
+  });
 
   transportRow->addView(previousButton);
   transportRow->addView(back10Button);
@@ -4655,22 +4678,7 @@ bool MusicPlayerScene::handleVideoFullscreenEvents(SDL_Event &event) {
 
   if (event.type == SDL_EVENT_KEY_DOWN) {
     showVideoControls();
-    switch (event.key.key) {
-    case SDLK_ESCAPE:
-      exitVideoFullscreen();
-      return true;
-    case SDLK_SPACE:
-      togglePlayback();
-      return true;
-    case SDLK_LEFT:
-      seekRelative(-10000000LL);
-      return true;
-    case SDLK_RIGHT:
-      seekRelative(10000000LL);
-      return true;
-    default:
-      return true;
-    }
+    return true;
   }
 
   const bool controlsVisible =

@@ -39,11 +39,22 @@ void testUsesExactSourceChartPathsAndFilesExistsSemantics() {
                   std::filesystem::path("replay") /
                       ("C" + std::string(64, 'a') + "_2.brd"),
           "undefined LN charts use the selected source LN prefix and slot suffix");
+  if (!undefinedPaths) return;
+  const auto missing = musicSelectInspectReplaySlots(*undefinedPaths, root);
+  require(missing.complete && missing.exists == std::array<bool, 4>{},
+          "an empty replay directory permits the selector's Play fallback");
   touch(root / (*undefinedPaths)[0].relativePath);
   touch(root / (*undefinedPaths)[2].relativePath);
   require(musicSelectExistingChartReplaySlots(undefined, 2, root) ==
               std::array<bool, 4>{true, false, true, false},
           "slot availability is exactly filesystem existence for slots zero through three");
+#ifndef _WIN32
+  auto unreadable = *undefinedPaths;
+  unreadable[1].relativePath = std::string(8192, 'x');
+  const auto partial = musicSelectInspectReplaySlots(unreadable, root);
+  require(!partial.complete && partial.exists == std::array<bool, 4>{true, false, true, false},
+          "a filesystem error blocks Play fallback without hiding readable slots");
+#endif
 
   ChartMetaRecord authored = undefined;
   authored.meta.LnMode = 2;

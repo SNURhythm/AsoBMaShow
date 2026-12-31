@@ -6,6 +6,46 @@ Players configure keyboard, controller, touch, MIDI, and motion controls per
 profile, capture bindings, and use the resulting logical controls in gameplay.
 The same logical transitions must remain deterministic for live input, replay
 recording, gameplay practice, and visual-controller presentation.
+Menus use these bindings for keyboard encoders, IIDX-style decks and gamepads.
+
+## Navigating controls
+
+The amber outline marks the focused control. Tab follows the visible layout,
+starting at the top left. Shift+Tab reverses the order. Arrow keys and the
+D-pad move toward a nearby control in the chosen direction. Focus scrolls
+into view and stays inside the frontmost dialog or dropdown.
+
+Tap an arrow to move one step. Hold it to speed up gradually. By default,
+the first repeat comes after 300 ms, then the interval drops from 120 ms
+to 50 ms over one second. Releasing the key stops movement. Changing
+direction moves one step immediately and restarts the delay.
+
+| Action | Keyboard | Standard gamepad | 7K / 14K deck |
+| --- | --- | --- | --- |
+| Previous or next control | Shift+Tab / Tab | D-pad | Turn the scratch, holding SELECT inside lists |
+| Activate or select | Enter, keypad Enter or Space | South or Start | White key or START |
+| Go back or cancel | Escape or Backspace | East | Key 2 or 4 |
+| Change tabs in Settings or the library | Ctrl+Tab or Ctrl+Shift+Tab | Right or left shoulder | Focus a tab and confirm |
+| Open or close Play Options in PLAY or COURSE | Ctrl+O or ⌘O | North | Focus Play Options and confirm |
+| Change a slider | Left / Right | D-pad left / right | Confirm, turn the scratch, then confirm or go back |
+
+Confirm on a slider enters adjustment mode. A cyan outline means the
+turntable changes the value. Back leaves adjustment before it closes the
+dialog. For a dropdown, confirm opens the list at the selected value. Move
+to another available choice and confirm to apply it, or go back to cancel.
+
+Confirm on a text box starts editing. While editing, normal typing, cursor
+movement and IME composition stay with the field. Enter submits and Tab
+moves to the next control. Active gameplay, input capture and gameplay
+preview keep their own input. In the chart viewer and the skinned selector,
+Tab into the controls to leave the native shortcuts temporarily. Back returns
+to those shortcuts.
+
+The chart and folder lists use [beatoraja selector shortcuts](library-and-chart-scanning.md#keyboard-and-controller-browsing).
+In these lists, hold START (default Q) for play options, SELECT (W) for
+assists, or both (also 5) for detailed adjustments. Release to dismiss a
+temporary panel. Enter always confirms the highlighted row. A mapped
+Space is key 4 on the default 7K deck and goes back in the lists.
 
 ## Code map
 
@@ -76,6 +116,12 @@ existing layout, enabled system buttons, and compensation defaults.
 Use `input_binding_resolver_tests`, `input_capture_controller_tests`,
 `input_profile_tests`, `input_device_registry_tests`, `logical_gameplay_input_tests`,
 `midi_input_tests`, gyroscope tests, and platform-specific input targets.
+`navigation_input_tests` checks a virtual SDL deck, scratch wraparound,
+short taps, held chords, panel release and unplugging. `intro_scene_navigation_tests`
+checks foreground routing and input ownership. `button_enabled_tests` covers
+geometry, focus overrides, extensions and modal restoration.
+`play_options_panel_view_tests` exercises the retained modal at compact and
+desktop widths. `main_menu_tabs_tests` checks the tab and library extensions.
 `realtime_gameplay_input_registration_tests` exercises the actual registry and
 SDL watches; the gameplay terminal fixture checks the registration-to-worker
 shutdown ordering and final replay transfer.

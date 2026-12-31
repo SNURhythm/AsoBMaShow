@@ -1,4 +1,4 @@
-"""Compile Intro input ownership and base cleanup with observed dependencies."""
+"""Compile foreground input ownership and Intro cleanup with observed dependencies."""
 import argparse
 from pathlib import Path
 
@@ -16,15 +16,18 @@ def main():
     fixture = fixture.replace("BASE_METHODS", "\n".join(extract(base, signature) for signature in (
         "inline void cleanup()", "virtual ~Scene()", "void destroyOwnedViews()",
         "void clearPostedDeferred()")))
-    # Preserve the original implicit destructor for the negative control.
-    destructor = (extract(scene, "IntroScene::~IntroScene()")
-                  if "IntroScene::~IntroScene()" in scene else "IntroScene::~IntroScene() = default;")
-    fixture = fixture.replace("INTRO_METHODS", destructor + "\n" + "\n".join(
-        extract(scene, signature) for signature in (
-            "void IntroScene::cleanupScene()", "void IntroScene::startInputListening()",
-            "void IntroScene::stopInputListening()")))
+    fixture = fixture.replace("INTRO_METHODS", "\n".join(extract(scene, signature) for signature in (
+        "IntroScene::~IntroScene()", "void IntroScene::cleanupScene()")))
+    navigation = (args.root / "src/scene/SceneNavigation.cpp").read_text()
+    fixture = fixture.replace("NAVIGATION_METHODS", "\n".join(extract(navigation, signature) for signature in (
+        "SceneNavigation::~SceneNavigation()", "void SceneNavigation::startInputListening()",
+        "void SceneNavigation::stopInputListening()")))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(fixture)
+    # The interaction test supplies only the Scene and application context.
+    # All routing, physical bindings, focus, registry and widgets are real.
+    args.output.with_name("scene_navigation.inc").write_text(
+        "\n".join(line for line in navigation.splitlines() if not line.startswith("#include")))
 
 
 if __name__ == "__main__":

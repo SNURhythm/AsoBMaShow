@@ -26,6 +26,87 @@ left while staying right-aligned. Portrait hides the wordmark in both layout
 and rendering. The play-options dock includes assist options without duplicate
 favorite or records controls in the details overflow.
 
+### Keyboard and controller browsing
+
+PLAY and COURSE start with the chart list as the default for arrow keys
+and scratch. Tab and Shift+Tab use the [shared control order](input-and-controllers.md#navigating-controls).
+A filled folder supplies the current list. The outline marks the folder
+you are browsing. Moving the outline leaves the chart and preview alone
+until you open a folder.
+
+| Action | Keyboard | IIDX-style controls (7K or either side of 14K) |
+| --- | --- | --- |
+| Move one row, wrapping at the ends | ↑ / ↓ (hold to speed up) | Scratch clockwise / counterclockwise |
+| Jump to the first or last row | Home / End | |
+| Move one screen | Page Up / Page Down | |
+| Switch between folders and charts | F6 | Hold SELECT and turn to focus another control |
+| Go to folders, collapse a branch, or move to its parent | ← or Backspace | Key 2 or 4 |
+| Expand a branch or open a folder | → or Enter | White key |
+| Play the selected chart | → or Enter | Key 1 |
+| Practice / autoplay / replay | F / J / L on the default keyboard | Keys 3 / 5 / 7 |
+| Cycle saved replay slots | 4 | Key 6 |
+| Open or close Play Options | Ctrl or ⌘ with O | Focus Play Options and confirm |
+| Switch between PLAY and COURSE | Ctrl or ⌘ with 1 or 2 | Focus a tab and confirm |
+| Search | 0, Ctrl+F or ⌘F | |
+
+Enter in search selects the first matching chart, skipping random-play
+entries. Escape leaves the field, closes the filter or sort panel, clears
+the current search, or goes back, depending on focus. When no row is
+selected, confirm selects the first row. An empty list cannot launch a
+previous chart. On the Playback Unavailable screen, confirm or go back
+to return to the selector.
+
+The active profile and music select layout determine the deck bindings.
+When a keyboard encoder maps a number or function shortcut to a lane,
+START or SELECT, the deck binding takes precedence in the built-in lists.
+On the default 7K keyboard the lanes are S, D, F, Space, J, K, L. Tap or
+hold a Shift key to scratch. For an analog deck, bind both turntable
+directions in Input settings. In 9K, keys 4 and 6 move, 3 goes back, and
+5 or 7 opens a folder. Chart actions are 5 for play, 7 for practice, 1 for
+autoplay, 8 for the next replay and 9 for replay. As in beatoraja, replay
+with no saved slot starts normal play. If the library cannot check for
+replays or resolve a saved slot, it opens Records. On the course start
+row, the practice key starts the course normally.
+
+#### Held option panels
+
+With a list focused, hold START (default Q), SELECT (W), or both (also
+the number 5). Press a lane while holding the modifier. Release to return
+to the list. A manually opened Play Options dialog stays open after release.
+Course limits and disabled choices still apply.
+
+Hold SELECT and press lane 5 (W+J) to mark processed notes in compatible
+gameplay skins. SELECT with lane 6 (W+K) toggles BPM Guide. The other
+lanes have no action while only SELECT is held.
+
+| Lane | START | START + SELECT or 5 |
+| --- | --- | --- |
+| 1 | Next P1 option | Toggle BGA on or off |
+| 2 | Previous P1 option | Gauge auto-shift |
+| 3 | Gauge | Automatic timing adjustment |
+| 4 | DP Normal / Flip | Decrease duration |
+| 5 | Hi-Speed fix | Timing −1 ms |
+| 6 | Previous P2 option | Increase duration |
+| 7 | Next P2 option | Timing +1 ms |
+
+Turn the scratch with START held to cycle pacemaker targets. The Up and
+Down arrows work too. In 9K, use START with 8 or 9. The built-in selector
+keeps both DP sides linked until you choose a P2 option explicitly.
+
+#### Other selector shortcuts
+
+Use 1 to cycle key modes, 2 for sort order, 3 for long-note mode, 6 for
+Settings, 8 for the chart’s folder and 9 for its readme. F2 refreshes the
+selected chart’s folder or a highlighted difficulty table. F3 reveals the
+file. Ctrl+F3 copies MD5 and Ctrl+Shift+F3 copies SHA-256. F9 toggles the
+chart favorite and F11 opens rankings. Rival selection, song review flags
+and directory autoplay belong to the skinned selector.
+
+On standard gamepads the west button switches panes, north opens options,
+and Back switches PLAY and COURSE. The shoulder buttons cycle all tabs.
+Profile bindings override individual gamepad buttons. Ctrl or ⌘ with 1–5
+selects a tab directly.
+
 ## Difficulty labels and recent improvements
 
 Chart schema 17 normalizes the MD5 and SHA-256 fields in legacy difficulty

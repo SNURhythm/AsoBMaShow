@@ -8,6 +8,9 @@
 #include "ToggleButtonContent.h"
 #include "../rendering/ResponsiveUi.h"
 
+#include <algorithm>
+#include <cstdlib>
+
 // Static settings choices. Only opposing states opt into cycling.
 // Dynamic device/package/file lists use DropdownView.
 class ChoiceControlView final : public View {
@@ -100,6 +103,34 @@ public:
   // Opt in to repeat actions such as reshuffling the viewer's current mode.
   void setReselectionPredicate(Select predicate) { canReselect_ = std::move(predicate); }
   const std::string &selectedId() const { return state_.selectedId; }
+  // Shortcuts follow exactly the options, availability and callbacks of the
+  // current control, even when a responsive layout changes its presentation.
+  void cycleSelection(int steps) {
+    if (!state_.enabled || !steps || state_.options.empty()) return;
+    const auto &options = state_.options;
+    const auto current = std::ranges::find(options, state_.selectedId, &DropdownView::Option::id);
+    const int size = static_cast<int>(options.size());
+    int index = current == options.end() ? (steps > 0 ? -1 : 0) : static_cast<int>(current - options.begin());
+    const int direction = steps > 0 ? 1 : -1;
+    const int available = static_cast<int>(std::ranges::count(options, true, &DropdownView::Option::available));
+    if (!available) return;
+    int count = std::abs(steps % available);
+    if (!count) count = available;
+    for (int i = 0; i < count; ++i) {
+      do index = (index + direction + size) % size;
+      while (!options[index].available);
+    }
+    const auto id = options[index].id;
+    const auto alive = alive_;
+    if (choose(id) && *alive) focusSelection();
+  }
+  void focusSelection() {
+    if (!state_.enabled) return;
+    if (cycle_->getVisible()) cycle_->requestFocus();
+    else if (dropdown_->getVisible()) dropdown_->focusTrigger();
+    else for (const auto &item : items_)
+      if (item.id == state_.selectedId && item.button->isFocusable()) item.button->requestFocus();
+  }
   void closeMenu() { auto state = state_; state.open = false; dropdown_->refresh(state); }
   void onLayout() override { update(); }
   void onLanguageChanged() override { View::onLanguageChanged(); needsUpdate_ = true; update(); }

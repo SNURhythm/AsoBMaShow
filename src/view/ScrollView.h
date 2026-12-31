@@ -19,6 +19,11 @@ public:
   void scrollToBottom();
   float getScrollOffset() const { return scrollOffset; }
   void setScrollOffset(float offset);
+  void revealControl(const View &control);
+  void visitNavigationChildren(const std::function<void(View *)> &visit) override {
+    if (contentView) visit(contentView.get());
+    View::visitNavigationChildren(visit);
+  }
 
 protected:
   void renderImpl(RenderContext &context) override;

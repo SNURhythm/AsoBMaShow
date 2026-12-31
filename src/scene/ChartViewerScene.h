@@ -79,6 +79,8 @@ public:
   void onResume() override;
   void onPause() override;
   EventHandleResult handleEvents(SDL_Event &event) override;
+  bool controlNavigationEnabled() const override;
+  bool requiresExplicitControlFocus() const override { return true; }
   void update(float dt) override;
   void renderScene() override;
   void cleanupScene() override;

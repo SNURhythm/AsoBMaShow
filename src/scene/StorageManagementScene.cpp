@@ -161,6 +161,7 @@ void StorageManagementScene::BuildView() {
   title->setFlex(1)->setMinHeight(66);
   header->addView(title);
   back_ = button("library.tasks.back.label", [this] { GoBack(); }, &backText_);
+  back_->setBackAction();
   header->addView(back_);
   root_->addView(header);
   body_ = new View();
@@ -243,7 +244,7 @@ void StorageManagementScene::BuildView() {
          [this, track] { ToggleGroup(track); }},
         trackDetail(track) + " · " + MeasurementText(track));
   };
-  list_->onSelectedByPointer = [this](const StorageArchiveRow &item, int) {
+  list_->onActivated = [this](const StorageArchiveRow &item, int) {
     if (!item.archiveHeader) { ToggleExpanded(item.track); return; }
     if (!expandedArchives_.erase(item.archivePath)) expandedArchives_.insert(item.archivePath);
     RefreshRows();
@@ -661,7 +662,7 @@ EventHandleResult StorageManagementScene::handleEvents(SDL_Event &event) {
 }
 void StorageManagementScene::cleanupScene() {
   inventoryTask_.Cancel();
-  if (list_) { list_->onBind = {}; list_->onCreateView = {}; list_->onSelectedByPointer = {}; }
+  if (list_) { list_->onBind = {}; list_->onCreateView = {}; list_->onActivated = {}; }
   root_ = body_ = browser_ = nullptr;
   controlsScroll_ = nullptr; policyView_ = nullptr; list_ = nullptr; search_ = nullptr;
   selectionText_ = statusText_ = preflightText_ = archiveHint_ = reportText_ = applyText_ = backText_ = sortText_ = nullptr;

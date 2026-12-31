@@ -121,13 +121,21 @@ MusicSelectInputBindingAdapter::MusicSelectInputBindingAdapter(
 
 void MusicSelectInputBindingAdapter::consume(
     const input::PhysicalInputEvent &event) {
-  consumeAnalog(event);
+  consumeAnalog(event, false);
   resolver_.consume(event);
+}
+
+void MusicSelectInputBindingAdapter::consumeForBrowsing(
+    const input::PhysicalInputEvent &event) {
+  if (!consumeAnalog(event, true)) resolver_.consume(event);
 }
 
 void MusicSelectInputBindingAdapter::disconnectDevice(
     std::string_view stableId) {
   resolver_.disconnectDevice(stableId);
+  std::erase_if(analogValues_, [&](const auto &entry) {
+    return profile_.bindings[entry.first].control.deviceId == stableId;
+  });
 }
 
 void MusicSelectInputBindingAdapter::reset() {
@@ -188,9 +196,10 @@ void MusicSelectInputBindingAdapter::apply(
   }
 }
 
-void MusicSelectInputBindingAdapter::consumeAnalog(
-    const input::PhysicalInputEvent &event) {
-  if (event.control.kind != input::ControlKind::Axis) return;
+bool MusicSelectInputBindingAdapter::consumeAnalog(
+    const input::PhysicalInputEvent &event, bool scratchOnly) {
+  if (event.control.kind != input::ControlKind::Axis) return false;
+  bool consumed = false;
   for (std::size_t bindingIndex = 0;
        bindingIndex < profile_.bindings.size(); ++bindingIndex) {
     const auto &binding = profile_.bindings[bindingIndex];
@@ -198,13 +207,20 @@ void MusicSelectInputBindingAdapter::consumeAnalog(
         !sameEventSource(binding.control, event.control)) {
       continue;
     }
+    if (scratchOnly && binding.action.kind != input::LogicalActionKind::ScratchClockwise &&
+        binding.action.kind != input::LogicalActionKind::ScratchCounterClockwise) {
+      continue;
+    }
     const auto index = musicSelectKeyIndex(layout_, binding.scope,
                                            binding.action);
     if (!index) continue;
+    consumed = true;
     const float current = sourceAnalogValue(binding, event);
-    const float previous = analogValues_[bindingIndex];
+    // A deck can connect at any angle. Start measuring from the first report.
+    auto &previous = analogValues_.try_emplace(bindingIndex, scratchOnly ? current : 0.0F).first->second;
     state_.analogDelta[*index] +=
         sourceAnalogDifference(previous, current);
-    analogValues_[bindingIndex] = current;
+    previous = current;
   }
+  return consumed;
 }

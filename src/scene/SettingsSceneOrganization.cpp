@@ -280,6 +280,7 @@ void SettingsScene::appendSettingsSearch(View *body, const LayoutMetrics &metric
     settingsScrollResetRequested = true;
     lastLayoutWidth = -1;
   });
+  back->setBackAction();
   back->setWidth(metrics.backButtonWidth);
   back->setFlexShrink(0);
   searchRow->addView(back);

@@ -124,7 +124,11 @@ int main() {
   bool androidSystemSuspended = false;
   PRODUCTION_SYNC;
   TestScene scene;
-  struct { TestScene *currentScene; } sceneManager{&scene};
+  struct {
+    TestScene *currentScene;
+    int navigationResets = 0;
+    void resetNavigationInput() { ++navigationResets; }
+  } sceneManager{&scene};
   auto lastFrameTime = std::chrono::steady_clock::now();
   struct { void update(Context &, bool) {} } reminderCoordinator;
   PRODUCTION_LIFECYCLE;
@@ -192,6 +196,7 @@ int main() {
   androidSystemSuspended = true;
   setAppBackground(true);
   recoverOverflow();
+  assert(sceneManager.navigationResets == 1);
   assert(scene.overflows == 1 && "recovery must notify the scene before reopening input");
   assert(!syncAndroidRenderSuspend() && !androidRenderSuspended &&
          "foreground event overflow must not leave Android rendering suspended");

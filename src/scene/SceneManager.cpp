@@ -1,6 +1,8 @@
 #include "SceneManager.h"
 #include "Scene.h"
-SceneManager::SceneManager(ApplicationContext &context) : context(context) {
+#include "SceneNavigation.h"
+SceneManager::SceneManager(ApplicationContext &context)
+    : context(context), navigation_(std::make_unique<SceneNavigation>(context)) {
   context.sceneManager = this;
 }
 
@@ -21,6 +23,7 @@ void SceneManager::cleanupSceneInstance(Scene *scene) {
   if (scene == nullptr) {
     return;
   }
+  navigation_->detach(scene);
   scene->cleanup();
   if (!isRegisteredScene(scene)) {
     delete scene;
@@ -28,6 +31,7 @@ void SceneManager::cleanupSceneInstance(Scene *scene) {
 }
 
 void SceneManager::updateForegroundSceneState() {
+  navigation_->attach(currentScene);
   ui::invalidate();
   if (context.setResponsiveMenuCanvas) {
     context.setResponsiveMenuCanvas(currentScene && currentScene->usesResponsiveMenuCanvas());
@@ -191,19 +195,24 @@ EventHandleResult SceneManager::handleEvents(SDL_Event &event) {
   View::dispatchTemporaryEventListeners(event);
   if (currentScene) {
     currentScene->refreshLanguageIfNeeded();
-    result = currentScene->handleEvents(event);
+    if (!navigation_->handleEvent(event)) result = currentScene->handleEvents(event);
   }
   View::dispatchDeferredEventCallbacks();
   if (currentScene) {
     currentScene->refreshLanguageIfNeeded();
+    navigation_->refresh();
   }
   return result;
 }
 
+void SceneManager::resetNavigationInput() { navigation_->resetInput(); }
+
 void SceneManager::update(float dt) {
+  navigation_->update();
   if (currentScene) {
     currentScene->refreshLanguageIfNeeded();
     currentScene->update(dt);
+    navigation_->refresh();
   }
 }
 

@@ -22,9 +22,9 @@ public:
   void stop() override {}
   void pump() override {}
   void send() {
-    publishInput({.control = {.deviceId = "keyboard", .deviceClass = input::DeviceClass::Keyboard,
-                             .kind = input::ControlKind::Key}});
-    publishDevice({.stableId = "keyboard", .deviceClass = input::DeviceClass::Keyboard,
+    publishInput({.control = {.deviceId = "deck", .deviceClass = input::DeviceClass::Joystick,
+                             .kind = input::ControlKind::Button}});
+    publishDevice({.stableId = "deck", .deviceClass = input::DeviceClass::Joystick,
                    .connected = false});
   }
 };
@@ -63,20 +63,25 @@ struct ObservedRegistry {
 struct ApplicationContext {
   ObservedRegistry inputDeviceRegistry;
   ObservedRegistry &inputProfile = inputDeviceRegistry;
-  struct { int skinMusicSelectInput = 0; } settings;
+  struct {
+    int skinMusicSelectInput = 0, skinMusicSelectScrollDurationLow = 300;
+    int skinMusicSelectScrollDurationHigh = 50, skinMusicSelectAnalogTicksPerScroll = 3;
+  } settings;
 };
 int musicSelectKeyLayoutForConfig(int configuration) { return configuration; }
 
-class MusicSelectInputBindingAdapter {
+struct MusicSelectInputProcessorConfig {
+  int layout, scrollDurationLowMillis, scrollDurationHighMillis, analogTicksPerScroll;
+};
+class NavigationInput {
 public:
-  MusicSelectInputBindingAdapter(ObservedRegistry &registry, int) : registry_(registry) {}
-  ~MusicSelectInputBindingAdapter() {
+  NavigationInput(ObservedRegistry &registry, MusicSelectInputProcessorConfig) : registry_(registry) {}
+  ~NavigationInput() {
     require(registry_.active.empty(), "Intro adapter destroyed with live input subscriptions");
     registry_.events.push_back("adapter");
   }
-  void consume(const input::PhysicalInputEvent &) { ++registry_.inputs; }
+  void consumeController(const input::PhysicalInputEvent &) { ++registry_.inputs; }
   void disconnectDevice(const std::string &) { ++registry_.disconnects; }
-  void reset() { registry_.events.push_back("reset"); }
 private:
   ObservedRegistry &registry_;
 };
@@ -108,17 +113,24 @@ public:
   explicit IntroScene(ApplicationContext &context) : Scene(context) {}
   ~IntroScene() override;
   void cleanupScene() override;
-  void startInputListening();
-  void stopInputListening();
   View *rootLayout_ = nullptr, *startButton_ = nullptr, *settingsButton_ = nullptr;
   View *tutorialButton_ = nullptr, *apologyButton_ = nullptr, *apologyModal_ = nullptr;
   View *content_ = nullptr, *menu_ = nullptr, *title_ = nullptr;
-  std::unique_ptr<MusicSelectInputBindingAdapter> inputBindingAdapter_;
-  std::uint64_t inputSubscription_ = 0, inputDeviceSubscription_ = 0;
   int layoutWidth_ = -1, layoutHeight_ = -1;
   bool pendingStart_ = false;
 };
 INTRO_METHODS
+struct SceneNavigation {
+  explicit SceneNavigation(ApplicationContext &context) : context_(context) {}
+  ~SceneNavigation();
+  void startInputListening();
+  void stopInputListening();
+  bool enabled() const { return true; }
+  ApplicationContext &context_;
+  std::unique_ptr<NavigationInput> input_;
+  std::uint64_t inputSubscription_ = 0, deviceSubscription_ = 0;
+};
+NAVIGATION_METHODS
 
 void checkLifetime(bool initialized, bool cleanupFirst, bool failDuringInit) {
   ApplicationContext context;
@@ -132,22 +144,24 @@ void checkLifetime(bool initialized, bool cleanupFirst, bool failDuringInit) {
   std::weak_ptr<int> weakCapture = capture;
   scene->deferred[0].second.push_back([capture] { return false; });
   capture.reset();
+  auto navigation = std::make_unique<SceneNavigation>(context);
   if (failDuringInit) {
     observed.failDevices = true;
     bool failed = false;
     try {
-      auto pending = std::move(scene);
+      auto pending = std::move(navigation);
       pending->startInputListening();
     } catch (const std::runtime_error &) { failed = true; }
     require(failed, "second subscription should exercise initialization unwinding");
   } else if (initialized) {
-    scene->startInputListening();
-    scene->startInputListening();
+    navigation->startInputListening();
+    navigation->startInputListening();
     require(observed.active.size() == 2, "repeated start must not duplicate subscriptions");
     observed.backend->send();
     observed.registry.pump();
     require(observed.inputs == 1 && observed.disconnects == 1, "live scene receives input and disconnects");
     if (cleanupFirst) {
+      navigation->stopInputListening();
       scene->cleanup();
       const auto events = observed.events;
       scene->cleanup();
@@ -155,6 +169,7 @@ void checkLifetime(bool initialized, bool cleanupFirst, bool failDuringInit) {
     }
   }
   observed.backend->send(); // These queued events must not reach the destroyed scene.
+  navigation.reset();
   scene.reset();
   require(observed.active.empty() && weakCapture.expired(), "destruction releases registrations and captures");
   const auto inputs = observed.inputs, disconnects = observed.disconnects;
@@ -165,8 +180,8 @@ void checkLifetime(bool initialized, bool cleanupFirst, bool failDuringInit) {
   require(unrelatedInputs == unrelatedBefore + 1, "unrelated listener remains registered");
   observed.registry.unsubscribe(unrelated);
   const std::vector<std::string> expected = failDuringInit
-      ? std::vector<std::string>{"input", "reset", "adapter", "view"}
-      : initialized ? std::vector<std::string>{"input", "device", "reset", "adapter", "view"}
+      ? std::vector<std::string>{"input", "adapter", "view"}
+      : initialized ? std::vector<std::string>{"input", "device", "adapter", "view"}
                     : std::vector<std::string>{"view"};
   require(observed.events == expected, "input, adapter, and view teardown order stays exact");
 }

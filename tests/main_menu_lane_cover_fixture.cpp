@@ -1,4 +1,5 @@
 #include "AppSettings.h"
+#include "music_select/MusicSelectInputProcessor.h"
 #include "scene/play/GameplayRuleset.h"
 #include "scene/play/RhythmState.h"
 #include <cassert>
@@ -16,6 +17,7 @@ struct PlayOptionsPanelView {
 struct MainMenuPlayOptionsModal {
   PlayOptionsPanelView panelView;
   PlayOptionsPanelCallbacks callbacks;
+  std::function<void(const MusicSelectInputAction &)> optionChanged;
   PlayOptionsSection section = PlayOptionsSection::Default;
   View rootView;
   static std::unique_ptr<MainMenuPlayOptionsModal> Create(View *, PlayOptionsPanelCallbacks callbacks, View *) {
@@ -25,6 +27,10 @@ struct MainMenuPlayOptionsModal {
   }
   View *root() { return &rootView; }
   PlayOptionsPanelView *panel() { return &panelView; }
+  void refresh(const PlayOptionsPanelState &state) { panelView.refresh(state); }
+  void bindSelectorSettings(AppSettings &, decltype(optionChanged) callback) {
+    optionChanged = std::move(callback);
+  }
   void show(PlayOptionsSection target) { section = target; }
   void hide() {}
 };
@@ -34,6 +40,10 @@ struct MainMenuScene {
   struct Context {
     AppSettings settings, persisted;
     int saves = 0;
+    struct {
+      bool visuals = true;
+      void setVisualsEnabled(bool value) { visuals = value; }
+    } jukebox;
     struct ProfileManager {
       struct Profile { std::string id = "test"; } profile;
       const Profile &activeProfile() const { return profile; }
@@ -43,7 +53,6 @@ struct MainMenuScene {
   View rootView;
   View *rootLayout = &rootView, *overlayPortal = nullptr, *playOptionsModalRoot = nullptr;
   std::unique_ptr<MainMenuPlayOptionsModal> playOptionsModal;
-  PlayOptionsPanelView *playOptionsPanel = nullptr;
   PlayOptionsPanelState profileSelections;
   using EffectivePlayOptionSelection = PlayOptionsPanelState;
   EffectivePlayOptionSelection currentEffectivePlayOptionSelection() const { return profileSelections; }
@@ -83,9 +92,9 @@ int main() {
   scene.context.settings.selectedPlaybackRatePercent = 85;
   scene.context.settings.visibleTimeDurationMilliseconds = 501;
   scene.buildPlayOptionsModal();
-  assert(scene.playOptionsPanel->state.playbackMode == audio::PlaybackMode::TimeStretch);
-  assert(scene.playOptionsPanel->state.visibleTimeDurationMilliseconds == 501);
-  assert(scene.playOptionsPanel->state.laneCovers == saved && "opening Play Options loads personal lane covers");
+  assert(scene.playOptionsModal->panel()->state.playbackMode == audio::PlaybackMode::TimeStretch);
+  assert(scene.playOptionsModal->panel()->state.visibleTimeDurationMilliseconds == 501);
+  assert(scene.playOptionsModal->panel()->state.laneCovers == saved && "opening Play Options loads personal lane covers");
   assert(scene.context.saves == 0);
   auto &change = scene.playOptionsModal->callbacks.onLaneCoversChanged;
   assert(change && "main-menu lane cover changes must reach settings persistence");
@@ -96,15 +105,19 @@ int main() {
   assert(scene.context.settings.presentation().laneCoverState() == edited);
   assert(scene.context.persisted.presentation().laneCoverState() == edited);
   scene.refreshPlaybackSelectionControls();
-  assert(scene.playOptionsPanel->state.laneCovers == edited && "other option refreshes retain lane covers");
+  assert(scene.playOptionsModal->panel()->state.laneCovers == edited && "other option refreshes retain lane covers");
   scene.hidePlayOptionsModal();
   scene.showPlayOptionsModal(PlayOptionsSection::Speed);
   assert(scene.playOptionsModal->section == PlayOptionsSection::Speed);
-  assert(scene.playOptionsPanel->state.laneCovers == edited);
+  assert(scene.playOptionsModal->panel()->state.laneCovers == edited);
   scene.playOptionsModal->callbacks.onVisibleTimeChanged(625);
   assert(scene.context.saves == 2 && scene.context.persisted.visibleTimeDurationMilliseconds == 625);
   assert(scene.context.persisted.selectedPlaybackMode == audio::PlaybackMode::TimeStretch);
   assert(scene.context.persisted.selectedPlaybackRatePercent == 85);
+  scene.context.settings.bgaEnabled = false;
+  scene.playOptionsModal->optionChanged({.kind = MusicSelectInputActionKind::Event, .value = 72});
+  assert(scene.context.saves == 3 && !scene.context.persisted.bgaEnabled && !scene.context.jukebox.visuals);
+  assert(scene.playOptionsModal->panel()->state.laneCovers == edited);
   scene.hidePlayOptionsModal();
   scene.showPlayOptionsModal();
   assert(scene.playOptionsModal->section == PlayOptionsSection::Default);
@@ -112,15 +125,15 @@ int main() {
   MainMenuScene reopened;
   reopened.context.settings = scene.context.persisted;
   reopened.buildPlayOptionsModal();
-  assert(reopened.playOptionsPanel->state.visibleTimeDurationMilliseconds == 625);
+  assert(reopened.playOptionsModal->panel()->state.visibleTimeDurationMilliseconds == 625);
   reopened.context.settings.visibleTimeUseMilliseconds = true;
   reopened.context.settings.visibleTimeDurationMilliseconds = 700;
   reopened.showPlayOptionsModal();
-  assert(reopened.playOptionsPanel->state.visibleTimeUseMilliseconds);
-  assert(reopened.playOptionsPanel->state.visibleTimeDurationMilliseconds == 700);
-  assert(reopened.playOptionsPanel->state.laneCovers == edited && "recreated scene uses saved values");
+  assert(reopened.playOptionsModal->panel()->state.visibleTimeUseMilliseconds);
+  assert(reopened.playOptionsModal->panel()->state.visibleTimeDurationMilliseconds == 700);
+  assert(reopened.playOptionsModal->panel()->state.laneCovers == edited && "recreated scene uses saved values");
   // Changes from Settings (or another profile's settings) replace the visible values on open.
   reopened.context.settings.presentation().setLaneCoverState(saved);
   reopened.showPlayOptionsModal();
-  assert(reopened.playOptionsPanel->state.laneCovers == saved);
+  assert(reopened.playOptionsModal->panel()->state.laneCovers == saved);
 }
