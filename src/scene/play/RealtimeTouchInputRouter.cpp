@@ -660,7 +660,7 @@ void RealtimeTouchInputRouter::emitAnalogScratchTicks(
 
 bool RealtimeTouchInputRouter::beginLane(
     FingerState &finger, std::size_t laneIndex,
-    const RealtimeTouchSample &sample) noexcept {
+    const RealtimeTouchSample &sample, TouchPress *press) noexcept {
   if (laneIndex >= layout_.laneRegions.size()) {
     return false;
   }
@@ -698,6 +698,7 @@ bool RealtimeTouchInputRouter::beginLane(
   }
   finger.cancelDeadlineMicros = 0;
   if (finger.scratch && !finger.tapScratch) {
+    if (press && lane >= 0) *press = {TouchPress::State::AwaitDirection};
     return true;
   }
   if (!emit(RealtimeGameplayInputType::Press, lane, finger.replayControl,
@@ -873,9 +874,9 @@ bool RealtimeTouchInputRouter::consume(
 
 RealtimeTouchRoutingDisposition
 RealtimeTouchInputRouter::consumeForPublication(
-    const RealtimeTouchSample &sample) noexcept {
+    const RealtimeTouchSample &sample, TouchPress *press) noexcept {
   bool publishAuxiliary = true;
-  if (!consumeImpl(sample, publishAuxiliary)) {
+  if (!consumeImpl(sample, publishAuxiliary, press)) {
     return RealtimeTouchRoutingDisposition::RetryRequired;
   }
   return publishAuxiliary ? RealtimeTouchRoutingDisposition::Accepted
@@ -883,7 +884,7 @@ RealtimeTouchInputRouter::consumeForPublication(
 }
 
 bool RealtimeTouchInputRouter::consumeImpl(
-    const RealtimeTouchSample &sample, bool &publishAuxiliary) noexcept {
+    const RealtimeTouchSample &sample, bool &publishAuxiliary, TouchPress *press) noexcept {
   publishAuxiliary = true;
   if (!gameplayEnabled_) {
     return true;
@@ -937,7 +938,7 @@ bool RealtimeTouchInputRouter::consumeImpl(
       publishAuxiliary = false;
       return true;
     }
-    if (!beginLane(*finger, *lane, sample)) {
+    if (!beginLane(*finger, *lane, sample, press)) {
       // A failed worker Press was never accepted, but the physical contact is
       // still down. Retain a tombstone so a stale Move after fail-closed
       // recovery cannot enter drag routing without a new Down.
@@ -1024,7 +1025,7 @@ bool RealtimeTouchInputRouter::consumeImpl(
     if (!releaseLane(*finger, sample.steadyTimestampMicros)) {
       return false;
     }
-    return beginLane(*finger, *lane, sample);
+    return beginLane(*finger, *lane, sample, press);
   }
   case RealtimeTouchPhase::Up: {
     auto *finger = findFinger(sample.fingerId);

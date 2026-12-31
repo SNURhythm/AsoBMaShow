@@ -75,6 +75,7 @@ void LogicalGameplayInputAdapter::apply(
 
 bms_parser::Note *LogicalGameplayInputAdapter::applyTouch(
     const input::LogicalInputTransition &transition, bool backSpin) {
+  touchPressRejected_ = false;
   applyOwned(std::span(&transition, 1), OwnerKind::Touch, backSpin);
   return latestPressedNote_;
 }
@@ -177,6 +178,7 @@ void LogicalGameplayInputAdapter::reset() {
   }
   heldLaneOwners_.clear();
   pressHistory_.clear();
+  touchPressRejected_ = false;
   scratchLaneStates_.clear();
   recordedScratchControls_.clear();
   pendingPhysicalEdges_.clear();
@@ -230,6 +232,7 @@ void LogicalGameplayInputAdapter::applyLane(
     const auto window = control_.chatteringWindowMicros();
     if (window > 0 && !wasHeld &&
         pressHistory_[lane].repeats(transition.timestampMicros, window, logicalControl.kind)) {
+      touchPressRejected_ = ownerKind == OwnerKind::Touch;
       return;
     }
     const bool inserted = heldLaneOwners_[lane].insert(owner).second;
@@ -324,6 +327,7 @@ void LogicalGameplayInputAdapter::applyScratch(
       : replay::LogicalControlKind::ScratchCounterClockwise;
   if (window > 0 && lane >= 0 && !wasHeld &&
       pressHistory_[lane].repeats(transition.timestampMicros, window, kind)) {
+    touchPressRejected_ = ownerKind == OwnerKind::Touch;
     return;
   }
   auto &state = scratchLaneStates_[lane];

@@ -26,7 +26,12 @@ For scratches, the filter checks the active direction. Reversing a flick or
 spin releases the previous direction and accepts the opposite direction
 immediately. The normal lift and spin timeout still release the scratch.
 Rejected presses and their releases produce no judgements, keysounds, lane
-flashes or recorded lane inputs. Replay playback and autoplay are unaffected.
+flashes, touch markers or replay samples. A flick or spin becomes visible
+when its direction is accepted. The replay keeps the original touch-down
+position and time for that gesture. If a rejected contact reverses direction
+or slides onto an accepted lane, the marker starts at that position. Earlier
+touch trails keep their original duration. Existing replays and autoplay
+are unaffected.
 
 ## Navigating controls
 

@@ -82,7 +82,8 @@ RealtimeGameplayWorker::RealtimeGameplayWorker(
         auto simulationConfig = config_.simulation;
         simulationConfig.trackQuickRetry = config_.publishQuickRetryProjection;
         return simulationConfig;
-      }()) {
+      }()),
+      touchPressResults_(config_.chatteringWindowMicros > 0 ? kRealtimeGameplayIngressSize : 0) {
   completionTracker_.reset(definition_.metadata().totalNotes);
   std::size_t laneStorageSize = 0;
   for (const auto &lane : definition_.lanes()) {
@@ -191,18 +192,40 @@ bool RealtimeGameplayWorker::resume() {
 }
 
 bool RealtimeGameplayWorker::enqueueInput(
-    const RealtimeGameplayInput &input) noexcept {
+    const RealtimeGameplayInput &input, TouchPress *touchPress) noexcept {
   if (input.epoch != config_.epoch ||
       fault() != RealtimeGameplayFault::None) {
     return false;
   }
-  const auto &queuedInput = input;
+  auto queuedInput = input;
+  queuedInput.touchPressTicket = 0;
+  if (touchPress && !touchPressResults_.empty() && !input.replayOnly &&
+      input.type == RealtimeGameplayInputType::Press &&
+      (input.source == RealtimeGameplayInputSource::Touch ||
+       input.source == RealtimeGameplayInputSource::LegacyAdapter) &&
+      input.lane >= 0 && static_cast<std::size_t>(input.lane) < ownedInputLanes_.size() &&
+      (!input.hasReplayControl || input.replayControl.kind == replay::LogicalControlKind::Lane ||
+       replay::isDirectionalScratchControl(input.replayControl.kind))) {
+    queuedInput.touchPressTicket = nextTouchPressTicket_.fetch_add(1, std::memory_order_relaxed);
+    *touchPress = {TouchPress::State::Pending, queuedInput.touchPressTicket};
+  }
   if (!ingress_.tryPush(queuedInput)) {
     latchFault(RealtimeGameplayFault::IngressOverflow);
     return false;
   }
   signal();
   return true;
+}
+
+TouchPress::State RealtimeGameplayWorker::touchPressResult(std::uint64_t ticket) const noexcept {
+  if (!ticket || touchPressResults_.empty()) return TouchPress::State::None;
+  const auto result = touchPressResults_[ticket % touchPressResults_.size()].load(std::memory_order_acquire);
+  // Never show a stale contact on wraparound or block presentation on a failed worker.
+  if (result / 2 < ticket && fault() == RealtimeGameplayFault::None &&
+      !stopRequested_.load(std::memory_order_acquire)) {
+    return TouchPress::State::Pending;
+  }
+  return result == ticket * 2 ? TouchPress::State::Accepted : TouchPress::State::Rejected;
 }
 
 RealtimeGameplayWorker::SnapshotLease
@@ -640,12 +663,19 @@ RealtimeGameplayWorker::coalesceOwnedInput(
   const bool wasHeld = anyHeld();
   // Reject before granting ownership. A rejected press cannot hold the lane,
   // and its release cannot release a later press from another source.
-  if (config_.chatteringWindowMicros > 0 && !wasHeld && !input.replayOnly &&
+  const bool chatter = config_.chatteringWindowMicros > 0 && !wasHeld && !input.replayOnly &&
       input.type == RealtimeGameplayInputType::Press &&
       laneState.pressHistory.repeats(input.steadyTimestampMicros, config_.chatteringWindowMicros,
-          input.hasReplayControl ? input.replayControl.kind : replay::LogicalControlKind::Lane)) {
-    return decision;
+          input.hasReplayControl ? input.replayControl.kind : replay::LogicalControlKind::Lane);
+  if (const auto ticket = input.touchPressTicket) {
+    // Producers can reserve tickets out of enqueue order. Only the worker
+    // writes results, so never overwrite a newer generation of the same slot.
+    auto &slot = touchPressResults_[ticket % touchPressResults_.size()];
+    if (slot.load(std::memory_order_relaxed) / 2 < ticket) {
+      slot.store(ticket * 2 + chatter, std::memory_order_release);
+    }
   }
+  if (chatter) return decision;
   const auto previousReplayControl = activeReplayControl();
   auto &source = laneState.sources[*sourceIndex];
   if (!input.replayOnly) {

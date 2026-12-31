@@ -1,4 +1,5 @@
 #include "scene/play/RealtimeTouchInputRouter.h"
+#include "scene/play/TouchVisualization.h"
 
 #include <algorithm>
 #include <cmath>
@@ -56,6 +57,8 @@ public:
   std::vector<std::uint64_t> laneTimestamps;
   struct Pipeline {
     RhythmInputHandler *owner;
+    bool reject = false;
+    bool touchPressRejected() const { return reject; }
     int resets = 0;
     void reset() { ++resets; }
     struct Scope { int player, keyMode; };
@@ -81,6 +84,7 @@ public:
   std::map<SDL_FingerID, Uint32> cancelGraceExpiry;
   std::map<SDL_FingerID, Vector3> activeTouchPoints;
   std::function<bool(SDL_FingerID, ReplayTouchAction, Vector3, std::uint64_t)> touchEventCallback;
+  std::function<void(SDL_FingerID, gameplay::TouchPress::State)> touchPressCallback;
   std::function<std::optional<bool>(int)> longNoteHeldCallback;
   bms_parser::Note *applyTouchLane(int lane, bool pressed, std::optional<int>,
                                  bool backSpin = false);
@@ -93,6 +97,7 @@ public:
   Vector3 normalizedTouchToRenderLocation(Vector3) const;
   bool isLaneOccupied(int, SDL_FingerID) const;
   void beginFingerLane(SDL_FingerID, int, Vector3);
+  bms_parser::Note *pressFingerLane(SDL_FingerID, int, std::optional<int>);
   void releaseFingerLane(SDL_FingerID);
   void handleScratchMove(SDL_FingerID, Vector3);
   void onFingerDown(SDL_FingerID, Vector3);
@@ -145,6 +150,7 @@ public:
   struct State { bool isPlaying = true, isEnding = false; } ownedState;
   State *state = &ownedState;
   struct Context {
+    struct { bool chatteringPreventionEnabled = false; } settings;
     struct Jukebox {
       long long getTimeMicros() const { return 900000; }
       Jukebox &audioRuntime() { return *this; }
@@ -156,6 +162,16 @@ public:
     } jukebox;
   } context;
   TouchVisualState visualState;
+  gameplay::TouchVisualization touchVisualization;
+  struct Session {
+    struct Worker {
+      gameplay::TouchPress::State touchPressResult(std::uint64_t) const {
+        return gameplay::TouchPress::State::Accepted;
+      }
+    } *worker;
+  } *realtimeGameplaySession = nullptr;
+  void publishTouchPoint(SDL_FingerID, ReplayTouchAction, Vector3, long long);
+  void drainTouchVisualization();
   TouchVisualState *playfieldVisualStateStore = &visualState;
   bool practiceAllowed = true;
   bool floatingLaneCoverDragActive = false;
@@ -175,7 +191,7 @@ public:
     return false;
   }
   bool handleTouchInputAtGameplayTime(SDL_FingerID, ReplayTouchAction,
-                                      Vector3, long long, bool = true);
+                                      Vector3, long long, bool = true, gameplay::TouchPress = {});
   void cancelLegacyFloatingLaneCoverTouch();
 };
 
@@ -260,6 +276,26 @@ int main() {
          "production touch handler forwards original timestamps to logical lane pipeline");
   expect(delayedScene.replayTimes == std::vector<long long>{13000, 33000},
          "production touch sample capture maps ingress through the audio and gameplay clocks");
+  delayedScene.context.settings.chatteringPreventionEnabled = true;
+  delayed.touchPressCallback = [&](SDL_FingerID finger, gameplay::TouchPress::State state) {
+    delayedScene.touchVisualization.setLegacyPress(finger, {state});
+  };
+  delayed.pipeline.reject = true;
+  delayed.onFingerDown(77, firstLane);
+  delayedScene.drainTouchVisualization();
+  expect(delayedScene.visualState.active.empty(), "rejected desktop contact is never drawn");
+  delayed.onFingerMove(77, firstLane);
+  delayed.onFingerUp(77, firstLane);
+  delayedScene.drainTouchVisualization();
+  expect(delayedScene.replayTimes.size() == 2, "the whole rejected contact stays out of replay");
+  delayed.pipeline.reject = false;
+  delayed.onFingerDown(77, firstLane);
+  delayedScene.drainTouchVisualization();
+  expect(delayedScene.visualState.active.contains(77), "an accepted press reuses the same finger ID");
+  delayed.discardPendingTouchEvents();
+  delayedScene.drainTouchVisualization();
+  expect(delayedScene.visualState.active.empty() && delayedScene.replayTimes.size() == 4,
+         "a valid desktop contact has exactly one visible cancellation");
   RhythmInputHandler handler;
   handler.setTouchLaneLayout(skinLayout());
   handler.onFingerDown(1, firstLane);

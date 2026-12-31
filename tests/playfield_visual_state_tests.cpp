@@ -1,5 +1,6 @@
 #include "scene/play/PlayfieldChartVisualModel.h"
 #include "scene/play/PlayfieldVisualState.h"
+#include "scene/play/TouchVisualization.h"
 
 #include "bms_parser.hpp"
 #include "support/AllocationFailure.h"
@@ -994,6 +995,36 @@ void testCancelledTouchContinuationIsIndependentOfVisualPruning() {
   }
 }
 
+void testChatterLeavesNoLiveOrReplayTouchTrail() {
+  ChartFixture fixture;
+  const auto model = buildPlayfieldChartVisualModel(fixture.chart, 0);
+  PlayfieldVisualStateStore live(model);
+  PlayfieldVisualStateStore playback(model);
+  std::vector<ReplayTouchSample> recorded;
+  gameplay::TouchVisualization points;
+  using State = gameplay::TouchPress::State;
+  using Action = replay::ReplayTouchAction;
+  points.push({Action::Down, 3, 100, .2F, .3F}, {State::Accepted});
+  points.push({Action::Up, 3, 200, .2F, .3F});
+  points.push({Action::Down, 3, 300, .7F, .8F}, {State::Rejected});
+  points.push({Action::Move, 3, 400, .7F, .9F});
+  points.push({Action::Cancel, 3, 500, .7F, .9F});
+  points.drain([](auto) { return State::Pending; }, [&](const auto &point) {
+    const auto action = static_cast<ReplayTouchAction>(point.action);
+    live.setLiveTouchPoint(point.fingerId, action, point.x, point.y, point.songTimeMicros);
+    recorded.push_back({action, point.fingerId, point.songTimeMicros, point.x, point.y});
+  });
+  playback.setReplayTouchSamples(recorded);
+  for (auto *store : {&live, &playback}) {
+    const auto frame = store->capture({.replayTouchTimeMicros = 500});
+    require(frame.touches.size() == 1 && frame.touches.front().action == ReplayTouchAction::Up &&
+                frame.touches.front().songTimeMicros == 200 && frame.touches.front().normalizedX == .2F,
+            "chatter never draws over a genuine release, including during playback");
+    require(store->capture({.replayTouchTimeMicros = 180'201}).touches.empty(),
+            "a rejected contact never extends the original 180 ms trail");
+  }
+}
+
 void testLiveReleasedTouchesLingerThenPrune() {
   ChartFixture fixture;
   PlayfieldVisualStateStore store(
@@ -1598,6 +1629,7 @@ int main() {
   testCapturedBgaMissStateTracksJudgesAndResets();
   testBgaMissStatePropagatesThroughEventFanoutBeforeCapture();
   testEventClockUsesSourceTimeAndIndependentOffsets();
+  testChatterLeavesNoLiveOrReplayTouchTrail();
   testLiveReleasedTouchesLingerThenPrune();
   testReplayTouchesUseCopiedStableSortedLifecycleValues();
   testReplayTouchRewindRebuildsLifecycleState();

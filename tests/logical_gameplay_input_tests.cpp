@@ -487,6 +487,16 @@ void testLegacyChatteringSkipsBothEdgesAndResets() {
               100'000, 100'001, 112'000, 112'001, 112'002, 112'003} &&
               std::ranges::equal(control.timestamps, replayTimes),
           "fallback gameplay and replay omit a bounce and start fresh after reset");
+  auto touch = transition({1, 7}, input::LogicalActionKind::Lane, true, 1);
+  touch.timestampMicros = 113'000;
+  (void)adapter.applyTouch(touch);
+  require(adapter.touchPressRejected(), "touch visualization sees a rejected tap even with no note");
+  touch.pressed = false;
+  (void)adapter.applyTouch(touch);
+  touch.pressed = true;
+  touch.timestampMicros = 124'002;
+  (void)adapter.applyTouch(touch);
+  require(!adapter.touchPressRejected(), "a valid empty-lane press is still visible");
 }
 
 void testLegacyChatteringFollowsActiveScratchDirection() {

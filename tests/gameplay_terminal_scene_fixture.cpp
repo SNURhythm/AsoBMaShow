@@ -475,6 +475,8 @@ public:
   }
   void setRealtimeGameplayIngressEnabledFromProduction(bool enabled);
   void drainRealtimeTouchSamples() { if (onTouchDrain) onTouchDrain(); }
+  void drainTouchVisualization() {}
+  struct { void clear() {} } touchVisualization;
   long long nowMicros() const { return clock; }
   void startPracticeAttemptFromMenu();
   void consumePracticeMenuLaneInput(int lane, bool pressed);
