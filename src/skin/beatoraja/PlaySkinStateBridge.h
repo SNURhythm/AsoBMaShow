@@ -191,6 +191,7 @@ public:
   [[nodiscard]] SkinLaneCoverStateView
   laneCoverState() const noexcept override;
   std::int64_t timerProperty(const SkinBuiltinPropertySelector &) override;
+  SkinPropertyLookup<std::int64_t> timerClockMicros() override;
   bool setTimerProperty(int, std::int64_t) override;
   bool setFloatProperty(int, double) override;
   [[nodiscard]] std::span<const SkinProjectedNoteView>
@@ -242,6 +243,12 @@ private:
   numericSelector(const SkinBuiltinPropertySelector &) const noexcept;
 
   PlaySkinStateBridgeContext context_;
+  struct LongNotePresence {
+    std::size_t noteCount;
+    bool source;
+    bool projected;
+  };
+  std::optional<LongNotePresence> longNotePresence_;
   FramePhase phase_ = FramePhase::Closed;
   bool runtimeBound_ = false;
   bool customObjectsUpdated_ = false;

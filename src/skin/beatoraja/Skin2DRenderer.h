@@ -207,6 +207,9 @@ public:
     return {};
   }
   virtual std::int64_t timerProperty(const SkinBuiltinPropertySelector &) = 0;
+  virtual SkinPropertyLookup<std::int64_t> timerClockMicros() {
+    return integerProperty({.value = std::string{"time"}});
+  }
   virtual bool setTimerProperty(int, std::int64_t) { return false; }
   virtual bool setFloatProperty(int, double) { return false; }
   virtual std::span<const SkinProjectedNoteView>

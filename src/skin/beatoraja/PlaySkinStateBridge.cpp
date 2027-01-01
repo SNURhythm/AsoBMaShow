@@ -1849,11 +1849,11 @@ SkinPropertyLookup<bool> PlaySkinStateBridge::booleanProperty(
   }
   switch (*id) {
   case 32:
-    // AsoBMaShow has no autoplay play mode. Its regular gameplay session is
-    // exactly BooleanPropertyFactory's non-autoplay branch.
-    return {.value = true, .supported = true};
   case 33:
-    return {.value = false, .supported = true};
+    return {.value = snapshot->authority.autoPlayMarkVisible == (*id == 33),
+            .supported = true};
+  case 1008:
+    return {.value = !snapshot->authority.tableName.empty(), .supported = true};
   case 40:
   case 41:
     return {.value = *id == 41 ? context_.chartModel.staticMetadata.hasBga
@@ -1926,13 +1926,20 @@ SkinPropertyLookup<bool> PlaySkinStateBridge::booleanProperty(
   }
   case 172:
   case 173: {
-    const bool hasLongNote = std::ranges::any_of(
-        context_.chartModel.notes, [](const ChartVisualNote &note) {
-          return note.kind == ChartVisualNoteKind::LongHead ||
-                 note.kind == ChartVisualNoteKind::LongBody ||
-                 note.kind == ChartVisualNoteKind::LongTail;
-        });
-    return {.value = *id == 172 ? !hasLongNote : hasLongNote,
+    // The bridge borrows one immutable visual model for the session. Its
+    // visible notes can differ from the source chart in practice.
+    const auto &chart = context_.chartModel;
+    if (!longNotePresence_ || longNotePresence_->noteCount != chart.notes.size() ||
+        longNotePresence_->source != chart.staticMetadata.hasAnyLongNote) {
+      longNotePresence_ = LongNotePresence{
+          chart.notes.size(), chart.staticMetadata.hasAnyLongNote,
+          std::ranges::any_of(chart.notes, [](const ChartVisualNote &note) {
+            return note.kind == ChartVisualNoteKind::LongHead ||
+                   note.kind == ChartVisualNoteKind::LongBody ||
+                   note.kind == ChartVisualNoteKind::LongTail;
+          })};
+    }
+    return {.value = longNotePresence_->projected == (*id == 173),
             .supported = true};
   }
   case 174:
@@ -2142,6 +2149,12 @@ SkinPropertyLookup<bool> PlaySkinStateBridge::booleanProperty(
                                    : judge.fastSlowMicros > 0),
             .supported = true};
   }
+  case 2241:
+    return {.value = capturedJudgeCount(*snapshot, PGreat) > 0,
+            .supported = true};
+  case 2242:
+    return {.value = capturedJudgeCount(*snapshot, Great) > 0,
+            .supported = true};
   case 2243:
     return {.value = capturedJudgeCount(*snapshot, Good) > 0,
             .supported = true};
@@ -2150,6 +2163,9 @@ SkinPropertyLookup<bool> PlaySkinStateBridge::booleanProperty(
             .supported = true};
   case 2245:
     return {.value = capturedJudgeCount(*snapshot, Poor) > 0,
+            .supported = true};
+  case 2246:
+    return {.value = capturedJudgeCount(*snapshot, Kpoor) > 0,
             .supported = true};
   case 1080:
     return {.value = snapshot->authority.practiceMenuActive,
@@ -2164,8 +2180,8 @@ SkinPropertyLookup<bool> PlaySkinStateBridge::booleanProperty(
       return {.value = false, .supported = true};
     }
     const int range = *id - 230;
-    const double low = static_cast<double>(range) * 0.1 * gauge.maximum;
-    const double high = static_cast<double>(range + 1) * 0.1 * gauge.maximum;
+    const double low = static_cast<double>(range) * gauge.maximum / 10.0;
+    const double high = static_cast<double>(range + 1) * gauge.maximum / 10.0;
     return {.value = gauge.value >= low && gauge.value < high,
             .supported = true};
   }
@@ -2177,6 +2193,12 @@ SkinPropertyLookup<bool> PlaySkinStateBridge::booleanProperty(
   }
   reportUnsupported("boolean", selector);
   return {};
+}
+
+SkinPropertyLookup<std::int64_t> PlaySkinStateBridge::timerClockMicros() {
+  const auto *snapshot = state();
+  if (!snapshot) return {};
+  return {.value = skinStateClockMicros(*snapshot), .supported = true};
 }
 
 SkinPropertyLookup<std::int64_t> PlaySkinStateBridge::integerProperty(

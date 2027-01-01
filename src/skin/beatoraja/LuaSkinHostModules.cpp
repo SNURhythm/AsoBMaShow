@@ -706,8 +706,7 @@ std::int64_t utilityNow(lua_State *state) {
     luaL_error(state, "timer utility has no configured state");
     return 0;
   }
-  const auto result = current->integerProperty(
-      {.value = std::string{"time"}}, SkinIntegerPropertyDomain::IntegerValue);
+  const auto result = current->timerClockMicros();
   if (!result.supported) {
     luaL_error(state, "timer utility has no current time");
     return 0;
@@ -1133,6 +1132,11 @@ int mainStateExscoreRival(lua_State *state) {
 }
 
 int mainStateTime(lua_State *state) { return pushNamedInteger(state, "time"); }
+
+int mainStateSkinTime(lua_State *state) {
+  lua_pushnumber(state, static_cast<lua_Number>(utilityNow(state)));
+  return 1;
+}
 
 int mainStateVolumeBg(lua_State *state) {
   return pushFloatProperty(state, 19, SkinFloatPropertyDomain::Rate,
@@ -1636,6 +1640,8 @@ void populateMainState(lua_State *state, LuaSkinHostModulesImpl *impl) {
   lua_setfield(state, -2, "exscore_rival");
   installClosure(state, impl, mainStateTime);
   lua_setfield(state, -2, "time");
+  installClosure(state, impl, mainStateSkinTime);
+  lua_setfield(state, -2, "skin_time");
   installClosure(state, impl, mainStateVolumeBg);
   lua_setfield(state, -2, "volume_bg");
   installClosure(state, impl, mainStateVolumeKey);

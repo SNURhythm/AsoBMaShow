@@ -109,6 +109,12 @@ return {
   probe_main_state_gauge=function() return captured_main_state.gauge() end,
   probe_main_state_gauge_type=function() return captured_main_state.gauge_type() end,
   probe_main_state_time=function() return captured_main_state.time() end,
+  probe_practice_clock=function()
+    local s = captured_main_state
+    return string.format("%d %d %d %d %.3f %d", s.time(), s.skin_time(),
+        s.timer_elapsed(41), s.timer_elapsed_ms(41), s.timer_elapsed_seconds(100),
+        s.timer_is_off(41) and s.timer_elapsed_ms(900) or -1)
+  end,
   normalized_writer=function(value)
     assert(value >= 0 and value <= 1)
     captured_main_state.event_exec(900, math.floor(value * 100 + 0.5))
@@ -248,7 +254,8 @@ private:
              "probe_main_state_exscore", "probe_main_state_rate_best",
              "probe_main_state_exscore_best", "probe_main_state_rate_rival",
              "probe_main_state_exscore_rival", "probe_main_state_gauge",
-             "probe_main_state_gauge_type", "probe_main_state_time"}) {
+             "probe_main_state_gauge_type", "probe_main_state_time",
+             "probe_practice_clock"}) {
       if (const auto callback = value.callbackNamed(name)) {
         callbacks_.insert_or_assign(std::string{name}, *callback);
       }
@@ -983,7 +990,7 @@ void testFramePropertiesUseAuthoritativeGaugeAndTimerRules() {
              namedNoBga.value && namedPractice.supported && !namedPractice.value,
          "BooleanPropertyFactory names and !-prefixed names resolve in their "
          "own source namespace, including practice-item patterns");
-  for (const int id : {603, 1002, 1177, 2246, 3000, 3015, 3020, 3035}) {
+  for (const int id : {603, 1002, 1177, 3000, 3015, 3020, 3035}) {
     const auto value = bridge.booleanProperty({id});
     expect(value.supported && !value.value,
            "unimplemented but upstream-supported boolean selectors are "
@@ -3424,6 +3431,121 @@ void testPracticeSuppliesGameplayTimeProperties() {
   }
 }
 
+void testGameplayConditionsFollowCapturedState() {
+  PlayfieldChartVisualModel chart;
+  ValidatedBeatorajaSkinModel model;
+  BeatorajaSkinConfiguration configuration;
+  const auto mutations = makePinnedSkinEventMutationTableV1();
+  PlaySkinStateBridge bridge({.chartModel = chart, .model = &model,
+                              .configuration = configuration, .mutationTable = mutations});
+  chart.staticMetadata.hasAnyLongNote = true;
+  auto state = stateAt(1);
+  for (int band = 1; band <= 10; ++band) {
+    for (const auto delta : {-0.01F, 0.0F, 0.01F}) {
+      state.authority.currentGauge = std::min(100.0F, 10.0F * band + delta);
+      ++state.clock.serial;
+      bridge.beginFrame(state, projectionAt(state.clock.serial));
+      for (int id = 230; id <= 240; ++id) {
+        expect(bridge.booleanProperty({id}).value == (id == 230 + band - (delta < 0)),
+               "exact gauge boundaries enter the next decile");
+      }
+      bridge.discardFrame();
+    }
+  }
+  for (const bool replay : {false, true}) {
+    for (const bool automatic : {false, true}) {
+      state.authority.gameplayMode = replay ? PlayfieldGameplayMode::Replay
+                                            : PlayfieldGameplayMode::Play;
+      state.authority.autoPlayMarkVisible = automatic;
+      state.authority.tableName = automatic ? "Fixture" : "";
+      ++state.clock.serial;
+      bridge.beginFrame(state, projectionAt(state.clock.serial));
+      expect(bridge.booleanProperty({32}).value == !automatic &&
+                 bridge.booleanProperty({33}).value == automatic &&
+                 bridge.booleanProperty({-33}).value == !automatic &&
+                 bridge.booleanProperty({std::string{"autoplay_on"}}).value == automatic &&
+                 bridge.booleanProperty({82}).value == !replay &&
+                 bridge.booleanProperty({84}).value == replay,
+             "autoplay and replay are independent captured properties");
+      expect(bridge.booleanProperty({1008}).value == !state.authority.tableName.empty() &&
+                 bridge.booleanProperty({std::string{"table_song"}}).value ==
+                     !bridge.stringProperty({1001}).value.empty(),
+             "table condition follows the captured name");
+      bridge.discardFrame();
+    }
+  }
+  constexpr std::array order{PGreat, Great, Good, Bad, Poor, Kpoor};
+  for (int active = 0; active <= 6; ++active) {
+    state.authority.judgementCounters = {};
+    if (active < 6) state.authority.judgementCounters[order[active]] = 1;
+    ++state.clock.serial;
+    bridge.beginFrame(state, projectionAt(state.clock.serial));
+    for (int i = 0; i < 6; ++i) {
+      expect(bridge.booleanProperty({2241 + i}).value == (active == i) &&
+                 bridge.booleanProperty({-2241 - i}).value == (active != i),
+             "judge condition and inverse track exactly one counter and reset");
+    }
+    expect(!bridge.booleanProperty({173}).value && bridge.booleanProperty({172}).value,
+           "practice can omit source long notes from the projected chart");
+    bridge.discardFrame();
+  }
+  for (const auto kind : {ChartVisualNoteKind::LongHead, ChartVisualNoteKind::LongBody,
+                          ChartVisualNoteKind::LongTail}) {
+    chart.notes.push_back({.kind = kind});
+    ++state.clock.serial;
+    bridge.beginFrame(state, projectionAt(state.clock.serial));
+    expect(bridge.booleanProperty({173}).value && !bridge.booleanProperty({172}).value,
+           "projected long notes set the cached presence flag");
+    bridge.discardFrame();
+    chart.notes.back().kind = ChartVisualNoteKind::Normal;
+  }
+}
+
+void testPracticeLuaElapsedTimersUseAnimationClock() {
+  RuntimeHarness runtime;
+  if (!runtime.ready()) return;
+  PlayfieldChartVisualModel chart;
+  ValidatedBeatorajaSkinModel model;
+  BeatorajaSkinConfiguration configuration;
+  const auto mutations = makePinnedSkinEventMutationTableV1();
+  PlaySkinStateBridge bridge({.chartModel = chart, .model = &model,
+                              .configuration = configuration, .runtime = &runtime.runtime(),
+                              .mutationTable = mutations});
+  auto state = stateAt(1);
+  state.authority.gameplayMode = PlayfieldGameplayMode::Practice;
+  state.authority.practiceMenu = practice::SkinMenuState{};
+  const auto check = [&](std::string_view expected) {
+    ++state.clock.serial;
+    bridge.beginFrame(state, projectionAt(state.clock.serial));
+    expect(runtime.runtime().beginFrame(state.clock.serial).ok, "timer fixture frame begins");
+    const auto result = runtime.runtime().invoke(runtime.callback("probe_practice_clock"), {});
+    const auto *actual = result.value ? std::get_if<std::string>(&*result.value) : nullptr;
+    expect(actual && *actual == expected,
+           "Lua exposes raw song time and uses the skin clock for elapsed timer units");
+    bridge.discardFrame();
+  };
+  state.authority.practiceMenuActive = true;
+  state.clock.gameplayTimeMicros = state.clock.visualTimeMicros = 180'000'000;
+  state.clock.skinTimeMicros = 0;
+  state.clock.playTimer = practiceSkinPlayTimer(180'000'000, 0, 30'000'000, true);
+  state.lanes.front().pressMicros = kPlayfieldTimestampOff;
+  check("180000000 0 -1 -1 -1.000 0");
+  state.clock.skinTimeMicros = 250'000;
+  check("180000000 250000 -1 -1 -1.000 250");
+  state.authority.practiceMenuActive = false;
+  state.sceneStartMicros = 6'000'000;
+  state.clock.skinTimeMicros.reset();
+  state.clock.gameplayTimeMicros = state.clock.visualTimeMicros = 8'000'000;
+  state.lanes.front().pressMicros = 7'000'000;
+  for (const int frequency : {50, 100, 200}) {
+    state.authority.practiceMenu->frequencyPercent = frequency;
+    state.clock.playTimer = practiceSkinPlayTimer(8'000'000, 6'000'000, 30'000'000, false, frequency);
+    check(frequency == 50 ? "8000000 4000000 16000000 16000 2.000 -1"
+          : frequency == 100 ? "8000000 2000000 8000000 8000 1.000 -1"
+                             : "8000000 1000000 4000000 4000 0.500 -1");
+  }
+}
+
 void testPracticePlaybackUsesWallTimeForSkinAnimations() {
   PlayfieldChartVisualModel chart;
   ValidatedBeatorajaSkinModel model;
@@ -4955,6 +5077,8 @@ int main() {
   testScoreAndComboTimersUseCapturedGameplayState();
   testPracticeSuppliesGameplayTimeProperties();
   testPracticePlaybackUsesWallTimeForSkinAnimations();
+  testPracticeLuaElapsedTimersUseAnimationClock();
+  testGameplayConditionsFollowCapturedState();
   testPracticeMenuUsesItsOwnAnimationClock();
   testPracticeClockNeverSynthesizesResultFadeout();
   testSettingsPreviewSuppliesGameplayTimeProperties();
