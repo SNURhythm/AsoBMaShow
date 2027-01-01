@@ -65,8 +65,9 @@ def verify():
         if len(refs) != len(set(refs)) or any(key not in histories[ref][0] for ref in refs):
             raise ValueError(f"{key} has a duplicate or unrelated commit")
         paths = set().union(*(histories[ref][1] for ref in refs))
-        product = {p for p in paths if not p.startswith(("docs/", "tests/", "scripts/tests/",
-                                                          "android/app/src/test/"))}
+        android_tests = ("android/app/src/test/", "android/app/src/androidTest/")
+        product = {p for p in paths
+                   if not p.startswith(("docs/", "tests/", "scripts/tests/", *android_tests))}
         # T09 fixes a pre-deployment gate invoked from the Android Play workflow.
         if key == "T09" and "tests/android_native_libraries_tests.py" in paths:
             workflow = (ROOT / ".github/workflows/android-play-deploy.yml").read_text()
@@ -74,7 +75,7 @@ def verify():
                 product.add("tests/android_native_libraries_tests.py")
         if not product:
             raise ValueError(f"{key} lacks an implementation change")
-        prefixes = ("tests/", "scripts/tests/", "scripts/check_", "android/app/src/test/")
+        prefixes = ("tests/", "scripts/tests/", "scripts/check_", *android_tests)
         expected = {p for p in paths if p.startswith(prefixes) or "/tests/" in p}
         if not expected or sorted(expected) != row["같은 커밋에서 수정한 테스트 파일"].split():
             raise ValueError(f"{key} has an incomplete test file list")
