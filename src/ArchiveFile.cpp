@@ -13,7 +13,6 @@
 
 #include "BmsMetadataText.h"
 #include "archive/WindowsExtractionPathPolicy.h"
-#include "audio/ChartAssetExtensions.h"
 #include "targets.h"
 #include "RAII.h"
 #if TARGET_OS_ANDROID
@@ -316,19 +315,6 @@ std::string normalizeEntryName(std::string value) {
     normalized.clear();
   }
   return normalized;
-}
-
-// Debug: hex-encode the UTF-8 bytes of a path string so an index-name mismatch
-// (e.g. one side Shift-JIS, the other UTF-8) is visible in the log.
-std::string indexDebugBytes(const std::string &value) {
-  static const char *kHex = "0123456789abcdef";
-  std::string out;
-  out.reserve(value.size() * 2);
-  for (unsigned char c : value) {
-    out.push_back(kHex[c >> 4]);
-    out.push_back(kHex[c & 0xf]);
-  }
-  return out;
 }
 
 bool safeEntryPath(const std::string &name, std::filesystem::path &outPath) {
@@ -10091,39 +10077,11 @@ bool readFileBoundedWithCheckpoint(const std::filesystem::path &path,
       archivePath, errorMessage, keepReading);
   if (!pauseIfNeeded(keepReading, errorMessage)) return false;
   if (index == nullptr) return false;
-  const auto extensions = innerPath.has_extension()
-      ? std::span<const std::string_view>(asobmshow::chart_assets::kAudioExtensions)
-      : std::span<const std::string_view>();
-  const Entry *entry = file_extension_resolver::find(innerPath, extensions,
-      [&](const std::filesystem::path &candidate) {
-        const auto *found = findIndexedEntry(*index, candidate);
-        return found != nullptr && !found->directory ? found : nullptr;
-      });
+  const auto *entry = findIndexedEntry(*index, innerPath);
   if (entry == nullptr || entry->directory) {
-    // Diagnose: dump the target bytes and every indexed entry under the same
-    // folder (name + bytes) so a name/encoding mismatch is visible on-device
-    // without console access.
-    const std::string targetName = normalizeEntryName(genericPathUtf8(innerPath));
-    const std::string targetFolder =
-        genericPathUtf8(innerPath.parent_path().lexically_normal());
-    std::ostringstream detail;
-    detail << "Archive entry not found: " << genericPathUtf8(innerPath)
-           << " [target bytes=" << indexDebugBytes(targetName)
-           << " folder=" << targetFolder << " entries="
-           << index->entries.size() << "]";
-    for (const Entry &candidate : index->entries) {
-      const std::string candidateName =
-          normalizeEntryName(genericPathUtf8(candidate.path));
-      if (targetFolder.empty() ||
-          candidateName.rfind(targetFolder + "/", 0) == 0) {
-        detail << " | " << candidateName << " bytes="
-               << indexDebugBytes(candidateName)
-               << (candidate.directory ? " [dir]"
-                                       : " size=" + std::to_string(candidate.size));
-      }
-    }
-    if (errorMessage != nullptr) {
-      *errorMessage = detail.str();
+    if (errorMessage) {
+      *errorMessage = "Archive entry not found: " + genericPathUtf8(innerPath) +
+                      " [entries=" + std::to_string(index->entries.size()) + "]";
     }
     return false;
   }

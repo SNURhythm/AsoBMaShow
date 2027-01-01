@@ -382,10 +382,18 @@ bool decodeAudioToPCMBounded(const path_t &filePath,
   fileInfo = {};
   if (stop.stop_requested() || isCancelled) return false;
   const std::filesystem::path fsPath(filePath);
-  if (archive_file::isVirtualPath(fsPath)) {
+  std::filesystem::path archive, inner;
+  if (archive_file::splitVirtualPath(fsPath, archive, inner)) {
+    static const std::vector<std::string_view> extensions(
+        asobmshow::chart_assets::kAudioExtensions.begin(),
+        asobmshow::chart_assets::kAudioExtensions.end());
+    std::vector<std::optional<std::filesystem::path>> resolved;
     std::vector<unsigned char> bytes;
     std::string errorMessage;
-    if (!ASOBM_AUDIO_MEASURE(input, archive_file::readFileBounded(fsPath, bytes,
+    if (!archive_file::resolveArchiveEntriesWithExtensions(archive, {inner}, extensions, resolved, &errorMessage,
+            [&] { return !stop.stop_requested() && !isCancelled; }) || !resolved.front()) return false;
+    const auto source = archive_file::makeVirtualPath(archive, *resolved.front());
+    if (!ASOBM_AUDIO_MEASURE(input, archive_file::readFileBounded(source, bytes,
                                        limits.maximumEncodedBytes,
                                        &errorMessage, stop))) {
       SDL_Log("Failed to read archived audio file %s: %s",

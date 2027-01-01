@@ -1277,9 +1277,16 @@ void testBoundedReadFallsBackToAlternativeAudioExtension() {
 
   std::vector<unsigned char> bytes;
   std::string error;
-  assert(archive_file::readFileBounded(
-      archive_file::makeVirtualPath(archivePath, "folder/music.wav"), bytes,
-      payload.size(), &error));
+  for (const auto *path : {"folder/music.png", "folder/music.txt", "folder/music.wav"}) {
+    assert(!archive_file::readFileBounded(archive_file::makeVirtualPath(archivePath, path), bytes,
+        payload.size(), &error));
+    assert(bytes.empty() && error.find(path) != std::string::npos &&
+           error.find("music.ogg") == std::string::npos && error.size() < 128);
+    assert(!archive_file::readFile(archive_file::makeVirtualPath(archivePath, path), bytes));
+  }
+  const auto resolved = archive_file::findFileWithExtensions(
+      archive_file::makeVirtualPath(archivePath, "folder/music.wav"), {"flac", "wav", "ogg", "mp3"});
+  assert(resolved && archive_file::readFileBounded(*resolved, bytes, payload.size(), &error));
   assert(std::string_view(reinterpret_cast<const char *>(bytes.data()),
                           bytes.size()) == payload);
   assert(bytes == std::vector<unsigned char>(payload.begin(), payload.end()));
