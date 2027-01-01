@@ -3786,12 +3786,14 @@ void Jukebox::ensurePrepMetronomeSoundsLoaded() {
 
 void Jukebox::ensureClubBeatSoundsLoaded() {
   constexpr int sampleRate = 48000;
-  audio.loadGeneratedSound(kClubKickPath,
-                           generatedPcm(club_beat::synthesizeKick(sampleRate)),
-                           2, sampleRate);
-  audio.loadGeneratedSound(kClubClapPath,
-                           generatedPcm(club_beat::synthesizeClap(sampleRate)),
-                           2, sampleRate);
+  if (!audio.resolveRealtimeSound(kClubKickPath))
+    audio.loadGeneratedSound(kClubKickPath,
+                             generatedPcm(club_beat::synthesizeKick(sampleRate)),
+                             2, sampleRate);
+  if (!audio.resolveRealtimeSound(kClubClapPath))
+    audio.loadGeneratedSound(kClubClapPath,
+                             generatedPcm(club_beat::synthesizeClap(sampleRate)),
+                             2, sampleRate);
   wavTableAbs[kClubKickWav] = kClubKickPath;
   wavTableAbs[kClubClapWav] = kClubClapPath;
 }

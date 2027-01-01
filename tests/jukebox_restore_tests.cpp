@@ -581,6 +581,44 @@ void testGameplayArchiveBytesUseValidatedBatch() {
   require(cache->ArchiveBatchUnchanged(*batch), "caller still validates the batch after preparation");
 }
 
+void testClubBeatRetainsPcmUntilUnload() {
+  Stopwatch clock;
+  auto control = std::make_shared<BackendControl>();
+  AudioWrapper wrapper(&clock, std::make_unique<TestFactory>(control));
+  Jukebox playback(&clock, wrapper);
+  bms_parser::Chart chart;
+  chart.Meta.Bpm = 120;
+  chart.Measures.push_back(new bms_parser::Measure());
+  std::atomic_bool cancelled{false};
+  const auto schedule = [&] {
+    playback.schedule(chart, true, cancelled, std::nullopt, nullptr, true);
+  };
+  schedule();
+  const auto kick = wrapper.decodedSoundSnapshot(PATH("@club_kick"));
+  const auto clap = wrapper.decodedSoundSnapshot(PATH("@club_clap"));
+  const auto end = playback.getScheduledAudioEndMicros();
+  require(kick && clap && end > 0, "club beat supplies both synthetic sounds");
+  {
+    test_support::AllocationSizeObserver allocations;
+    schedule();
+    require(allocations.largest() < 16 * 1024, "a retry skips both synthetic PCM allocations");
+  }
+  require(wrapper.decodedSoundSnapshot(PATH("@club_kick"))->pcm.data() == kick->pcm.data() &&
+              wrapper.decodedSoundSnapshot(PATH("@club_clap"))->pcm.data() == clap->pcm.data() &&
+              playback.getScheduledAudioEndMicros() == end,
+          "retry keeps club PCM owners and schedule");
+  require(wrapper.unloadSounds().success, "clear club PCM");
+  schedule();
+  const auto regeneratedKick = wrapper.decodedSoundSnapshot(PATH("@club_kick"));
+  const auto regeneratedClap = wrapper.decodedSoundSnapshot(PATH("@club_clap"));
+  require(regeneratedKick && regeneratedClap &&
+              regeneratedKick->pcm.data() != kick->pcm.data() && regeneratedClap->pcm.data() != clap->pcm.data() &&
+              *regeneratedKick->pcm.storage() == *kick->pcm.storage() &&
+              *regeneratedClap->pcm.storage() == *clap->pcm.storage() &&
+              playback.getScheduledAudioEndMicros() == end,
+          "unload regenerates identical samples on the same schedule");
+}
+
 void testGameplaySharesPreparedPcm() {
   for (const bool archived : {false, true}) {
     for (const std::uint32_t rate : {44100U, 48000U}) {
@@ -1818,6 +1856,7 @@ int main(int argc, char **argv) {
     }
     testArchivedHandoffRejectsSourceChangeDuringPreparation();
     testGameplayArchiveBytesUseValidatedBatch();
+    testClubBeatRetainsPcmUntilUnload();
     testGameplaySharesPreparedPcm();
     testBmsonReusesSlicesAndPreparesEveryMissingKeysound();
     testCancelledBmsonSlicesArePrunedOnNextChart();
