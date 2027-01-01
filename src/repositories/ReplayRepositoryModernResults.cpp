@@ -1711,6 +1711,27 @@ ReplayRepository::ReserveModernReplayPath(std::string_view attemptId,
             .diagnostic = "could not start modern replay reservation"};
   }
 
+  // A course constraint suffix can spell the same filename as another
+  // course's history index. Tombstones still own their paths.
+  SqliteStatementHandle occupied;
+  if (prepareSqliteStatement(
+          impl_->sessionDatabase,
+          "SELECT stem,history_index FROM modern_replay_files WHERE "
+          "relative_path=?1 UNION ALL SELECT stem,history_index FROM "
+          "modern_replay_file_reservations WHERE relative_path=?1 AND "
+          "attempt_id<>?2 LIMIT 1", occupied) != SQLITE_OK ||
+      !bindText(occupied.get(), 2, attemptId)) {
+    return {.status = ModernReplayReservationStatus::StorageFailure,
+            .diagnostic = "could not inspect replay path ownership"};
+  }
+  auto inspectPath = [&](const replay::ReplayPathIdentity &identity) {
+    if (sqlite3_reset(occupied.get()) != SQLITE_OK ||
+        !bindText(occupied.get(), 1, identity.relativePath.generic_string())) {
+      return SQLITE_ERROR;
+    }
+    return sqlite3_step(occupied.get());
+  };
+
   SqliteStatementHandle existing;
   constexpr const char *existingQuery =
       "SELECT attempt_id,stem,history_index,relative_path,created_at_unix_ms,"
@@ -1741,14 +1762,55 @@ ReplayRepository::ReserveModernReplayPath(std::string_view attemptId,
       return {.status = ModernReplayReservationStatus::IntegrityConflict,
               .diagnostic = "attempt replay reservation timestamp differs"};
     }
-    if (!transaction.commit(transactionError)) {
-      return {.status = ModernReplayReservationStatus::StorageFailure,
-              .diagnostic = "could not finish replay reservation retry"};
+    const int ownership = inspectPath(reservation->identity);
+    if (ownership == SQLITE_DONE) {
+      if (!transaction.commit(transactionError)) {
+        return {.status = ModernReplayReservationStatus::StorageFailure,
+                .diagnostic = "could not finish replay reservation retry"};
+      }
+      return {.status = ModernReplayReservationStatus::AlreadyReserved,
+              .reservation = std::move(reservation)};
     }
-    return {.status = ModernReplayReservationStatus::AlreadyReserved,
-            .reservation = std::move(reservation)};
-  }
-  if (rc != SQLITE_DONE) {
+    if (ownership != SQLITE_ROW) {
+      return {.status = ModernReplayReservationStatus::StorageFailure,
+              .diagnostic = "could not verify replay reservation ownership"};
+    }
+    if (sqlite3_column_type(occupied.get(), 0) != SQLITE_TEXT ||
+        sqlite3_column_type(occupied.get(), 1) != SQLITE_INTEGER) {
+      return {.status = ModernReplayReservationStatus::IntegrityConflict,
+              .diagnostic = "replay path owner has invalid types"};
+    }
+    const auto owner = replay::pathForStem(
+        sqliteColumnString(occupied.get(), 0),
+        sqlite3_column_int64(occupied.get(), 1), pathDiagnostic);
+    if (!owner || owner->stem == stem ||
+        owner->relativePath != reservation->identity.relativePath ||
+        sqlite3_step(occupied.get()) != SQLITE_DONE) {
+      return {.status = ModernReplayReservationStatus::IntegrityConflict,
+              .diagnostic = "replay reservation conflicts with its owner"};
+    }
+    // A pre-upgrade reservation never owned this other stem's committed
+    // path. Replace just the reservation in this transaction, leaving the
+    // existing reference, deletion flag and any bytes at that path intact.
+    SqliteStatementHandle release;
+    if (prepareSqliteStatement(
+            impl_->sessionDatabase,
+            "DELETE FROM modern_replay_file_reservations WHERE attempt_id=? "
+            "AND stem=? AND history_index=? AND relative_path=? AND "
+            "created_at_unix_ms=?", release) != SQLITE_OK ||
+        !bindText(release.get(), 1, attemptId) ||
+        !bindText(release.get(), 2, stem) ||
+        sqlite3_bind_int64(release.get(), 3,
+                           reservation->identity.historyIndex) != SQLITE_OK ||
+        !bindText(release.get(), 4,
+                  reservation->identity.relativePath.generic_string()) ||
+        sqlite3_bind_int64(release.get(), 5, createdAtUnixMillis) != SQLITE_OK ||
+        sqlite3_step(release.get()) != SQLITE_DONE ||
+        sqlite3_changes(impl_->sessionDatabase) != 1) {
+      return {.status = ModernReplayReservationStatus::StorageFailure,
+              .diagnostic = "could not replace conflicting replay reservation"};
+    }
+  } else if (rc != SQLITE_DONE) {
     return {.status = ModernReplayReservationStatus::StorageFailure,
             .diagnostic = "could not inspect modern replay reservation"};
   }
@@ -1777,41 +1839,40 @@ ReplayRepository::ReserveModernReplayPath(std::string_view attemptId,
       return {.status = ModernReplayReservationStatus::IntegrityConflict,
               .diagnostic = "modern replay history sequence is not unique"};
     }
-    SqliteStatementHandle update;
-    if (prepareSqliteStatement(
-            impl_->sessionDatabase,
-            "UPDATE modern_replay_stem_sequences SET last_history_index=? "
-            "WHERE stem=?",
-            update) != SQLITE_OK ||
-        sqlite3_bind_int64(update.get(), 1, historyIndex) != SQLITE_OK ||
-        !bindText(update.get(), 2, stem) ||
-        sqlite3_step(update.get()) != SQLITE_DONE ||
-        sqlite3_changes(impl_->sessionDatabase) != 1) {
-      return {.status = ModernReplayReservationStatus::StorageFailure,
-              .diagnostic = "could not advance modern replay history"};
-    }
-  } else if (rc == SQLITE_DONE) {
-    SqliteStatementHandle insertSequence;
-    if (prepareSqliteStatement(
-            impl_->sessionDatabase,
-            "INSERT INTO modern_replay_stem_sequences(stem,last_history_index)"
-            " VALUES(?,0)",
-            insertSequence) != SQLITE_OK ||
-        !bindText(insertSequence.get(), 1, stem) ||
-        sqlite3_step(insertSequence.get()) != SQLITE_DONE ||
-        sqlite3_changes(impl_->sessionDatabase) != 1) {
-      return {.status = ModernReplayReservationStatus::StorageFailure,
-              .diagnostic = "could not start modern replay history"};
-    }
-  } else {
+  } else if (rc != SQLITE_DONE) {
     return {.status = ModernReplayReservationStatus::StorageFailure,
             .diagnostic = "could not read modern replay history"};
   }
 
   auto identity = replay::pathForStem(stem, historyIndex, pathDiagnostic);
+  while (identity) {
+    const int ownership = inspectPath(*identity);
+    if (ownership == SQLITE_DONE) break;
+    if (ownership != SQLITE_ROW ||
+        historyIndex == std::numeric_limits<std::int64_t>::max()) {
+      return {.status = ModernReplayReservationStatus::StorageFailure,
+              .diagnostic = "could not find a free replay path"};
+    }
+    identity = replay::pathForStem(stem, ++historyIndex, pathDiagnostic);
+  }
   if (!identity) {
     return {.status = ModernReplayReservationStatus::IntegrityConflict,
             .diagnostic = std::move(pathDiagnostic)};
+  }
+
+  SqliteStatementHandle update;
+  if (prepareSqliteStatement(
+          impl_->sessionDatabase,
+          "INSERT INTO modern_replay_stem_sequences(stem,last_history_index) "
+          "VALUES(?,?) ON CONFLICT(stem) DO UPDATE SET "
+          "last_history_index=excluded.last_history_index",
+          update) != SQLITE_OK ||
+      !bindText(update.get(), 1, stem) ||
+      sqlite3_bind_int64(update.get(), 2, historyIndex) != SQLITE_OK ||
+      sqlite3_step(update.get()) != SQLITE_DONE ||
+      sqlite3_changes(impl_->sessionDatabase) != 1) {
+    return {.status = ModernReplayReservationStatus::StorageFailure,
+            .diagnostic = "could not advance modern replay history"};
   }
   SqliteStatementHandle insert;
   constexpr const char *insertQuery =

@@ -826,6 +826,84 @@ void testRealResultFirstPersistenceIsIdempotentAndReplayIndependent() {
          "without BRD");
 }
 
+void testCoursePathsSkipConflictingReferencesAndReservations() {
+  const std::string stem = repeated('a', 10) + repeated('b', 10);
+  auto course = [](int index, bool forced) {
+    auto captured = attempt(true, true);
+    auto &result = captured.result;
+    result.attemptId.replace(33, 3, std::to_string(100 + index));
+    result.playedAtUnixMillis += 1000 * index;
+    result.constraintJson = forced ? "[\"ln\"]" : "[]";
+    result.courseKey = "course:v1:" + repeated(forced ? 'd' : 'c', 64);
+    captured.pathInput.beatorajaConstraintIds =
+        forced ? std::vector<int>{12} : std::vector<int>{};
+    result.resultFingerprint = result_persistence::modernResultFingerprint(result);
+    return captured;
+  };
+  for (const bool retryOldReservation : {false, true}) {
+    TemporaryDirectory profile;
+    const auto path = profile.path / "replay.db";
+    ReplayRepository repository(path);
+    expect(repository.EnsureSchema(), "course path database initializes");
+    CourseReplayPersistence persistence(repository);
+    execute(path, "INSERT INTO modern_replay_stem_sequences VALUES('" +
+                      stem + "',11)");
+    const auto plain = course(12, false);
+    expect(persistence.persist(plain).replayAttached, "plain course saves slot 12");
+    const auto loaded = repository.LoadModernCourseResultByAttempt(plain.result.attemptId);
+    if (!loaded.record || !loaded.record->replayFile) {
+      expect(false, "plain course reference is present");
+      return;
+    }
+    const auto &reference = *loaded.record->replayFile;
+    expect(reference.identity.historyIndex == 12 &&
+               repository.MarkModernReplayFileUserDeleted(
+                   ModernReplayOwnerKind::CourseResult, plain.result.attemptId,
+                   reference).status == ModernReplayFileMutationStatus::Changed &&
+               std::filesystem::remove(profile.path / reference.identity.relativePath),
+           "delete slot 12 but preserve its reference");
+    const auto forced = course(13, true);
+    if (retryOldReservation) {
+      execute(path, "INSERT INTO modern_replay_file_reservations("
+                    "attempt_id,stem,history_index,relative_path,created_at_unix_ms)"
+                    " VALUES('" + forced.result.attemptId + "','" + stem + "_12',0,'replay/" +
+                    stem + "_12.brd'," + std::to_string(forced.result.playedAtUnixMillis) + ")");
+    }
+    const auto saved = persistence.persist(forced);
+    const auto retried = persistence.persist(forced);
+    const auto read = repository.LoadModernCourseResultByAttempt(forced.result.attemptId);
+    expect(saved.saved() && saved.replayAttached && retried.receipt == saved.receipt &&
+               read.record && read.record->replayFile &&
+               read.record->replayFile->identity.historyIndex == 1 &&
+               repository.ListModernReplayPathReservations().reservations.empty() &&
+               !std::filesystem::exists(profile.path / reference.identity.relativePath),
+           "fixed LN course keeps its result and never reuses the deleted path");
+  }
+  for (bool forcedFirst : {false, true}) {
+    TemporaryDirectory profile;
+    const auto path = profile.path / "replay.db";
+    ReplayRepository repository(path);
+    expect(repository.EnsureSchema(), "reservation database initializes");
+    execute(path, "INSERT INTO modern_replay_stem_sequences VALUES('" + stem + "',9)");
+    for (int i = 10; i <= 14; ++i) {
+      const auto &result = course(i, forcedFirst).result;
+      const auto reserved = repository.ReserveModernReplayPath(
+          result.attemptId, forcedFirst ? stem + "_" + std::to_string(i) : stem,
+          result.playedAtUnixMillis);
+      expect(reserved.reservation && reserved.reservation->identity.historyIndex ==
+                 (forcedFirst ? 0 : i), "reserve conflicting course history");
+    }
+    for (int i = 10; i <= (forcedFirst ? 10 : 14); ++i) {
+      const auto &result = course(i + 10, !forcedFirst).result;
+      const auto reserved = repository.ReserveModernReplayPath(
+          result.attemptId, forcedFirst ? stem : stem + "_" + std::to_string(i),
+          result.playedAtUnixMillis);
+      expect(reserved.reservation && reserved.reservation->identity.historyIndex ==
+                 (forcedFirst ? 15 : 1), "skip reservations across course stems in either order");
+    }
+  }
+}
+
 void testCourseScoreRecoveryPaginatesAndClassifiesEveryStoredResult() {
   auto firstResult = attempt(false, true).result;
   firstResult.resultId = 1;
@@ -963,6 +1041,7 @@ int main() {
   testResultFirstCoordinatorProjectsScoreOnlyAfterDurableResult();
   testProfileSwitchCannotAcquireGateMidCoursePersist();
   testRealResultFirstPersistenceIsIdempotentAndReplayIndependent();
+  testCoursePathsSkipConflictingReferencesAndReservations();
   testCourseScoreRecoveryPaginatesAndClassifiesEveryStoredResult();
   testCourseScoreProjectionRecoversAfterRestartWithoutReplayFile();
   if (failures != 0) {
