@@ -56,7 +56,15 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
                        str(ROOT / "tests/java/NativeFolderPickerRequestsTests.java")]
         generated = Path(cls.output.name) / "AndroidFolderPickerActivityFixture.java"
         generated.write_text(fixture.replace("ACTIVITY_METHODS", methods).replace("ACTIVITY_FIELDS", fields))
-        subprocess.run([javac, "-d", cls.output.name, str(generated), *sources], check=True)
+        notifications = (JAVA_ROOT / "KomboNotifications.java").read_text()
+        methods = (notifications[notifications.index("    private static final String STORE"):
+                                 notifications.index("    static void request(")] +
+                   notifications[notifications.index("    private static PendingIntent alarm("):
+                                 notifications.index("    private static long time(")])
+        fixture = (ROOT / "tests/java/AndroidKomboNotificationFixture.java").read_text()
+        kombo = Path(cls.output.name) / "AndroidKomboNotificationFixture.java"
+        kombo.write_text(fixture.replace("NOTIFICATION_METHODS", methods))
+        subprocess.run([javac, "-d", cls.output.name, str(generated), str(kombo), *sources], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -66,6 +74,11 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
         subprocess.run([self.java, "-cp", self.output.name,
                         "com.snurhythm.asobmashow.AndroidFolderPickerActivityFixture",
                         scenario], check=True, timeout=15)
+
+    def test_notification_lifecycle_limits_cancellation_and_tracks_permissions(self):
+        subprocess.run([self.java, "-ea", "-cp", self.output.name,
+                        "com.snurhythm.asobmashow.AndroidKomboNotificationFixture"],
+                       check=True, timeout=15)
 
     def test_failed_library_load_retains_sdl_lifecycle_without_jni(self):
         self.run_scenario("library-broken")

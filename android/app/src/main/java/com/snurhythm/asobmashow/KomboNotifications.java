@@ -34,20 +34,23 @@ public class KomboNotifications extends BroadcastReceiver {
     private static NotificationManager manager(Context context) {
         return (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
     }
-    private static void channel(Context context) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            manager(context).createNotificationChannel(new NotificationChannel(
+    private static boolean channelEnabled(NotificationManager manager) {
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
+        if (channel == null) {
+            manager.createNotificationChannel(new NotificationChannel(
                     CHANNEL, "Kombo reminders", NotificationManager.IMPORTANCE_DEFAULT));
+            channel = manager.getNotificationChannel(CHANNEL);
         }
+        return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
     }
     static String permission(Context context) {
-        channel(context);
+        NotificationManager notifications = manager(context);
+        boolean enabled = Build.VERSION.SDK_INT < 26 || channelEnabled(notifications);
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED)
             return prefs(context).getBoolean("asked", false) ? "denied" : "ask";
-        if (Build.VERSION.SDK_INT >= 24 && !manager(context).areNotificationsEnabled()) return "denied";
-        if (Build.VERSION.SDK_INT >= 26 && manager(context).getNotificationChannel(CHANNEL).getImportance()
-                == NotificationManager.IMPORTANCE_NONE) return "denied";
+        if (!enabled || (Build.VERSION.SDK_INT >= 24 && !notifications.areNotificationsEnabled()))
+            return "denied";
         return "granted";
     }
     static void request(AsoBMaShowActivity activity) {
@@ -68,22 +71,42 @@ public class KomboNotifications extends BroadcastReceiver {
     private static PendingIntent alarm(Context context, int slot, String generation) {
         Intent intent = new Intent(context, KomboNotifications.class).setAction(FIRE)
                 .putExtra("slot", slot).putExtra("generation", generation);
-        return PendingIntent.getBroadcast(context, BASE + slot, intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        int flags = generation == null ? PendingIntent.FLAG_NO_CREATE : PendingIntent.FLAG_UPDATE_CURRENT;
+        return PendingIntent.getBroadcast(context, BASE + slot, intent, flags | PendingIntent.FLAG_IMMUTABLE);
     }
-    private static void cancel(Context context) {
-        AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        for (int i = 0; i < 56; ++i) {
-            alarms.cancel(alarm(context, i, ""));
-            manager(context).cancel(CHANNEL, BASE + i);
+    private static int slotCount(String encoded, int fallback) {
+        if (encoded == null) return fallback;
+        try {
+            return Math.min(new JSONArray(encoded).length(), 56);
+        } catch (Exception invalidPlan) {
+            return fallback;
         }
+    }
+    private static boolean cancel(Context context) {
+        SharedPreferences store = prefs(context);
+        String encoded = store.getString("plan", null);
+        if (encoded == null && store.getString("generation", null) == null) return false;
+        // Fired slots remain null in the plan and can still have visible notifications.
+        // Only an incomplete or unreadable legacy plan needs a full sweep.
+        int count = slotCount(encoded, 56);
+        if (count == 0) return true;
+        AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        NotificationManager notifications = manager(context);
+        for (int i = 0; i < count; ++i) {
+            PendingIntent pending = alarm(context, i, null);
+            if (pending != null) alarms.cancel(pending);
+            notifications.cancel(CHANNEL, BASE + i);
+        }
+        return true;
+    }
+    private static void clearPlan(Context context) {
+        // Commit before returning: a queued broadcast cannot revive this plan.
+        if (cancel(context)) prefs(context).edit().remove("plan").remove("generation").commit();
     }
     static synchronized void returned(Context context, Intent intent) {
         foreground = true;
         acceptTap(intent);
-        cancel(context);
-        // Commit before returning: a queued broadcast cannot revive this plan.
-        prefs(context).edit().remove("plan").remove("generation").commit();
+        clearPlan(context);
     }
     static synchronized void acceptTap(Intent intent) {
         if (intent != null && TAP.equals(intent.getAction())) {
@@ -97,6 +120,10 @@ public class KomboNotifications extends BroadcastReceiver {
         String result = tapProfile; tapProfile = ""; return result;
     }
     static synchronized void replace(Context context, String encoded) {
+        if (slotCount(encoded, 0) == 0) {
+            clearPlan(context);
+            return;
+        }
         cancel(context);
         String generation = UUID.randomUUID().toString();
         prefs(context).edit().putString("plan", encoded).putString("generation", generation).commit();
@@ -130,8 +157,7 @@ public class KomboNotifications extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         synchronized (KomboNotifications.class) {
             if (!FIRE.equals(intent.getAction())) {
-                cancel(context);
-                reschedule(context);
+                if (cancel(context)) reschedule(context);
                 return;
             }
             if (!prefs(context).getString("generation", "").equals(intent.getStringExtra("generation"))) return;
