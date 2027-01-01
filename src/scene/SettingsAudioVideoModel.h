@@ -62,6 +62,11 @@ struct DisplayControlModel {
   bool operator==(const DisplayControlModel &) const = default;
 };
 
+void SelectAudioDeviceDraft(player_settings::AudioSettings &draft,
+                            const std::string &id, const audio::Capabilities &capabilities);
+void SelectDisplayDraft(player_settings::VideoSettings &draft,
+                        int index, const display::Capabilities &capabilities);
+
 AudioControlModel
 BuildAudioControlModel(const player_settings::AudioSettings &intent,
                        const audio::Capabilities &capabilities,

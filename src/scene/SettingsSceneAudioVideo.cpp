@@ -396,9 +396,8 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
                                },
                            .onOptionSelected =
                                [this](const std::string &id) {
-                                 audioDraft.outputDeviceId = id;
-                                 audioDraft.requestedSampleRate = 0;
-                                 audioDraft.requestedBufferFrames = 0;
+                                 SelectAudioDeviceDraft(audioDraft, id,
+                                     context.audioDeviceManager.capabilities());
                                  audioDeviceDropdownOpen = false;
                                  refreshAudioVideoControls();
                                },
@@ -581,21 +580,10 @@ View *SettingsScene::buildDisplayTab(const LayoutMetrics &metrics) {
               },
           .onOptionSelected =
               [this](const std::string &id) {
-                displayDraft.displayIndex =
-                    player_settings::parseInteger(id).value_or(displayDraft.displayIndex);
-                if (context.displaySettingsManager != nullptr) {
-                  const auto capabilities =
-                      context.displaySettingsManager->capabilities();
-                  const auto selected = std::ranges::find_if(
-                      capabilities.displays,
-                      [this](const display::DisplayInfo &entry) {
-                        return entry.index == displayDraft.displayIndex;
-                      });
-                  if (selected != capabilities.displays.end() &&
-                      !selected->resolutions.empty()) {
-                    displayDraft.width = selected->resolutions.front().width;
-                    displayDraft.height = selected->resolutions.front().height;
-                  }
+                if (context.displaySettingsManager) {
+                  SelectDisplayDraft(displayDraft,
+                      player_settings::parseInteger(id).value_or(displayDraft.displayIndex),
+                      context.displaySettingsManager->capabilities());
                 }
                 displayIndexDropdownOpen = false;
                 refreshAudioVideoControls();

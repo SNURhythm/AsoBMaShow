@@ -261,6 +261,45 @@ player_settings::VideoSettings riskyDisplayCandidate() {
   return candidate;
 }
 
+void testDeviceReselectionKeepsDependentDrafts() {
+  auto capabilities = desktopAudioCapabilities();
+  player_settings::AudioSettings audio;
+  audio.outputDeviceId = "usb:studio-dac";
+  audio.requestedSampleRate = 96000;
+  audio.requestedBufferFrames = 64;
+  SelectAudioDeviceDraft(audio, audio.outputDeviceId, capabilities);
+  require(audio.requestedSampleRate == 96000 && audio.requestedBufferFrames == 64,
+          "reselecting the current device keeps the requested stream parameters");
+  capabilities.outputDevices.back().sampleRates.clear();
+  SelectAudioDeviceDraft(audio, audio.outputDeviceId, capabilities);
+  require(audio.requestedSampleRate == 96000,
+          "unavailable imported settings are not silently discarded on reselection");
+  SelectAudioDeviceDraft(audio, "builtin:output", capabilities);
+  require(audio.outputDeviceId == "builtin:output" && audio.requestedSampleRate == 0 &&
+              audio.requestedBufferFrames == 0, "a real device change resets unsupported values");
+  audio.requestedSampleRate = 48000;
+  audio.requestedBufferFrames = 128;
+  SelectAudioDeviceDraft(audio, "", capabilities);
+  require(audio.outputDeviceId.empty() && audio.requestedSampleRate == 48000 &&
+              audio.requestedBufferFrames == 128, "supported default settings remain selected");
+
+  const auto displays = desktopDisplayCapabilities();
+  player_settings::VideoSettings video;
+  video.width = 1350;
+  video.height = 850;
+  SelectDisplayDraft(video, video.displayIndex, displays);
+  require(video.width == 1350 && video.height == 850,
+          "reselecting a monitor keeps the custom window size");
+  SelectDisplayDraft(video, 2, displays);
+  require(video.displayIndex == 2 && video.width == 1920 && video.height == 1080,
+          "an unsupported size is replaced only on a real monitor change");
+  SelectDisplayDraft(video, 0, displays);
+  require(video.displayIndex == 0 && video.width == 1920 && video.height == 1080,
+          "a supported resolution survives a monitor change");
+  SelectDisplayDraft(video, 9, displays);
+  require(video.displayIndex == 0, "a disconnected monitor cannot replace the current draft");
+}
+
 void testKoreanDeviceChoicesPreserveDeviceNamesAndIds() {
   auto capabilities = desktopAudioCapabilities();
   capabilities.outputDevices[0].name = "Settings";
@@ -1089,6 +1128,7 @@ void testFailedDisplayApplyBlocksUntilRetryableRollbackFinishes() {
 
 int main() {
   testMonoAudioAppliesAndPersistsWithoutRestartingImportedStream();
+  testDeviceReselectionKeepsDependentDrafts();
   testKoreanDeviceChoicesPreserveDeviceNamesAndIds();
   testAudioModelPreservesUnavailableStableIdAndFriendlyLabels();
   testAudioModelKeepsUnknownLatencySeparateFromCallbackSize();

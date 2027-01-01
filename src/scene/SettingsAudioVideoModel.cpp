@@ -125,6 +125,35 @@ float sanitizeVolume(float value) {
 }
 } // namespace
 
+void SelectAudioDeviceDraft(player_settings::AudioSettings &draft,
+                            const std::string &id, const audio::Capabilities &capabilities) {
+  if (!capabilities.canSelectOutputDevice || draft.outputDeviceId == id) return;
+  const auto *device = findAudioDevice(capabilities, id);
+  if (!device) return;
+  draft.outputDeviceId = id;
+  if (capabilities.canSelectSampleRate &&
+      std::ranges::find(device->sampleRates, draft.requestedSampleRate) == device->sampleRates.end())
+    draft.requestedSampleRate = 0;
+  if (capabilities.canSelectBufferFrames &&
+      std::ranges::find(device->bufferFrames, draft.requestedBufferFrames) == device->bufferFrames.end())
+    draft.requestedBufferFrames = 0;
+}
+
+void SelectDisplayDraft(player_settings::VideoSettings &draft,
+                        int index, const display::Capabilities &capabilities) {
+  if (!capabilities.canSelectDisplay || draft.displayIndex == index) return;
+  const auto *target = findDisplay(capabilities, index);
+  if (!target) return;
+  draft.displayIndex = index;
+  if (!capabilities.canSelectResolution || target->resolutions.empty()) return;
+  if (std::ranges::none_of(target->resolutions, [&](const display::Resolution &mode) {
+        return mode.width == draft.width && mode.height == draft.height;
+      })) {
+    draft.width = target->resolutions.front().width;
+    draft.height = target->resolutions.front().height;
+  }
+}
+
 AudioControlModel
 BuildAudioControlModel(const player_settings::AudioSettings &intent,
                        const audio::Capabilities &capabilities,
