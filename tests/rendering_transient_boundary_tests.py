@@ -267,3 +267,46 @@ with tempfile.TemporaryDirectory(prefix='rendering-transient-boundary-') as dire
                      'success', 'legacy-batches', 'invalid-inputs', 'texture-coordinates'):
         subprocess.run([str(binary), scenario], check=True)
 print('Common transient allocation boundaries passed')
+
+# The pipeline outlives the bgfx context. Exercise its actual owner scope with
+# faults both during setup and later in the render loop.
+main = (root / 'src/main.cpp').read_text()
+start = main.index('  s_postProcess.init(')
+setup = main[start:main.index('  s_blurPass->setInputViews(', start)]
+assert main.count('s_postProcess.shutdown();') == 1
+lifetime = r'''
+#include "RAII.h"
+#include <cassert>
+namespace rendering { int render_width = 640, render_height = 360; }
+bool rendererAlive;
+struct Pass {} pass;
+Pass *s_blurPass = nullptr;
+struct Pipeline {
+  int releases = 0;
+  void init(int, int) {}
+  Pass *addBlurPass() { return &pass; }
+  void shutdown() { assert(rendererAlive); ++releases; }
+} s_postProcess;
+struct Cache { void invalidate() {} } s_fullscreenBgaCache;
+void run(int fault) {
+  PRODUCTION_SETUP
+  if (fault == 1) throw fault;
+  assert(s_blurPass == &pass);
+  if (fault == 2) throw fault;
+}
+int main() {
+  for (int fault = 0; fault <= 2; ++fault) {
+    rendererAlive = true;
+    try { run(fault); } catch (int) {}
+    rendererAlive = false;
+    assert(!s_blurPass && s_postProcess.releases == fault + 1);
+  }
+}
+'''.replace('PRODUCTION_SETUP', setup)
+with tempfile.TemporaryDirectory(prefix='postprocess-lifetime-') as directory:
+    cpp = Path(directory) / 'lifetime.cpp'
+    binary = Path(directory) / ('lifetime' + compiler.executable_suffix)
+    cpp.write_text(lifetime)
+    compiler.build([cpp], binary, directory, includes=[root / 'src'])
+    subprocess.run([str(binary)], check=True)
+print('Postprocessing releases resources before renderer shutdown')

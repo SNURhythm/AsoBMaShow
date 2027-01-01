@@ -922,6 +922,11 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
   rendering::PosTexVertex::init();
   rendering::PosTexCoord0Vertex::init();
   s_postProcess.init(rendering::render_width, rendering::render_height);
+  const auto postProcessCleanup = makeScopeExit([] {
+    s_blurPass = nullptr;
+    s_fullscreenBgaCache.invalidate();
+    s_postProcess.shutdown();
+  });
   s_blurPass = s_postProcess.addBlurPass();
   s_blurPass->setInputViews(
       std::vector<bgfx::ViewId>(rendering::kGameplayBgaInputViews.begin(),
@@ -2136,7 +2141,6 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
   }
   context.displaySettingsManager.reset();
   context.displayBackend.reset();
-  s_postProcess.shutdown();
   // bgfx::destroy(vbh);
   // bgfx::destroy(ibh);
 }
