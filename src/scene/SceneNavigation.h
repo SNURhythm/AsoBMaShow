@@ -24,6 +24,7 @@ private:
   Scene *scene_ = nullptr;
   FocusNavigation focus_;
   std::unique_ptr<NavigationInput> input_;
+  std::uint64_t inputProfileRevision_ = 0;
   std::uint64_t inputSubscription_ = 0;
   std::uint64_t deviceSubscription_ = 0;
   bool windowFocused_ = true;
@@ -31,6 +32,7 @@ private:
 
   bool enabled() const;
   std::vector<View *> roots() const;
+  void syncBindings();
   void startInputListening();
   void stopInputListening();
   bool processInput();

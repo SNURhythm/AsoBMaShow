@@ -63,6 +63,7 @@ struct ObservedRegistry {
 struct ApplicationContext {
   ObservedRegistry inputDeviceRegistry;
   ObservedRegistry &inputProfile = inputDeviceRegistry;
+  std::uint64_t inputProfileRevision = 0;
   struct {
     int skinMusicSelectInput = 0, skinMusicSelectScrollDurationLow = 300;
     int skinMusicSelectScrollDurationHigh = 50, skinMusicSelectAnalogTicksPerScroll = 3;
@@ -123,11 +124,13 @@ INTRO_METHODS
 struct SceneNavigation {
   explicit SceneNavigation(ApplicationContext &context) : context_(context) {}
   ~SceneNavigation();
+  void syncBindings();
   void startInputListening();
   void stopInputListening();
   bool enabled() const { return true; }
   ApplicationContext &context_;
   std::unique_ptr<NavigationInput> input_;
+  std::uint64_t inputProfileRevision_ = 0;
   std::uint64_t inputSubscription_ = 0, deviceSubscription_ = 0;
 };
 NAVIGATION_METHODS

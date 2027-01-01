@@ -36,6 +36,7 @@ public:
     int skinMusicSelectScrollDurationHigh = 50, skinMusicSelectAnalogTicksPerScroll = 3;
   } settings;
   InputProfile inputProfile = makeDefaultInputProfile();
+  std::uint64_t inputProfileRevision = 0;
   Backend *backend = nullptr;
   InputDeviceRegistry inputDeviceRegistry{{[this](input::InputBackendSink sink) {
     auto result = std::make_unique<Backend>(std::move(sink));
@@ -148,6 +149,29 @@ void controllerAndSceneChanges() {
   menu.navigation.detach(&menu.scene);
   menu.tap(button(2));
   CHECK(menu.starts == 1 && !menu.start.hasKeyboardFocus());
+}
+
+void activeProfileEditsRefreshTheAttachedMenu() {
+  Menu menu;
+  const auto east = button(SDL_GAMEPAD_BUTTON_EAST, input::DeviceClass::GameController);
+  menu.context.inputProfile.bindings.push_back(
+      {.action = {input::LogicalActionKind::Start}, .control = east});
+  ++menu.context.inputProfileRevision;
+  menu.tap(east);
+  CHECK(menu.starts == 1);
+  // A queued press from the old map must not fire after removing a binding.
+  menu.context.backend->send(east, true);
+  menu.context.inputDeviceRegistry.pump();
+  menu.context.inputProfile.bindings.pop_back();
+  ++menu.context.inputProfileRevision;
+  menu.navigation.update();
+  menu.tap(east);
+  CHECK(menu.starts == 1);
+  menu.context.inputProfile.bindings.push_back(
+      {.action = {input::LogicalActionKind::Lane, 0}, .control = east});
+  ++menu.context.inputProfileRevision;
+  menu.tap(east);
+  CHECK(menu.starts == 2);
 }
 
 void nativeSurfaceRetainsInputUntilTab() {
@@ -268,6 +292,7 @@ void editorOwnsText() {
 int main() {
   keyboardAndReplayVisibility();
   controllerAndSceneChanges();
+  activeProfileEditsRefreshTheAttachedMenu();
   nativeSurfaceRetainsInputUntilTab();
   shortcutPrecedence();
   keyboardLossAndPlaybackRecovery();

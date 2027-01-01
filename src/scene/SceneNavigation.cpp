@@ -31,19 +31,27 @@ std::vector<View *> SceneNavigation::roots() const {
   return result;
 }
 
-void SceneNavigation::startInputListening() {
-  if (input_) return;
+void SceneNavigation::syncBindings() {
+  if (input_ && inputProfileRevision_ == context_.inputProfileRevision) return;
   const auto &settings = context_.settings;
   input_ = std::make_unique<NavigationInput>(context_.inputProfile, MusicSelectInputProcessorConfig{
       .layout = musicSelectKeyLayoutForConfig(settings.skinMusicSelectInput),
       .scrollDurationLowMillis = settings.skinMusicSelectScrollDurationLow,
       .scrollDurationHighMillis = settings.skinMusicSelectScrollDurationHigh,
       .analogTicksPerScroll = settings.skinMusicSelectAnalogTicksPerScroll});
+  inputProfileRevision_ = context_.inputProfileRevision;
+}
+
+void SceneNavigation::startInputListening() {
+  if (input_) return;
+  syncBindings();
   auto &registry = context_.inputDeviceRegistry;
   inputSubscription_ = registry.subscribeInput([this](const input::PhysicalInputEvent &event) {
     // Keyboard events go through handleEvent with their modifiers and IME state.
-    if (event.control.deviceClass != input::DeviceClass::Keyboard && enabled())
+    if (event.control.deviceClass != input::DeviceClass::Keyboard && enabled()) {
+      syncBindings();
       input_->consumeController(event);
+    }
   });
   deviceSubscription_ = registry.subscribeDevices([this](const input::InputDeviceSnapshot &device) {
     if (!device.connected) input_->disconnectDevice(device.stableId);
@@ -110,12 +118,14 @@ bool SceneNavigation::handleEvent(const SDL_Event &event) {
       if (event.key.repeat) return true;
     }
   }
+  syncBindings();
   input_->consumeKey(event.key);
   return processInput();
 }
 
 bool SceneNavigation::processInput() {
   if (!input_) return false;
+  syncBindings();
   const auto frame = input_->takeFrame(SDL_GetTicks());
   if (!frame.rows && frame.command == A::None && frame.shortcuts.empty()) return false;
   // A discrete command is targeted at the currently visible control. A last

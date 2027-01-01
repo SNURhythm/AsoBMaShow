@@ -168,6 +168,7 @@ public:
   std::unique_ptr<ir::IrCredentialBackend> irCredentialBackend;
   AppSettings settings;
   InputProfile inputProfile;
+  std::uint64_t inputProfileRevision = 0;
   ChartRepository chartRepository;
   ScoreRepository scoreRepository;
   ReplayRepository replayRepository;
@@ -742,6 +743,9 @@ public:
       if (saved) {
         inputDeviceRegistry.setGyroscopeBindingsPresent(
             candidate.hasGyroscopeBindings());
+        // Binding edits install the saved candidate synchronously before
+        // the next navigation event. Saving the current profile is a flush.
+        if (&candidate != &inputProfile) ++inputProfileRevision;
       }
       return saved;
     };
@@ -774,6 +778,7 @@ public:
             return false;
           }
           inputProfile = loaded.profile;
+          ++inputProfileRevision;
           inputDeviceRegistry.configureGyroscopeTurntable(
               inputProfile.gyroscopeTurntable);
           inputDeviceRegistry.setGyroscopeBindingsPresent(
@@ -789,6 +794,7 @@ public:
                     "Unable to restore the previous input profile."));
           }
           inputProfile = loaded.profile;
+          ++inputProfileRevision;
           inputDeviceRegistry.configureGyroscopeTurntable(
               inputProfile.gyroscopeTurntable);
           inputDeviceRegistry.setGyroscopeBindingsPresent(

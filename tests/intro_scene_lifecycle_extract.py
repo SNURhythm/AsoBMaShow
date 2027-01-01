@@ -20,7 +20,8 @@ def main():
         "IntroScene::~IntroScene()", "void IntroScene::cleanupScene()")))
     navigation = (args.root / "src/scene/SceneNavigation.cpp").read_text()
     fixture = fixture.replace("NAVIGATION_METHODS", "\n".join(extract(navigation, signature) for signature in (
-        "SceneNavigation::~SceneNavigation()", "void SceneNavigation::startInputListening()",
+        "SceneNavigation::~SceneNavigation()", "void SceneNavigation::syncBindings()",
+        "void SceneNavigation::startInputListening()",
         "void SceneNavigation::stopInputListening()")))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(fixture)
