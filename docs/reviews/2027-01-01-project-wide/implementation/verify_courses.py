@@ -41,7 +41,7 @@ def recipe():
     ]
 
 
-def mixed_header_fixture(root):
+def extended_course_fixture(root):
     # Extend only the generator, never either version of the implementation.
     # Keep the input and note count fixed. The second file begins with a BOM.
     source = (PROBES / "course_profiles.cc").read_text()
@@ -62,8 +62,22 @@ def mixed_header_fixture(root):
   }
 """
     anchor = "  const auto diagnostic = watch.diagnostic;"
+    source = replace_one(source, anchor, checks + anchor)
+    # This runs only in a new process with no handles on the synthetic DBs.
+    upgrade = r"""
+  if (std::getenv("PROBE_166")) {
+    testflight166::install("score.db", "scores.sql");
+    testflight166::install("replay.db", "replays.sql");
+    require(query("score.db", "PRAGMA user_version") == 14 &&
+            query("replay.db", "PRAGMA user_version") == 19, "release schema versions");
+    ScoreRepository scores("score.db");
+    require(scores.EnsureSchema(), "migrate synthetic course scores");
+  }
+"""
+    anchor = '  std::ifstream("attempt.txt") >> attempt >> fingerprint;'
     output = root / "course_profiles.cc"
-    output.write_text('#include <cstdlib>\n' + replace_one(source, anchor, checks + anchor))
+    output.write_text('#include <cstdlib>\n#include "tests/support/TestFlight166Fixture.h"\n' +
+                      replace_one(source, anchor, upgrade + anchor))
     return output
 
 
@@ -90,7 +104,7 @@ def compile_version(work, name, revision, flags):
         "replay/ReplayCapabilities.cpp", "input/InputDeviceRegistry.cpp",
         "input/InputDeviceIdentity.cpp", "input/SDLInputBackend.cpp",
         "i18n/Localization.cpp", "text/Utf8.cpp"))
-    sources.add(PROBES / "course_profiles.cc" if name == "baseline" else mixed_header_fixture(root))
+    sources.add(PROBES / "course_profiles.cc" if name == "baseline" else extended_course_fixture(root))
     cpp, c, link = flags
 
     def compile_one(row):
@@ -98,11 +112,11 @@ def compile_version(work, name, revision, flags):
         obj = root / f"{index}.o"
         args = c if path.suffix == ".c" else cpp
         subprocess.run([*args, f"-I{root}", f"-I{root / 'src'}", f"-I{root / 'tests'}",
-                        "-g0", "-O0", "-c", path, "-o", obj], cwd=BUILD, check=True)
+                        "-g0", "-O0", "-UNDEBUG", "-c", path, "-o", obj], cwd=BUILD, check=True)
         return obj
 
     print(f"building {name} {revision} ({len(sources)} units)", flush=True)
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         objects = list(pool.map(compile_one, enumerate(sorted(sources))))
     output = work / name
     args = link.copy()
@@ -115,13 +129,19 @@ def verify(work):
     env = dict(os.environ, HOME=str(work), TMPDIR=str(work))
 
     env.pop("PROBE_BOM", None)
+    env.pop("PROBE_166", None)
 
-    def run(writer, reader, *, mixed=False):
+    def run(writer, reader, *, mixed=False, upgrade=False):
         folder = work / (writer + ("-mixed" if mixed else "-profiles"))
         folder.mkdir(exist_ok=True)
-        print(f"writer={writer} reader={reader} mixed={mixed}", flush=True)
+        print(f"writer={writer} reader={reader} mixed={mixed} upgrade={upgrade}", flush=True)
+        options = dict(env)
+        if mixed:
+            options["PROBE_BOM"] = "1"
+        if upgrade:
+            options["PROBE_166"] = "1"
         subprocess.run([work / reader, writer, reader], cwd=folder, check=True, timeout=120,
-                       env=dict(env, PROBE_BOM="1") if mixed else env)
+                       env=options)
         return folder
 
     old = run("baseline", "baseline")
@@ -131,6 +151,11 @@ def verify(work):
         if saved_data(old) != before:
             raise RuntimeError("An old result, stage, reference, score or BRD changed")
         print(f"verified open {count} with 11 profiles, 22 stages and 3 original BRDs", flush=True)
+    for count in (1, 2):
+        run("baseline", "candidate", upgrade=count == 1)
+        if saved_data(old) != before:
+            raise RuntimeError("Release profile upgrade changed a saved value or attachment")
+        print(f"verified release migration open {count} from score v14 and replay v19", flush=True)
     for mixed in (False, True):
         new = run("candidate", "candidate", mixed=mixed)
         if len(list(new.rglob("*.brd"))) != 11:
