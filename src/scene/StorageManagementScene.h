@@ -40,6 +40,7 @@ private:
   void RefreshRows();
   void RefreshState();
   void InvalidatePreflight();
+  void ResumeMeasurements();
   void Measure(bool selectedOnly);
   void ReviewOrApply();
   void ToggleGroup(const Track &);
@@ -60,6 +61,7 @@ private:
   std::map<std::string, storage_management::GroupStorageMeasurement> measurements_;
   storage_management::StorageInventoryTask inventoryTask_;
   std::optional<storage_management::StoragePreflight> preflight_;
+  storage_management::StorageReason preflightFailure_ = storage_management::StorageReason::None;
   std::map<std::string, storage_management::StorageGroupSource> measurementSources_;
   std::set<std::string> pendingMeasurements_;
   std::vector<std::filesystem::path> pathAccessRoots_;

@@ -3,6 +3,14 @@
 #include <set>
 #include <utility>
 namespace storage_management {
+namespace {
+// Group and generation are fixed by the worker's state.
+bool sameMeasurement(const GroupStorageMeasurement &a, const GroupStorageMeasurement &b) {
+  return a.root == b.root && a.sourceKind == b.sourceKind && a.sourceIdentity == b.sourceIdentity &&
+      a.totalBytes == b.totalBytes && a.audioBytes == b.audioBytes && a.videoBytes == b.videoBytes &&
+      a.imageBytes == b.imageBytes && a.reason.code == b.reason.code && a.reason.detail == b.reason.detail;
+}
+}
 StorageInventoryTask::StorageInventoryTask(StorageInventoryTaskBuilders builders) : builders_(std::move(builders)) {
   if (!builders_.measurements) builders_.measurements = [](const auto &request, auto check, auto publish, auto stop) {
     StorageScanDependencies deps; deps.limits.stopToken = stop; deps.limits.scratchRoot = request.scanScratchRoot;
@@ -40,10 +48,13 @@ void StorageInventoryTask::Start(InventoryRequest request, StorageInventoryMode 
       {
         std::lock_guard lock(state->mutex);
         for (const auto &row : rows) if (groups.contains(row.groupId)) {
-          auto &measurement = state->measurements[row.groupId]; measurement = row; measurement.generation = state->generation;
+          auto [it, inserted] = state->measurements.try_emplace(row.groupId);
+          if (!inserted && sameMeasurement(it->second, row)) continue;
+          it->second = row; it->second.generation = state->generation;
+          state->pending.insert(row.groupId);
         }
         const auto now = builders.now();
-        if (notify && (!state->notified || now - *state->notified >= std::chrono::milliseconds(100))) {
+        if (notify && !state->pending.empty() && (!state->notified || now - *state->notified >= std::chrono::milliseconds(100))) {
           state->notified = now; wake = true;
         }
       }
@@ -63,10 +74,13 @@ void StorageInventoryTask::Start(InventoryRequest request, StorageInventoryMode 
         result.preflight = std::move(preflight);
       }
     } catch (...) {
-      std::vector<GroupStorageMeasurement> failed;
-      for (const auto &group : request.groups) failed.push_back({.groupId = group.groupId, .root = group.path,
-          .reason = {StorageReason::IoError, "Could not measure folder"}, .sourceKind = group.sourceKind});
-      queue(failed, false);
+      result.failure = StorageReason::IoError;
+      if (mode == StorageInventoryMode::Measurements) {
+        std::vector<GroupStorageMeasurement> failed;
+        for (const auto &group : request.groups) failed.push_back({.groupId = group.groupId, .root = group.path,
+            .reason = {StorageReason::IoError, "Could not measure folder"}, .sourceKind = group.sourceKind});
+        queue(failed, false);
+      }
     }
     if (stop.stop_requested()) return;
     {
@@ -79,11 +93,14 @@ void StorageInventoryTask::Start(InventoryRequest request, StorageInventoryMode 
     const auto &failed = pending ? *pending : request;
     {
       std::lock_guard lock(state_->mutex);
-      for (const auto &group : failed.groups) state_->measurements[group.groupId] = {
+      if (mode == StorageInventoryMode::Measurements) for (const auto &group : failed.groups) {
+        state_->pending.insert(group.groupId);
+        state_->measurements[group.groupId] = {
           .groupId = group.groupId, .root = group.path,
           .reason = {StorageReason::IoError, "Could not start folder scan. Try again."},
           .sourceKind = group.sourceKind, .generation = state_->generation};
-      state_->result = StorageInventoryTaskResult{.mode = mode}; state_->finished = true;
+      }
+      state_->result = StorageInventoryTaskResult{.mode = mode, .failure = StorageReason::IoError}; state_->finished = true;
     }
     builders_.wake();
   }
@@ -96,10 +113,15 @@ std::vector<GroupStorageMeasurement> StorageInventoryTask::TakeMeasurements() {
   std::lock_guard lock(state_->mutex);
   const auto now = builders_.now();
   if (!state_->finished && state_->published && now - *state_->published < std::chrono::milliseconds(100)) return rows;
-  if (state_->measurements.empty()) return rows;
-  rows.reserve(state_->measurements.size());
-  for (auto &[id, row] : state_->measurements) rows.push_back(std::move(row));
-  state_->measurements.clear(); state_->published = now;
+  rows.reserve(state_->pending.size());
+  for (const auto &id : state_->pending) {
+    auto &row = state_->measurements.at(id);
+    if (state_->finished) rows.push_back(std::move(row));
+    else rows.push_back(row);
+  }
+  if (state_->finished) state_->measurements.clear();
+  if (!rows.empty()) state_->published = now;
+  state_->pending.clear();
   return rows;
 }
 std::optional<StorageInventoryTaskResult> StorageInventoryTask::TakeResult() {

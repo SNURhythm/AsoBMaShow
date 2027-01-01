@@ -343,8 +343,10 @@ struct StorageManagementScene : SettingsScene {
   std::vector<Track> groups_;
   struct InventoryTask {
     int starts = 0;
-    void StartMeasurements(int) { ++starts; }
-    void StartPreflight(int) { ++starts; }
+    std::vector<Track> measured;
+    void StartMeasurements(const std::vector<Track> &groups) { ++starts; measured = groups; }
+    void StartPreflight(const std::vector<Track> &) { ++starts; }
+    void Cancel() {}
   } inventoryTask_;
   struct Selection { std::vector<Track> SelectedGroups() const { return {}; } } selection_;
   bool measuring_ = false, measuringSelection_ = false;
@@ -352,7 +354,11 @@ struct StorageManagementScene : SettingsScene {
   StorageManagementScene(ApplicationContext &context, SceneReturnTarget value)
       : SettingsScene(context), target(std::move(value)) {}
   void GoBack() { ++backCount; }
-  int RequestFor(const std::vector<Track> &) const { return 0; }
+  std::optional<int> preflight_;
+  storage_management::StorageReason preflightFailure_ = storage_management::StorageReason::None;
+  std::vector<Track> RequestFor(const std::vector<Track> &tracks) const { return tracks; }
+  void InvalidatePreflight();
+  void ResumeMeasurements();
   void RefreshState() {}
   void MeasureGroups(const std::set<std::string> &);
   void Measure(bool);
@@ -373,6 +379,18 @@ void testStorageMeasurementRespectsRetainedMaintenance() {
   context.storageMaintenanceActive = false;
   scene.MeasureGroups({"group"});
   assert(scene.inventoryTask_.starts == 1 && scene.measuring_);
+  scene.groups_.push_back({"pending"});
+  scene.pendingMeasurements_ = {"pending", "removed"};
+  scene.Measure(true);
+  assert(scene.inventoryTask_.starts == 2 && scene.measuringSelection_);
+  assert(scene.pendingMeasurements_.contains("pending"));
+  scene.InvalidatePreflight();
+  assert(scene.inventoryTask_.starts == 3 && !scene.measuringSelection_ &&
+      scene.inventoryTask_.measured.size() == 1 && scene.inventoryTask_.measured.front().groupId == "pending");
+  scene.Measure(true);
+  scene.ResumeMeasurements();
+  assert(scene.inventoryTask_.starts == 5 && scene.inventoryTask_.measured.size() == 1 &&
+      scene.inventoryTask_.measured.front().groupId == "pending");
 }
 void SettingsScene::openStorage() {
   defer(PRODUCTION_STORAGE_OPEN, 0, true);

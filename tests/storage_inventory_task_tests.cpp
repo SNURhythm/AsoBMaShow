@@ -46,6 +46,38 @@ void measurementsArriveBeforeScanCompletion() {
   require(done->complete && !done->preflight && task.TakeMeasurements().size() == 1, "completion flushes final rows");
   require(wakes <= 2, "bursts notify once plus completion");
 }
+void completionPublishesOnlyChangedMeasurements() {
+  for (bool consume : {false, true}) {
+    std::latch ready(1), release(1);
+    InventoryRequest request;
+    StorageMeasurements measured;
+    for (int i = 0; i < 200; ++i) {
+      auto id = std::to_string(i);
+      request.groups.push_back({id, "/song"});
+      measured.groups.push_back({.groupId = id, .root = "/song", .totalBytes = 100, .sourceIdentity = "old"});
+    }
+    StorageInventoryTask task({.measurements = [&](const auto &, auto, auto publish, auto) {
+      publish(measured.groups);
+      ready.count_down(); release.wait();
+      measured.groups[0].sourceIdentity = "new";
+      measured.groups[1].totalBytes = 99;
+      return measured;
+    }, .wake = [] {}});
+    task.StartMeasurements(request);
+    ready.wait();
+    auto rows = consume ? task.TakeMeasurements() : std::vector<GroupStorageMeasurement>{};
+    release.count_down();
+    while (!task.TakeResult()) std::this_thread::yield();
+    const auto final = task.TakeMeasurements();
+    require(final.size() == (consume ? 2u : 200u), "completion suppresses previously delivered rows");
+    std::map<std::string, GroupStorageMeasurement> combined;
+    for (const auto &row : rows) combined[row.groupId] = row;
+    for (const auto &row : final) combined[row.groupId] = row;
+    require(combined.size() == 200 && combined.at("0").sourceIdentity == "new" &&
+        combined.at("1").totalBytes == 99 && combined.at("199").totalBytes == 100 &&
+        combined.at("1").generation == combined.at("199").generation, "final values retain size and provenance");
+  }
+}
 void selectedReviewCancelsUnrelatedScan() {
   std::latch entered(1);
   bool cancelled = false;
@@ -104,11 +136,14 @@ void startupFailuresPublishUnavailableAndAllowRetry() {
       const auto result = task.TakeResult();
       const auto rows = task.TakeMeasurements();
       require(result && result->mode == mode && !result->complete && !result->cancelled && !result->preflight &&
-          rows.size() == 1 && rows.front().groupId == "folder" && !rows.front().totalBytes &&
-          rows.front().reason.code == StorageReason::IoError && !rows.front().reason.detail.empty() &&
-          runs == priorRuns && wakes == priorWakes + 1,
-          "failed startup finishes with unavailable rows and wakes the scene without running a builder");
-      const auto generation = rows.front().generation;
+          result->failure == StorageReason::IoError && runs == priorRuns && wakes == priorWakes + 1,
+          "failed startup publishes an operation error without running a builder");
+      if (mode == StorageInventoryMode::Measurements)
+        require(rows.size() == 1 && rows.front().groupId == "folder" && !rows.front().totalBytes &&
+            rows.front().reason.code == StorageReason::IoError && !rows.front().reason.detail.empty(),
+            "measurement startup failure publishes unavailable rows");
+      else require(rows.empty(), "review startup failure cannot replace measured sizes");
+      const auto generation = rows.empty() ? 0 : rows.front().generation;
       start({.groups = {{"folder", "/folder"}}});
       std::optional<StorageInventoryTaskResult> retried;
       while (!(retried = task.TakeResult())) std::this_thread::yield();
@@ -122,6 +157,24 @@ void startupFailuresPublishUnavailableAndAllowRetry() {
     }
     failedStartupAllocation = static_cast<std::size_t>(-1);
   }
+}
+void failedReviewPreservesMeasuredSizes() {
+  StorageInventoryTask task({.measurements = [](const auto &, auto, auto, auto) {
+    return StorageMeasurements{.groups = {{.groupId = "song", .totalBytes = 128, .sourceIdentity = "known"}}};
+  }, .preflight = [](const auto &, auto, auto) -> StoragePreflight {
+    throw std::runtime_error("review failed");
+  }, .wake = [] {}});
+  InventoryRequest request{.groups = {{"song", "/song"}}};
+  task.StartMeasurements(request);
+  while (!task.TakeResult()) std::this_thread::yield();
+  const auto measured = task.TakeMeasurements();
+  task.StartPreflight(request);
+  std::optional<StorageInventoryTaskResult> done;
+  while (!(done = task.TakeResult())) std::this_thread::yield();
+  require(measured.size() == 1 && measured.front().totalBytes == 128 &&
+      measured.front().sourceIdentity == "known" && !done->complete &&
+      done->failure == StorageReason::IoError && task.TakeMeasurements().empty(),
+      "review errors are reported separately without overwriting successful measurements");
 }
 void failuresRemainUnavailable() {
   StorageInventoryTask task({.measurements = [](const auto &, auto, auto, auto) -> StorageMeasurements {
@@ -137,7 +190,7 @@ void failuresRemainUnavailable() {
 }
 }
 int RunStorageInventoryTaskTests() {
-  try { startupFailuresPublishUnavailableAndAllowRetry(); measurementsArriveBeforeScanCompletion(); selectedReviewCancelsUnrelatedScan(); failuresRemainUnavailable(); }
+  try { startupFailuresPublishUnavailableAndAllowRetry(); measurementsArriveBeforeScanCompletion(); completionPublishesOnlyChangedMeasurements(); selectedReviewCancelsUnrelatedScan(); failedReviewPreservesMeasuredSizes(); failuresRemainUnavailable(); }
   catch (const std::exception &error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }
   return 0;
 }

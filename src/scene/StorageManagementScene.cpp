@@ -272,7 +272,10 @@ void StorageManagementScene::BuildView() {
   controls->addView(apply_);
   cancel_ = button("storage.ui.cancel", [this] {
     if (context.storageTask && shownTask_.running) context.storageTask->RequestCancel();
-    else { inventoryTask_.Cancel(); measuring_ = false; pendingMeasurements_.clear(); InvalidatePreflight(); RefreshState(); }
+    else {
+      if (!measuringSelection_) { inventoryTask_.Cancel(); measuring_ = false; pendingMeasurements_.clear(); }
+      InvalidatePreflight(); RefreshState();
+    }
   }, nullptr, 22, ActionCategory::Caution);
   controls->addView(cancel_);
   reportText_ = text("", 20);
@@ -317,7 +320,7 @@ InventoryRequest StorageManagementScene::RequestFor(const std::vector<Track> &tr
 }
 void StorageManagementScene::ReloadGroups(bool invalidateAll) {
   inventoryTask_.Cancel();
-  preflight_.reset(); measuring_ = false;
+  preflight_.reset(); preflightFailure_ = StorageReason::None; measuring_ = false;
   const auto changes = context.chartRepository.GetLibraryChangesSince(libraryRevision_);
   libraryRevision_ = changes.revision;
   measurementRevision_ = context.storageMeasurementRevision;
@@ -390,9 +393,11 @@ void StorageManagementScene::MeasureGroups(const std::set<std::string> &ids) {
 void StorageManagementScene::Measure(bool selectedOnly) {
   if (context.storageMaintenanceActive) return;
   measuring_ = true; measuringSelection_ = selectedOnly;
-  pendingMeasurements_.clear();
-  if (selectedOnly) inventoryTask_.StartPreflight(RequestFor(selection_.SelectedGroups()));
-  else {
+  if (selectedOnly) {
+    preflightFailure_ = storage_management::StorageReason::None;
+    inventoryTask_.StartPreflight(RequestFor(selection_.SelectedGroups()));
+  } else {
+    pendingMeasurements_.clear();
     for (const auto &group : groups_) pendingMeasurements_.insert(group.groupId);
     inventoryTask_.StartMeasurements(RequestFor(groups_));
   }
@@ -401,7 +406,6 @@ void StorageManagementScene::Measure(bool selectedOnly) {
 void StorageManagementScene::ApplyReport(const StorageReport &report) {
   preflight_.reset();
   inventoryTask_.Cancel(); measuring_ = false;
-  pendingMeasurements_.clear();
   const auto changed = ApplyStorageReportMeasurements(measurements_, RequestFor(groups_).groups, report);
   if (!report.recoveryRequired) {
     pendingMeasurements_.insert(changed.begin(), changed.end());
@@ -410,9 +414,13 @@ void StorageManagementScene::ApplyReport(const StorageReport &report) {
   RefreshRows();
   if (!report.recoveryRequired) MeasureGroups(pendingMeasurements_);
 }
+void StorageManagementScene::ResumeMeasurements() {
+  measuring_ = false; measuringSelection_ = false;
+  if (!pendingMeasurements_.empty()) MeasureGroups(pendingMeasurements_);
+}
 void StorageManagementScene::InvalidatePreflight() {
-  preflight_.reset();
-  if (measuring_ && measuringSelection_) { inventoryTask_.Cancel(); measuring_ = false; }
+  preflight_.reset(); preflightFailure_ = storage_management::StorageReason::None;
+  if (measuring_ && measuringSelection_) { inventoryTask_.Cancel(); ResumeMeasurements(); }
 }
 void StorageManagementScene::ToggleGroup(const Track &track) {
   if (shownTask_.running) return;
@@ -535,6 +543,8 @@ void StorageManagementScene::RefreshState() {
       summary += std::string("\n") + i18n::tr("storage.ui.confirm_delete_video");
     summary += std::string("\n") + i18n::tr("storage.ui.confirm_cancel");
     preflightText_->setText(summary);
+  } else if (preflightFailure_ != StorageReason::None) {
+    preflightText_->setText(std::string(i18n::tr("storage.ui.review")) + " · " + reason(preflightFailure_));
   } else preflightText_->setText(i18n::tr("storage.ui.folder_scope"));
   std::string status;
   if (shownTask_.recoveryRequired) status = i18n::tr("storage.ui.recovery_required");
@@ -617,8 +627,13 @@ void StorageManagementScene::update(float) {
   publish(inventoryTask_.TakeMeasurements());
   if (auto result = inventoryTask_.TakeResult()) {
     publish(inventoryTask_.TakeMeasurements()); // Completion flushes the last throttled batch.
-    measuring_ = false; pendingMeasurements_.clear();
-    if (result->mode == StorageInventoryMode::Preflight) preflight_ = std::move(result->preflight);
+    if (result->mode == StorageInventoryMode::Preflight) {
+      preflight_ = std::move(result->preflight);
+      preflightFailure_ = result->failure;
+      ResumeMeasurements();
+    } else {
+      measuring_ = false; pendingMeasurements_.clear();
+    }
     rowsChanged = true;
   }
   if (rowsChanged) RefreshRows();

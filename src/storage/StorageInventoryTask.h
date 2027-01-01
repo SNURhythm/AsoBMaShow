@@ -4,6 +4,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 
 namespace storage_management {
@@ -12,6 +13,7 @@ struct StorageInventoryTaskResult {
   StorageInventoryMode mode = StorageInventoryMode::Measurements;
   bool complete = false, cancelled = false;
   std::optional<StoragePreflight> preflight;
+  StorageReason failure = StorageReason::None;
 };
 struct StorageInventoryTaskBuilders {
   std::function<StorageMeasurements(const InventoryRequest &, Checkpoint, MeasurementCallback, std::stop_token)> measurements;
@@ -35,6 +37,7 @@ private:
   struct State {
     std::mutex mutex;
     std::map<std::string, GroupStorageMeasurement> measurements;
+    std::set<std::string> pending;
     std::optional<StorageInventoryTaskResult> result;
     std::optional<std::chrono::steady_clock::time_point> published, notified;
     bool finished = false;
