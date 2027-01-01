@@ -432,6 +432,9 @@ ProfileSessionCoordinator::switchTo(std::string_view requestedProfileId,
   }
   const auto replayReconciliation = replay::reconcileProfileReplayFiles(
       replay_, std::chrono::system_clock::now() - std::chrono::hours(24));
+  if (const auto notice = replayReconciliation.manualCleanupNotice(); !notice.empty()) {
+    SDL_Log("%s", notice.c_str());
+  }
   for (const auto &failure : replayReconciliation.failures) {
     SDL_Log("Replay reconciliation deferred after profile switch: %s",
             failure.c_str());

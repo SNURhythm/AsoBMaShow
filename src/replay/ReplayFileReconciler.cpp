@@ -54,7 +54,6 @@ ReplayFileReconciliationReport ReplayFileReconciler::reconcile(
       ++report.tombstonesFound;
       if (entry.cleanup.manualOnly) {
         report.manualCleanup.push_back(
-            "Replay could not be verified. Check manually: " +
             entry.reference.metadata.relativePath.generic_string());
         continue;
       }

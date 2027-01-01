@@ -883,7 +883,47 @@ void testCleanupDoesNotRetryUnverifiableOversizedFiles() {
   assert(cleanup().manualCleanup.size() == 1 && std::filesystem::exists(path));
   std::filesystem::remove(path);
   const auto empty = cleanup();
-  assert(empty.failures.empty() && empty.manualCleanup.empty());
+  assert(empty.failures.empty() && empty.manualCleanup.empty() &&
+         empty.manualCleanupNotice().empty());
+}
+
+void testOlderOversizedTombstonesHaveABoundedManualNotice() {
+  TemporaryDirectory temporary;
+  const auto database = temporary.path / "replays.db";
+  std::filesystem::path relative;
+  {
+    ReplayRepository repository(database);
+    assert(repository.EnsureSchema());
+    replay::ReplayFileStore store(temporary.path);
+    relative = installResult(repository, store, 1, 'a').reference.metadata.relativePath;
+    std::filesystem::resize_file(temporary.path / relative,
+                                 replay::kReplayLimits.maxCompressedBytes + 1);
+  }
+  // Older builds only wrote the deletion flag, without an observation table.
+  sqlite3 *db = nullptr;
+  assert(sqlite3_open(database.string().c_str(), &db) == SQLITE_OK);
+  assert(sqlite3_exec(db, "UPDATE modern_replay_files SET user_deleted=1",
+                      nullptr, nullptr, nullptr) == SQLITE_OK);
+  assert(sqlite3_close(db) == SQLITE_OK);
+  ReplayRepository reopened(database);
+  assert(reopened.EnsureSchema());
+  auto report = replay::reconcileProfileReplayFiles(
+      reopened, std::chrono::system_clock::now());
+  const auto notice = report.manualCleanupNotice();
+  assert(report.failures.empty() && report.filesRemoved == 0 &&
+         std::filesystem::exists(temporary.path / relative));
+  assert(notice.find(relative.generic_string()) != std::string::npos &&
+         notice.find("size") != std::string::npos &&
+         notice.find(temporary.path.string()) == std::string::npos);
+  report.manualCleanup.assign(10000, relative.generic_string());
+  const auto many = report.manualCleanupNotice();
+  assert(many.find("10000") != std::string::npos && many.size() < 700);
+  report.manualCleanup = {(temporary.path / relative).string(), "replay/private-name.brd"};
+  const auto unsafe = report.manualCleanupNotice();
+  assert(unsafe.find(temporary.path.string()) == std::string::npos &&
+         unsafe.find("private-name") == std::string::npos);
+  report.manualCleanup = {"replay" + std::string(10000, '/') + relative.filename().string()};
+  assert(report.manualCleanupNotice().size() < 700);
 }
 
 void testActionInspectionProjectsRecordCapabilitiesWithoutMaterialization() {
@@ -929,6 +969,7 @@ int main() {
   testCleanupEvidenceIsCommittedWithTheDeletion();
   testReopenedCleanupUsesTheObservedOccupant();
   testCleanupDoesNotRetryUnverifiableOversizedFiles();
+  testOlderOversizedTombstonesHaveABoundedManualNotice();
   testActionInspectionProjectsRecordCapabilitiesWithoutMaterialization();
   return 0;
 }

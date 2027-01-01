@@ -2404,6 +2404,9 @@ int run() {
                 const auto report = replay::reconcileProfileReplayFiles(
                     context.replayRepository,
                     std::chrono::system_clock::now() - std::chrono::hours(24));
+                if (const auto notice = report.manualCleanupNotice(); !notice.empty()) {
+                  SDL_Log("%s", notice.c_str());
+                }
                 for (const auto &failure : report.failures) {
                   SDL_Log("Replay reconciliation deferred: %s",
                           failure.c_str());

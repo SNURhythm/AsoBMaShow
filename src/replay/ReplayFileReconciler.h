@@ -46,8 +46,10 @@ struct ReplayFileReconciliationReport {
   std::size_t attachedReservationsFound = 0;
   std::size_t unassociatedFilesRemoved = 0;
   std::size_t reservationsReleased = 0;
-  std::vector<std::string> manualCleanup;
+  std::vector<std::string> manualCleanup; // Profile-relative BRD paths.
   std::vector<std::string> failures;
+
+  [[nodiscard]] std::string manualCleanupNotice() const;
 };
 
 class ReplayFileReconciler {

@@ -1,8 +1,28 @@
 #include "ReplayFileReconciler.h"
 
+#include "BeatorajaReplayPath.h"
 #include "ReplayFileStore.h"
 
+#include <algorithm>
+
 namespace replay {
+
+std::string ReplayFileReconciliationReport::manualCleanupNotice() const {
+  if (manualCleanup.empty()) return {};
+  auto message = "BRD size or identity could not be verified. Files left for manual review: " +
+                 std::to_string(manualCleanup.size());
+  // One bounded notice per startup or profile switch. Never include a
+  // profile root, arbitrary filename or database diagnostic in the log.
+  const auto count = std::min<std::size_t>(manualCleanup.size(), 2);
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::filesystem::path path(manualCleanup[i]);
+    std::string diagnostic;
+    if (isCanonicalReplayRelativePath(path, diagnostic)) {
+      message += " replay/" + path.filename().string();
+    }
+  }
+  return message;
+}
 
 ReplayFileReconciliationReport reconcileProfileReplayFiles(
     ReplayRepository &repository,
