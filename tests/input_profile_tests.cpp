@@ -884,6 +884,23 @@ int main() {
                 mediaAgain.profile.bindings[1].control.index == media.profile.bindings[1].control.index,
             "SDL3 bindings are not migrated a second time");
 
+    for (const int schema : {10, 12}) {
+      writeFile(mediaPath, "{\"schemaVersion\":" + std::to_string(schema) + R"(,"bindings":[
+        {"id":"a","scope":{"player":1,"keyMode":7},"action":{"kind":"lane","lane":0},
+         "control":{"deviceId":"keyboard","deviceClass":"keyboard","kind":"key","index":261}},
+        {"id":"b","scope":{"player":1,"keyMode":7},"action":{"kind":"lane","lane":1},
+         "control":{"deviceId":"keyboard","deviceClass":"keyboard","kind":"key","index":262}},
+        {"id":"c","scope":{"player":1,"keyMode":7},"action":{"kind":"lane","lane":2},
+         "control":{"deviceId":"keyboard","deviceClass":"keyboard","kind":"key","index":271}}
+      ]})");
+      const auto keys = InputProfileStore::load(mediaPath).profile.bindings;
+      require(keys.size() == 3 &&
+                  keys[0].control.index == (schema == 10 ? SDL_SCANCODE_MEDIA_PLAY : 261) &&
+                  keys[1].control.index == (schema == 10 ? SDL_SCANCODE_MUTE : SDL_SCANCODE_MEDIA_PLAY) &&
+                  keys[2].control.index == (schema == 10 ? SDL_SCANCODE_AC_FORWARD : SDL_SCANCODE_MEDIA_PLAY_PAUSE),
+              "old media codes migrate once while stored SDL3 Play and Play/Pause stay distinct");
+    }
+
     require(InputProfileStore::load(testRoot).status == InputProfileLoadStatus::IoError,
             "an unreadable input path does not prove profile corruption");
     const auto malformedPath = testRoot / "malformed.json";

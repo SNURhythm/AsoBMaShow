@@ -4,6 +4,7 @@
 #include <iostream>
 #include <limits>
 #include <string_view>
+#include <utility>
 
 namespace {
 int failures = 0;
@@ -26,11 +27,30 @@ void testKeyboardMappingMatchesSdlWindowsRules() {
          "extended control maps to right control");
   expect(windowsRealtimeSdlScancode(0x24, 0x47, false) == SDL_SCANCODE_KP_7,
          "non-extended navigation scan codes map to keypad keys");
+  expect(windowsRealtimeSdlScancode(0x19, 0x71, false) == SDL_SCANCODE_LANG2 &&
+             windowsRealtimeSdlScancode(0x15, 0x72, false) == SDL_SCANCODE_LANG1 &&
+             windowsRealtimeSdlScancode(0, 0x77, false) == SDL_SCANCODE_LANG4 &&
+             windowsRealtimeSdlScancode(0, 0x78, false) == SDL_SCANCODE_LANG3,
+         "language keys match SDL capture");
+  expect(windowsRealtimeSdlScancode(0xB3, 0x22, true) == SDL_SCANCODE_MEDIA_PLAY_PAUSE &&
+             windowsRealtimeSdlScancode(0, 0x22, true) == SDL_SCANCODE_MEDIA_PLAY_PAUSE &&
+             windowsRealtimeSdlScancode(0xB3, 0, false) == SDL_SCANCODE_MEDIA_PLAY_PAUSE &&
+             windowsRealtimeSdlScancode(0x47, 0x22, false) == SDL_SCANCODE_G,
+         "extended media scan and virtual play/pause differ from unextended G");
   expect(windowsRealtimeSdlScancode(0x7F, 0, false) == SDL_SCANCODE_F16,
          "virtual-key-only extended function keys remain bindable");
 }
 
 void testXInputMappingMatchesSdlControllerLayout() {
+  for (const auto [raw, expected] : {std::pair{-32768, 32767}, {-2000, 2000},
+                                     {0, 0}, {2000, -2000}, {32766, -32766},
+                                     {32767, -32768}}) {
+    const auto value = static_cast<std::int16_t>(raw);
+    const auto sticks = windowsRealtimeControllerState({.leftY = value, .rightY = value});
+    expect(sticks.axes[SDL_GAMEPAD_AXIS_LEFTY] == expected &&
+               sticks.axes[SDL_GAMEPAD_AXIS_RIGHTY] == expected,
+           "both Y axes reach full scale while interior thresholds stay unchanged");
+  }
   const auto state = windowsRealtimeControllerState(
       {.buttons = static_cast<std::uint16_t>(0x1000 | 0x0001 | 0x0200),
        .leftTrigger = 255,
