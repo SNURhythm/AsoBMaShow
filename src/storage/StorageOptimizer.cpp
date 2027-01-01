@@ -40,7 +40,7 @@ std::shared_ptr<StorageConversionPermit> SharedStorageConversionPermit() {
 }
 OptimizerDependencies DefaultOptimizerDependencies(StoragePlatformPaths paths) {
   return {.paths = std::move(paths), .permit = SharedStorageConversionPermit(), .probeCodecs = ProbeStorageCodecs,
-          .encodeAudio = EncodeAudio, .encodeVideo = EncodeBga,
+          .encodeAudio = {}, .encodeVideo = EncodeBga,
           .validateExisting = [](const AssetCandidate &asset, Checkpoint check) {
             return asset.operation == AssetOperation::CompressH264 ? ValidateExistingBga(asset.destination, std::move(check)) :
                 ValidateExistingAudio(asset.destination, asset.operation == AssetOperation::LosslessFlac ?
@@ -240,6 +240,11 @@ StorageReport StorageOptimizer::Run(OptimizationRequest request, Checkpoint chec
     fs::permissions(jobPath, fs::perms::owner_all, fs::perm_options::replace, ec);
     if (ec) { append(report, {.outcome = FileOutcome::Failed, .reason = {StorageReason::IoError, ec.message()}}); return complete(); }
     const auto caps = dependencies_.probeCodecs();
+    const StorageEncoder defaultAudio = [&caps](const AssetCandidate &asset, const StoragePolicy &policy,
+                                                const fs::path &output, Checkpoint check, ProgressCallback progress) {
+      return EncodeAudioWithCodecs(asset, policy, caps, output, std::move(check), std::move(progress));
+    };
+    const auto &audioEncoder = dependencies_.encodeAudio ? dependencies_.encodeAudio : defaultAudio;
     std::vector<fs::path> allowedRoots = dependencies_.paths.allowedRoots;
     const StoragePathIndex authority(allowedRoots), access(inventoryRequest.pathAccessRoots);
     std::vector<GroupStorageMeasurement> baselines = std::move(request.measurementBaselines);
@@ -320,7 +325,7 @@ StorageReport StorageOptimizer::Run(OptimizationRequest request, Checkpoint chec
           .encode = [&](const AssetCandidate &asset, const StoragePolicy &policy, const fs::path &output, Checkpoint check, ProgressCallback progress) {
             const auto missing = missingCodec(asset.operation, caps, request.policy);
             if (missing.code != StorageReason::None) return EncodeResult{.reason = missing};
-            const auto &encoder = asset.operation == AssetOperation::CompressH264 ? dependencies_.encodeVideo : dependencies_.encodeAudio;
+            const auto &encoder = asset.operation == AssetOperation::CompressH264 ? dependencies_.encodeVideo : audioEncoder;
             return encoder(asset, policy, output, std::move(check), std::move(progress));
           }, .validateExisting = dependencies_.validateExisting, .availableSpace = dependencies_.availableSpace,
           .measurementBaselines = archiveBaselines[position], .workBudget = &budget, .executionLimits = dependencies_.executionLimits};
@@ -468,7 +473,7 @@ StorageReport StorageOptimizer::Run(OptimizationRequest request, Checkpoint chec
                     auto encoderProgress = [&](const StorageProgress &value) {
                       std::lock_guard stateLock(directoryMutex); state.currentPath = asset.source; state.phase = value.phase; emit();
                     };
-                    const auto &encoder = asset.operation == AssetOperation::CompressH264 ? dependencies_.encodeVideo : dependencies_.encodeAudio;
+                    const auto &encoder = asset.operation == AssetOperation::CompressH264 ? dependencies_.encodeVideo : audioEncoder;
                     bool tooLarge = false;
                     auto encoderCheckpoint = [&] {
                       if (!checkpoint()) return false;

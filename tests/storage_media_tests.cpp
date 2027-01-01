@@ -345,6 +345,16 @@ void audioTests() {
   require(ChooseAudioEncoding(SF_FORMAT_WAV | SF_FORMAT_PCM_16, 22050, 9,
                              policy.audio, caps).reason.code == StorageReason::UnsupportedFormat,
           "unsupported channel layouts are not remixed");
+  for (int source : {SF_FORMAT_WAV | SF_FORMAT_PCM_16, SF_FORMAT_WAV | SF_FORMAT_FLOAT,
+                     SF_FORMAT_FLAC | SF_FORMAT_PCM_24}) {
+    for (auto action : {AudioAction::Keep, AudioAction::LosslessFlac, AudioAction::LossyVorbis}) {
+      const auto before = ChooseAudioEncoding(source, 44100, 2, action, ProbeStorageCodecs());
+      const auto cached = ChooseAudioEncoding(source, 44100, 2, action, caps);
+      require(before.format == cached.format && before.reason.code == cached.reason.code &&
+                  before.reason.detail == cached.reason.detail,
+              "one job snapshot preserves the conversion decision and reason for mixed inputs");
+    }
+  }
   for (int bits : {8, 16, 24}) {
     for (int channels : {1, 2}) {
       const auto source = temp.root / (std::to_string(bits) + "-" + std::to_string(channels) + ".wav");
@@ -352,7 +362,10 @@ void audioTests() {
       const int subtype = bits == 8 ? SF_FORMAT_PCM_U8 : bits == 16 ? SF_FORMAT_PCM_16 : SF_FORMAT_PCM_24;
       const auto pcm = samples(8192, channels, bits);
       writeAudio(source, SF_FORMAT_WAV | subtype, channels, pcm);
-      auto result = EncodeAudio(candidate(source), policy, output, {}, {});
+      require(EncodeAudioWithCodecs(candidate(source), policy, unavailable, output).reason.code ==
+                  StorageReason::CodecUnavailable && !std::filesystem::exists(output),
+              "a disabled codec in the job snapshot overrides the system registry");
+      auto result = EncodeAudioWithCodecs(candidate(source), policy, caps, output);
       require(result.outcome == FileOutcome::Converted, "compress supported integer WAV to FLAC");
       require(readAudio(output, channels, 8192) == pcm, "FLAC preserves every native integer sample");
       require(std::filesystem::exists(source), "encoding never retires source");

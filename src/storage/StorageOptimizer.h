@@ -43,7 +43,10 @@ struct OptimizerDependencies {
   StoragePlatformPaths paths;
   std::shared_ptr<StorageConversionPermit> permit;
   std::function<StorageCodecCapabilities()> probeCodecs;
-  StorageEncoder encodeAudio, encodeVideo;
+  // Optional audio override. The default encoder is bound to the job's
+  // codec snapshot at the start of Run, before worker tasks are dispatched.
+  StorageEncoder encodeAudio;
+  StorageEncoder encodeVideo;
   std::function<StorageDiagnostic(const AssetCandidate &, Checkpoint)> validateExisting;
   std::function<OptimizerTransactions(const StoragePlatformPaths &, StorageCommitPrecondition)> transactions;
   std::function<std::optional<std::uint64_t>(const std::filesystem::path &)> availableSpace;

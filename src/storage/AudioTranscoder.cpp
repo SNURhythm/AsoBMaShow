@@ -347,8 +347,8 @@ bool canFormat(int format) {
 }
 
 StorageCodecCapabilities ProbeStorageCodecs() {
-  // Registry checks are cheap enough for per-file audio decisions. Device
-  // availability and playback are tested separately on the video worker.
+  // Capture registry support for the job. Device availability and playback
+  // are tested separately on the video worker.
   const auto hardware = [](std::initializer_list<const char *> names) {
     for (const auto name : names) if (avcodec_find_encoder_by_name(name)) return true;
     return false;
@@ -495,6 +495,18 @@ StorageDiagnostic ValidateExistingAudio(const fs::path &path, AudioAction action
 }
 EncodeResult EncodeAudio(const AssetCandidate &candidate, const StoragePolicy &policy,
                          const fs::path &temporaryOutput, Checkpoint check, ProgressCallback progress) {
+  // Direct callers have no optimization job. Probe only the immutable
+  // libsndfile format registry, never the FFmpeg video encoder registry.
+  static const StorageCodecCapabilities audio{
+      .flac = support(canFormat(SF_FORMAT_FLAC | SF_FORMAT_PCM_16), "FLAC"),
+      .vorbis = support(canFormat(SF_FORMAT_OGG | SF_FORMAT_VORBIS), "Vorbis")};
+  return EncodeAudioWithCodecs(candidate, policy, audio, temporaryOutput,
+                               std::move(check), std::move(progress));
+}
+
+EncodeResult EncodeAudioWithCodecs(const AssetCandidate &candidate, const StoragePolicy &policy,
+                                   const StorageCodecCapabilities &caps, const fs::path &temporaryOutput,
+                                   Checkpoint check, ProgressCallback progress) {
   bool created = false;
   auto finish = [&](FileOutcome outcome, StorageReason reason, std::string detail) {
     if (created && outcome != FileOutcome::Converted) {
@@ -513,7 +525,7 @@ EncodeResult EncodeAudio(const AssetCandidate &candidate, const StoragePolicy &p
   SF_INFO info{};
   auto input = openRead(candidate.source, info);
   if (!input) return finish(FileOutcome::Failed, StorageReason::ValidationFailed, "Cannot decode source audio");
-  auto decision = ChooseAudioEncoding(info.format, info.samplerate, info.channels, policy.audio, ProbeStorageCodecs());
+  auto decision = ChooseAudioEncoding(info.format, info.samplerate, info.channels, policy.audio, caps);
   if (!decision.format) return finish(FileOutcome::Skipped, decision.reason.code, decision.reason.detail);
   int channelMap[2]{};
   if (sf_command(input.get(), SFC_GET_CHANNEL_MAP_INFO, channelMap, info.channels * sizeof(int))) {
