@@ -3585,16 +3585,21 @@ void testBitmapFontPagesAreCachedAcrossDecodeRuns() {
       });
   const std::string revisionKey = lease->revision().lowercaseSha256;
 
+  const auto readsBefore = leasedFs.fileSystem->activityCounters().readsPerformed;
   const auto firstPlan = service.decodeAndPlan(
       {.revision = lease->clone(),
        .entry = entry,
        .fileSystem = *leasedFs.fileSystem,
        .model = model,
        .configuration = configuration});
+  expect(leasedFs.fileSystem->activityCounters().readsPerformed == readsBefore + 2 &&
+             fontDecodes.load() == 1,
+         "two page IDs share one descriptor read and one physical image read and decode");
+  std::string hashError;
   const std::string pageKey =
       (leasedFs.fileSystem->skinDirectory() / "resources" / "page.png")
           .lexically_normal()
-          .generic_string();
+          .generic_string() + ":" + *file_checksum::sha256File(resources / "page.png", hashError);
   expect(firstPlan.plan &&
              service.decodeCache().findFontPage(revisionKey, pageKey)
                  .has_value() &&
@@ -3659,6 +3664,11 @@ void testBitmapFontPagesAreCachedAcrossDecodeRuns() {
              atlas.glyphs.at(U'\u301c').page == 1 &&
              atlas.glyphs.at(U'\uff5e').page == 1,
          "LR2 layout metrics and both wave dashes survive skipping page zero");
+  std::ofstream(resources / "page.png") << "invalid replacement";
+  const auto changed = service.decodeAndPlan(
+      {.revision = lease->clone(), .entry = entry, .fileSystem = *leasedFs.fileSystem,
+       .model = model, .configuration = configuration});
+  expect(!changed.plan, "replacing a live font page invalidates the cached pixels");
 }
 
 void testBitmapFontCachedPagesChargeEncodedBudgetConsistently() {
@@ -3745,10 +3755,11 @@ void testBitmapFontCachedPagesChargeEncodedBudgetConsistently() {
        .configuration = configuration});
   expect(!firstPlan.plan,
          "a cold run with an insufficient encoded budget rejects the face");
+  std::string hashError;
   const std::string pageKey =
       (leasedFs.fileSystem->skinDirectory() / "resources" / "page.png")
           .lexically_normal()
-          .generic_string();
+          .generic_string() + ":" + *file_checksum::sha256File(resources / "page.png", hashError);
   expect(!service.decodeCache().findFontPage(revisionKey, pageKey)
                   .has_value() &&
              !service.decodeCache()
@@ -3772,6 +3783,45 @@ void testBitmapFontCachedPagesChargeEncodedBudgetConsistently() {
                   .findFontPageEncodedBytes(revisionKey, pageKey)
                   .has_value(),
          "the warm rejection also leaves the decode cache empty");
+  expect(fontDecodes == 0, "an over-budget encoded page is rejected before any decode");
+  std::ifstream descriptor(resources / "fixture.fnt");
+  std::string contents((std::istreambuf_iterator<char>(descriptor)), {});
+  contents.replace(contents.rfind("page.png"), 8, "second.png");
+  std::ofstream(resources / "two.fnt") << contents;
+  fs::copy_file(resources / "page.png", resources / "second.png");
+  const auto two = singleFontModel("resources/two.fnt", true, "AV");
+  skin::setSkinResourceAccountingLimitsForTesting(1024 * 1024, 3200, 3200, 3200);
+  const auto over = service.decodeAndPlan(
+      {.revision = lease->clone(), .entry = entry, .fileSystem = *leasedFs.fileSystem,
+       .model = two, .configuration = configuration});
+  expect(!over.plan && fontDecodes == 1 && service.decodeCache().decodedBytes() == 0,
+         "one page fills the decoded budget before a second decode starts");
+  skin::resetSkinResourceAccountingLimitsForTesting();
+  fs::resize_file(resources / "second.png", 8U * 1024 * 1024);
+  std::stop_source stop;
+  std::weak_ptr<std::vector<unsigned char>> first;
+  std::atomic_bool captured = false;
+  std::once_flag capture;
+  skin::SkinResourcePreparationService cancelling(
+      [&](std::span<const std::byte>, std::stop_token) {
+        image_decode::DecodedImageData page{.width = 40, .height = 20,
+            .rgba = std::make_shared<std::vector<unsigned char>>(3200)};
+        std::call_once(capture, [&] {
+          first = page.rgba;
+          captured = true;
+          stop.request_stop();
+        });
+        return page;
+      }, 2);
+  const auto cancelled = cancelling.decodeAndPlan(
+      {.revision = lease->clone(), .entry = entry, .fileSystem = *leasedFs.fileSystem,
+       .model = two, .configuration = configuration, .stop = stop.get_token()});
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (captured && !first.expired() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  expect(cancelled.cancelled && captured && first.expired(),
+         "cancelling during page preparation releases completed pixels before shutdown");
 }
 
 void testImagePlanningBoundsAdmittedAndReadyOwnership() {

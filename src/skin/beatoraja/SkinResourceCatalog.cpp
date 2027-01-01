@@ -823,26 +823,25 @@ std::string lowercaseExtension(std::string_view path) {
 struct BitmapFontPreparationCache {
   std::map<std::string, std::vector<std::byte>, std::less<>> descriptors;
   std::map<std::string, image_decode::DecodedImageData, std::less<>> pages;
-  std::map<std::string, std::size_t, std::less<>> pageEncodedBytes;
   std::set<std::string, std::less<>> accountedDescriptors;
-  std::set<std::string, std::less<>> accountedPages;
 };
 
 struct BitmapFontAccountingIdentities {
-  // Payloads may remain cached after a rejected optional atlas. These
-  // identities become globally accounted only with the outer session commit.
+  // Page ownership and accounting become visible to other styles only when
+  // the entire request succeeds, including the outer atlas checks.
   std::set<std::string, std::less<>> descriptors;
-  std::set<std::string, std::less<>> pages;
+  std::map<std::string, image_decode::DecodedImageData, std::less<>> pages;
 };
 
 void commitBitmapFontAccounting(
     BitmapFontPreparationCache &cache,
-    const BitmapFontAccountingIdentities &identities) {
+    BitmapFontAccountingIdentities &identities) {
   cache.accountedDescriptors.insert(identities.descriptors.begin(),
                                     identities.descriptors.end());
-  cache.accountedPages.insert(identities.pages.begin(),
-                              identities.pages.end());
+  cache.pages.merge(identities.pages);
 }
+
+std::size_t maximumImageDecodeBytes(const SkinSafetyPolicy &) noexcept;
 
 std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
     const FontAtlasRequest &request, const LuaSkinFileSystem &files,
@@ -856,6 +855,9 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
     SkinDecodeCache *decodeCache) {
   std::vector<SkinTextAtlasBitmapFace> result;
   result.reserve(request.resolvedFaces.size());
+  std::size_t requestPageBytes = 0;
+  const auto imageLimit = maximumImageDecodeBytes(safetyPolicy);
+  const bool bounded = safetyPolicy.enforces(SkinSafetyGuard::ResourceAllocationLimit);
   for (std::size_t faceIndex = 0; faceIndex < request.resolvedFaces.size();
        ++faceIndex) {
     const auto &face = request.resolvedFaces[faceIndex];
@@ -875,7 +877,7 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
     }
     SkinResourceSessionAccounting faceSession = session;
     std::set<std::string, std::less<>> newlyAccountedDescriptors;
-    std::set<std::string, std::less<>> newlyAccountedPages;
+    std::map<std::string, image_decode::DecodedImageData, std::less<>> newlyAccountedPages;
     auto encoded = cache.descriptors.find(face.path);
     if (encoded == cache.descriptors.end()) {
       auto read = files.readResolvedResource(
@@ -953,161 +955,157 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
       }
     }
     struct PendingPage {
-      std::size_t page = 0;
       std::string path;
+      std::string cacheKey;
+      std::size_t encoded = 0;
+      std::size_t reservation = 0;
       image_decode::ImageDecodeCoordinator::Ticket ticket = 0;
     };
-    std::vector<PendingPage> pendingPages;
-    pendingPages.reserve(prepared.font.pagePaths.size());
+    std::vector<PendingPage> pending;
+    pending.reserve(std::min(coordinator.workerCount(), prepared.pages.size()));
+    std::vector<PendingPage> fresh;
+    const auto cancelPending = makeScopeExit([&] {
+      for (const auto &page : pending) {
+        if (page.ticket) coordinator.cancel(page.ticket);
+      }
+    });
+    const auto atlasLimit = faceSession.remainingAtlasDecodedBytes();
+    std::size_t pageBytes = requestPageBytes;
+    std::size_t reservedBytes = 0;
     bool usableFace = true;
-    for (std::size_t pageIndex = 0;
-         pageIndex < prepared.font.pagePaths.size(); ++pageIndex) {
-      std::string pagePath = prepared.font.pagePaths[pageIndex];
-      if (pagePath.empty() && prepared.font.lr2Font) {
-        continue;
+    bool atlasLimitExceeded = false;
+    const auto rejectLimit = [&] {
+      diagnostics.push_back(fontDiagnostic(
+          request.font, request.critical, "skin.resource.atlas_limit",
+          "bitmap-font pages exceed session policy"));
+      atlasLimitExceeded = true;
+      usableFace = false;
+    };
+    const auto accept = [&](const PendingPage &page,
+                            const image_decode::DecodedImageData &pixels) {
+      if (pixels.byteSize() > page.reservation ||
+          pixels.byteSize() > atlasLimit - std::min(atlasLimit, pageBytes)) {
+        rejectLimit();
+        return;
       }
-      auto &preparedPage = prepared.pages[pageIndex];
-      preparedPage.physicalKey = "";
-      if (subsetPages && neededPages[pageIndex] == 0) {
-        // Page not needed by the requested corpus; leave it absent.
-        continue;
-      }
-      std::ranges::replace(pagePath, '\\', '/');
-      const auto combined =
-          (std::filesystem::path(face.path).parent_path() / pagePath)
-              .lexically_normal()
-              .generic_string();
-      preparedPage.physicalKey = combined;
-      auto decoded = cache.pages.find(combined);
-      if (decoded == cache.pages.end()) {
-        if (decodeCache != nullptr) {
-          if (auto cachedPage = decodeCache->findFontPage(
-                  files.revision().lowercaseSha256, combined);
-              cachedPage) {
-            preparedPage.pixels = *cachedPage;
-            // Reconstruct the encoded-bytes charge for this page so a warm
-            // run accounts it identically to the cold run that first decoded
-            // it. Without this the page would bypass the per-session
-            // encoded-budget charge below and a face rejected cold could be
-            // accepted warm (inconsistent per-load budgets).
-            if (auto encodedBytes = decodeCache->findFontPageEncodedBytes(
-                    files.revision().lowercaseSha256, combined);
-                encodedBytes) {
-              cache.pageEncodedBytes.insert_or_assign(combined,
-                                                      *encodedBytes);
-            }
-            continue;
-          }
+      pageBytes += pixels.byteSize();
+      newlyAccountedPages.emplace(page.path, pixels);
+    };
+    const auto drain = [&] {
+      for (auto &page : pending) {
+        const auto waited = coordinator.waitTake(page.ticket, stop);
+        page.ticket = 0;
+        if (waited.state == image_decode::ImageDecodeWaitState::Cancelled ||
+            waited.state == image_decode::ImageDecodeWaitState::Stopped ||
+            cancellationRequested()) {
+          return false;
         }
-        auto read = files.readResolvedResource(
-            combined,
-            skinResourceLimit(safetyPolicy,
-                              SkinResourcePolicy::maximumEncodedBytes));
-        if (cancellationRequested()) return std::nullopt;
-        if (read.failure) {
-          rejectPage("skin.resource.font_missing",
-                     "bitmap-font page image is unavailable");
+        if (waited.state != image_decode::ImageDecodeWaitState::Ready || !waited.image) {
+          rejectPage("skin.resource.image_decode_failed",
+                     "bitmap-font page image cannot be decoded");
           if (prepared.font.lr2Font) continue;
           usableFace = false;
-          break;
+          return true;
         }
-        cache.pageEncodedBytes.insert_or_assign(
-            combined, read.bytes.size());
-        file_checksum::Sha256 digest;
-        digest.update(std::span<const std::byte>(read.bytes.data(),
-                                                 read.bytes.size()));
-        const std::string decodeKey =
-            "skin-font:" + files.revision().lowercaseSha256 + ":" +
-            combined + ":" + digest.finalHex();
-        auto owned = std::make_shared<const std::vector<std::byte>>(
-            std::move(read.bytes));
-        const auto ticket = coordinator.request(
-            {.key = decodeKey,
-             .path = {},
-             .maximumDimension = skinResourceDimensionLimit(safetyPolicy),
-             .maximumEncodedBytes = skinResourceLimit(
-                 safetyPolicy, SkinResourcePolicy::maximumEncodedBytes),
-             .maximumDecodedBytes = skinResourceLimit(
-                 safetyPolicy, SkinResourcePolicy::maximumImageBytes),
-             .encoded = std::move(owned)});
-        pendingPages.push_back(
-            {.page = pageIndex,
-             .path = combined,
-             .ticket = ticket});
-      } else {
-        preparedPage.pixels = decoded->second;
+        accept(page, *waited.image);
+        if (!usableFace) return true;
+        if (decodeCache) fresh.push_back(std::move(page));
       }
-    }
-    if (!usableFace) {
-      for (const auto &pending : pendingPages) coordinator.cancel(pending.ticket);
-    }
-    for (std::size_t pendingIndex = 0;
-         usableFace && pendingIndex < pendingPages.size(); ++pendingIndex) {
-      const auto &pending = pendingPages[pendingIndex];
-      const auto waited = coordinator.waitTake(pending.ticket, stop);
-      if (waited.state == image_decode::ImageDecodeWaitState::Cancelled ||
-          waited.state == image_decode::ImageDecodeWaitState::Stopped ||
-          cancellationRequested()) {
-        for (std::size_t rest = pendingIndex + 1;
-             rest < pendingPages.size(); ++rest) {
-          coordinator.cancel(pendingPages[rest].ticket);
-        }
-        return std::nullopt;
+      pending.clear();
+      reservedBytes = 0;
+      return true;
+    };
+    std::set<std::string, std::less<>> seen;
+    for (std::size_t pageIndex = 0; pageIndex < prepared.pages.size(); ++pageIndex) {
+      if (subsetPages && neededPages[pageIndex] == 0) continue;
+      std::string pagePath = prepared.font.pagePaths[pageIndex];
+      if (pagePath.empty() && prepared.font.lr2Font) continue;
+      std::ranges::replace(pagePath, '\\', '/');
+      auto &combined = prepared.pages[pageIndex].physicalKey;
+      combined = (std::filesystem::path(face.path).parent_path() / pagePath)
+                     .lexically_normal().generic_string();
+      if (cache.pages.contains(combined) || requestAccounting.pages.contains(combined) ||
+          !seen.insert(combined).second) continue;
+      if (cancellationRequested()) return std::nullopt;
+
+      const auto remaining = [&] {
+        return atlasLimit - std::min(atlasLimit, pageBytes) - reservedBytes;
+      };
+      if (pending.size() >= coordinator.workerCount() ||
+          (bounded && imageLimit > remaining())) {
+        if (!drain()) return std::nullopt;
+        if (!usableFace) break;
       }
-      if (waited.state != image_decode::ImageDecodeWaitState::Ready ||
-          !waited.image) {
-        rejectPage("skin.resource.image_decode_failed",
-                   "bitmap-font page image cannot be decoded");
-        if (!prepared.font.lr2Font) usableFace = false;
-        continue;
+      const auto reservation = bounded ? std::min(remaining(), imageLimit) : imageLimit;
+      auto admission = faceSession;
+      if (!reservation || !admission.addAtlas(
+              0, 0, 0, requestAccounting.pages.size() + newlyAccountedPages.size() +
+                             pending.size() + 1)) {
+        rejectLimit();
+        break;
       }
-      const auto [decoded, _] =
-          cache.pages.emplace(pending.path, *waited.image);
-      prepared.pages[pending.page].pixels = decoded->second;
-    }
-    if (!usableFace) {
-      for (const auto &pending : pendingPages) coordinator.cancel(pending.ticket);
-    }
-    for (const auto &page : prepared.pages) {
-      if (!usableFace || !page.pixels ||
-          cache.accountedPages.contains(page.physicalKey) ||
-          requestAccounting.pages.contains(page.physicalKey) ||
-          newlyAccountedPages.contains(page.physicalKey)) {
-        continue;
-      }
-      const auto encodedBytes = cache.pageEncodedBytes.find(page.physicalKey);
-      if (encodedBytes == cache.pageEncodedBytes.end() ||
-          !faceSession.addImage(/*physicalResources=*/0,
-                                /*logicalResources=*/0,
-                                encodedBytes->second, /*decodedBytes=*/0,
-                                /*regions=*/0)) {
-        rejectFace("skin.resource.encoded_limit",
-                   "bitmap-font page bytes exceed session policy");
+      auto read = files.readResolvedResource(
+          combined, skinResourceLimit(safetyPolicy, SkinResourcePolicy::maximumEncodedBytes));
+      if (cancellationRequested()) return std::nullopt;
+      if (read.failure) {
+        rejectPage("skin.resource.font_missing", "bitmap-font page image is unavailable");
+        if (prepared.font.lr2Font) continue;
         usableFace = false;
         break;
       }
-      newlyAccountedPages.insert(page.physicalKey);
+      if (!faceSession.addImage(0, 0, read.bytes.size(), 0, 0)) {
+        rejectFace("skin.resource.encoded_limit", "bitmap-font page bytes exceed session policy");
+        usableFace = false;
+        break;
+      }
+      file_checksum::Sha256 digest;
+      digest.update(read.bytes);
+      PendingPage page{.path = combined, .cacheKey = combined + ":" + digest.finalHex(),
+                       .encoded = read.bytes.size(), .reservation = reservation};
+      if (decodeCache) {
+        if (auto cached = decodeCache->findFontPage(files.revision().lowercaseSha256,
+                                                    page.cacheKey)) {
+          accept(page, *cached);
+          if (!usableFace) break;
+          continue;
+        }
+      }
+      // Allocate the pending slot before requesting a ticket. From the moment
+      // request returns, cancellation and exceptions both run the scope guard.
+      pending.push_back(std::move(page));
+      auto &queued = pending.back();
+      queued.ticket = coordinator.request(
+          {.key = "skin-font:" + files.revision().lowercaseSha256 + ":" +
+                  queued.cacheKey + ":" + std::to_string(reservation) + ":" +
+                  std::to_string(skinResourceDimensionLimit(safetyPolicy)),
+           .path = {},
+           .maximumDimension = skinResourceDimensionLimit(safetyPolicy),
+           .maximumEncodedBytes = skinResourceLimit(
+               safetyPolicy, SkinResourcePolicy::maximumEncodedBytes),
+           .maximumDecodedBytes = reservation,
+           .encoded = std::make_shared<const std::vector<std::byte>>(std::move(read.bytes))});
+      if (bounded) reservedBytes += reservation;
     }
+    if (usableFace && !drain()) return std::nullopt;
+    // The decoded budget applies to the complete atlas. Dropping only a
+    // fallback here would publish a partial atlas and starve later requests.
+    if (atlasLimitExceeded) return std::nullopt;
     if (!usableFace) {
       if (primary) return std::nullopt;
       continue;
     }
-    // Only persist pages into the app-level decode cache after the session
-    // encoded-budget accounting above has charged them. Caching earlier (in
-    // the waitTake loop) would let a face that is rejected cold on
-    // encoded_limit be served warm with no charge, making the same skin+policy
-    // pass warm but fail cold.
-    if (decodeCache != nullptr) {
-      for (const auto &page : prepared.pages) {
-        if (!page.pixels || page.physicalKey.empty()) continue;
-        std::optional<std::size_t> encodedBytes;
-        if (const auto found = cache.pageEncodedBytes.find(page.physicalKey);
-            found != cache.pageEncodedBytes.end()) {
-          encodedBytes = found->second;
+    requestPageBytes = pageBytes;
+    for (auto &page : fresh) {
+      decodeCache->storeFontPage(files.revision().lowercaseSha256, std::move(page.cacheKey),
+                                 newlyAccountedPages.at(page.path), page.encoded);
+    }
+    for (auto &page : prepared.pages) {
+      if (page.physicalKey.empty()) continue;
+      for (const auto *pages : {&cache.pages, &requestAccounting.pages, &newlyAccountedPages}) {
+        if (const auto found = pages->find(page.physicalKey); found != pages->end()) {
+          page.pixels = found->second;
+          break;
         }
-        decodeCache->storeFontPage(files.revision().lowercaseSha256,
-                                   page.physicalKey, *page.pixels,
-                                   encodedBytes);
       }
     }
     if ((prepared.font.lr2Font ||
@@ -1126,8 +1124,7 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
     session = faceSession;
     requestAccounting.descriptors.insert(newlyAccountedDescriptors.begin(),
                                          newlyAccountedDescriptors.end());
-    requestAccounting.pages.insert(newlyAccountedPages.begin(),
-                                   newlyAccountedPages.end());
+    requestAccounting.pages.merge(newlyAccountedPages);
     result.push_back(std::move(prepared));
   }
   return result.empty() ? std::nullopt
@@ -1472,6 +1469,13 @@ std::size_t maximumImageDecodeBytes(const SkinSafetyPolicy &safetyPolicy) noexce
 #endif
   return maximum;
 }
+}
+
+std::size_t SkinResourceSessionAccounting::remainingAtlasDecodedBytes() const noexcept {
+  const auto session = maximumSessionDecodedBytes(safetyPolicy_);
+  const auto atlas = maximumAtlasSessionBytes(safetyPolicy_);
+  return std::min(session - std::min(session, decodedBytes_),
+                  atlas - std::min(atlas, atlasBytes_));
 }
 
 bool SkinResourceSessionAccounting::addImage(

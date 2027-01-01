@@ -119,6 +119,7 @@ public:
   [[nodiscard]] std::size_t encodedBytes() const noexcept {
     return encodedBytes_;
   }
+  [[nodiscard]] std::size_t remainingAtlasDecodedBytes() const noexcept;
   [[nodiscard]] std::size_t
   remainingScalableFontPaintBlendOperations() const noexcept {
     const std::size_t maximum = skinResourceLimit(
