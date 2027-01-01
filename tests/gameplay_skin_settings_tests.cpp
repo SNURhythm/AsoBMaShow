@@ -131,10 +131,10 @@ public:
 
 class SelectableValidator final : public SkinEntryValidator {
 public:
-  SkinValidationResult validate(SkinRevisionReadView, const SkinEntryId &,
+  SkinValidationResult validate(SkinRevisionReadView, const SkinEntryId &entry,
                                 const EntryProfileSettings *desired,
                                 std::stop_token) override {
-    if (invalidConfiguration) {
+    if (invalidConfiguration || entry.packageRelativePath == "broken.luaskin") {
       return {
           .disposition = SkinValidationDisposition::Invalid,
           .diagnostics = {{.code = "controller.test.invalid_configuration",
@@ -628,6 +628,34 @@ void installQueuedImport(Fixture &fixture,
                             !controller.snapshot().entries.empty();
                    }),
          "picked source prepares and publishes without a package-name gate");
+}
+
+void testInvalidImportsKeepTheirOwnDiagnostics() {
+  for (const bool mixed : {false, true}) {
+    Fixture fixture;
+    const auto folder = fixture.temp.root() / "Checked";
+    writeText(folder / "broken.luaskin", "return {");
+    if (mixed) {
+      writeText(folder / "play.luaskin", "return { type = 0 }");
+    }
+    auto controller = fixture.makeController();
+    fixture.folderResults.push_back(
+        picked(folder, "Checked", PlatformTemporaryPathKind::Directory));
+    installQueuedImport(fixture, *controller, false);
+    const auto &snapshot = controller->snapshot();
+    expect(snapshot.entries.size() == (mixed ? 2 : 1) &&
+               snapshot.statusMessage == (mixed
+                   ? i18n::tr("settings.skins.skin_package_installed.message")
+                   : i18n::tr("settings.skins.skin_package_installed_unavailable.message")),
+           "a package with no playable entries has distinct completion feedback");
+    for (const auto &row : snapshot.entries) {
+      const bool broken = row.entry.packageRelativePath == "broken.luaskin";
+      expect(broken ? row.diagnostics.size() == 1 &&
+                          row.diagnostics.front().code == "controller.test.invalid_configuration"
+                    : row.diagnostics.empty(),
+             "only the broken entry carries the import diagnostic");
+    }
+  }
 }
 
 void testFallbackPackageIdentityIsStableAcrossLanguages() {
@@ -2017,6 +2045,7 @@ int main() {
   testOrientationChangeKeepsSubmittedEditsAndFailuresRefreshRows();
   testOrientationSwitchDetachesPendingProfileSave();
   testSourceNameSuggestionPreservesTypedSemantics();
+  testInvalidImportsKeepTheirOwnDiagnostics();
   testFallbackPackageIdentityIsStableAcrossLanguages();
   testOperationMessagesFollowLanguage();
   testFolderCopyProgressIsNonblockingAndOutlivesController();

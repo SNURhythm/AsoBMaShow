@@ -3028,6 +3028,12 @@ PublishPackageResult SkinPackageStore::publish(
         prepared.readView(), entry, nullptr, stop,
         beatorajaSourceCompatibilityPolicy());
     (void)failClosedMismatchedConfigurationDigest(entry, validation);
+    SkinCatalogEntrySnapshot catalogEntry{
+        .entry = entry,
+        .revisionDigest = prepared.candidateRevision().lowercaseSha256,
+        .validation = validation.disposition,
+        .metadata = std::move(validation.metadata)};
+    catalogEntry.appendDiagnostics(validation.diagnostics);
     result.diagnostics.insert(
         result.diagnostics.end(),
         std::make_move_iterator(validation.diagnostics.begin()),
@@ -3035,12 +3041,6 @@ PublishPackageResult SkinPackageStore::publish(
     if (validation.cancelled || stop.stop_requested()) {
       return result;
     }
-    SkinCatalogEntrySnapshot catalogEntry{
-        .entry = entry,
-        .revisionDigest = prepared.candidateRevision().lowercaseSha256,
-        .validation = validation.disposition,
-        .metadata = std::move(validation.metadata),
-        .diagnostics = {}};
     if (validation.disposition ==
             SkinValidationDisposition::SelectableGameplay &&
         validation.reconciledSettings &&

@@ -2490,6 +2490,7 @@
 {"settings.skins.skin_configuration_invalid.message", "Skin configuration is invalid.", "스킨 설정이 올바르지 않습니다.", "スキンの設定が無効です。", "皮肤配置无效。", "皮膚設定無效。"},
 {"settings.skins.skin_import_cancelled.message", "Skin import cancelled.", "스킨 가져오기를 취소했습니다.", "スキンのインポートをキャンセルしました。", "皮肤导入已取消。", "皮膚匯入已取消。"},
 {"settings.skins.skin_package_installed.message", "Skin package installed.", "스킨 패키지를 설치했습니다.", "スキンパッケージをインストールしました。", "皮肤包已安装。", "皮膚套件已安裝。"},
+{"settings.skins.skin_package_installed_unavailable.message", "Package installed, but none of its skins are available.", "패키지를 설치했지만 사용할 수 있는 스킨이 없습니다.", "パッケージをインストールしましたが、使用できるスキンがありません。", "皮肤包已安装，但没有可用的皮肤。", "皮膚套件已安裝，但沒有可用的皮膚。"},
 {"settings.skins.skin_package_invalid.message", "Skin package is invalid.", "스킨 패키지가 올바르지 않습니다.", "スキンパッケージが無効です。", "皮肤包无效。", "皮膚套件無效。"},
 {"settings.skins.skin_package_preparation_failed_queued.message", "Skin package preparation could not be queued.", "스킨 패키지 준비 작업을 등록하지 못했습니다.", "スキンパッケージの準備処理をキューに追加できませんでした。", "无法将皮肤包准备工作加入队列。", "無法將皮膚套件準備工作加入佇列。"},
 {"settings.skins.skin_package_preparation_started.message", "Skin package preparation started.", "스킨 패키지 준비를 시작했습니다.", "スキンパッケージの準備を開始しました。", "已开始准备皮肤包。", "已開始準備皮膚套件。"},

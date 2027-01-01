@@ -674,7 +674,15 @@ struct GameplaySkinSettingsController::Impl {
       releaseDisposalReservation();
       projected.preparedName.reset();
       projected.collisionPackage.reset();
-      setIdle(i18n::message("settings.skins.skin_package_installed.message"));
+      const auto current = catalog();
+      const bool unavailable = current && std::ranges::none_of(
+          current->entries, [&](const auto &row) {
+            return row.entry.package == result->package &&
+                   selectableGameplaySkinType(&row).has_value();
+          });
+      setIdle(unavailable
+                  ? i18n::message("settings.skins.skin_package_installed_unavailable.message")
+                  : i18n::message("settings.skins.skin_package_installed.message"));
       return;
     }
     if (result->retryableInventoryRace && result->retryPrepared) {
