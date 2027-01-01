@@ -346,6 +346,7 @@ StorageReport StorageOptimizer::Run(OptimizationRequest request, Checkpoint chec
           dependencies_.evidenceMetrics->directoryChecks += metrics.directoryChecks;
           dependencies_.evidenceMetrics->chartChecks += metrics.chartChecks;
           dependencies_.evidenceMetrics->membershipEnumerations += metrics.membershipEnumerations;
+          dependencies_.evidenceMetrics->generationChecks += metrics.generationChecks;
           dependencies_.evidenceMetrics->membershipEntries += metrics.membershipEntries;
         }
         emit(); return report;
@@ -435,7 +436,10 @@ StorageReport StorageOptimizer::Run(OptimizationRequest request, Checkpoint chec
                 result.reason = {StorageReason::InsufficientSpace, "Insufficient private space before encoding"};
               if (admitted || asset.operation == AssetOperation::Delete) {
                 lock.unlock();
-                const auto hash = HashStorageFile(asset.source, checkpoint, error);
+                // Delete has no encoder. Its transaction records the first hash
+                // after checking the reviewed source, just as for reuse.
+                const auto hash = asset.operation == AssetOperation::Delete ?
+                    std::optional{asset.sourceHash} : HashStorageFile(asset.source, checkpoint, error);
                 if (!hash) { result.outcome = cancelled ? FileOutcome::Cancelled : FileOutcome::Failed; result.reason = {cancelled ? StorageReason::Cancelled : StorageReason::IoError, error}; }
                 else {
                   asset.sourceHash = *hash;

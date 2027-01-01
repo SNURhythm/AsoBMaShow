@@ -1,10 +1,36 @@
 #include "StorageDirectoryEvidence.h"
 #include "../BmsChartFile.h"
 #include <algorithm>
+#ifdef __APPLE__
+#include <sys/attr.h>
+#include <unistd.h>
+#endif
 
 namespace storage_management {
 namespace fs = std::filesystem;
 namespace {
+// APFS reports a generation for each directory mutation. Other filesystems
+// keep the full name check unless both counters are available and consistent.
+std::optional<std::uint32_t> directoryGeneration(const fs::path &path, std::size_t expectedCount) {
+#ifdef __APPLE__
+  struct attrlist attrs{};
+  attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
+  attrs.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_GEN_COUNT;
+  attrs.dirattr = ATTR_DIR_ENTRYCOUNT;
+  struct {
+    std::uint32_t length;
+    attribute_set_t returned;
+    std::uint32_t generation, count;
+  } info{};
+  if (getattrlist(path.c_str(), &attrs, &info, sizeof(info), FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED) == 0 &&
+      info.length == sizeof(info) && info.returned.commonattr == attrs.commonattr &&
+      info.returned.dirattr == attrs.dirattr && info.count == expectedCount && info.generation)
+    return info.generation;
+#else
+  (void)path; (void)expectedCount;
+#endif
+  return {};
+}
 std::vector<fs::path> boundaries(const StorageDirectorySummary &summary) {
   return summary.accessRoot.empty() ? std::vector<fs::path>{} : std::vector<fs::path>{summary.accessRoot};
 }
@@ -160,8 +186,7 @@ bool StorageDirectoryEvidence::Candidate(const AssetCandidate &asset, Checkpoint
   return true;
 }
 bool StorageDirectoryEvidence::CheckEntries(const std::vector<StorageFileChange> &owned, Checkpoint check,
-    std::string &error, StorageDirectoryStamp &stamp) const {
-  if (metrics_) ++metrics_->membershipEnumerations;
+    std::string &error, StorageDirectoryStamp &stamp) {
   if (!ReadStorageDirectoryStamp(summary_.directory, summary_.accessRoot, stamp, error)) return false;
   std::size_t expectedCount = directory_->Size(), actualCount = 0;
   for (const auto &change : owned) {
@@ -170,6 +195,41 @@ bool StorageDirectoryEvidence::CheckEntries(const std::vector<StorageFileChange>
     if (!old && change.after) ++expectedCount;
     if (old && !change.after) --expectedCount;
   }
+  const auto generation = directoryGeneration(summary_.directory, expectedCount);
+  bool matched = false;
+  if (generation_ && generation && *generation >= *generation_) {
+    // A rename can account for one removal and one addition. Require exactly
+    // the minimum number of mutations between these two verified snapshots.
+    std::size_t added = 0, removed = 0;
+    const auto compare = [&](const fs::path &path) {
+      const auto original = directory_->Find(path.filename(), error);
+      const auto identity = [&](const auto &changes) -> std::optional<FileIdentity> {
+        const auto it = std::ranges::find_if(changes, [&](const auto &change) { return change.path == path; });
+        if (it != changes.end()) return it->after;
+        return original ? original->identity : std::nullopt;
+      };
+      const auto before = identity(verifiedChanges_), after = identity(owned);
+      if (before != after) { added += after.has_value(); removed += before.has_value(); }
+    };
+    for (const auto &change : owned) compare(change.path);
+    for (const auto &previous : verifiedChanges_)
+      if (std::ranges::none_of(owned, [&](const auto &change) { return change.path == previous.path; })) compare(previous.path);
+    if (!error.empty()) return false;
+    matched = *generation - *generation_ == std::max(added, removed);
+  }
+  if (matched) {
+    if (!active(check, error)) return false;
+    StorageDirectoryStamp after;
+    if (!ReadStorageDirectoryStamp(summary_.directory, summary_.accessRoot, after, error) || stamp != after ||
+        directoryGeneration(summary_.directory, expectedCount) != generation) {
+      error = "Directory changed during transaction"; return false;
+    }
+    if (metrics_) ++metrics_->generationChecks;
+    generation_ = generation;
+    verifiedChanges_ = owned;
+    return true;
+  }
+  if (metrics_) ++metrics_->membershipEnumerations;
   std::error_code ec;
   fs::directory_iterator it(summary_.directory, ec), end;
   for (; !ec && it != end; it.increment(ec)) {
@@ -186,10 +246,12 @@ bool StorageDirectoryEvidence::CheckEntries(const std::vector<StorageFileChange>
       !ReadStorageDirectoryStamp(summary_.directory, summary_.accessRoot, after, error) || after != stamp) {
     error = "Directory membership changed during transaction"; return false;
   }
+  generation_ = generation;
+  verifiedChanges_ = owned;
   return true;
 }
 bool StorageDirectoryEvidence::BeforeCommit(const AssetCandidate &asset, const std::vector<StorageFileChange> &owned,
-    Checkpoint check, std::string &error) const {
+    Checkpoint check, std::string &error) {
   error.clear();
   if (asset.source.parent_path() != summary_.directory || !CheckScopes(true, check, error)) return false;
   const bool sourceChanged = std::ranges::any_of(owned, [&](const auto &change) { return change.path == asset.source; });
@@ -203,7 +265,7 @@ bool StorageDirectoryEvidence::BeforeCommit(const AssetCandidate &asset, const s
   return CheckChanges(owned, std::move(check), error);
 }
 bool StorageDirectoryEvidence::CheckChanges(const std::vector<StorageFileChange> &owned,
-    Checkpoint check, std::string &error) const {
+    Checkpoint check, std::string &error) {
   for (const auto &change : owned) {
     if (change.path.parent_path() != summary_.directory) { error = "Unexpected transaction path"; return false; }
     if (change.after) {
@@ -240,6 +302,7 @@ bool StorageDirectoryEvidence::ApplyChanges(const std::vector<StorageFileChange>
           .bytes = change.after->bytes, .permissions = permissions, .identity = change.after, .fileChange = stamp}, error)) return false;
     } else if (!directory_->Remove(change.path.filename(), error)) return false;
   }
+  verifiedChanges_.clear();
   return ReadStorageDirectoryStamp(summary_.directory, summary_.accessRoot, summary_.stamp, error);
 }
 bool StorageDirectoryEvidence::Finish(Checkpoint check, std::string &error) {

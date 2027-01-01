@@ -417,6 +417,62 @@ void deletionAndUnavailableGroups() {
     }
   require(unavailable, "unsupported group reports its extract/import reason");
 }
+void sparseDeletionAvoidsDuplicateHashes() {
+  const auto checks = [](std::uint64_t bytes) {
+    TempDirectory temp;
+    temp.write("charts/movie.mp4", "x");
+    fs::resize_file(temp.root / "charts/movie.mp4", bytes);
+    auto input = request(temp.root / "charts");
+    input.inventory.policy.bga = input.policy.bga = BgaAction::Delete;
+    input.preflight = BuildStoragePreflight(input.inventory);
+    std::vector<std::string> events;
+    std::atomic<std::uint64_t> checkpoints = 0;
+    const auto report = StorageOptimizer(dependencies(temp, events)).Run(std::move(input),
+        [&] { ++checkpoints; return true; });
+    require(report.deleted == 1 && !report.failed && report.reclaimedBytes == bytes, "sparse movie retired");
+    return checkpoints.load();
+  };
+  constexpr std::uint64_t block = 65536;
+  const auto small = checks(block), large = checks(129 * block);
+  // Each cancellable pass checks once per 64 KiB block. Durable cleanup
+  // independently verifies the backup without a cancellation callback.
+  require(large >= small + 2 * 128 - 12 && large < small + 2 * 128 + 12,
+      "delete hashes only for the journal and before retirement, then verifies backup on cleanup");
+}
+void directoryTrackingRejectsForeignChanges() {
+  for (bool sameCount : {false, true}) {
+    TempDirectory temp;
+    temp.write("charts/chart.bms", "chart");
+    temp.write("charts/old.txt", "preserve");
+    for (int i = 0; i < 100; ++i) temp.write(fs::path("charts") / (std::to_string(i) + ".mpg"), "v");
+    auto input = request(temp.root / "charts");
+    input.inventory.policy.bga = input.policy.bga = BgaAction::Delete;
+    input.preflight = BuildStoragePreflight(input.inventory);
+    std::vector<std::string> events;
+    StorageEvidenceMetrics metrics;
+    auto deps = dependencies(temp, events); deps.evidenceMetrics = &metrics;
+    const auto factory = deps.transactions;
+    int deleted = 0;
+    deps.transactions = [&](const StoragePlatformPaths &paths, StorageCommitPrecondition precondition) {
+      auto transactions = factory(paths, std::move(precondition));
+      const auto erase = transactions.erase;
+      transactions.erase = [&, erase](const AssetCandidate &asset, Checkpoint check) {
+        auto result = erase(asset, check);
+        if (++deleted == 50) {
+          if (sameCount) fs::rename(temp.root / "charts/old.txt", temp.root / "charts/new.txt");
+          else temp.write("charts/new.txt", "added");
+        }
+        return result;
+      };
+      return transactions;
+    };
+    const auto report = StorageOptimizer(deps).Run(std::move(input));
+    require(report.deleted == 50 && report.skipped == 50 && fs::exists(temp.root / "charts/new.txt"),
+        "external additions and renames during cleanup prevent further deletion");
+    if (metrics.generationChecks)
+      require(metrics.membershipEntries < 300, "tracked deletion visits only the initial and changed directory");
+  }
+}
 void staleEvidenceNeverBecomesFreshByRescanning() {
   for (int change = 0; change < 4; ++change) {
     TempDirectory temp;
@@ -519,8 +575,11 @@ void committedDeltasSurviveDetailLimitAndRetainedBackups() {
   require(delta.bytesBefore == 10600 && delta.bytesAfter == 424 && delta.audioBefore == 10600 &&
       delta.audioAfter == 424 && delta.baselineBytes == 10600 && delta.baselineGeneration == 7 &&
       !delta.needsRefresh && !delta.nextSourceIdentity.empty(), "nested physical changes roll up exactly once");
-  require(metrics.membershipEnumerations >= 106 && metrics.membershipEntries >= 105 * 105,
-      "local membership checks remain instrumented rather than silently removed");
+  require(metrics.membershipEnumerations + metrics.generationChecks == 3 * 106,
+      "every precommit, retirement and cleanup checks membership");
+  if (metrics.generationChecks)
+    require(metrics.membershipEntries < 4 * 105, "tracked directories avoid per-candidate enumeration");
+  else require(metrics.membershipEntries >= 105 * 105, "untracked directories retain complete membership checks");
 }
 void ancestorChartsStayProtectedWithoutBlockingIndependentRoots() {
   TempDirectory temp;
@@ -1073,7 +1132,8 @@ int main(int argc, char **argv) {
     slowVideoDoesNotBlockFollowingFiles();
     recoveryStopsAnAlreadyEncodedPeerBeforeCommit();
     storageLibraryIntegration();
-    extractedDownloadUsesWholePackage(); wholeFolderOrchestration(); deletionAndUnavailableGroups(); staleEvidenceNeverBecomesFreshByRescanning();
+    extractedDownloadUsesWholePackage(); wholeFolderOrchestration(); deletionAndUnavailableGroups();
+    sparseDeletionAvoidsDuplicateHashes(); directoryTrackingRejectsForeignChanges(); staleEvidenceNeverBecomesFreshByRescanning();
     changedDirectoryIsSkippedWithoutAcceptingNewAssets(); unrelatedFoldersDoNotMultiplyCommitChecks();
     subsetRefreshNeverEnumeratesAncestorSiblings();
     ancestorChartsStayProtectedWithoutBlockingIndependentRoots(); descendantChartsStayProtectedWithoutBlockingIndependentRoots();

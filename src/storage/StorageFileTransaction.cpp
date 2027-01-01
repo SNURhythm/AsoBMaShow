@@ -472,8 +472,6 @@ FileResult StorageFileTransaction::Run(const AssetCandidate &candidate, const En
   if (!validateScope(false, false))
     return rollback(checkpoint(check) ? StorageReason::StaleInput : StorageReason::Cancelled, error);
   if (!checkpoint(check)) return rollback(StorageReason::Cancelled, "Cancelled before commit");
-  if (!matches(record.source, record.sourceIdentity, record.sourceHash, dependencies_, true, error, check))
-    return rollback(checkpoint(check) ? StorageReason::StaleInput : StorageReason::Cancelled, "Source verification interrupted before commit");
   const auto rename = [&](const fs::path &from, const fs::path &to, Phase phase, std::string_view point) {
     if (!dependencies_.renameNoReplace(from, to, error) || !dependencies_.syncDirectory(to.parent_path(), error)) return false;
     if (dependencies_.faultPoint) dependencies_.faultPoint(std::string(point) + "-before-journal");
@@ -483,6 +481,8 @@ FileResult StorageFileTransaction::Run(const AssetCandidate &candidate, const En
     return true;
   };
   if (!deletion && !reuse && record.destination != record.source) {
+    if (!matches(record.source, record.sourceIdentity, record.sourceHash, dependencies_, true, error, check))
+      return rollback(checkpoint(check) ? StorageReason::StaleInput : StorageReason::Cancelled, "Source verification interrupted before commit");
     if (!rename(record.temporary, record.destination, Phase::Published, "published")) return rollback(StorageReason::IoError, error);
   }
   if (!matches(record.source, record.sourceIdentity, record.sourceHash, dependencies_, true, error, check))
