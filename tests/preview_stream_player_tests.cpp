@@ -458,6 +458,22 @@ void testStopInterruptsStartupAndPresentationWaitsAndReplacement() {
 }
 
 void testFailuresAndCancellationStopOutputOffCallback() {
+  {
+    auto pending = std::make_shared<SourceControl>();
+    pending->samples.assign(1024, 0.25f);
+    auto backend = std::make_shared<BackendControl>();
+    audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
+    std::string error;
+    CHECK_FIXTURE(player.Start(source(pending), error));
+    std::atomic_bool cancelled{false};
+    std::jthread cancel([&] {
+      waitFor([&] { return pending->waits.load() > 0; });
+      cancelled = true;
+    });
+    CHECK_FIXTURE(!player.WaitForStart(cancelled, {}));
+    player.Stop();
+    CHECK_FIXTURE(!backend->started && pending->cancelCalls == 1);
+  }
   for (const int failure : {0, 1, 2, 3}) {
     auto input = std::make_shared<SourceControl>(); input->samples.assign(44100 * 6, 0.25f);
     input->publishAll();
@@ -465,6 +481,8 @@ void testFailuresAndCancellationStopOutputOffCallback() {
     backend->failStart = failure == 0;
     audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
     std::string error; CHECK_FIXTURE(player.Start(source(input), error));
+    const std::atomic_bool current{false};
+    CHECK_FIXTURE(player.WaitForStart(current, {}) == (failure != 0));
     if (failure) {
       waitFor([&] { return backend->started.load(); });
       if (failure == 1) input->fail("injected failure during playback");

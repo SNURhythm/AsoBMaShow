@@ -30,6 +30,7 @@
 #include "../music_select/MusicSelectExternalActions.h"
 #include "../music_select/MusicSelectPreview.h"
 #include "../audio/PreviewStreamPlayer.h"
+#include "../audio/PagedPreviewSource.h"
 #include "../audio/DecodedAssetCache.h"
 #include "../music_select/MusicSelectRanking.h"
 #include "../music_select/MusicSelectRepositoryProjection.h"
@@ -107,6 +108,7 @@ protected:
 
 private:
   void configureSoundServices();
+  void publishPreviewGains();
   void reloadLibrary(bool preserveDirectory = true);
   void openKomboAssignment(const std::string &id);
   void openChartGoals(std::optional<ChartMetaRecord> initial = {}, bool recommendations = false);
@@ -293,6 +295,8 @@ private:
   replay::ReplayExportJob recordsExportJob_;
   MusicSelectPreviewController previewController_;
   audio::PreviewStreamPlayer chartPreviewPlayer_;
+  const std::shared_ptr<audio::LivePreviewGains> previewGains_ =
+      std::make_shared<audio::LivePreviewGains>(audio::PagedPreviewGains{});
   bool playChartPreview(const std::filesystem::path &path, bool highlight,
                         const std::shared_ptr<std::atomic_bool> &cancelled,
                         std::stop_token stop);

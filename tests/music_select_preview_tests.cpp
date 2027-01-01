@@ -258,6 +258,36 @@ void testUsablePreviewFileWinsOverFallback() {
   expect(port.chartCalls().empty(), "usable authored preview must not start chart fallback");
 }
 
+void testDelayedChartStartFailureOnlyRestoresCurrentSelection() {
+  enum class Action { Stay, Replace, Leave };
+  for (auto action : {Action::Stay, Action::Replace, Action::Leave}) {
+    PreviewLoadGate gate;
+    RecordingPreviewPort port;
+    auto audio = port.port();
+    audio.playChart = [&](const auto &, bool, const auto &, std::stop_token) {
+      gate.wait();
+      return false;
+    };
+    MusicSelectPreviewAudioService service(std::move(audio), "/assets/select.wav");
+    expect(port.waitForPlayCount(1), "start failure test begins with SELECT");
+    service.switchTo(std::nullopt, "/songs/a/chart.bms", true);
+    expect(gate.waitUntilEntered(), "chart opened and awaits device start");
+    if (action == Action::Replace) service.switchTo("/songs/b/preview.ogg");
+    if (action == Action::Leave) service.silence();
+    gate.release();
+    if (action != Action::Leave) expect(port.waitForPlayCount(2), "active selection resumes playback");
+    service.silenceAndWait();
+    const auto calls = port.takeCalls();
+    if (action == Action::Leave) {
+      expect(calls.size() == 1, "leaving during device start suppresses fallback");
+    } else {
+      const auto expected = action == Action::Stay ? "/assets/select.wav" : "/songs/b/preview.ogg";
+      expect(calls.size() == 2 && calls.back().path == expected,
+             "an obsolete device error cannot restore the old selection");
+    }
+  }
+}
+
 void testNoPreviewFallsBackToDefaultSelectBgm() {
   const std::filesystem::path defaultBgm = "/assets/select.wav";
   RecordingPreviewPort port;
@@ -591,6 +621,7 @@ int main(int argc, char **argv) {
   testArchiveGatedSelectionDefersToDefaultAudio();
   testChartModesAndMissingFileFallback();
   testUsablePreviewFileWinsOverFallback();
+  testDelayedChartStartFailureOnlyRestoresCurrentSelection();
   testNoPreviewFallsBackToDefaultSelectBgm();
   testEmptySelectionSwitchRoutesBackToDefault();
   testSilenceStopsWithoutStartingDefaultBgm();

@@ -2,6 +2,7 @@
 
 #include "../bms_parser.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -15,6 +16,8 @@ struct PagedPreviewGains {
   float bgm = 1.0f;
   float keysound = 1.0f;
 };
+using LivePreviewGains = std::atomic<PagedPreviewGains>;
+static_assert(LivePreviewGains::is_always_lock_free);
 enum class PagedPreviewRenderStatus { Data, Pending, End };
 struct PagedPreviewRenderResult {
   PagedPreviewRenderStatus status = PagedPreviewRenderStatus::Pending;
@@ -45,6 +48,9 @@ public:
   PagedPreviewSource(const PagedPreviewSource &) = delete;
   PagedPreviewSource &operator=(const PagedPreviewSource &) = delete;
 
+  // Attach before Begin. A transient mute must not cause the leading-silence
+  // scan to skip the track. Only the output mix follows these live gains.
+  void SetLiveGains(std::shared_ptr<const LivePreviewGains> gains);
   // Call once, after opening the backend, before allowing its callback to run.
   // Optional leading-silence removal prepares a new absolute starting position
   // before startupReady; later silence and the complete native cache are kept.

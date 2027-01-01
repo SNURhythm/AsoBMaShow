@@ -129,6 +129,7 @@ struct PagedPreviewSource::Impl {
   std::vector<Event> events;
   std::shared_ptr<DecodedAssetCache> cache;
   PagedPreviewGains gains;
+  std::shared_ptr<const LivePreviewGains> liveGains;
   std::unique_ptr<AudioCallbackState> callback;
   std::jthread worker;
   mutable std::mutex mutex;
@@ -779,6 +780,9 @@ struct PagedPreviewSource::Impl {
 
 PagedPreviewSource::PagedPreviewSource(std::unique_ptr<Impl> value) : impl(std::move(value)) {}
 PagedPreviewSource::~PagedPreviewSource() { Cancel(); }
+void PagedPreviewSource::SetLiveGains(std::shared_ptr<const LivePreviewGains> gains) {
+  impl->liveGains = std::move(gains);
+}
 std::shared_ptr<PagedPreviewSource> PagedPreviewSource::Create(
     const bms_parser::Chart &chart, std::shared_ptr<DecodedAssetCache> decodedAssets,
     std::uint64_t firstFrame44100, PagedPreviewGains gains) {
@@ -936,8 +940,9 @@ PagedPreviewRenderResult PagedPreviewSource::Render(std::span<float> stereo,
   const auto position = impl->renderPosition(impl->renderedOutput);
   playback::ActivateScheduledSounds(*impl->callback, position.micros, impl->outputRate,
                                     frameCount, 100, position.offset);
+  const auto gains = impl->liveGains ? impl->liveGains->load(std::memory_order_relaxed) : impl->gains;
   playback::MixActiveSounds(*impl->callback, stereo, frameCount, 2,
-                            impl->gains.bgm, impl->gains.keysound, 100);
+                            gains.bgm, gains.keysound, 100);
   impl->renderedOutput += frameCount;
   const auto chartFrames = scaleFramesBounded(impl->renderedOutput,
                                                kPreviewSampleRate, impl->outputRate);

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <thread>
 
@@ -34,6 +35,8 @@ struct PreviewSession {
   std::atomic_bool sourceEnded{false};
   std::atomic_bool callbackPending{true};
   std::atomic_bool deviceStarted{false};
+  std::promise<bool> startup;
+  std::shared_future<bool> started = startup.get_future().share();
   RenderTiming pendingTiming; // Backend callback thread only.
   std::atomic<std::int64_t> lastOutputEndMicros{0};
   std::atomic<std::uint32_t> lastOutputBufferFrames{0};
@@ -234,6 +237,7 @@ struct PreviewSession {
             return;
           }
           deviceStarted.store(true, std::memory_order_release);
+          startup.set_value(true);
         }
         if (sourceEnded.load(std::memory_order_acquire)) {
           FinishOutput();
@@ -253,6 +257,7 @@ struct PreviewSession {
 
   void Run() noexcept {
     RunControl();
+    if (!deviceStarted.load(std::memory_order_acquire)) startup.set_value(false);
     // Includes cancellation, route/source errors and exceptions after startup.
     // EOF first waits for presentation; explicit Stop interrupts that wait.
     if (deviceStarted.load(std::memory_order_acquire)) StopOutput();
@@ -325,6 +330,21 @@ bool PreviewStreamPlayer::Start(std::shared_ptr<PagedPreviewSource> source,
   }
   impl->session = std::move(session);
   return true;
+}
+
+bool PreviewStreamPlayer::WaitForStart(const std::atomic_bool &cancelled, std::stop_token stop) const {
+  std::shared_future<bool> started;
+  {
+    std::lock_guard lock(impl->mutex);
+    if (!impl->session) return false;
+    started = impl->session->started;
+  }
+  while (!cancelled.load(std::memory_order_acquire) && !stop.stop_requested()) {
+    if (started.wait_for(std::chrono::milliseconds(25)) == std::future_status::ready) {
+      return started.get() && !cancelled.load(std::memory_order_acquire) && !stop.stop_requested();
+    }
+  }
+  return false;
 }
 
 void PreviewStreamPlayer::Stop() {

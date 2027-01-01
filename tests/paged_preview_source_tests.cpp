@@ -155,6 +155,46 @@ void testUnusedDefinitionsAreNotPrepared(const std::filesystem::path &root) {
           "unused WAV definitions must not be decoded or retained");
 }
 
+void testLiveGainsDuringPreparationAndPlayback(const std::filesystem::path &root) {
+  writeWav(root / "first.wav", 44100, std::vector<short>(44100, 8192));
+  writeWav(root / "second.wav", 44100, std::vector<short>(44100, 4096));
+  auto source = audio::PagedPreviewSource::Create(*chart(root, "#00001:01\n#00011:02\n"), {}, 0);
+  auto live = std::make_shared<audio::LivePreviewGains>(audio::PagedPreviewGains{0, 0});
+  source->SetLiveGains(live);
+  std::jthread sliders([&](std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      live->store({1, 0}, std::memory_order_relaxed);
+      live->store({0, 1}, std::memory_order_relaxed);
+    }
+  });
+  require(source->Begin(44100, true), "prepare while changing the select volume");
+  waitPrepared(source);
+  require(source->GetState().firstFrame44100 == 0, "volume changes never trim the source");
+  std::array<float, 128> samples{};
+  constexpr float bgm = 0.9f * 8191.0f / 32768.0f;
+  constexpr float key = 0.9f * 4095.0f / 32768.0f;
+  for (int i = 0; i < 100; ++i) {
+    require(source->Render(samples, 64).frames == 64, "continuous output while adjusting sliders");
+    require(std::abs(samples[0] - key) < 0.00001f || std::abs(samples[0] - bgm) < 0.00001f ||
+                samples[0] == 0.0f, "the callback observes one complete pair of slider values");
+  }
+  sliders.request_stop();
+  sliders.join();
+  const auto check = [&](float master, float music, float keys) {
+    live->store({master * music, master * keys}, std::memory_order_relaxed);
+    const auto position = source->GetState().positionFrames44100;
+    require(source->Render(samples, 64).frames == 64 &&
+                source->GetState().positionFrames44100 == position + 64,
+            "muting does not freeze, rewind or restart a preview");
+    require(std::abs(samples[0] - master * (music * bgm + keys * key)) < 0.00001f,
+            "master, BGM and keysound sliders affect the next rendered block");
+  };
+  check(0, 1, 1);
+  check(1, 0, 1);
+  check(0.5f, 1, 0);
+  check(1, 1, 1);
+}
+
 void testHighlightAndReuse(const std::filesystem::path &root) {
   // At one second, the BGM tail (8192) overlaps a key sound (4096).
   writeWav(root / "first.wav", 22050, std::vector<short>(22050 * 3, 8192));
@@ -1691,6 +1731,7 @@ int main() {
     testAppearanceOrderPrecedesWavTableOrder(root / "parallel");
     testContinuousQueueAndEarlyEnd(root / "parallel");
     testIndependentAssetsPrepareConcurrently(root / "parallel");
+    testLiveGainsDuringPreparationAndPlayback(root / "highlight");
     testHighlightAndReuse(root / "highlight");
     testResamplingRejectsOversizedOutputBeforeAllocation(root / "resampling");
     testCancellationInterruptsResampling();

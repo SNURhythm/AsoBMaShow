@@ -373,8 +373,17 @@ MusicSelectSoundRoots openMusicSelectSoundRoots(
   return roots;
 }
 
+void MusicSelectScene::publishPreviewGains() {
+  const auto &settings = context.settings.audioVideo.audio;
+  previewGains_->store({.bgm = settings.masterVolume * settings.bgmVolume,
+                        .keysound = settings.masterVolume * settings.keysoundVolume},
+                       std::memory_order_relaxed);
+}
+
 void MusicSelectScene::configureSoundServices() {
   if (context.storageMaintenanceActive) return;
+  publishPreviewGains();
+  chartPreviewPlayer_.SetMonoAudio(context.settings.audioVideo.audio.monoAudio);
   if (previewAudio_ && systemSound_ &&
       soundSetPath_ == context.settings.skinSelectSoundSetPath &&
       soundSetBookmark_ == context.settings.skinSelectSoundSetBookmark) {
@@ -2166,20 +2175,23 @@ bool MusicSelectScene::playChartPreview(
           const auto micros = highlight ? audio::FindChartPreviewHighlightMicros(*preloadedChart_) : 0;
           const auto frame = static_cast<std::uint64_t>(micros / 1'000'000) * audio::kPreviewSampleRate +
               static_cast<std::uint64_t>(micros % 1'000'000) * audio::kPreviewSampleRate / 1'000'000;
-          const auto &settings = context.settings.audioVideo.audio;
-          source = audio::PagedPreviewSource::Create(*preloadedChart_, preloadedPreviewCache_, frame,
-              {.bgm = settings.masterVolume * settings.bgmVolume,
-               .keysound = settings.masterVolume * settings.keysoundVolume});
-          chartPreviewPlayer_.SetMonoAudio(settings.monoAudio);
+          source = audio::PagedPreviewSource::Create(*preloadedChart_, preloadedPreviewCache_, frame);
+          source->SetLiveGains(previewGains_);
           chartPreviewPlayer_.SetRequest(context.applicationAudio.runtimeState().request);
         }
       }
       if (source) {
         if (cancelled->load(std::memory_order_acquire) || stop.stop_requested()) return false;
         std::string error;
-        const bool started = chartPreviewPlayer_.Start(source, error, highlight);
-        if (!started) SDL_Log("Chart preview failed: %s", error.c_str());
-        return started;
+        if (!chartPreviewPlayer_.Start(source, error, highlight)) {
+          SDL_Log("Chart preview failed: %s", error.c_str());
+          return false;
+        }
+        // Retain the service request and its cancellation token through the
+        // actual backend start so a late failure uses the same serial check.
+        if (chartPreviewPlayer_.WaitForStart(*cancelled, stop)) return true;
+        chartPreviewPlayer_.Stop();
+        return false;
       }
       if (!loading) return false;
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
@@ -3055,6 +3067,7 @@ void MusicSelectScene::consumeActions() {
   bool audioSettingsChanged = false;
   const auto commitAudioSettings = [&] {
     if (!audioSettingsChanged) return;
+    publishPreviewGains();
     (void)context.audioDeviceManager.applyMixer(context.settings.audioVideo.audio);
     if (!context.saveSettings()) {
       SDL_Log("Failed to save music-select skin audio settings");

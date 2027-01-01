@@ -1,8 +1,10 @@
 #pragma once
 #include "AudioBackend.h"
 #include "AudioSpectrum.h"
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <stop_token>
 #include <string>
 
 namespace audio {
@@ -31,6 +33,9 @@ public:
   // buffering. Async failures are logged and exposed through GetState.
   bool Start(std::shared_ptr<PagedPreviewSource> source, std::string &error,
              bool fadeIn = false);
+  // For the selection worker. Wait only for this session's backend start,
+  // without holding the player lock. The caller stops a rejected session.
+  [[nodiscard]] bool WaitForStart(const std::atomic_bool &cancelled, std::stop_token stop) const;
   // Cancels/joins preparation and control, then quiesces output before returning.
   void Stop();
   // Device settings take effect on the next Start. Gain and mono apply immediately.
