@@ -4,6 +4,7 @@
 #include "bms_parser.hpp"
 #include "context.h"
 #include "practice/PracticeResultModel.h"
+#include "rendering/ImageExportPath.h"
 #include "scene/ResultPresentationModel.h"
 #include "scene/play/RhythmState.h"
 #include "skin/SkinTypes.h"
@@ -55,7 +56,7 @@ struct PresentationExportDestination {
 using PresentationRenderBackend = std::function<ResultImageExportResult(
     ResultSkinData,
     std::optional<result_gauge_history::ResultGaugeGraph>,
-    const std::filesystem::path &)>;
+    const rendering::ImageExportPath &)>;
 
 namespace detail {
 

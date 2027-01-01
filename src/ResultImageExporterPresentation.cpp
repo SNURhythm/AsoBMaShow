@@ -49,11 +49,13 @@ ResultImageExportResult ResultImageExporter::Export(
 
   auto plan = result_image_export::presentationPlanFor(presentation,
                                                        destination.timestamp);
-  const std::filesystem::path outputPath =
-      destination.outputDirectory / plan.filename;
+  rendering::ImageExportPath destinationFile(destination.outputDirectory / plan.filename);
+  const auto &outputPath = destinationFile.path();
+  if (outputPath.empty())
+    return exportFailure("Cannot reserve a new result image name");
   try {
     ResultImageExportResult result = renderBackend(
-        std::move(plan.skinData), std::move(plan.gauge), outputPath);
+        std::move(plan.skinData), std::move(plan.gauge), destinationFile);
     if (result.outputPath.empty()) {
       result.outputPath = outputPath;
     }

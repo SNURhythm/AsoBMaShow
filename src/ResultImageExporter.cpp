@@ -29,9 +29,6 @@
 #include "iOSNatives.hpp"
 #endif
 
-#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
-#include "../third_party/miniz/miniz.h"
-
 #include <SDL3/SDL.h>
 #include <bgfx/bgfx.h>
 #include <bx/math.h>
@@ -44,7 +41,6 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
-#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <memory>
@@ -174,128 +170,6 @@ std::string makeTimestamp() {
 
 std::string sanitizeFileNamePart(const std::string &value) {
   return sanitizeExportFileNamePart(value, "result", 80);
-}
-
-void writeBigEndianU32(std::ofstream &out, uint32_t value) {
-  const std::array<unsigned char, 4> bytes = {
-      static_cast<unsigned char>((value >> 24U) & 0xffU),
-      static_cast<unsigned char>((value >> 16U) & 0xffU),
-      static_cast<unsigned char>((value >> 8U) & 0xffU),
-      static_cast<unsigned char>(value & 0xffU),
-  };
-  out.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
-}
-
-bool writePngChunk(std::ofstream &out, const char type[4],
-                   const std::vector<unsigned char> &data) {
-  if (data.size() > std::numeric_limits<uint32_t>::max()) {
-    return false;
-  }
-  writeBigEndianU32(out, static_cast<uint32_t>(data.size()));
-  out.write(type, 4);
-  if (!data.empty()) {
-    out.write(reinterpret_cast<const char *>(data.data()),
-              static_cast<std::streamsize>(data.size()));
-  }
-  mz_ulong crc = mz_crc32(mz_crc32(0, nullptr, 0),
-                          reinterpret_cast<const unsigned char *>(type), 4);
-  if (!data.empty()) {
-    crc = mz_crc32(crc, data.data(), data.size());
-  }
-  writeBigEndianU32(out, static_cast<uint32_t>(crc));
-  return out.good();
-}
-
-bool writeBgraPng(const std::filesystem::path &path,
-                  const std::vector<unsigned char> &bgra, int width,
-                  int height, std::string &errorMessage) {
-  if (width <= 0 || height <= 0 ||
-      bgra.size() != static_cast<size_t>(width) * height * 4U) {
-    errorMessage = "Invalid result image pixels";
-    return false;
-  }
-
-  const size_t rowBytes = static_cast<size_t>(width) * 4U;
-  const size_t filteredRowBytes = rowBytes + 1U;
-  std::vector<unsigned char> rgba(filteredRowBytes * static_cast<size_t>(height));
-  for (int y = 0; y < height; ++y) {
-    unsigned char *dst = rgba.data() + static_cast<size_t>(y) * filteredRowBytes;
-    dst[0] = 0;
-    const unsigned char *src =
-        bgra.data() + static_cast<size_t>(y) * rowBytes;
-    for (int x = 0; x < width; ++x) {
-      dst[1 + static_cast<size_t>(x) * 4U + 0U] =
-          src[static_cast<size_t>(x) * 4U + 2U];
-      dst[1 + static_cast<size_t>(x) * 4U + 1U] =
-          src[static_cast<size_t>(x) * 4U + 1U];
-      dst[1 + static_cast<size_t>(x) * 4U + 2U] =
-          src[static_cast<size_t>(x) * 4U + 0U];
-      dst[1 + static_cast<size_t>(x) * 4U + 3U] =
-          src[static_cast<size_t>(x) * 4U + 3U];
-    }
-  }
-
-  if (rgba.size() > std::numeric_limits<mz_ulong>::max()) {
-    errorMessage = "Result image is too large";
-    return false;
-  }
-  mz_ulong compressedSize =
-      mz_compressBound(static_cast<mz_ulong>(rgba.size()));
-  std::vector<unsigned char> compressed(compressedSize);
-  const int compressResult =
-      mz_compress2(compressed.data(), &compressedSize, rgba.data(),
-                   static_cast<mz_ulong>(rgba.size()), MZ_BEST_COMPRESSION);
-  if (compressResult != MZ_OK) {
-    errorMessage = "Failed to compress result image";
-    return false;
-  }
-  compressed.resize(compressedSize);
-
-  std::ofstream out(path, std::ios::binary);
-  if (!out.is_open()) {
-    errorMessage = "Failed to create result image file";
-    return false;
-  }
-
-  constexpr std::array<unsigned char, 8> kPngSignature = {
-      0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
-  out.write(reinterpret_cast<const char *>(kPngSignature.data()),
-            kPngSignature.size());
-
-  std::vector<unsigned char> ihdr(13);
-  ihdr[0] = static_cast<unsigned char>((static_cast<uint32_t>(width) >> 24U) &
-                                       0xffU);
-  ihdr[1] = static_cast<unsigned char>((static_cast<uint32_t>(width) >> 16U) &
-                                       0xffU);
-  ihdr[2] = static_cast<unsigned char>((static_cast<uint32_t>(width) >> 8U) &
-                                       0xffU);
-  ihdr[3] = static_cast<unsigned char>(static_cast<uint32_t>(width) & 0xffU);
-  ihdr[4] = static_cast<unsigned char>((static_cast<uint32_t>(height) >> 24U) &
-                                       0xffU);
-  ihdr[5] = static_cast<unsigned char>((static_cast<uint32_t>(height) >> 16U) &
-                                       0xffU);
-  ihdr[6] = static_cast<unsigned char>((static_cast<uint32_t>(height) >> 8U) &
-                                       0xffU);
-  ihdr[7] = static_cast<unsigned char>(static_cast<uint32_t>(height) & 0xffU);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
-  if (!writePngChunk(out, "IHDR", ihdr) ||
-      !writePngChunk(out, "IDAT", compressed) ||
-      !writePngChunk(out, "IEND", {})) {
-    errorMessage = "Failed to write result image file";
-    return false;
-  }
-  return true;
-}
-
-void forceBgraOpaque(std::vector<unsigned char> &bgra) {
-  for (size_t i = 3; i < bgra.size(); i += 4) {
-    bgra[i] = 255;
-  }
 }
 
 void configureResultImageViews(int width, int height,
@@ -543,9 +417,11 @@ ResultImageExportResult renderResultImageWithSkinData(
     ApplicationContext &context, ResultSkinData resultSkinData,
     const std::optional<result_gauge_history::ResultGaugeGraph> &gaugeGraph,
     const std::optional<practice::ResultModel> &analyticsModel,
-    bool attachGaugeAsView, const std::filesystem::path &path,
+    bool attachGaugeAsView, const rendering::ImageExportPath &output,
     const result_image_export::SkinRenderBackend &renderSkin = {},
     bool saveToPhotos = true) {
+  const auto &path = output.path();
+  if (path.empty()) return {.message = "Cannot reserve a new result image name"};
   const int width = rendering::render_width;
   const bool mobileTarget =
       TARGET_PLATFORM == iOS || TARGET_PLATFORM == Android;
@@ -759,18 +635,19 @@ ResultImageExportResult renderResultImageWithSkinData(
   while (currentFrame < expectedFrame) {
     currentFrame = bgfx::frame();
   }
-  forceBgraOpaque(pixels);
+  rendering::normalizeBgraReadback(pixels, width, height, bgfx::getCaps()->originBottomLeft);
 
   resultRoot.reset();
   cleanupBgfx.runNow();
   bgfxAccess.release();
 
-  std::string errorMessage;
-  if (!writeBgraPng(path, pixels, width, height, errorMessage)) {
-    return {.success = false, .outputPath = path, .message = errorMessage};
-  }
+  // All result photos are opaque. Convert BGRA straight to RGB one row at a time.
+  PngStripWriter writer(output, width, height);
+  if (!writer.append(pixels, height) || !writer.finish())
+    return {.success = false, .outputPath = path, .message = writer.error()};
 
 #if TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR
+  std::string errorMessage;
   if (!saveToPhotos) {
     return {.success = true, .outputPath = path, .message = "Rendered"};
   }
@@ -825,7 +702,8 @@ ResultImageExportResult renderResultImage(
   resultSkinData.pacemaker = pacemaker;
   resultSkinData.gameplayGraph = std::move(gameplayGraph);
   return renderResultImageWithSkinData(context, std::move(resultSkinData),
-                                       gaugeGraph, analyticsModel, false, path, {},
+                                       gaugeGraph, analyticsModel, false,
+                                       rendering::ImageExportPath(path), {},
                                        saveToPhotos);
 }
 
@@ -930,12 +808,14 @@ ResultImageExportResult ResultImageExporter::ExportView(
       ? Utils::GetDocumentsPath("result_exports") : options.outputDirectory;
   if (const auto error = ensureExportDirectoryError(directory, "Cannot create image directory"))
     return {.message = *error};
-  const auto path = directory / (sanitizeFileNamePart(title) + "_" + makeTimestamp() + ".png");
+  rendering::ImageExportPath destination(
+      directory / (sanitizeFileNamePart(title) + "_" + makeTimestamp() + ".png"));
+  const auto &path = destination.path();
   const int width = view.getWidth(), height = view.getHeight();
   const int maximum = bgfx::getCaps()->limits.maxTextureSize;
   if (width <= 0 || width > maximum || height <= 0)
     return {.outputPath = path, .message = "Invalid receipt canvas size"};
-  PngStripWriter writer(path, width, height);
+  PngStripWriter writer(destination, width, height);
   if (!writer.error().empty()) return {.outputPath = path, .message = writer.error()};
   {
     ScopedResultImageBgfxAccess access(context);
@@ -1032,7 +912,8 @@ ResultImageExportResult ResultImageExporter::ExportSkin(
   const auto outputPath = outputDir / (sanitizeFileNamePart(title) + "_" +
                                        makeTimestamp() + ".png");
   return renderResultImageWithSkinData(context, {}, std::nullopt, std::nullopt,
-                                       false, outputPath, renderSkin, options.saveToPhotos);
+                                       false, rendering::ImageExportPath(outputPath),
+                                       renderSkin, options.saveToPhotos);
 }
 
 ResultImageExportResult ResultImageExporter::Export(
@@ -1058,7 +939,7 @@ ResultImageExportResult ResultImageExporter::Export(
        .timestamp = makeTimestamp()},
       [&context, &options](ResultSkinData skinData,
                  std::optional<result_gauge_history::ResultGaugeGraph> gauge,
-                 const std::filesystem::path &outputPath) {
+                 const rendering::ImageExportPath &outputPath) {
         skinData.context = &context;
         skinData.configuration = makeResultSkinConfiguration(context.settings);
         skinData.configuration->irAccountName = context.irAccountNameSnapshot();

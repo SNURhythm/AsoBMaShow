@@ -181,7 +181,8 @@ struct ControlledExportBackend {
   ResultImageExportResult operator()(
       ResultSkinData skinData,
       std::optional<result_gauge_history::ResultGaugeGraph> selectedGauge,
-      const std::filesystem::path &path) {
+      const rendering::ImageExportPath &destination) {
+    const auto &path = destination.path();
     ++calls;
     outputPath = path;
     gauge = std::move(selectedGauge);
@@ -421,6 +422,24 @@ void testProductionPresentationExportWritesCompleteAndSparseArtifacts() {
                  "Remote_Result_Complete_20260719_123456.png" &&
              std::filesystem::is_regular_file(completeResult.outputPath),
          "production presentation export writes one safe complete artifact");
+  std::ofstream(completeResult.outputPath, std::ios::binary) << "first";
+  const auto duplicate = ResultImageExporter::Export(
+      complete, destination, std::ref(completeBackend));
+  std::string original;
+  std::ifstream(completeResult.outputPath) >> original;
+  expect(duplicate.success && duplicate.outputPath != completeResult.outputPath &&
+             original == "first", "same-second exports preserve the first artifact");
+  ControlledExportBackend fallbackBackend;
+  ResultPresentationModel fallback = complete;
+  fallback.title = "한국어";
+  const auto firstFallback = ResultImageExporter::Export(
+      fallback, destination, std::ref(fallbackBackend));
+  fallback.title = "별명";
+  const auto nextFallback = ResultImageExporter::Export(
+      fallback, destination, std::ref(fallbackBackend));
+  expect(firstFallback.success && nextFallback.success &&
+             firstFallback.outputPath != nextFallback.outputPath,
+         "different titles with one sanitized stem keep separate photos");
   expect(completeBackend.cards.contains("resultSummaryCard:combo") &&
              completeBackend.cards.contains("resultJudgementTile:poor") &&
              completeBackend.cards.contains("resultInfoTile:service") &&
@@ -515,7 +534,8 @@ void testPresentationExportAcceptsPlatformConsumedArtifact() {
   const auto consumedBackend = [](ResultSkinData,
                                   std::optional<result_gauge_history::
                                       ResultGaugeGraph>,
-                                  const std::filesystem::path &path) {
+                                  const rendering::ImageExportPath &destination) {
+    const auto &path = destination.path();
     std::ofstream artifact(path, std::ios::binary);
     artifact << "platform-consumed-result-image";
     artifact.close();
