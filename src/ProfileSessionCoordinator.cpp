@@ -166,8 +166,10 @@ ProfileSwitchResult ProfileSessionCoordinator::recoverSession(
 }
 
 ProfileSwitchResult
-ProfileSessionCoordinator::switchTo(std::string_view profileId,
+ProfileSessionCoordinator::switchTo(std::string_view requestedProfileId,
                                     AppSettings &currentSettings) {
+  // The caller can hold selection text in a row rebuilt by a switch callback.
+  const std::string profileId(requestedProfileId);
   if (blocker_) {
     try {
       if (const auto reason = blocker_(); reason.has_value()) {
@@ -285,6 +287,9 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
                          "Profile database bindings need recovery. Retry the switch.");
   }
 
+  // Suspension must happen while the switch still excludes other DB users,
+  // even if an unexpected exception interrupts recovery itself.
+  auto suspendUnfinished = makeScopeExit([&] { suspendSession(); });
   auto rollback = [&](ProfileError error, std::string message) {
     bool restored = true;
     if (manager_.activeProfile().id != oldProfileId) {
@@ -349,16 +354,20 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
       try {
         refreshCaches_();
       } catch (const std::exception &refreshError) {
+        restored = false;
         appendRollbackError(message, "unable to refresh restored caches",
                             refreshError);
+      } catch (...) {
+        restored = false;
+        appendRollbackError(message, "unable to refresh restored caches",
+                            "unknown failure");
       }
     }
     if (restored && manager_.activeProfile().id == oldProfileId &&
         score_.GetDatabasePath() == oldScorePath &&
         replay_.GetDatabasePath() == oldReplayPath) {
       restoreProfileServices(message);
-    } else {
-      suspendSession();
+      suspendUnfinished.dismiss();
     }
     return switchFailure(error, std::move(message));
   };
@@ -413,8 +422,11 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
                         std::string(error.what()));
   }
 
-  if (score_.GetDatabasePath() != targetPaths.scoresDb ||
-      replay_.GetDatabasePath() != targetPaths.replaysDb) {
+  const auto ownsTargetDatabases = [&] {
+    return score_.GetDatabasePath() == targetPaths.scoresDb &&
+           replay_.GetDatabasePath() == targetPaths.replaysDb;
+  };
+  if (!ownsTargetDatabases()) {
     return rollback(ProfileError::IoFailure,
                     "Target databases do not belong to the selected profile.");
   }
@@ -463,9 +475,16 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
       return rollback(ProfileError::IoFailure,
                       "Unable to refresh target profile caches: " +
                           std::string(error.what()));
+    } catch (...) {
+      return rollback(ProfileError::IoFailure,
+                      "Unable to refresh target profile caches: unknown failure");
     }
   }
 
+  if (!ownsTargetDatabases()) {
+    return rollback(ProfileError::IoFailure,
+                    "Database ownership changed during cache refresh.");
+  }
   ProfileResult committed;
   try {
     committed = manager_.commitActiveProfile(profileId);
@@ -496,6 +515,11 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
                     "Unable to activate target profile services: unknown "
                     "failure");
   }
+  if (manager_.activeProfile().id != profileId || !ownsTargetDatabases()) {
+    return rollback(ProfileError::IoFailure,
+                    "Profile ownership changed during service activation.");
+  }
   dependencies_.activeProfileCommitted(profileId, currentSettings);
+  suspendUnfinished.dismiss();
   return switchSuccess(std::move(recoveryWarning));
 }

@@ -1170,6 +1170,72 @@ void testFailedServiceRestoreSuspendsUntilVerifiedRetry() {
          "a successful retry re-enables both repositories for the verified owner");
 }
 
+void testProfileSwitchOwnsTargetAcrossUiRefresh() {
+  SwitchFixture fixture;
+  if (fixture.firstId.empty() || fixture.secondId.empty()) return;
+  std::string selection = fixture.secondId;
+  if (selection.size() != fixture.firstId.size()) {
+    expect(false, "profile fixture IDs have the same length");
+    return;
+  }
+  fixture.refreshAction = [&] {
+    // A selector reload mutates its retained row before the commit callback.
+    std::copy(fixture.firstId.begin(), fixture.firstId.end(), selection.begin());
+  };
+  const auto result = fixture.coordinator.switchTo(selection, fixture.currentSettings);
+  expect(result.ok() && selection == fixture.firstId &&
+             fixture.manager.activeProfile().id == fixture.secondId &&
+             fixture.activationObservedTargetState && fixture.activeProfileCommitObservedTargetState &&
+             fixture.score.GetDatabasePath() == fixture.secondPaths.scoresDb &&
+             fixture.replay.GetDatabasePath() == fixture.secondPaths.replaysDb,
+         "rebuilding the selector must not redirect a bound switch to another player");
+}
+
+void testRefreshCannotRebindAProfileMidSwitch() {
+  SwitchFixture fixture;
+  if (fixture.firstId.empty() || fixture.secondId.empty()) return;
+  const auto before = readFile(fixture.temp.path() / "active-profile.json");
+  fixture.refreshAction = [&] {
+    fixture.replay.SetDatabasePath(fixture.firstPaths.replaysDb);
+  };
+  const auto result = fixture.coordinator.switchTo(fixture.secondId, fixture.currentSettings);
+  expect(!result.ok() && fixture.serviceActivateCalls == 0 && fixture.restoreObservedOldState,
+         "a replay path changed during refresh blocks the mixed-owner activation");
+  expectFirstProfileState(fixture, before, "database binding changed by a cache callback");
+}
+
+void testRollbackCacheFailureRequiresCompleteRecovery() {
+  SwitchFixture fixture;
+  if (fixture.firstId.empty() || fixture.secondId.empty()) return;
+  fixture.failServiceActivate = true;
+  bool blockSource = true;
+  std::string cachedOwner = fixture.firstId;
+  fixture.refreshAction = [&] {
+    if (fixture.score.GetDatabasePath() == fixture.firstPaths.scoresDb && blockSource) {
+      throw std::runtime_error("old score cache cannot be reopened");
+    }
+    cachedOwner = fixture.score.GetDatabasePath() == fixture.firstPaths.scoresDb
+                      ? fixture.firstId
+                      : fixture.secondId;
+  };
+
+  auto result = fixture.coordinator.switchTo(fixture.secondId, fixture.currentSettings);
+  expect(!result.ok() && cachedOwner == fixture.secondId &&
+             fixture.manager.activeProfile().id == fixture.firstId &&
+             fixture.serviceRestoreCalls == 0 && !fixture.coordinator.ready() &&
+             !fixture.score.EnsureSchema() && !fixture.replay.EnsureSchema(),
+         "a failed cache rollback must not publish mixed owners or resume services");
+  result = fixture.coordinator.switchTo(fixture.firstId, fixture.currentSettings);
+  expect(!result.ok() && !fixture.coordinator.ready() && cachedOwner == fixture.secondId,
+         "same-player retry waits for all previous profile caches to refresh");
+  blockSource = false;
+  result = fixture.coordinator.switchTo(fixture.firstId, fixture.currentSettings);
+  expect(result.ok() && cachedOwner == fixture.firstId && fixture.coordinator.ready() &&
+             fixture.score.EnsureSchema() && fixture.replay.EnsureSchema() &&
+             fixture.serviceRestoreCalls == 1 && fixture.restoreObservedOldState,
+         "only a complete cache and service recovery resumes the previous player");
+}
+
 void testRecoveryWarningDoesNotRollbackSuccessfulSwitch() {
   SwitchFixture fixture;
   if (fixture.firstId.empty() || fixture.secondId.empty()) {
@@ -2698,6 +2764,9 @@ int main() {
   testServicePauseFailureAndActivationRollback();
   testFailedActivationAndBootstrapRollbackKeepOneOwner();
   testFailedServiceRestoreSuspendsUntilVerifiedRetry();
+  testProfileSwitchOwnsTargetAcrossUiRefresh();
+  testRefreshCannotRebindAProfileMidSwitch();
+  testRollbackCacheFailureRequiresCompleteRecovery();
   testRecoveryWarningDoesNotRollbackSuccessfulSwitch();
   testRecoveryExceptionBecomesSanitizedWarning();
   testRollbackRestoresOldBindingsAfterLaterFailure();
