@@ -3,6 +3,7 @@
 #include "../targets.h"
 #if !TARGET_OS_IPHONE
 #include <SDL3/SDL.h>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -24,6 +25,10 @@ int runSDLApplication(SDL_Window *window, std::function<int()> application);
 struct ApplicationEventBatch;
 bool pollApplicationEvent(SDL_Event *event, ApplicationEventBatch *batch = nullptr);
 bool waitApplicationEvent(SDL_Event *event, int timeoutMs);
+// Preserve the frame deadline and queued input unless the surface or app needs
+// immediate owner attention. Returns false for an interrupted wait.
+bool waitForApplicationFrame(std::chrono::steady_clock::time_point deadline,
+                             const std::function<bool()> &pauseRequested);
 bool applicationActive();
 bool applicationCanPresent();
 bool takeApplicationOverflow();

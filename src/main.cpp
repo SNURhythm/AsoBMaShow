@@ -2082,7 +2082,15 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
                 .count());
         std::this_thread::sleep_for(std::chrono::microseconds(waitMicros));
 #elif TARGET_OS_ANDROID
-        std::this_thread::sleep_for(waitDuration);
+        if (!platform::waitForApplicationFrame(waitStartedAt + waitDuration, [] {
+              return IsAndroidSurfaceRenderPauseRequested() ||
+                     IsAndroidExternalActivityRenderPauseRequested();
+            })) {
+          // Re-enter the normal owner path for cancellation, surface retirement
+          // or quit without processing scene input a second time.
+          ++context.currentFrame;
+          continue;
+        }
 #else
         // Keep the existing frame deadline while servicing input between
         // frames. Native realtime sources can also arrive during these waits.

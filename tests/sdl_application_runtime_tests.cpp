@@ -104,6 +104,55 @@ void testEventWaitHonorsDeadlineAndWakesOnQueuedInput(SDL_Window *window) {
   }) == 0, "event wait worker failed");
 }
 
+void testFrameDeadlineInterruptsWithoutConsumingInput(SDL_Window *window) {
+  using namespace std::chrono_literals;
+  using Clock = std::chrono::steady_clock;
+  require(platform::runSDLApplication(window, [] {
+    std::atomic_bool pause = false;
+    const auto requested = [&] { return pause.load(); };
+    const auto push = [](Uint32 type) {
+      SDL_Event event{};
+      event.type = type;
+      SDL_PushEvent(&event);
+    };
+    for (int cause = 0; cause < 3; ++cause) {
+      const auto start = Clock::now();
+      std::thread signal([&] {
+        std::this_thread::sleep_for(20ms);
+        if (cause == 0) {
+          pause = true;
+          push(SDL_EVENT_USER);
+        } else if (cause == 1) {
+          platform::setApplicationSurfaceAvailable(false);
+        } else {
+          push(SDL_EVENT_QUIT);
+        }
+      });
+      const bool deadline = platform::waitForApplicationFrame(start + 1s, requested);
+      signal.join();
+      require(!deadline && Clock::now() - start < 800ms, "frame cap delayed pause or quit");
+      if (cause == 2) break;
+      pause = false;
+      platform::setApplicationSurfaceAvailable(true);
+      const auto resumed = Clock::now();
+      std::thread ordinary([&] {
+        std::this_thread::sleep_for(5ms);
+        push(SDL_EVENT_USER);
+        push(SDL_EVENT_KEY_DOWN);
+      });
+      const bool elapsed = platform::waitForApplicationFrame(resumed + 50ms, requested);
+      ordinary.join();
+      require(elapsed && Clock::now() - resumed >= 45ms, "ordinary events bypassed the cap");
+      platform::onMain([] {});
+      SDL_Event event{};
+      bool key = false;
+      while (platform::pollApplicationEvent(&event)) key |= event.type == SDL_EVENT_KEY_DOWN;
+      require(key, "frame wait consumed queued input");
+    }
+    return 0;
+  }) == 0, "frame wait worker failed");
+}
+
 void testRuntimeKeepsMainAliveAndOwnsPayloads(SDL_Window *window) {
   const auto main = std::this_thread::get_id();
   const auto result = platform::runSDLApplication(window, [&] {
@@ -405,6 +454,7 @@ int main() {
   testOwnerWorkDiscardsInputAtBothBoundaries(window, false);
   testOwnerWorkDiscardsInputAtBothBoundaries(window, true);
   testRuntimeServicesUnwinding(window);
+  testFrameDeadlineInterruptsWithoutConsumingInput(window);
   SDL_DestroyWindow(window);
   SDL_Quit();
   std::cout << "SDL application runtime tests passed\n";

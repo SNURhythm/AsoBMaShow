@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -39,6 +40,16 @@ struct Runtime {
   bool stallProbeRan = false;
 #endif
   std::chrono::steady_clock::time_point nextViewportPoll; // Main thread only.
+  std::mutex frameMutex;
+  std::condition_variable frameWake;
+  std::uint64_t frameGeneration = 0;
+  void notifyFrameWaiter() {
+    {
+      const std::lock_guard lock(frameMutex);
+      ++frameGeneration;
+    }
+    frameWake.notify_one();
+  }
   std::mutex viewportMutex;
   WindowSnapshot viewport;
 };
@@ -93,6 +104,10 @@ bool SDLCALL lifecycleWatch(void *opaque, SDL_Event *event) {
     state.active.store(false, std::memory_order_release);
   else if (input::isForegroundLifecycleEvent(*event))
     state.active.store(true, std::memory_order_release);
+  // Android's picker and surface callbacks post SDL user events after
+  // publishing the request. Other user events only recheck the deadline.
+  if (quitting || input::isBackgroundLifecycleEvent(*event) || event->type == SDL_EVENT_USER)
+    state.notifyFrameWaiter();
   // Desktop focus/minimize only hides progress. Offscreen export may continue.
   if (quitting || suspended) cancelOwnerWork(state);
   return true;
@@ -227,7 +242,10 @@ void setApplicationSurfaceAvailable(bool available) {
   const auto state = currentRuntime();
   if (!state) return;
   state->surfaceAvailable.store(available, std::memory_order_release);
-  if (!available) cancelOwnerWork(*state);
+  if (!available) {
+    state->notifyFrameWaiter();
+    cancelOwnerWork(*state);
+  }
 }
 
 bool pollApplicationEvent(SDL_Event *event, ApplicationEventBatch *batch) {
@@ -244,6 +262,23 @@ bool waitApplicationEvent(SDL_Event *event, int timeoutMs) {
   if (!state->events.wait(currentEvent, state->work.empty() ? timeoutMs : 0)) return false;
   if (event) *event = currentEvent.event();
   return true;
+}
+
+bool waitForApplicationFrame(std::chrono::steady_clock::time_point deadline,
+                             const std::function<bool()> &pauseRequested) {
+  const auto state = currentRuntime();
+  if (!state) return false;
+  std::unique_lock lock(state->frameMutex);
+  for (;;) {
+    const auto generation = state->frameGeneration;
+    lock.unlock();
+    if (!state->canRunForeground() || !state->surfaceAvailable.load(std::memory_order_acquire) ||
+        pauseRequested()) return false;
+    lock.lock();
+    if (!state->frameWake.wait_until(lock, deadline, [&] { return generation != state->frameGeneration; }))
+      return true;
+    if (std::chrono::steady_clock::now() >= deadline) return true;
+  }
 }
 
 bool applicationActive() {
