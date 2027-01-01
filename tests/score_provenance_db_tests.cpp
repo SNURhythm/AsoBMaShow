@@ -1112,12 +1112,27 @@ ScoreProvenance readStoredProvenance(sqlite3 *db, const std::string &table,
   return *value;
 }
 
+// A migration that reaches the current version needs a completed scan.
+// Do not depend on the developer's installed library or its rebuild state.
+std::filesystem::path scannedEmptyLibrary(const std::filesystem::path &root) {
+  const auto chartPath = root / "scanned-empty-chart.db";
+  if (!std::filesystem::exists(chartPath)) {
+    auto charts = openDatabase(chartPath);
+    execOrAbort(charts.get(),
+        "CREATE TABLE chart_meta(path TEXT, md5 TEXT, sha256 TEXT, length INTEGER, "
+        "source_priority INTEGER, source_archive_size INTEGER);"
+        "CREATE TABLE chart_meta_rebuild_state(required INTEGER);"
+        "INSERT INTO chart_meta_rebuild_state VALUES(0)");
+  }
+  return chartPath;
+}
+
 void testVersion8MigrationAddsCurrentScoreIdentity(
     const std::filesystem::path &root) {
   const auto path = root / "migration-v9-attempt-identity" / "score.db";
   createVersion8ScoreFixture(path);
-
   ScoreRepository helper(path);
+  helper.SetChartDatabasePath(scannedEmptyLibrary(root));
   assert(helper.EnsureSchema());
 
   auto db = openDatabase(path);
@@ -1159,6 +1174,7 @@ void testStaleVersionRecognizesAppliedAttemptIdentity(
   db.reset();
 
   ScoreRepository helper(path);
+  helper.SetChartDatabasePath(scannedEmptyLibrary(root));
   assert(helper.EnsureSchema());
   db = openDatabase(path);
   assert(queryInt(db.get(), "PRAGMA user_version") ==
@@ -1727,6 +1743,22 @@ void testChartScoreHistoryMatchesPinnedScoreDataUpdateRules(
   assert(player.playCount == 3 && player.clearCount == 2);
   assert((player.judgementCounts == std::array<int, 5>{150, 14, 4, 3, 2}));
   assert(player.playDurationSeconds == 603);
+  assert(helper.LoadPlayerScoreHistory().playDurationSeconds == 603);
+  {
+    auto charts = openDatabase(chartPath);
+    execOrAbort(charts.get(), "UPDATE chart_meta SET length=52000000");
+  }
+  assert(helper.LoadPlayerScoreHistory().playDurationSeconds == 613);
+  {
+    auto scores = openDatabase(path);
+    execOrAbort(scores.get(), "DELETE FROM scores WHERE score_source=1");
+  }
+  assert(helper.LoadPlayerScoreHistory().playCount == 3);
+  {
+    auto scores = openDatabase(path);
+    execOrAbort(scores.get(), "DELETE FROM course_scores");
+  }
+  assert(helper.LoadPlayerScoreHistory().playCount == 2);
 }
 
 ScoreProvenance durationProvenance(const bms_parser::ChartMeta &meta) {
@@ -2526,6 +2558,7 @@ void testVersion4MigrationPreservesOutcomesAndRows(
   before.reset();
 
   ScoreRepository helper(path);
+  helper.SetChartDatabasePath(scannedEmptyLibrary(root));
   assert(helper.GetDatabasePath() == path);
   assert(helper.EnsureSchema());
 
@@ -2579,6 +2612,7 @@ void testVersion5MigrationPreservesRawCourseEvidence(
   const std::string converted = course_identity::makeCourseKey(md5Charts, "[]");
 
   ScoreRepository helper(path);
+  helper.SetChartDatabasePath(scannedEmptyLibrary(root));
   assert(helper.EnsureSchema());
   auto migrated = openDatabase(path);
   assert(queryInt(migrated.get(), "PRAGMA user_version") ==
@@ -2675,6 +2709,7 @@ void testVersion7MigrationRepairsPopulatedScoreSummariesExactlyOnce(
 
   {
     ScoreRepository helper(path);
+    helper.SetChartDatabasePath(scannedEmptyLibrary(root));
     assert(helper.EnsureSchema());
   }
 
@@ -3407,6 +3442,7 @@ void testVersion14CourseBadPointsMigration(const std::filesystem::path &root) {
   createVersion4ScoreFixture(path);
   {
     ScoreRepository repository(path);
+    repository.SetChartDatabasePath(scannedEmptyLibrary(root));
     assert(repository.EnsureSchema());
   }
   auto db = openDatabase(path);
@@ -3689,6 +3725,7 @@ void testVersion8MigrationReclassifiesBeatorajaValidScores(
   }
 
   ScoreRepository migrated(path);
+  migrated.SetChartDatabasePath(scannedEmptyLibrary(root));
   assert(migrated.EnsureSchema());
   assert(migrated.LoadBestScore(meta).has_value());
   assert(migrated.LoadBestCourseScore(session).has_value());

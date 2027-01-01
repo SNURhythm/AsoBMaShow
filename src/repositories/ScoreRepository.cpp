@@ -158,6 +158,8 @@ bool ScoreRepository::BindDatabasePath(std::filesystem::path databasePath,
   impl_->folderGoalProjector.reset();
   impl_->folderGoalCharts.reset();
   impl_->validatedStamp.reset();
+  impl_->recentHistory.reset();
+  impl_->playerHistory.reset();
   impl_->sessionDatabase = candidate.release();
   impl_->lastMigrationScan = scan;
   closeSqliteDatabase(previous);
@@ -184,6 +186,8 @@ void ScoreRepository::CloseSessionDatabaseLocked() {
   impl_->folderGoalCharts.reset();
   closeSqliteDatabase(impl_->sessionDatabase);
   impl_->validatedStamp.reset();
+  impl_->recentHistory.reset();
+  impl_->playerHistory.reset();
   impl_->sessionDatabase = nullptr;
 }
 
@@ -268,6 +272,8 @@ bool ScoreRepository::EnsureSessionDatabaseLocked() {
   }
 
   impl_->validatedStamp.reset();
+  impl_->recentHistory.reset();
+  impl_->playerHistory.reset();
   impl_->sessionDatabase = candidate.release();
   impl_->lastMigrationScan = scan;
   return true;

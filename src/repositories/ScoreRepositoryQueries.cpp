@@ -64,61 +64,74 @@ int judgeCount(const RhythmState &state, Judgement judgement) {
   return it == state.judgeCount.end() ? 0 : it->second;
 }
 
-class AttachedChartDurationLookup final {
+std::optional<int> chartLibraryVersion(sqlite3 *db) {
+  int moved = 0;
+  if (sqlite3_file_control(db, "main", SQLITE_FCNTL_HAS_MOVED, &moved) == SQLITE_OK && moved)
+    return std::nullopt;
+  SqliteStatementHandle statement;
+  if (prepareSqliteStatement(db, "PRAGMA main.data_version", statement) != SQLITE_OK ||
+      sqlite3_step(statement) != SQLITE_ROW || sqlite3_column_type(statement, 0) != SQLITE_INTEGER)
+    return std::nullopt;
+  return sqlite3_column_int(statement, 0);
+}
+
+// Keep an idle read-only connection only if a legacy course actually needs
+// catalog durations. A data_version is comparable only on the same connection.
+class ChartDurationLookup final {
 public:
-  AttachedChartDurationLookup(sqlite3 *database,
-                              const std::filesystem::path &path)
-      : database_(database) {
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(path, error) || error ||
-        attachSqliteDatabase(database_, path, "player_history_chart")) {
-      return;
+  explicit ChartDurationLookup(const std::filesystem::path &path) : path_(path) {}
+
+  std::optional<std::int64_t> duration(const ScoreStageProvenance &stage) {
+    if (!cacheable || (stage.chartSha256.empty() && stage.chartMd5.empty())) return {};
+    if (!library) {
+      sqlite3 *raw = nullptr;
+      const int rc = sqlite3_open_v2(fspath_to_utf8(path_).c_str(), &raw,
+                                     SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE, nullptr);
+      library.reset(raw);
+      if (rc != SQLITE_OK) {
+        cacheable = false;
+        return {};
+      }
+      version = chartLibraryVersion(raw);
+      constexpr const char *query =
+          "SELECT MIN(2147483647, MAX(0, CAST(length / 1000000 AS INTEGER))) "
+          "FROM chart_meta WHERE "
+          "((?1 <> '' AND lower(trim(sha256)) = lower(trim(?1))) OR "
+          "(?2 <> '' AND lower(trim(md5)) = lower(trim(?2)))) "
+          "ORDER BY CASE WHEN ?1 <> '' AND lower(trim(sha256)) = "
+          "lower(trim(?1)) THEN 0 ELSE 1 END, source_priority, "
+          "source_archive_size, path LIMIT 1";
+      if (!prepareSqliteStatementLogged(raw, query, statement_,
+              "preparing historical course duration lookup", logSqlErrorText)) {
+        cacheable = false;
+        return {};
+      }
     }
-    attached_ = true;
-    constexpr const char *query =
-        "SELECT MIN(2147483647, MAX(0, CAST(length / 1000000 AS INTEGER))) "
-        "FROM player_history_chart.chart_meta WHERE "
-        "((?1 <> '' AND lower(trim(sha256)) = lower(trim(?1))) OR "
-        "(?2 <> '' AND lower(trim(md5)) = lower(trim(?2)))) "
-        "ORDER BY CASE WHEN ?1 <> '' AND lower(trim(sha256)) = "
-        "lower(trim(?1)) THEN 0 ELSE 1 END, source_priority, "
-        "source_archive_size, path LIMIT 1";
-    if (!prepareSqliteStatementLogged(
-            database_, query, statement_,
-            "preparing historical course duration lookup", logSqlErrorText)) {
-      statement_.reset();
+    if (sqlite3_reset(statement_) != SQLITE_OK ||
+        !bindSqliteText(statement_, 1, stage.chartSha256) ||
+        !bindSqliteText(statement_, 2, stage.chartMd5)) {
+      cacheable = false;
+      return {};
     }
+    const int rc = sqlite3_step(statement_);
+    if (rc == SQLITE_DONE) return {};
+    if (rc != SQLITE_ROW || sqlite3_column_type(statement_, 0) != SQLITE_INTEGER) {
+      cacheable = false;
+      return {};
+    }
+    return sqlite3_column_int64(statement_, 0);
   }
 
-  ~AttachedChartDurationLookup() {
-    statement_.reset();
-    if (attached_) {
-      sqlite3_exec(database_, "DETACH DATABASE player_history_chart", nullptr,
-                   nullptr, nullptr);
-    }
-  }
-
-  std::optional<std::int64_t>
-  duration(const ScoreStageProvenance &stage) {
-    if (!statement_ || (stage.chartSha256.empty() && stage.chartMd5.empty())) {
-      return std::nullopt;
-    }
-    sqlite3_reset(statement_.get());
-    sqlite3_clear_bindings(statement_.get());
-    if (!bindSqliteText(statement_.get(), 1, stage.chartSha256) ||
-        !bindSqliteText(statement_.get(), 2, stage.chartMd5) ||
-        sqlite3_step(statement_.get()) != SQLITE_ROW ||
-        sqlite3_column_type(statement_.get(), 0) != SQLITE_INTEGER) {
-      return std::nullopt;
-    }
-    return sqlite3_column_int64(statement_.get(), 0);
-  }
-
+  SqliteConnectionHandle library;
+  std::optional<int> version;
+  bool cacheable = true;
 private:
-  sqlite3 *database_ = nullptr;
+  const std::filesystem::path &path_;
   SqliteStatementHandle statement_;
-  bool attached_ = false;
 };
+
+PlayerScoreHistorySnapshot loadPlayerHistory(sqlite3 *db, ChartDurationLookup &chartDurations,
+                                            bool &complete);
 
 bool serializeProvenanceForWrite(const ScoreProvenance &provenance,
                                  const char *scoreKind,
@@ -1590,8 +1603,19 @@ PlayerScoreHistorySnapshot ScoreRepository::LoadPlayerScoreHistory() {
   if (!EnsureSessionDatabaseLocked()) {
     return {};
   }
-  return score_repository_detail::LoadPlayerScoreHistoryOnConnection(
-      impl_->sessionDatabase, impl_->chartDatabasePath);
+  auto &cache = impl_->playerHistory;
+  const auto revision = GetRevision();
+  if (cache && cache->stamp == impl_->validatedStamp && cache->revision == revision &&
+      (!cache->library || chartLibraryVersion(cache->library.get()) == cache->libraryVersion))
+    return cache->result;
+  cache.reset();
+  ChartDurationLookup durations(impl_->chartDatabasePath);
+  bool complete = false;
+  const auto result = loadPlayerHistory(impl_->sessionDatabase, durations, complete);
+  if (complete && impl_->validatedStamp && durations.cacheable &&
+      (!durations.library || durations.version))
+    cache.emplace(*impl_->validatedStamp, revision, result, std::move(durations.library), durations.version);
+  return result;
 }
 
 RecentScoreImprovements
@@ -1602,32 +1626,6 @@ ScoreRepository::LoadRecentScoreImprovements(std::int64_t nowUnixSeconds,
   RecentScoreImprovements result;
   if (!EnsureSessionDatabaseLocked()) return result;
 
-  const auto clearRank =
-      score_cache_queries::detail::fullComboClearRankExpr("s", {}, true);
-  const std::string query =
-      "WITH attempts AS (SELECT s.id, lower(trim(s.chart_sha256)) AS hash, "
-      "s.score, " +
-      clearLampOrderSql(clearRank) +
-      " AS clear_rank, CAST(strftime('%s', s.created_at) AS INTEGER) AS "
-      "played_at FROM scores s WHERE s.score_source=" +
-      std::to_string(static_cast<int>(ScoreStorageSource::LocalGameplay)) +
-      " AND (s.ln_mode=0 OR s.ln_mode=-1 OR s.ln_mode=?) AND " +
-      score_cache_queries::detail::scoreParticipatesInBestExpr("s") +
-      "), improvements AS (SELECT hash, played_at, score, clear_rank, "
-      "COALESCE(MAX(score) OVER (PARTITION BY hash ORDER BY "
-      "played_at, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) "
-      "AS old_score, COALESCE(MAX(clear_rank) OVER (PARTITION BY hash "
-      "ORDER BY played_at, id ROWS BETWEEN UNBOUNDED PRECEDING AND "
-      "1 PRECEDING), 0) AS old_clear FROM attempts) SELECT hash, played_at, "
-      "score > old_score, clear_rank > old_clear FROM improvements WHERE "
-      "played_at >= ? AND played_at < ? AND (score > old_score OR "
-      "clear_rank > old_clear)";
-  SqliteStatementHandle statement;
-  if (!prepareSqliteStatementLogged(
-          impl_->sessionDatabase, query, statement,
-          "loading recent score improvements", logSqlErrorText)) {
-    return result;
-  }
   const auto now = static_cast<std::time_t>(nowUnixSeconds);
   std::tm localToday{};
 #ifdef _WIN32
@@ -1650,15 +1648,50 @@ ScoreRepository::LoadRecentScoreImprovements(std::int64_t nowUnixSeconds,
   }
   const int normalizedLongNoteMode =
       long_note_mode::normalizeSelectedValue(selectedLongNoteMode);
-  if (sqlite3_bind_int(statement.get(), 1, normalizedLongNoteMode) !=
-          SQLITE_OK ||
-      sqlite3_bind_int64(statement.get(), 2, dayStarts.front()) != SQLITE_OK ||
-      sqlite3_bind_int64(statement.get(), 3, dayStarts.back()) != SQLITE_OK) {
+  const auto &cache = impl_->recentHistory;
+  const auto revision = GetRevision();
+  if (cache && impl_->validatedStamp == cache->stamp && cache->revision == revision &&
+      cache->dayStarts == dayStarts && cache->longNoteMode == normalizedLongNoteMode)
+    return cache->result;
+
+  const auto hashExpr = normalizedSqlHash("s.chart_sha256");
+  const auto clearRank = score_cache_queries::detail::fullComboClearRankExpr("s", {}, true);
+  const auto applicable = "s.score_source=" +
+      std::to_string(static_cast<int>(ScoreStorageSource::LocalGameplay)) +
+      " AND s.ln_mode IN (-1,0,?1)";
+  // Only recent hashes need earlier attempts. An assisted clear can advance
+  // the lamp without qualifying as either an EX improvement or an EX baseline.
+  const std::string query =
+      "WITH touched AS MATERIALIZED (SELECT DISTINCT " + hashExpr + " AS hash FROM scores s "
+      "WHERE s.created_at>=?2 AND s.created_at<?3 AND " + applicable +
+      " AND " + hashExpr + "<>''), attempts AS (SELECT s.id,t.hash,s.created_at,"
+      "CASE WHEN " + score_cache_queries::detail::scoreParticipatesInBestExpr("s") +
+      " THEN s.score END AS score," + clearLampOrderSql(clearRank) +
+      " AS clear_rank FROM touched t CROSS JOIN scores s WHERE " + hashExpr +
+      "=t.hash AND s.created_at<?3 AND " + applicable +
+      " AND " + score_cache_queries::detail::scoreParticipatesInBestExpr("s", true) +
+      "), improvements AS (SELECT hash,created_at,score,clear_rank,"
+      "COALESCE(MAX(score) OVER prior,0) AS old_score,"
+      "COALESCE(MAX(clear_rank) OVER prior,0) AS old_clear FROM attempts "
+      "WINDOW prior AS (PARTITION BY hash ORDER BY created_at,id ROWS BETWEEN "
+      "UNBOUNDED PRECEDING AND 1 PRECEDING)) "
+      "SELECT hash,CAST(strftime('%s',created_at) AS INTEGER),score>old_score,clear_rank>old_clear "
+      "FROM improvements WHERE created_at>=?2 AND (score>old_score OR clear_rank>old_clear)";
+  SqliteStatementHandle statement;
+  if (!prepareSqliteStatementLogged(
+          impl_->sessionDatabase, query, statement,
+          "loading recent score improvements", logSqlErrorText)) {
+    return result;
+  }
+  if (sqlite3_bind_int(statement, 1, normalizedLongNoteMode) != SQLITE_OK ||
+      !bindSqliteText(statement, 2, recap::utcTime(dayStarts.front())) ||
+      !bindSqliteText(statement, 3, recap::utcTime(dayStarts.back()))) {
     logSqlErrorText("binding recent score improvement range",
                     sqlite3_errmsg(impl_->sessionDatabase));
     return result;
   }
-  while (sqlite3_step(statement.get()) == SQLITE_ROW) {
+  int rc;
+  while ((rc = sqlite3_step(statement.get())) == SQLITE_ROW) {
     const std::string hash = sqliteColumnString(statement.get(), 0);
     const auto playedAt = sqlite3_column_int64(statement.get(), 1);
     const auto boundary = std::ranges::upper_bound(dayStarts, playedAt);
@@ -1672,6 +1705,12 @@ ScoreRepository::LoadRecentScoreImprovements(std::int64_t nowUnixSeconds,
       result.lamp[day].insert(hash);
     }
   }
+  if (rc != SQLITE_DONE) {
+    logSqlErrorText("reading recent score improvements", sqlite3_errmsg(impl_->sessionDatabase));
+    return {};
+  }
+  if (impl_->validatedStamp)
+    impl_->recentHistory.emplace(*impl_->validatedStamp, revision, dayStarts, normalizedLongNoteMode, result);
   return result;
 }
 
@@ -1885,9 +1924,9 @@ score_repository_detail::LoadChartScoreHistoryOnConnection(
   return snapshot;
 }
 
-PlayerScoreHistorySnapshot
-score_repository_detail::LoadPlayerScoreHistoryOnConnection(
-    sqlite3 *db, const std::filesystem::path &chartDatabasePath) {
+namespace {
+PlayerScoreHistorySnapshot loadPlayerHistory(sqlite3 *db, ChartDurationLookup &chartDurations,
+                                            bool &complete) {
   // PlayDataAccessor.updatePlayerData() records every local play in
   // PlayerData, summing its five judgement families and counting clears above
   // ClearType.Failed. Aso's attempt table is the corresponding local source;
@@ -1935,10 +1974,9 @@ score_repository_detail::LoadPlayerScoreHistoryOnConnection(
                                     logSqlErrorText)) {
     return snapshot;
   }
-  AttachedChartDurationLookup chartDurations(db, chartDatabasePath);
   bool durationSaturated = false;
-  while (!durationSaturated &&
-         sqlite3_step(courseStatement.get()) == SQLITE_ROW) {
+  int rc = SQLITE_OK;
+  while (!durationSaturated && (rc = sqlite3_step(courseStatement.get())) == SQLITE_ROW) {
     std::string provenanceError;
     const auto provenance = deserializeScoreProvenance(
         sqliteColumnString(courseStatement.get(), 0), provenanceError);
@@ -1959,9 +1997,10 @@ score_repository_detail::LoadPlayerScoreHistoryOnConnection(
       snapshot.playDurationSeconds += duration;
     }
   }
-  courseStatement.reset();
+  complete = durationSaturated || rc == SQLITE_DONE;
   return snapshot;
 }
+} // namespace
 
 std::optional<ScoreBestSnapshot>
 score_repository_detail::LoadBestClearScoreOnConnection(

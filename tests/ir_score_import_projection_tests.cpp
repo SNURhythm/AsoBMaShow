@@ -615,6 +615,7 @@ void testKomboProjectionIsAtomicAndUsesEffectiveLamp() {
            {2, 400, -1, 600, -1, -1, 400},
            {2, 400, 0, 600, -1, -1, 0},
            {2, 400, 50, -1, -1, -1, 50},
+           {2, -1, 50, -1, -1, -1, 50},
            {3, 400, 200, 600, -1, -1, 200},
            {2, -1, -1, 300, -1, -1, 300},
            {0, 400, -1, -1, -1, -1, -1},
@@ -640,6 +641,10 @@ void testKomboProjectionIsAtomicAndUsesEffectiveLamp() {
       assert(sqlite3_exec(db, R"sql(UPDATE scores SET eligibility=1,
         provenance_json='{"autoPlay":false,"practice":false,"judgeWindowScalePercent":100}'
         WHERE clear_type=50)sql", nullptr, nullptr, nullptr) == SQLITE_OK);
+      const auto recent = scores.LoadRecentScoreImprovements(now / 1000, test.mode);
+      assert(recent.lamp[0].contains(pending.score.chartSha256));
+      assert(!recent.score[0].contains(pending.score.chartSha256));
+      assert(!scores.LoadRecentScoreImprovements(now / 1000, 3).lamp[0].contains(pending.score.chartSha256));
     }
     assert(scores.LoadBestClearRanks().bestRankForHash(pending.score.chartSha256, test.mode) == test.expected);
     if (test.futureMode >= 0) write(test.futureMode, test.futureLamp, 1000);
@@ -953,6 +958,17 @@ void testBatchedGoalIndexUsesTheSameLegacyEvidence() {
   pending.score.comboBreak = 1; pending.score.clearType = 300;
   pending.score.provenance = ScoreProvenance::Legacy();
   assert(scores.SaveProjectedScore(pending).status == result_persistence::ProjectionStatus::Inserted);
+  const std::int64_t today = 1784462400;
+  assert(scores.LoadRecentScoreImprovements(today,1).score[0].contains(ln.chart.SHA256));
+  statements = 0;
+  assert(scores.LoadRecentScoreImprovements(today+1,1).score[0].contains(ln.chart.SHA256));
+  assert(statements <= 3);
+  assert(scores.LoadPlayerScoreHistory().playCount == 1);
+  statements = 0;
+  assert(scores.LoadPlayerScoreHistory().playCount == 1 && statements <= 3);
+  assert(sqlite3_exec(db,"UPDATE scores SET score=0",nullptr,nullptr,nullptr)==SQLITE_OK);
+  assert(!scores.LoadRecentScoreImprovements(today,1).score[0].contains(ln.chart.SHA256));
+  assert(sqlite3_exec(db,"UPDATE scores SET score=180",nullptr,nullptr,nullptr)==SQLITE_OK);
   assert(sqlite3_exec(db,"UPDATE scores SET chart_sha256='',ln_mode=0",nullptr,nullptr,nullptr)==SQLITE_OK);
   statements = 0;
   const auto index = scores.LoadChartGoalIndex(error);

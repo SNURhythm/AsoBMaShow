@@ -30,6 +30,22 @@ struct ScoreRepository::Impl {
     bool operator==(const SessionStamp &) const = default;
   };
   std::optional<SessionStamp> validatedStamp;
+  struct RecentHistory {
+    SessionStamp stamp;
+    std::uint64_t revision;
+    std::array<std::int64_t, 31> dayStarts;
+    int longNoteMode;
+    RecentScoreImprovements result;
+  };
+  std::optional<RecentHistory> recentHistory;
+  struct PlayerHistory {
+    SessionStamp stamp;
+    std::uint64_t revision;
+    PlayerScoreHistorySnapshot result;
+    SqliteConnectionHandle library;
+    std::optional<int> libraryVersion;
+  };
+  std::optional<PlayerHistory> playerHistory;
   bool currentSchema();
   std::uint64_t lastMigrationScan = 0;
   bool sessionSuspended = false;
@@ -111,9 +127,6 @@ std::optional<ScoreBestSnapshot> LoadBestScoreOnConnection(
 std::optional<ChartScoreHistorySnapshot> LoadChartScoreHistoryOnConnection(
     sqlite3 *database, const bms_parser::ChartMeta &chartMeta,
     int selectedLongNoteMode = 0);
-PlayerScoreHistorySnapshot
-LoadPlayerScoreHistoryOnConnection(
-    sqlite3 *database, const std::filesystem::path &chartDatabasePath);
 std::optional<ScoreBestSnapshot> LoadBestClearScoreOnConnection(
     sqlite3 *database, const bms_parser::ChartMeta &chartMeta,
     const std::optional<std::string> &beforeCreatedAt,
