@@ -511,6 +511,31 @@ struct GameplaySkinLifecycle::Impl {
     }
   }
 
+  void queueMissingActivations() {
+    if (!activeProfile || !deps.snapshotProfile) {
+      return;
+    }
+    try {
+      const auto snapshot = deps.snapshotProfile(*activeProfile, activeOrientation);
+      for (const auto &[target, entry] : snapshot.settings.selectedSkinEntries) {
+        const auto &settings = snapshot.settings.entriesForTarget(target);
+        const auto configured = settings.find(entry);
+        if (configured != settings.end() && deps.acquireActivation) {
+          const auto digest = skinConfigurationDigest(configured->second);
+          const auto acquired = deps.acquireActivation(
+              snapshot.profileId, entry, digest, snapshot.orientation);
+          if (acquired.activation && acquired.activation->entry == entry &&
+              acquired.activation->configurationDigest == digest) {
+            continue;
+          }
+        }
+        pendingRevalidations.push_back(
+            {.base = snapshot, .entry = entry, .targetSkinType = target});
+      }
+    } catch (...) {
+    }
+  }
+
   void startRevalidation() {
     if (pendingRevalidations.empty() || viewportCommit ||
         activationWorkInFlight()) {
@@ -1098,38 +1123,8 @@ void GameplaySkinLifecycle::startAfterProfileInitialization(
   impl_->acquisitionReady = true;
   impl_->activeProfile = std::move(profile);
   impl_->activeOrientation = orientation;
-  // Activations own process-local revision leases.  The profile persists only
-  // the user's selected entry/configuration, so a fresh process must rebuild
-  // each selected activation from the recovered catalog before a chart can
-  // acquire it.  This is deliberately a targeted prepare queue, not a
-  // filesystem rescan: untouched packages remain uninspected at startup.
-  if (!impl_->deps.snapshotProfile) {
-    return;
-  }
-  try {
-    const auto snapshot = impl_->deps.snapshotProfile(*impl_->activeProfile, impl_->activeOrientation);
-    for (const auto &[skinType, entry] :
-         snapshot.settings.selectedSkinEntries) {
-      const auto &targetEntries = snapshot.settings.entriesForTarget(skinType);
-      const auto configured = targetEntries.find(entry);
-      if (configured == targetEntries.end()) {
-        impl_->pendingRevalidations.push_back(
-            {.base = snapshot, .entry = entry, .targetSkinType = skinType});
-        continue;
-      }
-      const auto digest = skinConfigurationDigest(configured->second);
-      const auto acquired =
-          impl_->deps.acquireActivation
-              ? impl_->deps.acquireActivation(snapshot.profileId, entry, digest, snapshot.orientation)
-              : AcquireActivationResult{};
-      if (!acquired.activation || acquired.activation->entry != entry ||
-          acquired.activation->configurationDigest != digest) {
-        impl_->pendingRevalidations.push_back(
-            {.base = snapshot, .entry = entry, .targetSkinType = skinType});
-      }
-    }
-  } catch (...) {
-  }
+  // A recovered selection still needs its process-local lease.
+  impl_->queueMissingActivations();
 }
 
 void GameplaySkinLifecycle::profileChanged(SkinProfileId profile, PresentationOrientation orientation) {
@@ -1159,18 +1154,7 @@ void GameplaySkinLifecycle::profileChanged(SkinProfileId profile, PresentationOr
       iterator = impl_->prepareOperations.erase(iterator);
     }
   }
-  if (!impl_->deps.snapshotProfile) {
-    return;
-  }
-  try {
-    const auto snapshot = impl_->deps.snapshotProfile(*impl_->activeProfile, impl_->activeOrientation);
-    for (const auto &[skinType, entry] :
-         snapshot.settings.selectedSkinEntries) {
-      impl_->pendingRevalidations.push_back(
-          {.base = snapshot, .entry = entry, .targetSkinType = skinType});
-    }
-  } catch (...) {
-  }
+  impl_->queueMissingActivations();
 }
 
 void GameplaySkinLifecycle::requestRescan(SkinRescanReason) {

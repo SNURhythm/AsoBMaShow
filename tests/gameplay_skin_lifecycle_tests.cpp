@@ -506,6 +506,18 @@ void testStartupUsesRecoveredCatalogWithoutRescan() {
               fake.acquireCalls >= 1,
           "startup acquires from the recovered catalog without an automatic "
           "rescan");
+  fake.owner.orientation = PresentationOrientation::Portrait;
+  lifecycle.profileChanged(fake.profile, fake.owner.orientation);
+  fake.owner.orientation = PresentationOrientation::Landscape;
+  lifecycle.profileChanged(fake.profile, fake.owner.orientation);
+  lifecycle.poll();
+  require(lifecycle.presentationReady() && fake.prepares.empty(),
+          "returning to an active selection requires no validation or save");
+  fake.simulateRestart();
+  lifecycle.profileChanged(fake.profile, fake.owner.orientation);
+  lifecycle.poll();
+  require(!lifecycle.presentationReady() && fake.prepares.size() == 1,
+          "a missing activation is still prepared after changing orientation");
 }
 
 void testStartupRestoresPersistedSelectionWithoutRescan() {
