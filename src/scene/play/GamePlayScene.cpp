@@ -4481,7 +4481,7 @@ void GamePlayScene::updateWhileBackgrounded() {
   }
   const auto playtimeMillis = beatorajaPlaytimeMillis(
       chart, options, playfieldChartVisualModel.staticMetadata.lastEventTimeMicros);
-  const bool sourcePlaytimeElapsed = playtimeMillis.has_value() &&
+  bool sourcePlaytimeElapsed = playtimeMillis.has_value() &&
       skin::beatorajaGameplayStateFinished(gameplayTimeMicros, *playtimeMillis);
   if (realtimeGameplayAuthorityActive()) {
     // The worker owns judging. Only retire audio at the same terminal boundary
@@ -4489,7 +4489,8 @@ void GamePlayScene::updateWhileBackgrounded() {
     const auto snapshot = realtimeGameplaySession->worker->acquireLatestSnapshot();
     const auto action = gameplay::classifyRealtimeGameplayTerminal(
         snapshot ? snapshot->terminalReason : gameplay::GameplayTerminalReason::None,
-        options.practiceSession != nullptr, sourcePlaytimeElapsed);
+        options.practiceSession != nullptr, sourcePlaytimeElapsed,
+        snapshot && snapshot->attempt.stagePassedNotes >= chart->Meta.TotalNotes);
     if (realtimeGameplaySession->worker->fault() != gameplay::RealtimeGameplayFault::None ||
         action != gameplay::RealtimeGameplayTerminalAction::Wait) {
       context.jukebox.pause();
@@ -4510,7 +4511,12 @@ void GamePlayScene::updateWhileBackgrounded() {
     return state->activeGaugeFailed() &&
         (!isReplayPlayback() || !options.replayData->abortedAtSongTimeMicros.has_value());
   };
-  if (isReplayPlayback()) processReplayEvents(gameplayTimeMicros);
+  if (isReplayPlayback()) {
+    processReplayEvents(gameplayTimeMicros);
+    sourcePlaytimeElapsed = sourcePlaytimeElapsed &&
+        (state->stagePassedNotes >= chart->Meta.TotalNotes ||
+         replayEventCursor == options.replayData->events.size());
+  }
   if (!gaugeFailed() &&
       !gameplay::shouldCompleteLegacyGameplayState(
           playtimeMillis.has_value(), sourcePlaytimeElapsed,
@@ -7741,15 +7747,20 @@ void GamePlayScene::update(float dt) {
   const bool sourcePlaytimeElapsed =
       (resultDelaySkipRequested && canSkipResultDelay()) ||
       (playtimeMillis.has_value() &&
+       (!isReplayPlayback() || state->stagePassedNotes >= chart->Meta.TotalNotes ||
+        replayEventCursor == options.replayData->events.size()) &&
        skin::beatorajaGameplayStateFinished(gameplayTimeMicros,
                                             *playtimeMillis));
   if (realtimeAtFrameStart) {
     const auto fault = realtimeGameplaySession->worker->fault();
-    const auto terminalReason = [this] {
+    const auto [terminalReason, allNotesHandled] = [this] {
       auto realtimeSnapshot =
           realtimeGameplaySession->worker->acquireLatestSnapshot();
-      return realtimeSnapshot ? realtimeSnapshot->terminalReason
-                              : gameplay::GameplayTerminalReason::None;
+      return std::pair{
+          realtimeSnapshot ? realtimeSnapshot->terminalReason
+                           : gameplay::GameplayTerminalReason::None,
+          realtimeSnapshot &&
+              realtimeSnapshot->attempt.stagePassedNotes >= chart->Meta.TotalNotes};
     }();
     if (fault != gameplay::RealtimeGameplayFault::None) {
       SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Realtime gameplay input fault: %d",
@@ -7764,7 +7775,7 @@ void GamePlayScene::update(float dt) {
     }
     const auto terminalAction = gameplay::classifyRealtimeGameplayTerminal(
         terminalReason, options.practiceSession != nullptr,
-        sourcePlaytimeElapsed);
+        sourcePlaytimeElapsed, allNotesHandled);
     if ((terminalAction == gameplay::RealtimeGameplayTerminalAction::Wait ||
          terminalAction == gameplay::RealtimeGameplayTerminalAction::SurvivalGaugeFailed ||
          terminalAction == gameplay::RealtimeGameplayTerminalAction::CompleteChart) &&

@@ -30,10 +30,12 @@ RealtimeGameplayAuthorityPolicy makeRealtimeGameplayAuthorityPolicy(
 
 RealtimeGameplayTerminalAction classifyRealtimeGameplayTerminal(
     GameplayTerminalReason reason, bool sessionBackedPractice,
-    bool sourcePlaytimeElapsed) noexcept {
+    bool sourcePlaytimeElapsed, bool allNotesHandled) noexcept {
   switch (reason) {
   case GameplayTerminalReason::None:
-    return sourcePlaytimeElapsed && !sessionBackedPractice
+    // A long late window may still accept an input after the skin margin.
+    // Trailing empty rows, on the other hand, need not delay a settled score.
+    return sourcePlaytimeElapsed && allNotesHandled && !sessionBackedPractice
                ? RealtimeGameplayTerminalAction::CompleteChart
                : RealtimeGameplayTerminalAction::Wait;
   case GameplayTerminalReason::ChartComplete:

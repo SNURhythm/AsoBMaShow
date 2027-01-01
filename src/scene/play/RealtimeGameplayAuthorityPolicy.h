@@ -110,7 +110,8 @@ struct RealtimeGameplayCapacities {
 [[nodiscard]] RealtimeGameplayTerminalAction
 classifyRealtimeGameplayTerminal(GameplayTerminalReason reason,
                                  bool sessionBackedPractice,
-                                 bool sourcePlaytimeElapsed = false) noexcept;
+                                 bool sourcePlaytimeElapsed = false,
+                                 bool allNotesHandled = false) noexcept;
 
 // BMSPlayer PLAY/REPLAY use getLastNoteTime(); separately launched AUTOPLAY
 // uses getLastTime(), including BGM, BGA and hidden notes but not empty rows.

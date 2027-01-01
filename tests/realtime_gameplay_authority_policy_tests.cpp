@@ -161,9 +161,16 @@ void testSourcePlaytimeCompletesBeforeTrailingWorkerTimeline() {
           "a completed scoring worker must still wait for the five-second playtime margin");
   require(gameplay::classifyRealtimeGameplayTerminal(
               gameplay::GameplayTerminalReason::None, false, true) ==
+              gameplay::RealtimeGameplayTerminalAction::Wait &&
+              gameplay::classifyRealtimeGameplayTerminal(
+                  gameplay::GameplayTerminalReason::SurvivalGaugeFailed, false, true) ==
+                  gameplay::RealtimeGameplayTerminalAction::SurvivalGaugeFailed,
+          "the margin cannot truncate unresolved judgments or mask a late gauge failure");
+  require(gameplay::classifyRealtimeGameplayTerminal(
+              gameplay::GameplayTerminalReason::None, false, true, true) ==
               gameplay::RealtimeGameplayTerminalAction::CompleteChart &&
               gameplay::classifyRealtimeGameplayTerminal(
-                  gameplay::GameplayTerminalReason::None, true, true) ==
+                  gameplay::GameplayTerminalReason::None, true, true, true) ==
                   gameplay::RealtimeGameplayTerminalAction::Wait,
           "a normal attempt finishes at the source playtime even while the "
           "realtime worker advances trailing empty timelines");
