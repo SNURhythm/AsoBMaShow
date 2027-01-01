@@ -2149,6 +2149,11 @@ bool migrateScoreDatabaseSchema(
       kLegacyScoreDatabaseSchemaVersion, chartDatabasePath);
 }
 bool createScoreIndexes(sqlite3 *db) {
+  for (const std::string column : {"chart_sha256", "chart_md5"}) {
+    const std::string sql = "CREATE INDEX IF NOT EXISTS idx_scores_normalized_" +
+        column + " ON scores(" + normalizedSqlHash(column) + ",ln_mode)";
+    if (!execSql(db, sql.c_str(), "creating normalized score index")) return false;
+  }
   const char *indexes[] = {
       "CREATE INDEX IF NOT EXISTS idx_scores_chart_sha256 ON "
       "scores(chart_sha256)",

@@ -47,12 +47,9 @@
 namespace {
 std::atomic<std::uint64_t> gScoreRevision{1};
 using asobmshow::bms_metadata::normalizedHash;
-using asobmshow::chart_sql::boundNormalizedHashMatchCondition;
-using asobmshow::chart_sql::boundStoredOrLegacyBmsPathMatchCondition;
 using asobmshow::chart_sql::chartSourceArchiveSizeExpr;
 using asobmshow::chart_sql::chartSourcePriorityExpr;
 using asobmshow::chart_sql::normalizedSqlHash;
-using asobmshow::chart_sql::storedOrLegacyBmsPathMatchCondition;
 
 void logSqlErrorText(const char *context, const std::string &error) {
   SDL_Log("SQL error while %s: %s", context, error.c_str());
@@ -518,21 +515,34 @@ ScoreChartMatch scoreChartMatchFor(const bms_parser::ChartMeta &chartMeta) {
 }
 
 std::string scoreChartMatchPredicate() {
-  return "((" + boundNormalizedHashMatchCondition("chart_sha256") + ") OR (" +
-         boundNormalizedHashMatchCondition("chart_md5") + ") OR (" +
-         boundStoredOrLegacyBmsPathMatchCondition("chart_path") + "))";
+  const auto sha = normalizedSqlHash("s.chart_sha256");
+  const auto md5 = normalizedSqlHash("s.chart_md5");
+  const auto pathSha = "NULLIF(" + normalizedSqlHash("p.chart_sha256") + ",'')";
+  const auto pathMd5 = "NULLIF(" + normalizedSqlHash("p.chart_md5") + ",'')";
+  // Use indexed candidates first. Every shared hash must agree. For legacy
+  // rows without a shared hash, a reused path cannot establish ownership.
+  return "((" + sha + "=?1 OR " + md5 + "=?2 OR "
+         "(s.chart_path IN (?3,?4,?5) AND (SELECT "
+         "COUNT(DISTINCT " + pathSha + ")<=1 AND COUNT(DISTINCT " + pathMd5 + ")<=1 "
+         "AND ( ?1 IS NULL OR MAX(" + pathSha + ") IS NULL OR MAX(" + pathSha + ")=?1) "
+         "AND ( ?2 IS NULL OR MAX(" + pathMd5 + ") IS NULL OR MAX(" + pathMd5 + ")=?2) "
+         "FROM scores p WHERE p.chart_path IN (?3,?4,?5)))) "
+         "AND (?1 IS NULL OR NULLIF(" + sha + ",'') IS NULL OR " + sha + "=?1) "
+         "AND (?2 IS NULL OR NULLIF(" + md5 + ",'') IS NULL OR " + md5 + "=?2))";
 }
 
 int bindScoreChartMatch(sqlite3_stmt *stmt, int bindIndex,
                         const ScoreChartMatch &match) {
-  bindSqliteText(stmt, bindIndex++, match.sha256);
-  bindSqliteText(stmt, bindIndex++, match.sha256);
-  bindSqliteText(stmt, bindIndex++, match.md5);
-  bindSqliteText(stmt, bindIndex++, match.md5);
-  bindSqliteText(stmt, bindIndex++, match.chartPath);
-  bindSqliteText(stmt, bindIndex++, match.chartPath);
-  bindSqliteText(stmt, bindIndex++, match.chartPath);
-  bindSqliteText(stmt, bindIndex++, match.chartPath);
+  const auto bind = [&](const std::string &value) {
+    if (value.empty()) sqlite3_bind_null(stmt, bindIndex++);
+    else bindSqliteText(stmt, bindIndex++, value);
+  };
+  const std::string prefix(asobmshow::chart_sql::kStoredDocumentsBmsPrefix);
+  bind(match.sha256);
+  bind(match.md5);
+  bind(match.chartPath);
+  bind(match.chartPath.empty() ? "" : prefix + match.chartPath);
+  bind(match.chartPath.starts_with(prefix) ? match.chartPath.substr(prefix.size()) : "");
   return bindIndex;
 }
 

@@ -855,6 +855,19 @@ void testGoalIgnoresReplacedChartAtSamePath() {
   goal.chart.BmsPath = chartPath;
   goal.chart.SHA256 = std::string(64, 'b'); goal.chart.MD5 = std::string(32, 'b');
   goal.target = {.scoreNumerator=24};
+  assert(!scores.LoadBestScore(goal.chart));
+  assert(!scores.LoadBestClearScore(goal.chart));
+  auto original = goal.chart;
+  original.SHA256 = pending.score.chartSha256;
+  assert(!scores.LoadBestScore(original)); // Contradictory MD5.
+  original.MD5 = pending.score.chartMd5;
+  original.BmsPath = root / "original-moved.bms";
+  assert(scores.LoadBestScore(original)->attemptId == pending.attemptId);
+  original.SHA256.clear();
+  assert(scores.LoadBestClearScore(original)->attemptId == pending.attemptId);
+  original.MD5.clear();
+  original.BmsPath = chartPath;
+  assert(scores.LoadBestScore(original)->attemptId == pending.attemptId);
   std::string error;
   const auto preview = scores.PreviewChartGoal(goal, error);
   assert(preview && error.empty() && !preview->progress.bestScore && !preview->progress.bestClear);
@@ -864,6 +877,7 @@ void testGoalIgnoresReplacedChartAtSamePath() {
   pending.attemptId.back() = '1';
   pending.score.chartSha256 = goal.chart.SHA256; pending.score.chartMd5 = goal.chart.MD5;
   assert(scores.SaveProjectedScore(pending).status == result_persistence::ProjectionStatus::Inserted);
+  assert(!scores.LoadBestScore(original)); // The path now identifies two songs.
   assert(scores.TakeChartGoalAchievements(pending.attemptId).size() == 1);
   assert(scores.LoadChartGoal(goal.chart, 1, error)->goal.achievedAtUnixMillis > 0);
   goal.chart.BmsPath = root / "moved.bms";
