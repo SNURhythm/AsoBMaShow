@@ -534,6 +534,7 @@ private:
   i18n::Text displayStatusMessage;
   SDL_Color audioStatusColor = app_theme::sdl(app_theme::textSecondary());
   SDL_Color displayStatusColor = app_theme::sdl(app_theme::textSecondary());
+  float audioVideoDropdownWidth = 0;
   bool audioDeviceDropdownOpen = false;
   bool audioSampleRateDropdownOpen = false;
   bool audioBufferDropdownOpen = false;
@@ -722,6 +723,8 @@ private:
   bool refreshConnectedDisplays();
   void refreshAudioVideoControls(bool syncInputs = true);
   void refreshAudioDiagnostics(bool force = false);
+  void showAudioDiagnostics(const AudioControlModel &audioModel, const audio::RuntimeState &state);
+  display::Capabilities displayTabCapabilities();
   void updateDisplayPreviewUi();
   void applyAudioStreamDraft();
   void applyDisplayDraft();

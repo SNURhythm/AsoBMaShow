@@ -53,12 +53,17 @@ void refreshDropdown(Control *dropdown, const ChoiceControlModel &control,
                      .menuWidth = width});
 }
 
+float audioVideoChoiceWidth(const LayoutMetrics &metrics) {
+  const int horizontalPadding = metrics.flatSections ? 0 : metrics.cardPadding * 2;
+  return static_cast<float>(std::max(0, metrics.cardsWidth - horizontalPadding));
+}
+
 View *makeChoiceField(const LayoutMetrics &metrics, const i18n::Text &title,
                       View *dropdown, const i18n::Text &explanation) {
   auto *field = new View();
   field->setFlexDirection(FlexDirection::Column);
   field->setGap(metrics.compact ? 7.0F : 9.0F);
-  field->setMinWidth(static_cast<float>(metrics.compact ? 260 : 320));
+  field->setMinWidth(std::min(audioVideoChoiceWidth(metrics), metrics.compact ? 260.0F : 320.0F));
   field->setFlex(1.0F);
   field->addView(
       makeText(title, metrics.bodyTextSize, app_theme::textSecondary()));
@@ -149,11 +154,11 @@ SDL_Color displayApplyColor(display::ApplyStatus status) {
 }
 
 void refreshFixedDisplayGeometry(player_settings::VideoSettings &draft,
-                                 display::IDisplayBackend *backend) {
+                                 display::IDisplayBackend *backend,
+                                 const display::Capabilities &capabilities) {
   if (backend == nullptr) {
     return;
   }
-  const auto capabilities = backend->capabilities();
   if (capabilities.canChangeMode && capabilities.canSelectDisplay &&
       capabilities.canSelectResolution) {
     return;
@@ -355,9 +360,8 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
       metrics, i18n::message("settings.audio.count_in.label"), i18n::message("settings.audio.count_in.message"),
       countInControls, metrics.modeCardHeight, metrics.cardsWidth));
 
-  const auto model = BuildAudioControlModel(
-      audioDraft, context.audioDeviceManager.capabilities(),
-      context.applicationAudio.runtimeState());
+  const auto state = context.applicationAudio.runtimeState();
+  const auto model = BuildAudioControlModel(audioDraft, context.audioDeviceManager.capabilities(), state);
 
   auto *streamControls = new View();
   streamControls->setFlexDirection(FlexDirection::Column);
@@ -434,8 +438,8 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
                        },
                        overlayPortal);
 
-  const float dropdownWidth = static_cast<float>(
-      std::max(260, metrics.cardsWidth - metrics.cardPadding * 2));
+  audioVideoDropdownWidth = audioVideoChoiceWidth(metrics);
+  const float dropdownWidth = audioVideoDropdownWidth;
   refreshDropdown(audioDeviceDropdown, model.devices, audioDeviceDropdownOpen,
                   i18n::message("settings.audio.output.label"), dropdownWidth);
   refreshDropdown(audioSampleRateDropdown, model.sampleRates,
@@ -493,8 +497,22 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
       metrics, i18n::message("settings.audio.current_audio.label"), "",
       diagnostics, metrics.modeCardHeight, metrics.cardsWidth));
 
-  refreshAudioVideoControls();
+  showAudioDiagnostics(model, state);
+  syncVolumeInputText(false);
+  audioStatusText->setLocalizedText(audioStatusMessage);
+  audioStatusText->setColor(audioStatusColor);
   return cardsColumn;
+}
+
+display::Capabilities SettingsScene::displayTabCapabilities() {
+  // Enumerate on tab entry and when opening a monitor or resolution menu.
+  // A monitor can gain modes without a connection or topology event.
+  auto &manager = *context.displaySettingsManager;
+  manager.onDisplaysChanged();
+  if (displayRevision != manager.displayRevision() && !manager.hasPendingPreview()) {
+    syncDisplayGeometry();
+  }
+  return manager.capabilities();
 }
 
 View *SettingsScene::buildDisplayTab(const LayoutMetrics &metrics) {
@@ -550,9 +568,9 @@ View *SettingsScene::buildDisplayTab(const LayoutMetrics &metrics) {
     return cardsColumn;
   }
 
-  refreshFixedDisplayGeometry(displayDraft, context.displayBackend.get());
-  const auto model = BuildDisplayControlModel(
-      displayDraft, context.displaySettingsManager->capabilities());
+  const auto capabilities = displayTabCapabilities();
+  refreshFixedDisplayGeometry(displayDraft, context.displayBackend.get(), capabilities);
+  const auto model = BuildDisplayControlModel(displayDraft, capabilities);
   auto *controls = new View();
   controls->setFlexDirection(FlexDirection::Column);
   controls->setGap(metrics.compact ? 14.0F : 18.0F);
@@ -635,8 +653,8 @@ View *SettingsScene::buildDisplayTab(const LayoutMetrics &metrics) {
        }},
       overlayPortal);
 
-  const float dropdownWidth = static_cast<float>(
-      std::max(260, metrics.cardsWidth - metrics.cardPadding * 2));
+  audioVideoDropdownWidth = audioVideoChoiceWidth(metrics);
+  const float dropdownWidth = audioVideoDropdownWidth;
   refreshDropdown(displayModeDropdown, model.modes, displayModeDropdownOpen,
                   i18n::message("settings.display.mode.label"), dropdownWidth);
   refreshDropdown(displayIndexDropdown, model.displays,
@@ -684,7 +702,8 @@ View *SettingsScene::buildDisplayTab(const LayoutMetrics &metrics) {
   cardsColumn->addView(makeCard(
       metrics, i18n::message("settings.display.display.label"), i18n::message("settings.display.changes_preview_15_seconds.message"),
       controls, metrics.modeCardHeight, metrics.cardsWidth));
-  refreshAudioVideoControls();
+  displayStatusText->setLocalizedText(displayStatusMessage);
+  displayStatusText->setColor(displayStatusColor);
   return cardsColumn;
 }
 
@@ -751,15 +770,16 @@ void SettingsScene::buildDisplayPreviewOverlay(const LayoutMetrics &metrics) {
 void SettingsScene::refreshAudioDiagnostics(bool force) {
   if (audioEffectiveText == nullptr) return;
   const auto state = context.applicationAudio.runtimeState();
-  if (!force && displayedAudioState &&
-      displayedAudioState->request == state.request &&
-      displayedAudioState->effectiveSampleRate == state.effectiveSampleRate &&
-      displayedAudioState->effectiveBufferFrames == state.effectiveBufferFrames &&
-      displayedAudioState->effectiveCallbackSampleRate == state.effectiveCallbackSampleRate &&
-      displayedAudioState->effectiveLatencyMs == state.effectiveLatencyMs) return;
+  if (!force && displayedAudioState == state) return;
+  showAudioDiagnostics(BuildAudioControlModel(
+      audioDraft, context.audioDeviceManager.capabilities(), state), state);
+  if (rootLayout != nullptr) rootLayout->applyYogaLayout();
+  if (scrollView != nullptr) scrollView->refreshContentLayout();
+}
+
+void SettingsScene::showAudioDiagnostics(const AudioControlModel &audioModel,
+                                         const audio::RuntimeState &state) {
   displayedAudioState = state;
-  const auto audioModel = BuildAudioControlModel(
-      audioDraft, context.audioDeviceManager.capabilities(), state);
   if (audioEffectiveText != nullptr) {
     std::ostringstream text;
     text << i18n::tr("settings.audio.output.prefix") << audioModel.effectiveDeviceLabel << "\n";
@@ -789,8 +809,6 @@ void SettingsScene::refreshAudioDiagnostics(bool force) {
     }
     audioEffectiveText->setText(text.str());
   }
-  if (rootLayout != nullptr) rootLayout->applyYogaLayout();
-  if (scrollView != nullptr) scrollView->refreshContentLayout();
 }
 
 void SettingsScene::refreshAudioVideoControls(bool syncInputs) {
@@ -798,41 +816,31 @@ void SettingsScene::refreshAudioVideoControls(bool syncInputs) {
     return;
   }
   syncAudioVideoSaveRetry();
-  const auto audioModel = BuildAudioControlModel(
-      audioDraft, context.audioDeviceManager.capabilities(),
-      context.applicationAudio.runtimeState());
-  LayoutMetrics metrics = resolveLayoutMetrics();
-  const int tabColumnWidth = std::min(
-      metrics.contentWidth,
-      metrics.compact ? std::clamp(metrics.contentWidth / 4, 150, 190)
-                      : std::clamp(metrics.contentWidth / 6, 220, 280));
-  const int scrollRightPadding = metrics.compact ? 12 : 16;
-  const int cardsWidth = std::max(0, metrics.contentWidth - tabColumnWidth -
-                                         metrics.bodyGap - scrollRightPadding);
-  const float dropdownWidth =
-      static_cast<float>(std::max(260, cardsWidth - metrics.cardPadding * 2));
-  if (syncInputs) {
-    refreshDropdown(audioDeviceDropdown, audioModel.devices,
-                    audioDeviceDropdownOpen, i18n::message("settings.audio.output.label"), dropdownWidth);
-    refreshDropdown(audioSampleRateDropdown, audioModel.sampleRates,
-                    audioSampleRateDropdownOpen, i18n::message("settings.audio.rate.label"), dropdownWidth);
-    refreshDropdown(audioBufferDropdown, audioModel.bufferFrames,
-                    audioBufferDropdownOpen, i18n::message("settings.audio.buffer.label"), dropdownWidth);
-  }
-
-  refreshAudioDiagnostics(true);
-  if (syncInputs) {
-    syncVolumeInputText(false);
+  const float dropdownWidth = audioVideoDropdownWidth;
+  if (audioDeviceDropdown != nullptr) {
+    const auto state = context.applicationAudio.runtimeState();
+    const auto model = BuildAudioControlModel(audioDraft, context.audioDeviceManager.capabilities(), state);
+    if (syncInputs) {
+      refreshDropdown(audioDeviceDropdown, model.devices,
+                      audioDeviceDropdownOpen, i18n::message("settings.audio.output.label"), dropdownWidth);
+      refreshDropdown(audioSampleRateDropdown, model.sampleRates,
+                      audioSampleRateDropdownOpen, i18n::message("settings.audio.rate.label"), dropdownWidth);
+      refreshDropdown(audioBufferDropdown, model.bufferFrames,
+                      audioBufferDropdownOpen, i18n::message("settings.audio.buffer.label"), dropdownWidth);
+      syncVolumeInputText(false);
+    }
+    showAudioDiagnostics(model, state);
   }
   if (audioStatusText != nullptr) {
     audioStatusText->setLocalizedText(audioStatusMessage);
     audioStatusText->setColor(audioStatusColor);
   }
 
-  if (syncInputs && context.displaySettingsManager != nullptr) {
-    refreshFixedDisplayGeometry(displayDraft, context.displayBackend.get());
-    const auto displayModel = BuildDisplayControlModel(
-        displayDraft, context.displaySettingsManager->capabilities());
+  if (syncInputs && displayModeDropdown != nullptr && context.displaySettingsManager != nullptr) {
+    const auto capabilities = displayIndexDropdownOpen || displayResolutionDropdownOpen
+        ? displayTabCapabilities() : context.displaySettingsManager->capabilities();
+    refreshFixedDisplayGeometry(displayDraft, context.displayBackend.get(), capabilities);
+    const auto displayModel = BuildDisplayControlModel(displayDraft, capabilities);
     refreshDropdown(displayModeDropdown, displayModel.modes,
                     displayModeDropdownOpen, i18n::message("settings.audio.mode.label"), dropdownWidth);
     refreshDropdown(displayIndexDropdown, displayModel.displays,
@@ -932,7 +940,8 @@ void SettingsScene::applyDisplayDraft() {
   if (audioVideoSession == nullptr || refreshConnectedDisplays()) {
     return;
   }
-  refreshFixedDisplayGeometry(displayDraft, context.displayBackend.get());
+  refreshFixedDisplayGeometry(displayDraft, context.displayBackend.get(),
+                              context.displaySettingsManager->capabilities());
   const auto result = audioVideoSession->beginDisplayPreview(
       displayDraft, std::chrono::steady_clock::now());
   setDisplayStatus(displayApplyMessage(result),

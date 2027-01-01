@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -45,19 +46,86 @@ struct Button {
   std::function<void()> click;
   void setOnClickListener(std::function<void()> callback) { click = std::move(callback); }
 };
+struct LayoutMetrics { int cardsWidth, cardPadding; bool flatSections = false; };
+struct ChoiceControlModel { std::string selectedValue; bool enabled = true; };
+int dropdownOptions(const ChoiceControlModel &) { return 0; }
+struct Dropdown {
+  struct Options {
+    i18n::Text label;
+    std::string selectedId;
+    int options;
+    bool open, enabled;
+    float menuWidth;
+  } options;
+  float width = 0;
+  void setWidth(float value) { width = value; }
+  void refresh(Options next) { options = std::move(next); }
+};
+struct AudioModel { ChoiceControlModel devices, sampleRates, bufferFrames; };
+AudioModel BuildAudioControlModel(const player_settings::AudioSettings &draft,
+                                  int, const audio::RuntimeState &) {
+  return {{draft.outputDeviceId}, {std::to_string(draft.requestedSampleRate)},
+          {std::to_string(draft.requestedBufferFrames)}};
+}
+struct DisplayModel {
+  ChoiceControlModel modes, displays, resolutions, vsync, antiAliasing, frameCaps;
+};
+DisplayModel BuildDisplayControlModel(const player_settings::VideoSettings &draft,
+                                      const display::Capabilities &) {
+  return {.vsync = {std::to_string(draft.vsync)},
+          .antiAliasing = {std::to_string(draft.msaaSamples)}};
+}
+struct DisplayManager {
+  int queries = 0, refreshes = 0, currentWidth = 1280, cachedWidth = 0;
+  display::Capabilities capabilities() {
+    ++queries;
+    return {.displays = {{.resolutions = {{cachedWidth, 720, 60}}}}};
+  }
+  void onDisplaysChanged() { ++refreshes; cachedWidth = currentWidth; }
+  bool hasPendingPreview() const { return false; }
+  int displayRevision() const { return 0; }
+};
+struct Layout {
+  void applyYogaLayout() {}
+  void refreshContentLayout() {}
+};
 class SettingsScene {
 public:
   using VolumeMember = float audio::Volumes::*;
   struct {
     struct { player_settings::AudioVideoSettings audioVideo; } settings;
     audio::ApplyResult audioStartupApplyResult;
+    struct { int queries = 0; int capabilities() { return ++queries; } } audioDeviceManager;
+    struct { audio::RuntimeState runtimeState() { return {}; } } applicationAudio;
+    DisplayManager displays;
+    DisplayManager *displaySettingsManager = &displays;
+    std::unique_ptr<display::IDisplayBackend> displayBackend;
   } context;
   player_settings::AudioSettings audioDraft;
   void syncVolumeInputText(bool) {}
   player_settings::VideoSettings displayDraft;
-  player_settings::VideoSettings visibleDisplay;
+  int displayRevision = 0, diagnostics = 0;
+  Layout *rootLayout = nullptr, *scrollView = nullptr;
+  Dropdown device, mode, vsync, aa;
+  Dropdown *audioDeviceDropdown = nullptr, *audioSampleRateDropdown = nullptr,
+           *audioBufferDropdown = nullptr, *displayModeDropdown = nullptr,
+           *displayIndexDropdown = nullptr, *displayResolutionDropdown = nullptr,
+           *displayVsyncDropdown = &vsync, *displayAntiAliasingDropdown = &aa,
+           *displayFrameCapDropdown = nullptr;
+  bool audioDeviceDropdownOpen = false, audioSampleRateDropdownOpen = false,
+       audioBufferDropdownOpen = false, displayModeDropdownOpen = false,
+       displayIndexDropdownOpen = false, displayResolutionDropdownOpen = false,
+       displayVsyncDropdownOpen = false, displayAntiAliasingDropdownOpen = false,
+       displayFrameCapDropdownOpen = false;
+  float audioVideoDropdownWidth = 0;
+  void syncDisplayGeometry() {}
+  display::Capabilities displayTabCapabilities();
+  void showAudioDiagnostics(const AudioModel &, const audio::RuntimeState &) { ++diagnostics; }
+  bool shows(const player_settings::VideoSettings &value) const {
+    return vsync.options.selectedId == std::to_string(value.vsync) &&
+           aa.options.selectedId == std::to_string(value.msaaSamples);
+  }
   void resetDisplayDraft() { displayDraft = context.settings.audioVideo.video; }
-  void refreshAudioVideoControls() { visibleDisplay = displayDraft; }
   // STATUS_FIELDS
   StatusView audio, display, preview;
   StatusView *audioStatusText = &audio;
@@ -77,6 +145,47 @@ public:
 
 void require(bool condition, const char *message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+void testAudioAndDisplayUseOnlyTheirOwnControlsAndCardWidths() {
+  SettingsScene scene;
+  auto &displays = scene.context.displays;
+  scene.audioDeviceDropdown = &scene.device;
+  scene.audioDraft.outputDeviceId = "usb:studio-dac";
+  scene.audioVideoDropdownWidth = audioVideoChoiceWidth({644, 22});
+  for (bool open : {true, false}) {
+    scene.audioDeviceDropdownOpen = open;
+    scene.commitVolumeInput(&audio::Volumes::master, open ? 40 : 60);
+    require(scene.device.options.selectedId == "usb:studio-dac" &&
+                scene.device.options.open == open && scene.device.options.menuWidth == 600 &&
+                scene.device.width == 600, "portrait menu and button use the allocated card width");
+  }
+  require(displays.queries == 0 && displays.refreshes == 0 &&
+              scene.context.audioDeviceManager.queries == 2 && scene.diagnostics == 2,
+          "volume changes share one audio model and do not query display modes");
+  scene.audioVideoDropdownWidth = audioVideoChoiceWidth({672, 14, true});
+  scene.refreshAudioVideoControls();
+  require(scene.device.width == 672 && scene.device.options.menuWidth == 672,
+          "flat portrait sections have no left or right card padding");
+  scene.audioDeviceDropdown = nullptr;
+  scene.displayModeDropdown = &scene.mode;
+  scene.audioVideoDropdownWidth = audioVideoChoiceWidth({922, 18});
+  for (int width : {1280, 1920}) {
+    displays.currentWidth = width;
+    const auto capabilities = scene.displayTabCapabilities();
+    require(capabilities.displays.front().resolutions.front().width == width,
+            "entering display picks up the latest supported modes");
+    scene.displayModeDropdownOpen = width == 1920;
+    scene.refreshAudioVideoControls();
+    require(scene.mode.options.open == scene.displayModeDropdownOpen &&
+                scene.mode.options.menuWidth == 886 && scene.mode.width == 886 &&
+                scene.diagnostics == 3, "rotation updates display widths without audio diagnostics");
+  }
+  displays.currentWidth = 2560;
+  scene.displayResolutionDropdownOpen = true;
+  scene.refreshAudioVideoControls();
+  require(displays.cachedWidth == 2560 && displays.refreshes == 3,
+          "opening the resolution menu also picks up same-monitor mode changes");
 }
 
 void testSaveFailureKeepsRetryVisible() {
@@ -100,6 +209,7 @@ void testSaveFailureKeepsRetryVisible() {
 
 void testDisplayRecoveryRefreshesWithoutResize() {
   SettingsScene scene;
+  scene.displayModeDropdown = &scene.mode;
   const auto saved = scene.context.settings.audioVideo.video;
   auto candidate = saved;
   candidate.msaaSamples = 4;
@@ -109,17 +219,17 @@ void testDisplayRecoveryRefreshesWithoutResize() {
   scene.session.rollbackPending = true;
   scene.settleDisplayPreview({.status = display::ApplyStatus::RollbackPending,
                               .effective = candidate, .message = "retrying"});
-  require(scene.visibleDisplay == candidate && scene.preview.text.resolve() == "retrying",
+  require(scene.shows(candidate) && scene.preview.text.resolve() == "retrying",
           "an unfinished rollback keeps the overlay and the working selections");
   scene.session.rollbackPending = false;
   scene.settleDisplayPreview({.status = display::ApplyStatus::Applied,
                               .effective = saved, .message = "restored"});
-  require(scene.displayDraft == saved && scene.visibleDisplay == saved &&
+  require(scene.displayDraft == saved && scene.shows(saved) &&
               scene.display.text.resolve() == "restored",
           "restoration refreshes both unchanged-size controls and the next apply draft");
   scene.settleDisplayPreview({.status = display::ApplyStatus::FailedUnrecoverable,
                               .effective = candidate, .message = "failed"});
-  require(scene.displayDraft == candidate && scene.visibleDisplay == candidate &&
+  require(scene.displayDraft == candidate && scene.shows(candidate) &&
               scene.display.text.resolve() == "failed" && scene.context.settings.audioVideo.video == saved,
           "restore failure shows the authoritative settings and preserves the saved intent");
 }
@@ -210,6 +320,7 @@ void testApplyStatusesAndRawDiagnosticsKeepTheirIdentity() {
 }
 } // namespace
 int main() {
+  testAudioAndDisplayUseOnlyTheirOwnControlsAndCardWidths();
   testSaveFailureKeepsRetryVisible();
   testDisplayRecoveryRefreshesWithoutResize();
   testOnlyAWorkingStreamClearsStartupWarning();
