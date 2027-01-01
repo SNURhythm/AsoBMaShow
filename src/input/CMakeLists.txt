@@ -88,6 +88,17 @@ function(asobmashow_add_native_realtime_input_backend target_name)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/LinuxRealtimeKeyboardBackend.cpp)
         find_package(X11 QUIET)
         if(X11_FOUND)
+            # SDL_internal.h remaps public functions for SDL's own build.
+            # Keep the vendored mapping and use only the public scancode header.
+            set(scancodes "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../SDL/src/events/scancodes_linux.h")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${scancodes}")
+            file(READ "${scancodes}" linux_scancodes)
+            string(REPLACE "#include \"SDL_internal.h\""
+                "// Adapted for the native input worker.\n#include <SDL3/SDL_scancode.h>"
+                linux_scancodes "${linux_scancodes}")
+            file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/NativeLinuxScancodes.h"
+                CONTENT "${linux_scancodes}" @ONLY)
+            target_include_directories(${target_name} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
             target_compile_definitions(${target_name} PRIVATE ASOBMASHOW_HAVE_X11=1)
             target_link_libraries(${target_name} PRIVATE X11::X11)
         endif()

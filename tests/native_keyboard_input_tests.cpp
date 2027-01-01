@@ -9,6 +9,25 @@ void require(bool value, const char *message) {
 
 int main() {
   {
+    std::vector<std::uint64_t> edges;
+    NativeKeyboardInputState state([&](auto e) { edges.push_back(e.timestampMicros); });
+    state.setClaimed(true, 0);
+    state.consume(1, SDL_SCANCODE_S, true, 1000);
+    NativeKeyboardInputState::Sample alternating[] = {
+        {0, SDL_SCANCODE_S, true, 11000}, {1, SDL_SCANCODE_S, false, 10000}};
+    state.consumeBatch(alternating);
+    state.consume(0, SDL_SCANCODE_S, false, 20000);
+    require(edges == std::vector<std::uint64_t>{1000, 10000, 11000, 20000},
+            "sequential taps on different keyboards retain both timestamp pairs");
+    edges.clear();
+    NativeKeyboardInputState::Sample overlapping[] = {
+        {0, SDL_SCANCODE_S, true, 30000}, {0, SDL_SCANCODE_S, false, 40000},
+        {1, SDL_SCANCODE_S, true, 31000}, {1, SDL_SCANCODE_S, false, 45000}};
+    state.consumeBatch(overlapping);
+    require(edges == std::vector<std::uint64_t>{30000, 45000},
+            "overlapping keyboards still produce one held logical key");
+  }
+  {
     std::vector<input::PhysicalInputEvent> events;
     NativeKeyboardInputState state([&](auto event) { events.push_back(event); });
     state.setClaimed(true, 100);

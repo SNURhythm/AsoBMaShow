@@ -2,10 +2,12 @@
 
 #include "InputTypes.h"
 #include <SDL3/SDL_scancode.h>
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <functional>
 #include <mutex>
+#include <span>
 #include <utility>
 
 // Shared by native producers and the main-thread ownership/focus lifecycle.
@@ -28,6 +30,24 @@ public:
     if (timestampMicros < enabledSinceMicros_ || focused_ == focused) return;
     focused_ = focused;
     setEnabledLocked(claimed_ && focused, timestampMicros);
+  }
+
+  struct Sample {
+    std::size_t device;
+    int key;
+    bool pressed;
+    std::uint64_t timestampMicros;
+  };
+
+  // The same evdev poll can include a release on one keyboard and the
+  // next press on another. Merge before counting simultaneous owners.
+  void consumeBatch(std::span<Sample> samples) {
+    if (!std::ranges::is_sorted(samples, {}, &Sample::timestampMicros)) {
+      std::ranges::stable_sort(samples, {}, &Sample::timestampMicros);
+    }
+    for (const auto &sample : samples) {
+      consume(sample.device, sample.key, sample.pressed, sample.timestampMicros);
+    }
   }
 
   void consume(std::size_t device, int key, bool pressed,

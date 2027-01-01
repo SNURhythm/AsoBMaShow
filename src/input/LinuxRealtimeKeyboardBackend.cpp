@@ -26,7 +26,7 @@
 #include <filesystem>
 #include <future>
 #include <vector>
-#include "../../SDL/src/events/scancodes_linux.h"
+#include "NativeLinuxScancodes.h"
 #endif
 
 namespace {
@@ -216,6 +216,8 @@ private:
   }
 
   void run(Display *display, input::TimestampEpochMapping mapping) {
+    std::vector<NativeKeyboardInputState::Sample> samples;
+    samples.reserve(64);
     std::vector<pollfd> polls;
     for (int fd : fds_) polls.push_back({fd, POLLIN, 0});
     polls.push_back({monitor_, POLLIN, 0});
@@ -223,6 +225,10 @@ private:
       const int result = poll(polls.data(), polls.size(), 10);
       if (result < 0) { if (errno == EINTR) continue; fallback(); return; }
       if (polls.back().revents != 0) { fallback(); return; }
+      if (result == 0) {
+        const std::lock_guard lock(lifecycleMutex_);
+        if (!claimed_) continue;
+      }
       Window focus = None;
       int revert = 0;
       XGetInputFocus(display, &focus, &revert);
@@ -231,14 +237,22 @@ private:
       // Only a focus boundary changes the timestamp cutoff. An unchanged
       // poll must retain legitimate input already queued after activation.
       keys_.setFocused(focused, steadyMicros());
+      samples.clear();
       for (std::size_t device = 0; device < fds_.size(); ++device) {
         if ((polls[device].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
           fallbackLocked();
           return;
         }
+        if ((polls[device].revents & POLLIN) == 0) continue;
         input_event events[64];
-        ssize_t bytes;
-        while ((bytes = read(fds_[device], events, sizeof(events))) > 0) {
+        for (;;) {
+          const auto bytes = read(fds_[device], events, sizeof(events));
+          if (bytes < 0 && errno == EINTR) continue;
+          if (bytes < 0 && errno == EAGAIN) break;
+          if (bytes <= 0 || bytes % sizeof(input_event) != 0) {
+            fallbackLocked();
+            return;
+          }
           for (std::size_t i = 0; i < static_cast<std::size_t>(bytes) / sizeof(input_event); ++i) {
             const auto &event = events[i];
             if (event.type == EV_SYN && event.code == SYN_DROPPED) {
@@ -253,14 +267,12 @@ private:
                                       static_cast<std::uint64_t>(event.input_event_usec);
             const auto timestamp = mapping.toSteadyMicros(nativeMicros);
             if (timestamp < 0 || static_cast<std::uint64_t>(timestamp) < claimTimestampMicros_) continue;
-            keys_.consume(device, linux_scancode_table[event.code], event.value != 0, timestamp);
+            samples.push_back({device, linux_scancode_table[event.code],
+                               event.value != 0, static_cast<std::uint64_t>(timestamp)});
           }
         }
-        if (bytes < 0 && errno != EAGAIN && errno != EINTR) {
-          fallbackLocked();
-          return;
-        }
       }
+      keys_.consumeBatch(samples);
     }
   }
 
