@@ -421,7 +421,9 @@ private:
   std::unique_ptr<GameplayGaugeRules> previewGaugeRules;
   std::unique_ptr<gameplay::GameplayDefinition> previewDefinition;
   std::unique_ptr<gameplay::GameplaySimulation> previewSimulation;
-  std::vector<const bms_parser::Note *> previewVisualNoteSources;
+  std::vector<bms_parser::Note *> previewGameplayNotes;
+  std::vector<ChartVisualId> previewVisualIds;
+  std::uint64_t previewNoteRevision = 0;
   std::uint64_t previewFrameSerial = 0;
   std::unique_ptr<IGameplayBgaSubmitter> previewBga;
   std::unique_ptr<PlayfieldPresentation> previewPresentation;

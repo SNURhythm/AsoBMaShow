@@ -96,8 +96,16 @@ std::unique_ptr<bms_parser::Chart> makePreviewChart(int keyMode) {
   }
 
   // Regular bar lines make measure-line appearance visible throughout the preview.
-  for (long long time = 0; time < kPreviewLoopMicros; time += 2'000'000)
-    appendTimeline(time, true);
+  for (long long time = 0; time < kPreviewLoopMicros; time += 2'000'000) {
+    auto *bar = appendTimeline(time, true);
+    // Leave judgement and hold timings alone. The first bar after the tap
+    // chord in each cycle has space for the invisible-note style sample.
+    if (time % 16'000'000 == 2'000'000) {
+      for (int lane : lanes) {
+        bar->SetInvisibleNote(lane, new bms_parser::Note(bms_parser::Parser::NoWav));
+      }
+    }
+  }
   std::ranges::sort(measure->TimeLines, {}, &bms_parser::TimeLine::Timing);
   const auto scratches = chart->Meta.GetScratchLaneIndices();
   for (const auto *timeline : measure->TimeLines) {

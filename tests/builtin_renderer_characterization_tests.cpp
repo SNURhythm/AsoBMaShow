@@ -3445,7 +3445,9 @@ struct SettingsScene {
   bool previewLaneCoverMouse = false;
   bool previewLaneCoverChanged = false;
   float previewLaneCoverGrabOffset = 0;
-  std::vector<const bms_parser::Note *> previewVisualNoteSources;
+  std::vector<bms_parser::Note *> previewGameplayNotes;
+  std::vector<ChartVisualId> previewVisualIds;
+  std::uint64_t previewNoteRevision = 0;
   RhythmInputHandler *previewInputHandler = nullptr;
   PlayfieldVisualStateStore *previewVisualStateStore = nullptr;
   built_in_notes::SharedModeStyles previewNoteStyles;
@@ -4004,13 +4006,22 @@ void verifyPreviewLaneCoverHandleDrag(const RenderTarget &target) {
 }
 
 void verifyPreviewKeyModeTouchRouting(const RenderTarget &target) {
+  struct CountedRenderer : BMSRenderer {
+    using BMSRenderer::BMSRenderer;
+    mutable int layouts = 0;
+    gameplay::RealtimeTouchLayout touchLayout() const override {
+      ++layouts;
+      return BMSRenderer::touchLayout();
+    }
+  };
   configureGeometryAndViews(target.framebuffer);
   InputDeviceRegistry registry(std::vector<InputDeviceRegistry::BackendFactory>{});
   const auto profile = makeDefaultInputProfile();
   for (const auto mode : settings_scene::kPreviewKeyModes) {
     const auto chart = settings_scene::makeCalibrationChart(mode);
     Judge judge(chart->Meta.Rank);
-    auto renderer = std::make_unique<BMSRenderer>(chart.get(), judge.timingWindows, 500, true);
+    auto renderer = std::make_unique<CountedRenderer>(chart.get(), judge.timingWindows, 500, true);
+    auto *counter = renderer.get();
     AppSettings settings;
     built_in_notes::SharedModeStyles styles;
     judgement_indicator::SharedColorization colors;
@@ -4025,7 +4036,11 @@ void verifyPreviewKeyModeTouchRouting(const RenderTarget &target) {
     scene.previewPresentation = std::move(renderer);
     scene.previewKeyMode = mode;
     scene.previewInputHandler = &handler;
+    const int initial = counter->layouts;
+    scene.syncPreviewInputLayout();
     scene.syncPreviewTouchLayout();
+    scene.syncPreviewInputLayout();
+    expect(counter->layouts == initial + 1, "unchanged lanes share one touch layout");
     const auto layout = scene.previewPresentation->touchLayout();
     expect(scene.previewTouchRouter != nullptr && layout.lanes.size() ==
                static_cast<std::size_t>(mode < 0 ? -mode : chart->Meta.GetTotalLaneCount()),
@@ -4069,6 +4084,19 @@ void verifyPreviewKeyModeTouchRouting(const RenderTarget &target) {
       expect(!control.releases.empty() && control.releases.back() == layout.lanes[index],
              "preview release clears the same displayed lane");
     }
+    if (mode == -5 || mode == -7) {
+      settings.setActivePresentationOrientation(AppSettings::PresentationOrientation::Portrait);
+      settings.presentation().hideEmptyScratchLane5K = false;
+      settings.presentation().hideEmptyScratchLane7K = false;
+      scene.previewPresentation->configure(
+          previewPresentationConfiguration(settings, *chart, mode, styles, colors));
+      const int before = counter->layouts;
+      scene.syncPreviewInputLayout();
+      scene.syncPreviewTouchLayout();
+      expect(counter->layouts == before + 1 &&
+                 scene.previewPresentation->touchLayout().lanes.size() == static_cast<std::size_t>(1 - mode),
+             "the first refresh after rotation restores a visible empty scratch exactly once");
+    }
   }
 }
 
@@ -4084,16 +4112,17 @@ void verifyPreviewScratchUsesLiveHoldState(const RenderTarget &target) {
   scene.previewChart = chart.get();
   scene.previewRenderer = renderer.get();
   scene.previewVisualStateStore = &store;
+  scene.previewChartVisualModel = &model;
   scene.previewPresentation = std::move(renderer);
-  for (const auto *timeline : chart->Measures.front()->TimeLines) {
-    for (const auto *note : timeline->Notes)
-      if (note) scene.previewVisualNoteSources.push_back(note);
-    for (const auto *note : timeline->LandmineNotes)
-      if (note) scene.previewVisualNoteSources.push_back(note);
-  }
   scene.resetPreviewHudSample();
   scene.previewElapsedMicros = 3'500'000;
-  scene.pressLane(7, 0);
+  auto *pressed = scene.pressLane(7, 0);
+  expect(pressed && pressed->Timeline->Timing == 3'500'000,
+         "the first hold after invisible samples maps to its gameplay source");
+  scene.capturePreviewVisualState();
+  const auto held = *scene.previewCapturedVisualState;
+  expect(std::ranges::any_of(held.noteStates(), &NotePresentationState::longActive),
+         "live hold state is visible");
   InputDeviceRegistry registry(std::vector<InputDeviceRegistry::BackendFactory>{});
   PreviewRecordingControl control;
   RhythmInputHandler handler(&control, chart->Meta, registry, makeDefaultInputProfile(),
@@ -4120,6 +4149,13 @@ void verifyPreviewScratchUsesLiveHoldState(const RenderTarget &target) {
   sample.normalizedY += 0.02F;
   expect(scene.previewTouchRouter->consume(sample) && control.releases.size() == 1 &&
              control.backSpins.back(), "held scratch accepts a deliberate backspin");
+  scene.previewElapsedMicros = 5'500'000;
+  scene.releaseLane(7, 0, false);
+  scene.capturePreviewVisualState();
+  expect(std::ranges::none_of(scene.previewCapturedVisualState->noteStates(),
+                              &NotePresentationState::longActive) &&
+             std::ranges::any_of(held.noteStates(), &NotePresentationState::longActive),
+         "releasing the long note leaves the earlier frame unchanged");
 }
 
 void verifyPreviewNotesMoveThroughoutOpening() {
@@ -4139,6 +4175,14 @@ void verifyPreviewNotesMoveThroughoutOpening() {
     const auto after = projection.project(model, state, request);
     const auto skinBefore = adaptPlayfieldProjectionForSkin(before);
     const auto skinAfter = adaptPlayfieldProjectionForSkin(after);
+    auto visibleRequest = request;
+    visibleRequest.includeInvisibleNotes = true;
+    const auto visible = projection.project(model, state, visibleRequest);
+    const auto invisible = [](const auto &note) { return note.source == ChartVisualNoteSource::Invisible; };
+    expect(std::ranges::none_of(after.notes, invisible) &&
+               std::ranges::any_of(visible.notes, invisible) &&
+               visible.notes.size() == after.notes.size() + std::ranges::count_if(visible.notes, invisible),
+           "showing invisible styles adds only visual notes in every preview mode");
     expect(skinBefore.notes.size() > 2 &&
                skinBefore.notes.size() == skinAfter.notes.size() &&
                !skinBefore.longNotes.empty() &&
@@ -4404,7 +4448,17 @@ void verifyDenseCalibrationHasChartSizedJudgementBuffers() {
   scene.previewChart = chart.get();
   scene.previewRenderer = &renderer;
   scene.calibrationActive = true;
+  const auto model = buildPlayfieldChartVisualModel(*chart, 0);
+  PlayfieldVisualStateStore store(model);
+  scene.previewChartVisualModel = &model;
+  scene.previewVisualStateStore = &store;
   scene.resetPreviewHudSample();
+  scene.capturePreviewVisualState();
+  const auto initial = scene.previewCapturedVisualState->noteSnapshot;
+  scene.capturePreviewVisualState();
+  expect(initial && initial->size() == 12'288 && scene.previewCapturedVisualState->notes.empty() &&
+             scene.previewCapturedVisualState->noteSnapshot == initial,
+         "an idle dense frame borrows its unchanged note buffer");
   expect(chart->Meta.TotalNotes > 4096, "dense calibration crosses the default buffer capacity");
   const auto afterMissWindows = chart->Meta.TotalLength + 1'000'000;
   const auto result = scene.previewSimulation->advanceTo(afterMissWindows, afterMissWindows);
@@ -4414,6 +4468,16 @@ void verifyDenseCalibrationHasChartSizedJudgementBuffers() {
   expect(!scene.previewSimulation->scoreState().gaugeHistoryOverflowed() &&
              scene.previewSimulation->replayEvents().size() == chart->Meta.TotalNotes,
          "calibration retains complete gauge and judgement history past 4096 events");
+  scene.capturePreviewVisualState();
+  const auto resolved = scene.previewCapturedVisualState->noteSnapshot;
+  expect(resolved != initial && !initial->front().dead &&
+             std::ranges::all_of(*resolved, [](const auto &note) { return note.judged || note.dead; }),
+         "overflow of the change journal catches up without mutating a retained frame");
+  scene.resetPreviewHudSample();
+  scene.capturePreviewVisualState();
+  expect(std::ranges::none_of(scene.previewCapturedVisualState->noteStates(),
+             [](const auto &note) { return note.judged || note.dead; }),
+         "a loop restarts the note revision even when the old captured frame survives");
 }
 
 void verifyPreviewInputTimingSamples() {
@@ -4624,12 +4688,6 @@ void verifyPreviewMissesAndFullCombo() {
     scene.previewRenderer = &renderer;
     scene.previewVisualStateStore = &store;
     scene.previewChartVisualModel = &model;
-    for (const auto *timeline : chart->Measures.front()->TimeLines) {
-      for (const auto *note : timeline->Notes)
-        if (note) scene.previewVisualNoteSources.push_back(note);
-      for (const auto *note : timeline->LandmineNotes)
-        if (note) scene.previewVisualNoteSources.push_back(note);
-    }
     scene.previewPresentationEvents =
         std::make_unique<PlayfieldPresentationEventFanout>(store, renderer);
     scene.resetPreviewHudSample();
@@ -4646,9 +4704,16 @@ void verifyPreviewMissesAndFullCombo() {
                scene.previewCapturedVisualState->lastJudge.judgement == Poor &&
                scene.previewCapturedVisualState->authority.currentGauge < 74.0F,
            "untouched preview judges every missed normal and long note once and cannot claim full combo");
-    expect(std::ranges::all_of(scene.previewCapturedVisualState->notes,
-                               [](const auto &note) { return note.judged || note.dead; }),
-           "missed sample notes publish their resolved visual state");
+    const auto &frame = *scene.previewCapturedVisualState;
+    expect(frame.noteStates().size() == model.notes.size() &&
+               scene.previewGameplayNotes.size() == scene.previewDefinition->noteCount(),
+           "preview snapshots retain all visual notes and only gameplay sources");
+    for (const auto &note : model.notes) {
+      const auto *state = frame.noteState(note.id);
+      const bool invisible = note.source == ChartVisualNoteSource::Invisible;
+      expect(state && (state->judged || state->dead) == !invisible,
+             "missed sample notes resolve independently of invisible samples");
+    }
     scene.advancePreviewSimulation();
     expect(scene.previewJudgeCount.at(Poor) == chart->Meta.TotalNotes,
            "repeated preview frames do not count the same miss twice");

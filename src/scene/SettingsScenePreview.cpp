@@ -24,6 +24,8 @@
 #include "play/PlayfieldChartVisualModel.h"
 #include "play/PlayfieldVisualState.h"
 
+#include <stdexcept>
+
 using namespace settings_scene;
 
 namespace {
@@ -112,36 +114,6 @@ previewPresentationConfiguration(const AppSettings &settings,
   return configuration;
 }
 
-std::vector<const bms_parser::Note *>
-previewNoteSources(const bms_parser::Chart &chart) {
-  std::vector<const bms_parser::Note *> result;
-  for (const auto *measure : chart.Measures) {
-    if (measure == nullptr) {
-      continue;
-    }
-    for (const auto *timeline : measure->TimeLines) {
-      if (timeline == nullptr) {
-        continue;
-      }
-      for (const auto *note : timeline->Notes) {
-        if (note != nullptr) {
-          result.push_back(note);
-        }
-      }
-      for (const auto *note : timeline->InvisibleNotes) {
-        if (note != nullptr) {
-          result.push_back(note);
-        }
-      }
-      for (const auto *note : timeline->LandmineNotes) {
-        if (note != nullptr) {
-          result.push_back(note);
-        }
-      }
-    }
-  }
-  return result;
-}
 } // namespace
 
 SettingsScene::~SettingsScene() {
@@ -208,11 +180,6 @@ void SettingsScene::ensurePreviewRenderer() {
         *previewChartVisualModel);
     previewVisualStateStore->setSceneStartMicros(0);
     previewVisualStateStore->setPlayStartMicros(0);
-    previewVisualNoteSources = previewNoteSources(*previewChart);
-    if (previewVisualNoteSources.size() !=
-        previewChartVisualModel->notes.size()) {
-      previewVisualNoteSources.clear();
-    }
     Judge previewJudge(previewChart->Meta.Rank);
     auto builtIn = std::make_unique<BMSRenderer>(
         previewChart.get(), previewJudge.timingWindows,
@@ -385,8 +352,8 @@ void SettingsScene::syncPreviewTouchLayout() {
           .scratchLongNoteHeld = [](void *opaque, int lane) {
             auto &scene = *static_cast<SettingsScene *>(opaque);
             if (!scene.previewSimulation) return false;
-            for (std::size_t index = 0; index < scene.previewVisualNoteSources.size(); ++index) {
-              const auto *note = scene.previewVisualNoteSources[index];
+            for (std::size_t index = 0; index < scene.previewGameplayNotes.size(); ++index) {
+              const auto *note = scene.previewGameplayNotes[index];
               if (note->Lane == lane && dynamic_cast<const bms_parser::LongNote *>(note) &&
                   scene.previewSimulation->noteState(static_cast<gameplay::NoteId>(index)).holding)
                 return true;
@@ -468,32 +435,32 @@ void SettingsScene::capturePreviewVisualState() {
     return;
   }
   syncPreviewAuthority();
-  const std::size_t noteCount =
-      std::min(previewVisualNoteSources.size(),
-               previewChartVisualModel->notes.size());
-  std::vector<NotePresentationState> noteStates;
-  noteStates.reserve(noteCount);
-  for (std::size_t index = 0; index < noteCount; ++index) {
-    const auto &runtime = previewSimulation->noteState(static_cast<gameplay::NoteId>(index));
-    NotePresentationState noteState{
-        .id = previewChartVisualModel->notes[index].id,
-        .judged = runtime.played,
-        .dead = runtime.dead,
-        .playedTimeMicros = runtime.played ? runtime.playedTimeMicros
-                                          : kPlayfieldTimestampOff,
-        .longActive = runtime.holding,
-    };
-    noteStates.push_back(noteState);
+  if (previewSimulation) {
+    // The previous preview frame has finished rendering. Other readers may
+    // retain it, in which case the visual store detaches on its first change.
+    if (previewCapturedVisualState) previewCapturedVisualState->noteSnapshot.reset();
+    const auto &changes = previewSimulation->noteChanges();
+    changes.forEachSince(previewNoteRevision, previewVisualIds.size(), [&](gameplay::NoteId id) {
+      const auto &runtime = previewSimulation->noteState(id);
+      previewVisualStateStore->setNoteState({
+          .id = previewVisualIds[id],
+          .judged = runtime.played,
+          .dead = runtime.dead,
+          .playedTimeMicros = runtime.played ? runtime.playedTimeMicros
+                                             : kPlayfieldTimestampOff,
+          .longActive = runtime.holding,
+      });
+    });
+    previewNoteRevision = changes.revision;
   }
-  previewVisualStateStore->setNoteStates(std::move(noteStates));
   // Effects share the unshifted event clock. Only projection moves the notes.
   const auto clock = previewFrameClock(++previewFrameSerial, previewElapsedMicros,
                                        previewChart->Meta.PlayLength);
   if (previewCapturedVisualState == nullptr) {
     previewCapturedVisualState = std::make_unique<PlayfieldVisualState>(
-        previewVisualStateStore->capture(clock));
+        previewVisualStateStore->captureForPresentation(clock));
   } else {
-    *previewCapturedVisualState = previewVisualStateStore->capture(clock);
+    *previewCapturedVisualState = previewVisualStateStore->captureForPresentation(clock);
   }
   if (calibrationActive && calibrationFeedbackHidden) {
     // Mask only the presentation copy: scoring, target selection and calibration
@@ -543,7 +510,9 @@ void SettingsScene::destroyPreviewRenderer() {
   previewVisualStateStore.reset();
   previewNoteStyles.reset();
   previewChartVisualModel.reset();
-  previewVisualNoteSources.clear();
+  previewGameplayNotes.clear();
+  previewVisualIds.clear();
+  previewNoteRevision = 0;
   previewFrameSerial = 0;
   previewChart.reset();
   previewElapsedMicros = 0;
@@ -803,7 +772,20 @@ void SettingsScene::resetPreviewHudSample() {
                                 GaugeProfile::Standard));
   previewSimulation.reset();
   previewDefinition = std::make_unique<gameplay::GameplayDefinition>(
-      gameplay::buildGameplayDefinition(*previewChart, 0));
+      gameplay::buildGameplayDefinition(*previewChart, 0, &previewGameplayNotes));
+  previewNoteRevision = 0;
+  previewVisualIds.clear();
+  if (previewChartVisualModel) {
+    // Both models traverse each timeline's notes then mines. Invisible
+    // samples belong only to the visual model and have no judgement ID.
+    previewVisualIds.reserve(previewDefinition->noteCount());
+    for (const auto &note : previewChartVisualModel->notes) {
+      if (note.source != ChartVisualNoteSource::Invisible) previewVisualIds.push_back(note.id);
+    }
+    if (previewVisualIds.size() != previewDefinition->noteCount()) {
+      throw std::logic_error("Preview gameplay and visual notes disagree");
+    }
+  }
   previewAutoPlayEvents = previewAutoPlay
       ? settings_scene::makePreviewAutoPlayEvents(*previewDefinition, previewRandomTiming,
                                                   previewAutoPlayRandom)
@@ -951,8 +933,8 @@ bms_parser::Note *SettingsScene::pressLane(int mainLane, int compensateLane,
       result.noteId < previewDefinition->noteCount())
     recordCalibrationTap(inputTime - calibrationAudioOffsetMs * 1000LL,
                          previewDefinition->note(result.noteId).timingMicros);
-  return result.noteId < previewVisualNoteSources.size()
-      ? const_cast<bms_parser::Note *>(previewVisualNoteSources[result.noteId]) : nullptr;
+  return result.noteId < previewGameplayNotes.size()
+      ? previewGameplayNotes[result.noteId] : nullptr;
 }
 
 bms_parser::Note *SettingsScene::releaseLane(int lane, double inputDelay,
@@ -964,8 +946,8 @@ bms_parser::Note *SettingsScene::releaseLane(int lane, double inputDelay,
        .laneBeamTimeMicros = previewElapsedMicros,
        .inputDelayMicros = calibrationActive ? 0 : static_cast<std::int64_t>(inputDelay * 1'000'000)}, isBackSpin);
   consumePreviewTransactions(result.transactions);
-  return result.noteId < previewVisualNoteSources.size()
-      ? const_cast<bms_parser::Note *>(previewVisualNoteSources[result.noteId]) : nullptr;
+  return result.noteId < previewGameplayNotes.size()
+      ? previewGameplayNotes[result.noteId] : nullptr;
 }
 
 void SettingsScene::resetPreviewSimulation() {

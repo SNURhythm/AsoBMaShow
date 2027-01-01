@@ -104,7 +104,14 @@ void testKeyModes() {
     std::set<int> seen;
     int countedNotes = 0;
     int countedMines = 0;
+    int invisible = 0;
     for (const auto *timeline : chart->Measures.front()->TimeLines) {
+      for (const auto *note : timeline->InvisibleNotes) {
+        if (!note) continue;
+        ++invisible;
+        assert(note->Timeline == timeline && !timeline->Notes[note->Lane]);
+        assert(std::ranges::find(expected, note->Lane) != expected.end());
+      }
       for (const auto *note : timeline->Notes) {
         if (!note) continue;
         assert(note->Lane < static_cast<int>(timeline->Notes.size()) && note->Timeline == timeline);
@@ -124,6 +131,7 @@ void testKeyModes() {
     }
     assert(seen == std::set<int>(expected.begin(), expected.end()));
     assert(countedNotes == chart->Meta.TotalNotes);
+    assert(invisible == 2 * expected.size());
     assert(countedMines == 2 * expected.size() && chart->Meta.TotalLandmineNotes == countedMines);
   }
 }
