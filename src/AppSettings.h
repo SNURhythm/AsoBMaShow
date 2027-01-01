@@ -286,8 +286,36 @@ public:
     float playAreaWidth6K = kDefaultPlayAreaWidth;
     float playAreaWidth7K = kDefaultPlayAreaWidth;
     float playAreaWidth8K = kDefaultPlayAreaWidth;
+    float playAreaWidth9K = kDefaultPlayAreaWidth;
     float playAreaWidth10K = kDefaultPlayAreaWidth;
     float playAreaWidth14K = kDefaultPlayAreaWidth;
+    float playAreaWidth24K = kDefaultPlayAreaWidth;
+    float playAreaWidth48K = kDefaultPlayAreaWidth;
+
+    using WidthMember = float PresentationSettings::*;
+    static constexpr WidthMember widthMember(int mode) {
+      switch (mode) {
+      case -5: return &PresentationSettings::playAreaWidthScratchless5K;
+      case -7: return &PresentationSettings::playAreaWidthScratchless7K;
+      case 4: return &PresentationSettings::playAreaWidth4K;
+      case 5: return &PresentationSettings::playAreaWidth5K;
+      case 6: return &PresentationSettings::playAreaWidth6K;
+      case 7: return &PresentationSettings::playAreaWidth7K;
+      case 8: return &PresentationSettings::playAreaWidth8K;
+      case 9: return &PresentationSettings::playAreaWidth9K;
+      case 10: return &PresentationSettings::playAreaWidth10K;
+      case 14: return &PresentationSettings::playAreaWidth14K;
+      case 24: return &PresentationSettings::playAreaWidth24K;
+      case 48: return &PresentationSettings::playAreaWidth48K;
+      default: return nullptr;
+      }
+    }
+
+    // Older profiles used 8 in both orientations for the unstored modes.
+    void useLegacyWidths() {
+      playAreaWidth9K = playAreaWidth24K = playAreaWidth48K = kDefaultPlayAreaWidth;
+    }
+
     bool judgementIndicatorEnabled = true;
     float judgementIndicatorY = kDefaultJudgementIndicatorY;
     float judgementIndicatorWidthScale = kDefaultJudgementIndicatorWidthScale;
@@ -331,9 +359,9 @@ public:
       const auto policy = player_settings::presentationGeometryPolicy(orientation);
       laneAngleDegrees = policy.angle.defaultValue;
       laneLength = policy.length.defaultValue;
-      playAreaWidthScratchless5K = playAreaWidthScratchless7K = policy.width.defaultValue;
-      playAreaWidth4K = playAreaWidth5K = playAreaWidth6K = playAreaWidth7K =
-          playAreaWidth8K = playAreaWidth10K = playAreaWidth14K = policy.width.defaultValue;
+      for (int mode : built_in_notes::kModes) {
+        if (auto member = widthMember(mode)) this->*member = policy.width.defaultValue;
+      }
       if (orientation == PresentationOrientation::Portrait) {
         comboTextY = kDefaultJudgementTextY - 70.0f / 1920.0f;
         judgementTimingY = kDefaultJudgementTextY + 52.0f / 1920.0f;

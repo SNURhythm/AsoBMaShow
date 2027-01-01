@@ -312,15 +312,12 @@ void AppSettings::PresentationSettings::sanitize(PresentationOrientation orienta
                     kMinNoteStartPositionPercent, kMaxNoteStartPositionPercent);
   liftRatio = sanitizeFloat(liftRatio, 0.1F, 0.0F, 1.0F);
   hiddenRatio = sanitizeFloat(hiddenRatio, 0.1F, 0.0F, 1.0F);
-  playAreaWidth4K = sanitizeFloat(playAreaWidth4K, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
-  playAreaWidthScratchless5K = sanitizeFloat(playAreaWidthScratchless5K, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
-  playAreaWidthScratchless7K = sanitizeFloat(playAreaWidthScratchless7K, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
-  playAreaWidth5K = sanitizeFloat(playAreaWidth5K, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
-  playAreaWidth6K = sanitizeFloat(playAreaWidth6K, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
-  playAreaWidth7K = sanitizeFloat(playAreaWidth7K, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
-  playAreaWidth8K = sanitizeFloat(playAreaWidth8K, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
-  playAreaWidth10K = sanitizeFloat(playAreaWidth10K, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
-  playAreaWidth14K = sanitizeFloat(playAreaWidth14K, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
+  for (int mode : built_in_notes::kModes) {
+    if (auto member = widthMember(mode)) {
+      float &width = this->*member;
+      width = sanitizeFloat(width, policy.width.defaultValue, policy.width.minimum, policy.width.maximum);
+    }
+  }
   judgementIndicatorY =
       sanitizeFloat(judgementIndicatorY, kDefaultJudgementIndicatorY,
                     kMinJudgementIndicatorY, kMaxJudgementIndicatorY);
@@ -615,59 +612,16 @@ void AppSettings::sanitize() {
 float AppSettings::playAreaWidthForKeyMode(int keyMode) const {
   if (keyMode == -5 && presentation().skin.follow5K1S) keyMode = 5;
   if (keyMode == -7 && presentation().skin.follow7K1S) keyMode = 7;
-  switch (keyMode) {
-  case -5: return presentation().playAreaWidthScratchless5K;
-  case -7: return presentation().playAreaWidthScratchless7K;
-  case 4:
-    return presentation().playAreaWidth4K;
-  case 5:
-    return presentation().playAreaWidth5K;
-  case 6:
-    return presentation().playAreaWidth6K;
-  case 7:
-    return presentation().playAreaWidth7K;
-  case 8:
-    return presentation().playAreaWidth8K;
-  case 10:
-    return presentation().playAreaWidth10K;
-  case 14:
-    return presentation().playAreaWidth14K;
-  default:
-    return kDefaultPlayAreaWidth;
-  }
+  auto member = PresentationSettings::widthMember(keyMode);
+  return member ? presentation().*member : kDefaultPlayAreaWidth;
 }
 
 void AppSettings::setPlayAreaWidthForKeyMode(int keyMode, float width) {
   if (keyMode == -5 && presentation().skin.follow5K1S) keyMode = 5;
   if (keyMode == -7 && presentation().skin.follow7K1S) keyMode = 7;
   const auto bounds = player_settings::presentationGeometryPolicy(activePresentationOrientation()).width;
-  const float sanitized = sanitizeFloat(width, bounds.defaultValue, bounds.minimum, bounds.maximum);
-  switch (keyMode) {
-  case -5: presentation().playAreaWidthScratchless5K = sanitized; break;
-  case -7: presentation().playAreaWidthScratchless7K = sanitized; break;
-  case 4:
-    presentation().playAreaWidth4K = sanitized;
-    break;
-  case 5:
-    presentation().playAreaWidth5K = sanitized;
-    break;
-  case 6:
-    presentation().playAreaWidth6K = sanitized;
-    break;
-  case 7:
-    presentation().playAreaWidth7K = sanitized;
-    break;
-  case 8:
-    presentation().playAreaWidth8K = sanitized;
-    break;
-  case 10:
-    presentation().playAreaWidth10K = sanitized;
-    break;
-  case 14:
-    presentation().playAreaWidth14K = sanitized;
-    break;
-  default:
-    break;
+  if (auto member = PresentationSettings::widthMember(keyMode)) {
+    presentation().*member = sanitizeFloat(width, bounds.defaultValue, bounds.minimum, bounds.maximum);
   }
 }
 
@@ -686,6 +640,7 @@ bool AppSettings::loadLegacyCfg(const std::filesystem::path &path,
 
 bool AppSettings::parseLegacyCfg(std::istream &file, AppSettings &settings,
                                  std::vector<std::string> *diagnostics) {
+  settings.presentation(PresentationOrientation::Portrait).useLegacyWidths();
   auto &presentation = settings.presentation();
   std::string line;
   while (std::getline(file, line)) {

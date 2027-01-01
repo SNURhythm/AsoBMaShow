@@ -31,19 +31,7 @@ inline void copyAppearanceSection(AppSettings::PresentationSettings &destination
     copyMode(destination.builtInLanes, source.builtInLanes, mode);
     copyMode(destination.builtInJudgeLines, source.builtInJudgeLines, mode);
     {
-      float AppSettings::PresentationSettings::*width = nullptr;
-      switch (mode) {
-      case 7: width = &AppSettings::PresentationSettings::playAreaWidth7K; break;
-      case -5: width = &AppSettings::PresentationSettings::playAreaWidthScratchless5K; break;
-      case -7: width = &AppSettings::PresentationSettings::playAreaWidthScratchless7K; break;
-      case 4: width = &AppSettings::PresentationSettings::playAreaWidth4K; break;
-      case 5: width = &AppSettings::PresentationSettings::playAreaWidth5K; break;
-      case 6: width = &AppSettings::PresentationSettings::playAreaWidth6K; break;
-      case 8: width = &AppSettings::PresentationSettings::playAreaWidth8K; break;
-      case 10: width = &AppSettings::PresentationSettings::playAreaWidth10K; break;
-      case 14: width = &AppSettings::PresentationSettings::playAreaWidth14K; break;
-      default: break;
-      }
+      auto width = AppSettings::PresentationSettings::widthMember(mode);
       const auto policy = player_settings::presentationGeometryPolicy(orientation);
       if (width) destination.*width = std::clamp(source.*width, policy.width.minimum, policy.width.maximum);
       destination.laneAngleDegrees = std::clamp(destination.laneAngleDegrees, policy.angle.minimum, policy.angle.maximum);

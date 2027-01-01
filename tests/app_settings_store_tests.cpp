@@ -378,6 +378,8 @@ void testLegacyFixtureLoadsEverySetting() {
   // into current-BPM Hi-Speed Auto Adjust.
   expected.hispeedAutoAdjust = false;
   expected.replayPreferences.renderTouchPoints = false;
+  auto &portrait = expected.presentation(AppSettings::PresentationOrientation::Portrait);
+  portrait.playAreaWidth9K = portrait.playAreaWidth24K = portrait.playAreaWidth48K = 8;
   expected.sanitize();
   expect(result.status == AppSettingsLoadStatus::Loaded,
          "complete legacy fixture loads");
@@ -2015,6 +2017,65 @@ void testPlaybackSelectionSanitizationAndLegacyDefaults() {
          "settings without the field default start lane indicators on");
 }
 
+void testAllPresentationWidths() {
+  using Orientation = AppSettings::PresentationOrientation;
+  using settings_edit::AppearanceSection;
+  TempDirectory temp;
+  const auto path = temp.path() / "width.json";
+  std::string error;
+  for (const auto *document : {"{}", R"({"schemaVersion":8,"presentations":{"portrait":{}}})"}) {
+    writeFile(path, document);
+    auto old = AppSettingsStore::Load(path).settings;
+    expect(AppSettingsStore::Save(path, old, error), error);
+    auto saved = AppSettingsStore::Load(path).settings;
+    for (auto *settings : {&old, &saved}) {
+      settings->setActivePresentationOrientation(Orientation::Portrait);
+      for (int mode : {9, 24, 48}) {
+        expect(settings->playAreaWidthForKeyMode(mode) == 8, "old portrait width retained");
+      }
+      expect(settings->playAreaWidthForKeyMode(7) == 9.5F, "other portrait defaults retained");
+    }
+  }
+  writeFile(path, "play_area_width_7k=7\n");
+  auto migrated = AppSettingsStore::LoadLegacyCfg(path).settings;
+  migrated.setActivePresentationOrientation(Orientation::Portrait);
+  expect(migrated.playAreaWidthForKeyMode(48) == 8, "cfg migration keeps old width");
+  AppSettings settings;
+  for (auto orientation : player_settings::kPresentationOrientations) {
+    settings.setActivePresentationOrientation(orientation);
+    auto &presentation = settings.presentation();
+    presentation.skin.follow5K1S = presentation.skin.follow7K1S = false;
+    for (int mode : built_in_notes::kModes) {
+      const float initial = orientation == Orientation::Portrait ? 9.5F : 8.0F;
+      expect(settings.playAreaWidthForKeyMode(mode) == initial, "orientation-specific width");
+      settings.setPlayAreaWidthForKeyMode(mode, 11);
+      expect(settings.playAreaWidthForKeyMode(mode) == 11, "all modes can be resized");
+    }
+  }
+  expect(AppSettingsStore::Save(path, settings, error), error);
+  auto loaded = AppSettingsStore::Load(path).settings;
+  for (auto orientation : player_settings::kPresentationOrientations) {
+    loaded.setActivePresentationOrientation(orientation);
+    for (int mode : built_in_notes::kModes) {
+      expect(loaded.playAreaWidthForKeyMode(mode) == 11, "width survives reload");
+      settings_edit::resetAppearanceSection(loaded.presentation(), AppearanceSection::Lane,
+                                            mode, orientation);
+      expect(loaded.playAreaWidthForKeyMode(mode) ==
+                 (orientation == Orientation::Portrait ? 9.5F : 8.0F), "reset width");
+      settings_edit::copyAppearanceSection(loaded.presentation(), settings.presentation(),
+                                           AppearanceSection::Lane, mode, orientation);
+      expect(loaded.playAreaWidthForKeyMode(mode) == 11, "copy width");
+    }
+  }
+  auto &portrait = loaded.presentation(Orientation::Portrait);
+  auto &landscape = loaded.presentation(Orientation::Landscape);
+  portrait.playAreaWidth24K = 15;
+  settings_edit::copyAppearanceSection(landscape, portrait, AppearanceSection::Lane,
+                                       24, Orientation::Landscape);
+  expect(landscape.playAreaWidth24K == 12 && portrait.playAreaWidth24K == 15 &&
+             landscape.playAreaWidth48K == 11, "copy clamps only selected destination");
+}
+
 void testVersionFixturesAndNoRewrite() {
   TempDirectory missingTemp;
   const auto missing =
@@ -2047,6 +2108,8 @@ void testVersionFixturesAndNoRewrite() {
   expectedV0.skinSafetyLevel = skin::SkinSafetyLevel::Standard;
   expectedV0.presentation().judgementTimingY = 0.73f +
       (AppSettings::kDefaultJudgementTimingY - AppSettings::kDefaultJudgementTextY);
+  auto &portrait = expectedV0.presentation(AppSettings::PresentationOrientation::Portrait);
+  portrait.playAreaWidth9K = portrait.playAreaWidth24K = portrait.playAreaWidth48K = 8;
   expectedV0.sanitize();
   expect(v0.settings == expectedV0, "v0 migration is lossless");
 
@@ -3448,6 +3511,7 @@ int main() {
   testGameplayRulesetDefaultsMigrationAndValidation();
   testIrDefaultsMigrationAndOriginSanitization();
   testPlaybackSelectionSanitizationAndLegacyDefaults();
+  testAllPresentationWidths();
   testVersionFixturesAndNoRewrite();
   testMigrationRunsExactlyOnce();
   testOversizedVersionsAndSettingsFailClosed();

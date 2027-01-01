@@ -717,8 +717,11 @@ json presentationToJson(const AppSettings::PresentationSettings &settings) {
       {"playAreaWidth6K", settings.playAreaWidth6K},
       {"playAreaWidth7K", settings.playAreaWidth7K},
       {"playAreaWidth8K", settings.playAreaWidth8K},
+      {"playAreaWidth9K", settings.playAreaWidth9K},
       {"playAreaWidth10K", settings.playAreaWidth10K},
       {"playAreaWidth14K", settings.playAreaWidth14K},
+      {"playAreaWidth24K", settings.playAreaWidth24K},
+      {"playAreaWidth48K", settings.playAreaWidth48K},
       {"judgementIndicatorEnabled", settings.judgementIndicatorEnabled},
       {"judgementIndicatorY", settings.judgementIndicatorY},
       {"judgementIndicatorWidthScale", settings.judgementIndicatorWidthScale},
@@ -1013,10 +1016,13 @@ void readPresentation(const json &document, AppSettings::PresentationSettings &s
   readValue(document, "playAreaWidth6K", settings.playAreaWidth6K, diagnostics);
   readValue(document, "playAreaWidth7K", settings.playAreaWidth7K, diagnostics);
   readValue(document, "playAreaWidth8K", settings.playAreaWidth8K, diagnostics);
+  readValue(document, "playAreaWidth9K", settings.playAreaWidth9K, diagnostics);
   readValue(document, "playAreaWidth10K", settings.playAreaWidth10K,
             diagnostics);
   readValue(document, "playAreaWidth14K", settings.playAreaWidth14K,
             diagnostics);
+  readValue(document, "playAreaWidth24K", settings.playAreaWidth24K, diagnostics);
+  readValue(document, "playAreaWidth48K", settings.playAreaWidth48K, diagnostics);
   readValue(document, "judgementIndicatorEnabled",
             settings.judgementIndicatorEnabled, diagnostics);
   readValue(document, "judgementIndicatorY", settings.judgementIndicatorY,
@@ -1523,6 +1529,7 @@ AppSettings settingsFromJson(const json &document,
     }
   }
 
+  settings.presentation(AppSettings::PresentationOrientation::Portrait).useLegacyWidths();
   const auto presentations = document.find("presentations");
   if (presentations == document.end()) {
     readPresentation(document, settings.presentation(), diagnostics);
