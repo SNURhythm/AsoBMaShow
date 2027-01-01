@@ -1259,6 +1259,60 @@ skin::ValidatedBeatorajaSkinModel singleFontModel(std::string virtualPath,
   return model;
 }
 
+void testPomyuStaticImagesDecodeOnlyTheirRequestedColorAndRole() {
+  namespace fs = std::filesystem;
+  TemporaryDirectory temporary;
+  const fs::path source = temporary.root / "visible" / "Pomyu";
+  fs::create_directories(source);
+  std::ofstream(source / "play.luaskin") << "return {}\n";
+  const auto fixture = fs::path(ASOBMASHOW_SOURCE_DIR) /
+      "tests/fixtures/beatoraja_skin/resources/fixture.png";
+  for (int i = 0; i < 8; ++i) fs::copy_file(fixture, source / (std::to_string(i) + ".png"));
+  for (const bool fallback : {false, true}) {
+    std::ofstream(source / (fallback ? "fallback.chp" : "all.chp"))
+        << "#CharBMP\t0.png\n#CharBMP2P\t1.png\n#CharTex\t2.png\n#CharTex2P\t3.png\n"
+           "#CharFace\t4.png\n#CharFace2P\t5.png\n#SelectCG\t6.png\n#SelectCG2P\t"
+        << (fallback ? "absent.png" : "7.png")
+        << "\n#CharFaceUpperSize\t0\t0\t10\t10\n#Size\t40\t20\n"
+           "#00\t0\t0\t10\t10\n#Pattern\t1\t00\n#Texture\t1\t00\n";
+  }
+  const auto package = *skin::normalizePackageId("Pomyu").package;
+  const auto entry = *skin::normalizeEntryPath(package, "play.luaskin").entry;
+  skin::SkinStorageRoots roots{.visiblePackages = temporary.root / "visible",
+                               .privateRevisions = temporary.root / "revisions",
+                               .privateCatalog = temporary.root / "catalog",
+                               .profileOverlays = temporary.root / "overlays"};
+  auto aliases = skin::createPlatformSkinAliasDetector();
+  auto snapshot = skin::SkinTreeSnapshotter(roots, *aliases).snapshot(source, package, {}, {});
+  expect(snapshot.prepared.has_value(), "static Pomyu package snapshots");
+  if (!snapshot.prepared) return;
+  auto files = skin::LuaSkinFileSystem::create(
+      {.revision = snapshot.prepared->readView(), .entry = entry, .storageRoots = roots});
+  expect(files.fileSystem != nullptr, "static Pomyu filesystem opens");
+  if (!files.fileSystem) return;
+  for (const auto [type, color, path, id] : {
+           std::tuple{5, 1, "all.chp", 7U}, std::tuple{5, 2, "all.chp", 8U},
+           std::tuple{5, 2, "fallback.chp", 7U}, std::tuple{3, 2, "all.chp", 6U},
+           std::tuple{2, 1, "all.chp", 1U}}) {
+    skin::ValidatedBeatorajaSkinModel model;
+    for (unsigned i : {1U, 2U}) {
+      model.model.objects.push_back({.id = i, .payload = skin::SkinPmCharaObject{
+          .sourcePath = path, .color = color, .type = type}});
+    }
+    const auto result = skin::preparePomyuCharaResources(
+        *files.fileSystem, model, {}, skin::SkinSafetyPolicy{});
+    expect(!result.cancelled && !result.budgetExceeded &&
+               result.encodedBytes == fs::file_size(source / path) + fs::file_size(fixture) &&
+               result.images.size() == 1 && result.images[0].id == id &&
+               result.images[0].regions.size() == 1 &&
+               result.decodedBytes == result.images[0].pixels.byteSize() &&
+               result.resources.size() == 2 &&
+               result.resources[0].animations[0].frames[0].resource == id &&
+               result.resources[1].animations[0].frames[0].resource == id,
+           "two static objects share only the selected image, including a missing 2P fallback");
+  }
+}
+
 void testPomyuAnimationExpansionIsBounded() {
   namespace fs = std::filesystem;
   for (const auto [frameMillis, objects, oversized] : {
@@ -4253,6 +4307,7 @@ void testSkinImagesAreCachedAcrossDecodeRuns() {
 
 int main(int argc, char **argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--pomyu-animation") {
+    testPomyuStaticImagesDecodeOnlyTheirRequestedColorAndRole();
     testPomyuAnimationExpansionIsBounded();
     return failures ? 1 : 0;
   }
@@ -4294,6 +4349,7 @@ int main(int argc, char **argv) {
 #endif
   testScalableFontOutlineWorkIsBounded();
   testSharedSessionAccountingRejectsDistributedAggregateOverages();
+  testPomyuStaticImagesDecodeOnlyTheirRequestedColorAndRole();
   testPomyuAnimationExpansionIsBounded();
   testWildcardImagesResolveListedPathsOnlyOnce();
   testChartBuiltinReaderOwnsBytesAndAccountingTransaction();

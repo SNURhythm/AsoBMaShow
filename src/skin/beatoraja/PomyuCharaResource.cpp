@@ -46,6 +46,7 @@ struct ChpDirective {
 
 struct ChpModel {
   std::array<std::optional<std::string>, kImageCount> imagePaths;
+  std::array<SkinResourceId, kImageCount> imageIds{};
   std::array<SkinSourceRect, kCoordinateCount> coordinates{};
   SkinSourceRect faceUpper{.x = 0, .y = 0, .w = 256, .h = 256};
   SkinSourceRect faceAll{.x = 320, .y = 0, .w = 320, .h = 480};
@@ -574,7 +575,7 @@ void applyTransparentColor(image_decode::DecodedImageData &image) {
 
 std::optional<SkinResourceId> decodeImage(
     const LuaSkinFileSystem &files, std::string_view chpPath,
-    const std::optional<std::string> &declared, bool transparent,
+    const std::optional<std::string> &declared, SkinResourceId id, bool transparent,
     SkinSafetyPolicy safetyPolicy, std::stop_token stop, FileCache &cache) {
   if (!declared || declared->empty()) {
     return std::nullopt;
@@ -615,11 +616,10 @@ std::optional<SkinResourceId> decodeImage(
   if (transparent) {
     applyTransparentColor(*decoded);
   }
-  if (cache.nextImageId == 0) {
+  if (id == 0) {
     cache.budgetExceeded = true;
     return std::nullopt;
   }
-  const SkinResourceId id = cache.nextImageId++;
   cache.decodedBytes += decoded->byteSize();
   cache.images.push_back(
       {.id = id, .pixels = std::move(*decoded), .regions = {}});
@@ -1010,6 +1010,7 @@ PomyuCharaPreparationResult preparePomyuCharaResources(
         definition);
   }
   for (const auto &definition : model.model.objects) {
+    if (cache.cancelled || cache.budgetExceeded) break;
     if (stop.stop_requested()) {
       cache.cancelled = true;
       break;
@@ -1044,6 +1045,15 @@ PomyuCharaPreparationResult preparePomyuCharaResources(
                    .emplace(chpPath,
                             parseChp(contents, safetyPolicy, stop))
                    .first;
+      // Preserve declaration-order IDs independently of the order in which
+      // objects request their body, texture, face or selection image.
+      if (auto &chp = parsed->second) {
+        for (std::size_t i = 0; i < kImageCount; ++i) {
+          if (chp->imagePaths[i] && cache.nextImageId != 0) {
+            chp->imageIds[i] = cache.nextImageId++;
+          }
+        }
+      }
     }
     if (!parsed->second) {
       if (stop.stop_requested()) {
@@ -1053,27 +1063,19 @@ PomyuCharaPreparationResult preparePomyuCharaResources(
       continue;
     }
     const ChpModel &chp = *parsed->second;
-    std::array<std::optional<SkinResourceId>, kImageCount> images;
-    for (std::size_t index = 0; index < images.size(); ++index) {
-      images[index] = decodeImage(files, chpPath, chp.imagePaths[index],
-                                  index < 6, safetyPolicy, stop, cache);
-      if (cache.cancelled || cache.budgetExceeded) {
-        break;
+    const auto load = [&](std::size_t slot) -> std::optional<SkinResourceId> {
+      if (cache.cancelled || cache.budgetExceeded) return std::nullopt;
+      return decodeImage(files, chpPath, chp.imagePaths[slot], chp.imageIds[slot],
+                         slot < 6, safetyPolicy, stop, cache);
+    };
+    const bool secondColor = object->color == 2 && chp.imagePaths[1] &&
+                             (!chp.hasTextureDefinitions || chp.imagePaths[3]);
+    const auto staticImage = [&](std::size_t slot) {
+      if (secondColor) {
+        if (auto second = load(slot + 1)) return second;
       }
-    }
-    if (cache.cancelled || cache.budgetExceeded) {
-      break;
-    }
-    if (!images[0]) {
-      continue;
-    }
-    const bool useSecondColor =
-        object->color == 2 && images[1] &&
-        (!chp.hasTextureDefinitions || images[3].has_value());
-    const std::size_t colorOffset = useSecondColor ? 1U : 0U;
-    if (!useSecondColor && chp.hasTextureDefinitions && !images[2]) {
-      continue;
-    }
+      return load(slot);
+    };
     PreparedPomyuCharaResource prepared{
         .object = definition.id,
         .relativePlacement = object->type == 0 || object->type >= 6,
@@ -1083,18 +1085,18 @@ PomyuCharaPreparationResult preparePomyuCharaResources(
         .coordinateHeight = object->type == 0 || object->type >= 6
                                 ? chp.size[1]
                                 : 0};
-    if (object->type == 1) {
-      addStaticFrame(prepared, cache, *images[colorOffset], chp.coordinates[1]);
-    } else if (object->type == 2) {
-      addStaticFrame(prepared, cache, *images[colorOffset], chp.coordinates[0]);
+    if (object->type == 1 || object->type == 2) {
+      if (const auto body = staticImage(0)) {
+        addStaticFrame(prepared, cache, *body, chp.coordinates[object->type == 1 ? 1 : 0]);
+      }
     } else if (object->type == 3 || object->type == 4) {
-      const auto face = useSecondColor && images[5] ? images[5] : images[4];
+      const auto face = staticImage(4);
       if (face) {
         addStaticFrame(prepared, cache, *face,
                        object->type == 3 ? chp.faceUpper : chp.faceAll);
       }
     } else if (object->type == 5) {
-      const auto select = useSecondColor && images[7] ? images[7] : images[6];
+      const auto select = staticImage(6);
       if (select) {
         const auto *decoded = findImage(cache, *select);
         if (decoded != nullptr) {
@@ -1109,6 +1111,21 @@ PomyuCharaPreparationResult preparePomyuCharaResources(
       if (chp.malformedAnimationNumeric) {
         continue;
       }
+      // Animated colors must supply a complete body/texture pair. A static
+      // owner above only needs its single authored image.
+      const bool needsTexture = chp.hasTextureDefinitions &&
+          (object->type == 0 || std::ranges::any_of(chp.directives, [&](const auto &directive) {
+            return directive.kind == DirectiveKind::Texture &&
+                   directive.motion == motionForType(object->type);
+          }));
+      std::optional<SkinResourceId> body, texture;
+      const auto loadColor = [&](std::size_t color) {
+        body = load(color);
+        if (!body) return false;
+        if (needsTexture) texture = load(2 + color);
+        return !needsTexture || texture.has_value();
+      };
+      if (!(secondColor && loadColor(1)) && !loadColor(0)) continue;
       const bool firstCycleParse = cache.parsedCycleKeys
                                        .emplace(chpPath, object->type,
                                                 object->side)
@@ -1122,13 +1139,9 @@ PomyuCharaPreparationResult preparePomyuCharaResources(
       (void)firstCycleParse;
 #endif
       for (const ChpDirective &directive : chp.directives) {
-        const std::size_t sourceIndex =
-            directive.kind == DirectiveKind::Texture ? 2U + colorOffset
-                                                     : colorOffset;
-        if (!images[sourceIndex]) {
-          continue;
-        }
-        auto animation = prepareAnimation(chp, directive, *images[sourceIndex],
+        const auto source = directive.kind == DirectiveKind::Texture ? texture : body;
+        if (!source) continue;
+        auto animation = prepareAnimation(chp, directive, *source,
                                           object->type, object->side, cache,
                                           safetyPolicy);
         if (cache.budgetExceeded) {
@@ -1154,6 +1167,13 @@ PomyuCharaPreparationResult preparePomyuCharaResources(
       result.resources.push_back(std::move(prepared));
     }
   }
+  // A failed color pair or an out-of-bounds frame may leave a decoded
+  // image with no drawable region. Never enqueue it for GPU upload.
+  std::erase_if(cache.images, [&](const PomyuCharaDecodedImage &image) {
+    if (!image.regions.empty()) return false;
+    cache.decodedBytes -= image.pixels.byteSize();
+    return true;
+  });
   result.images = std::move(cache.images);
   result.encodedBytes = cache.encodedBytes;
   result.decodedBytes = cache.decodedBytes;
