@@ -20,6 +20,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -399,12 +400,34 @@ decodeStockKeyRecords(const Json &stage, int keyMode,
   return output;
 }
 
+// get<T>() may truncate fractions or wrap oversized integers before the
+// setup, version and input checks see them. Inspect the wire type first.
+template <typename T>
+bool validWireNumber(const Json &value) {
+  if constexpr (std::is_same_v<T, bool>) {
+    return value.is_boolean();
+  } else if constexpr (std::is_integral_v<T>) {
+    if (value.is_number_unsigned())
+      return std::in_range<T>(value.get<Json::number_unsigned_t>());
+    return value.is_number_integer() &&
+           std::in_range<T>(value.get<Json::number_integer_t>());
+  } else if constexpr (std::is_floating_point_v<T>) {
+    return value.is_number();
+  } else if constexpr (std::is_same_v<T, std::vector<int>>) {
+    return value.is_array() && std::ranges::all_of(value, validWireNumber<int>);
+  }
+  return true;
+}
+
 template <typename T>
 bool readRequired(const Json &object, std::string_view name, T &output,
                   std::string &diagnostic) {
   const auto found = object.find(std::string(name));
   if (found == object.end()) {
     return fail(diagnostic, "Replay field is missing: " + std::string(name));
+  }
+  if (!validWireNumber<T>(*found)) {
+    return fail(diagnostic, "Replay number is invalid: " + std::string(name));
   }
   try {
     output = found->template get<T>();
@@ -430,13 +453,10 @@ bool readOptional(const Json &object, std::string_view name,
     output.reset();
     return true;
   }
-  try {
-    output = found->template get<T>();
-    return true;
-  } catch (const Json::exception &) {
-    return fail(diagnostic,
-                "Replay field has the wrong type: " + std::string(name));
-  }
+  T value;
+  if (!readRequired(object, name, value, diagnostic)) return false;
+  output = std::move(value);
+  return true;
 }
 
 Json encodePlayerOption(const ReplayPlayerOption &option) {
@@ -519,8 +539,7 @@ bool decodeLaneShuffleRow(const Json &row,
   // JSON get<int>() narrows floats and oversized integers. Check the wire
   // values before conversion so a malformed row cannot become a permutation.
   if (!row.is_array() || !std::ranges::all_of(row, [](const Json &lane) {
-        return lane.is_number_integer() && lane >= 0 &&
-               lane <= std::numeric_limits<int>::max();
+        return validWireNumber<int>(lane) && lane >= 0;
       })) {
     return false;
   }
@@ -546,13 +565,13 @@ bool decodeSetup(const Json &source, ReplaySetup &output,
   if (!source.is_object()) {
     return fail(diagnostic, "Replay extension setup is not an object");
   }
-  int doubleOption = 0;
+  std::underlying_type_t<DoublePlayOption> doubleOption = 0;
   int gauge = 0;
   int profile = 0;
   int autoShift = 0;
   int lowerBound = 0;
-  int playbackMode = 0;
-  int candidate = 0;
+  std::underlying_type_t<audio::PlaybackMode> playbackMode = 0;
+  std::underlying_type_t<gameplay::CandidateSelectionMode> candidate = 0;
   const auto player1 = source.find("player1");
   const auto player2 = source.find("player2");
   const auto ruleset = source.find("ruleset");
@@ -777,13 +796,7 @@ bool readStock(const Json &stage, std::string_view name, T &output, T fallback,
     output = std::move(fallback);
     return true;
   }
-  try {
-    output = found->template get<T>();
-    return true;
-  } catch (const Json::exception &) {
-    return fail(diagnostic,
-                "Replay stock field has the wrong type: " + std::string(name));
-  }
+  return readRequired(stage, name, output, diagnostic);
 }
 
 bool decodeLaneShufflePatterns(const Json &stage, int keyMode,
@@ -905,12 +918,8 @@ bool decodeStockSetup(const Json &stage, int keyMode, bool course,
         !withinReplayCountLimit(random->size(), limits.maxRandomValues)) {
       return fail(diagnostic, "Replay stock RANDOM values are invalid");
     }
-    try {
-      setup.chartRandomValues = random->get<std::vector<int>>();
-    } catch (const Json::exception &) {
-      return fail(diagnostic,
-                  "Replay stock RANDOM values contain a non-integer");
-    }
+    if (!readRequired(stage, "rand", setup.chartRandomValues, diagnostic))
+      return false;
   }
   if (!decodeLaneShufflePatterns(stage, keyMode, setup, diagnostic)) {
     return false;

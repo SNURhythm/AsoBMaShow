@@ -799,6 +799,38 @@ void testOldRulesetIsExplicitlyObsolete() {
          "old Aso input retains its recorded identity for current-rules playback");
 }
 
+void testIntegralWireFieldsRejectNarrowing() {
+  replay::BeatorajaReplayCodec codec;
+  const auto source = chartDocument();
+  std::string diagnostic;
+  const auto encoded = codec.encodeChart(source, 1, diagnostic);
+  expect(encoded.has_value(), "wire number fixture encodes");
+  if (!encoded) return;
+  const auto original = outerJson(*encoded);
+  for (const auto &[path, value] : std::vector<std::pair<std::string, Json>>{
+           {"/asobmashow/schemaVersion", 3.5},
+           {"/asobmashow/schemaVersion", 4'294'967'299LL},
+           {"/asobmashow/stageIndex", 0.5},
+           {"/asobmashow/stageCount", 1.5},
+           {"/asobmashow/input/0/lane", 0.5},
+           {"/asobmashow/input/0/songTimeMicros", -2'000'000.5},
+           {"/asobmashow/setup/longNoteMode", 2.5},
+           {"/asobmashow/setup/chartRandomSeed", -1},
+           {"/asobmashow/setup/player1/seed", 1.5},
+           {"/asobmashow/setup/chartRandomValues/0", 3.5},
+           {"/asobmashow/setup/doublePlayOption", 256},
+           {"/asobmashow/setup/playbackMode", 257},
+           {"/rand/0", 3.5},
+           {"/randomoptionseed", 18'446'744'073'709'551'615ULL},
+           {"/mode", 1.5}}) {
+    auto changed = original;
+    changed.at(Json::json_pointer(path)) = value;
+    const auto decoded = codec.decode(encodeJson(changed), context(source));
+    expect(!decoded.chart && !decoded.unsupportedAsoExtension,
+           "reject malformed integer before conversion or stock fallback at " + path);
+  }
+}
+
 void testSupportedAsoExtensionIsAuthoritative() {
   replay::BeatorajaReplayCodec codec;
   const auto source = chartDocument();
@@ -1117,6 +1149,7 @@ int main() {
   testDoublePlayAndKeyMapping();
   testNonStockChartProjectsBeatorajaKeyInput();
   testOldRulesetIsExplicitlyObsolete();
+  testIntegralWireFieldsRejectNarrowing();
   testSupportedAsoExtensionIsAuthoritative();
   testLaneCoverStateRoundTripsAndLegacyEventsUseSetupState();
   testFineAndLowerCoverStateRoundTrip();
