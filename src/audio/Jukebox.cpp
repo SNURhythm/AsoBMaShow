@@ -2522,8 +2522,8 @@ bool Jukebox::loadArchivedBMPs(bms_parser::Chart &chart,
           basePath, asobmshow::chart_assets::kVideoExtensions);
     }
     if (resolvedVideoPath.has_value()) {
-      if (!addArchiveAssetTarget(videoBatches, videoBatchOrder,
-                                 *resolvedVideoPath, bmpId)) {
+      if ((baseIsVirtual && archive_file::cachedMaterializedFile(*resolvedVideoPath, &isCancelled)) ||
+          !addArchiveAssetTarget(videoBatches, videoBatchOrder, *resolvedVideoPath, bmpId)) {
         regularVideos.emplace_back(bmpId, *resolvedVideoPath);
       }
       continue;
@@ -3091,10 +3091,9 @@ Jukebox::reconcileChartResources(
 
   std::vector<const ResolvedVisualAsset *> regularVisuals;
   for (const auto &asset : visuals) {
-    if (!addArchiveChartAssetTarget(
-            archiveBatches, archiveBatchOrder, asset.path, asset.id,
-            asset.video ? ArchiveChartAssetKind::Video
-                        : ArchiveChartAssetKind::Image)) {
+    if ((asset.video && archive_file::cachedMaterializedFile(asset.path, &isCancelled)) ||
+        !addArchiveChartAssetTarget(archiveBatches, archiveBatchOrder, asset.path, asset.id,
+            asset.video ? ArchiveChartAssetKind::Video : ArchiveChartAssetKind::Image)) {
       regularVisuals.push_back(&asset);
     }
   }

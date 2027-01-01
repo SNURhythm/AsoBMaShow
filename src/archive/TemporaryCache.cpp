@@ -79,6 +79,14 @@ std::uint64_t directoryByteSize(const std::filesystem::path &root,
 
 } // namespace
 
+bool TemporaryCache::reusable(const std::filesystem::path &root, const std::filesystem::path &output,
+                              std::uintmax_t expectedBytes) {
+  std::lock_guard lock(mutationMutex_);
+  if (output.parent_path() != root || !output.has_filename() || !cache_file::isDirectory(root)) return false;
+  std::error_code error;
+  return cache_file::reusableSize(output, error) == expectedBytes && !error;
+}
+
 std::optional<std::filesystem::path> TemporaryCache::materialize(
     const std::filesystem::path &cacheRoot, const OutputPath &outputPath,
     const std::vector<unsigned char> &bytes, std::string *errorMessage,

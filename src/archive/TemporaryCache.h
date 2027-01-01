@@ -19,6 +19,9 @@ public:
   using OutputPath = std::function<std::filesystem::path()>;
   using PathKey = std::function<std::string(const std::filesystem::path &)>;
 
+  bool reusable(const std::filesystem::path &root, const std::filesystem::path &output,
+                std::uintmax_t expectedBytes);
+
   // The output identity is resolved under the mutation lock after root creation.
   // Same-size entries are reused; this is a cache, not content verification.
   std::optional<std::filesystem::path>

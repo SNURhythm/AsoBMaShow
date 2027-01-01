@@ -11247,6 +11247,44 @@ bool resolveArchiveEntriesWithExtensions(
   return true;
 }
 
+namespace {
+struct Materialization {
+  std::filesystem::path archive, resolved, output;
+  std::string identity;
+  std::uintmax_t size = 0;
+
+  bool current() const {
+    return !identity.empty() && archive_source_identity::KeyForPath(archive) == identity;
+  }
+  bool reusable() const {
+    return !identity.empty() && gTemporaryCache.reusable(archiveCacheRoot(), output, size) && current();
+  }
+};
+
+std::optional<Materialization> prepareMaterialization(const std::filesystem::path &path,
+    const std::atomic_bool *cancelled, std::string *errorMessage) {
+  const auto checkpoint = [cancelled] { return !cancelled || !cancelled->load(std::memory_order_relaxed); };
+  std::filesystem::path archive, inner;
+  if (!checkpoint() || !splitVirtualPath(path, archive, inner)) return std::nullopt;
+  const auto index = cachedIndexForArchive(archive, errorMessage, checkpoint);
+  if (!index || !checkpoint()) return std::nullopt;
+  const auto *entry = findIndexedEntry(*index, inner);
+  if (!entry || entry->directory || isSystemEntryPath(entry->path)) {
+    if (errorMessage) *errorMessage = "Archive entry not found: " + genericPathUtf8(inner);
+    return std::nullopt;
+  }
+  const auto resolved = makeVirtualPath(archive, entry->path);
+  return Materialization{archive, resolved, materializedFileCachePath(resolved), index->sourceIdentity, entry->size};
+}
+} // namespace
+
+std::optional<std::filesystem::path>
+cachedMaterializedFile(const std::filesystem::path &path, const std::atomic_bool *cancelled) {
+  const auto entry = prepareMaterialization(path, cancelled, nullptr);
+  if (entry && entry->reusable()) return entry->output;
+  return std::nullopt;
+}
+
 std::optional<std::filesystem::path>
 materializeFile(const std::filesystem::path &path, std::string *errorMessage,
                 const std::atomic_bool *cancelled) {
@@ -11269,11 +11307,17 @@ materializeFile(const std::filesystem::path &path, std::string *errorMessage,
     return path;
   }
 
+  const auto entry = prepareMaterialization(path, cancelled, errorMessage);
+  if (!entry) return std::nullopt;
+  if (entry->reusable()) return entry->output;
   std::vector<unsigned char> bytes;
-  if (!readFile(path, bytes, errorMessage)) {
+  if (!readFile(entry->resolved, bytes, errorMessage)) return std::nullopt;
+  if (!entry->identity.empty() && !entry->current()) {
+    if (errorMessage) *errorMessage = "Archive changed while materializing its entry.";
     return std::nullopt;
   }
-  return materializeFileBytes(path, bytes, errorMessage, cancelled);
+  return gTemporaryCache.materialize(archiveCacheRoot(), [&entry] { return entry->output; },
+                                     bytes, errorMessage, cancelled);
 }
 
 std::optional<std::filesystem::path>

@@ -15,4 +15,8 @@ EntryLookup openEntryLookup(const std::filesystem::path &archivePath,
                             std::string *errorMessage = nullptr,
                             const std::atomic_bool *cancelled = nullptr);
 
+// A miss leaves the entry eligible for the caller's normal extraction batch.
+std::optional<std::filesystem::path> cachedMaterializedFile(
+    const std::filesystem::path &path, const std::atomic_bool *cancelled = nullptr);
+
 } // namespace archive_file

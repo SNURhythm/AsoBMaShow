@@ -4196,6 +4196,36 @@ void testTemporaryCacheFacadeUsesPrivateRootAndLiveProtectionIdentity() {
   std::atomic_bool cancelled = true;
   assert(!archive_file::materializeFileBytes(source, bytes, &error, &cancelled));
   assert(error == "Materialize cancelled." && !std::filesystem::exists(root));
+
+  const auto archive = temporary.path() / "cover.zip";
+  const auto cover = archive_file::makeVirtualPath(archive, "song/cover.bmp");
+  const auto aliasCover = archive_file::makeVirtualPath(archive, "SONG/COVER.BMP");
+  const std::string payload(2 * 1024 * 1024, 'b');
+  writeStoredZipContents(archive, "song/cover.bmp", payload);
+  assert(!archive_file::cachedMaterializedFile(cover));
+  const auto first = archive_file::materializeFile(cover, &error);
+  assert(first && std::filesystem::file_size(*first) == payload.size());
+  bounded_allocation_probe::largest = 0;
+  bounded_allocation_probe::enabled = true;
+  const auto hit = archive_file::materializeFile(aliasCover, &error);
+  bounded_allocation_probe::enabled = false;
+  assert(first == hit && bounded_allocation_probe::largest < 64 * 1024);
+  assert(archive_file::cachedMaterializedFile(cover) == hit);
+  assert(!archive_file::cachedMaterializedFile(cover, &cancelled));
+  std::filesystem::resize_file(*first, 7);
+  assert(!archive_file::cachedMaterializedFile(cover));
+  assert(archive_file::materializeFile(cover) == first && std::filesystem::file_size(*first) == payload.size());
+  assert(std::filesystem::remove(*first) && !archive_file::cachedMaterializedFile(cover));
+  assert(archive_file::materializeFile(cover) == first && std::filesystem::exists(*first));
+  const auto modified = std::filesystem::last_write_time(archive);
+  const auto replacement = temporary.path() / "replacement.zip";
+  writeStoredZipContents(replacement, "song/cover.bmp", std::string(payload.size(), 'c'));
+  std::filesystem::remove(archive);
+  std::filesystem::rename(replacement, archive);
+  std::filesystem::last_write_time(archive, modified);
+  assert(!archive_file::cachedMaterializedFile(cover));
+  const auto updated = archive_file::materializeFile(cover);
+  assert(updated && updated != first && std::ifstream(*updated, std::ios::binary).get() == 'c');
 }
 
 void testCompressedTarForwardCursorReuse(std::string extension = ".tar.gz") {
