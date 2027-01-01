@@ -35,6 +35,17 @@ linked by verified references; one must not materialize or mutate another as a
 side effect. Playback/export works from a prepared chart agreement and fails
 closed when identity, codec, or file checks do not agree.
 
+The replay file reference still uses codec 3. Its BRD extension may carry v3
+input, v4 terminal information or a v5 judgement timeline. The timeline records
+the preparation boundary and the updates or input timing needed for that play.
+A missing timeline on an older recording leaves those details unknown. Never
+infer a boundary from the first input or add observations to an old file.
+
+A verified historical replay can remain watchable when today's judgement differs
+from its saved result. The player sees the discrepancy and keeps the stored
+score and gauge history. The same rule does not permit playback of a missing
+or corrupt attachment or an unrelated chart.
+
 Both selectors expose chart and saved-course Records, including result recall,
 BRD sharing/deletion, and available IR actions. Recall returns to the originating
 selector. Preparation continues while the app is backgrounded, with navigation
@@ -56,7 +67,8 @@ Start with `beatoraja_replay_codec_tests`, `replay_*_tests`,
 `result_image_exporter_partial_tests`, and `replay_playfield_presentation_tests`.
 Consult the
 [file-replay contract matrix](../replay/file-replay-contract-matrix.md) for
-format and lifecycle coverage.
+format and lifecycle coverage. The [historical checks](../reviews/2027-01-01-project-wide/implementation/README.md)
+exercise playback and result recall against earlier captures and database layouts.
 Platform performance checks are documented in
 [Apple Metal readback](../testing/apple-replay-readback.md) and
 [Android hardware export](../testing/android-replay-hardware.md).

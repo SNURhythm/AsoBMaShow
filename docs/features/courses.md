@@ -26,6 +26,13 @@ mode; invalid optional replay detail must not destroy an otherwise valid course
 result. Modern course records use the content identity before numerical table
 IDs.
 
+Resolve the default gauge profile separately for each stage's key mode. Keep
+explicit gauge constraints, the incoming gauge state, combo and rest duration.
+When a chart moves, verify the replacement against the saved stage and keep
+its live path separate from the original result. Restart and Retry Same use
+the verified live path. A new attempt starts without old input, touch,
+keysound or lane-cover event buffers.
+
 ## Verification
 
 Begin with `course_identity_tests`, `course_continuation_tests`,

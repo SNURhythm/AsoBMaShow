@@ -38,6 +38,17 @@ does not pause the song and is exempt, as is pausing replay viewing. This uses
 the existing assist-option metadata without changing the result or replay schema.
 Existing records keep their original interpretation and fingerprints.
 
+For a chart affected by the BOM or initial BPM correction, score provenance v7
+records the header interpretation for each stage. Unaffected new attempts keep
+the v6 representation. Historical results retain their original fingerprint
+encoding. Recall and Retry Same use the interpretation stored with the attempt.
+A fresh pattern uses the current parser.
+
+If a verified historical result and the playable chart have different note
+counts, recall keeps the recorded EX denominator. It suppresses the mismatched
+note graph instead of projecting old judgements onto today's notes. This never
+changes best scores, ranking submissions or replay bytes.
+
 ## Verification
 
 Use `result_persistence_*_tests`, `result_record_*_tests`,
