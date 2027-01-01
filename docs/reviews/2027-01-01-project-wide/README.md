@@ -1,6 +1,6 @@
 # AsoBMaShow 프로젝트 전체 버그·성능 검토
 
-2027년 1월 1일 `develop`의 `42fcd7d5a2153332db3530b5795855257c5d7133`을 기준으로 **26개 분야에서 556개 항목**을 정리했다. 이 중 **21건**은 원본 유실, 다른 사용자로 기록 저장, 앱 시작 실패 등으로 이어질 수 있어 우선 확인할 필요가 있다. 검토 브랜치는 `audit/project-wide-20270101`이다. 제품 코드는 변경하지 않았다.
+2027년 1월 1일 `develop`의 `42fcd7d5a2153332db3530b5795855257c5d7133`을 기준으로 **26개 분야에서 556개 항목**을 정리했다. 이 중 **21건**은 원본 유실, 다른 사용자로 기록 저장, 앱 시작 실패 등으로 이어질 수 있어 우선 확인할 필요가 있다. 검토 브랜치는 `audit/project-wide-20270101`이다. 조사 단계에서는 제품 코드를 변경하지 않았다. 이후 수정한 내용과 검증 결과는 [수정 이력](implementation/README.md)과 [항목별 커밋·테스트](implementation/status.csv)에 기록했다.
 
 [전체 색인](INDEX.md) · [우선 확인할 항목](INDEX.md#p1) · [필터용 CSV](findings.csv) · [검사 범위와 한계](platform.md) · [재현 방법](probes/README.md) · [실험 출력](probes/observations.md) · [조사 일지](investigation.md)
 
