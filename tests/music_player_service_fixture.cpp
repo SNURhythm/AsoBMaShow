@@ -123,9 +123,55 @@ void testMusicPlayerService(const std::filesystem::path &path,
   exec("DROP TRIGGER reject_state");
   assert(service.Stop(error));
 
-  // Simulate temporarily unavailable charts. Appending must retain raw rows.
   MusicTrackRecord available;
   available.representativeChart = meta;
+  const auto installed = MakeTrack(available);
+  const int ordinary = service.CreatePlaylist(kNowPlayingDisplayName, error);
+  assert(ordinary > 0);
+  service.SetNowPlaying({installed});
+  assert(service.AddChartToPlaylist(ordinary, meta, error));
+  assert(service.QueueSnapshot().tracks.size() == 1);
+  assert(music.SelectPlayerState().queueSourcePlaylistId == 0);
+  assert(service.StartSelectedPlaylist(error));
+  assert(music.SelectPlayerState().queueSourcePlaylistId == ordinary);
+  assert(service.AddChartToPlaylist(ordinary, meta, error));
+  assert(service.QueueSnapshot().tracks.size() == 1);
+  assert(count("SELECT count(*) FROM music_now_playing_items") == 1);
+  assert(service.RenameSelectedPlaylist("Original", error));
+  assert(service.QueueSnapshot().displayName == "Original");
+  exec("CREATE TRIGGER reject_insert BEFORE INSERT ON music_now_playing_items BEGIN SELECT RAISE(ABORT,'synthetic'); END");
+  assert(!service.AddChartToPlaylist(ordinary, b.representativeChart, error));
+  assert(count("SELECT count(*) FROM music_playlist_items") == 1);
+  exec("DROP TRIGGER reject_insert");
+  {
+    database.reset();
+    music.Shutdown();
+    MusicPlaylistRepository reopened(dbPath, path / "charts.db");
+    music_player::MusicPlayerService restored(reopened, charts);
+    assert(restored.ReloadLibraryAndPlaylists(error));
+    assert(restored.PlayerStateSnapshot().queueSourcePlaylistId == ordinary);
+    assert(restored.AddChartToPlaylist(ordinary, meta, error));
+    assert(restored.QueueSnapshot().tracks.size() == 1);
+    assert(restored.AddChartToPlaylist(ordinary, b.representativeChart, error));
+    assert(restored.QueueSnapshot().tracks.size() == 2);
+    assert(restored.DeleteSelectedPlaylist(error));
+    assert(restored.PlayerStateSnapshot().queueSourcePlaylistId == 0);
+    const int replaced = restored.CreatePlaylist("Original", error);
+    assert(replaced > 0 && replaced != ordinary);
+    assert(restored.AddChartToPlaylist(replaced, meta, error));
+    assert(restored.QueueSnapshot().tracks.size() == 2);
+    const int saved = restored.CreatePlaylistFromTracks("Saved", {installed, installed}, error);
+    assert(saved > 0 && restored.StartSelectedPlaylist(error));
+    assert(restored.AddChartToPlaylist(saved, meta, error));
+    assert(restored.QueueSnapshot().tracks.size() == 3);
+    assert(reopened.SelectTracks(saved).size() == 3);
+    assert(reopened.SelectNowPlayingTracks().size() == 3);
+  }
+  assert(service.ReloadPlaylists(error));
+  assert(sqlite3_open(dbPath.string().c_str(), &raw) == SQLITE_OK);
+  database.reset(raw);
+
+  // Simulate temporarily unavailable charts. Appending must retain raw rows.
   service.SetNowPlaying({a, MakeTrack(available)});
   exec("CREATE TABLE changes (action TEXT)");
   exec("CREATE TRIGGER count_add AFTER INSERT ON music_now_playing_items BEGIN INSERT INTO changes VALUES ('add'); END");

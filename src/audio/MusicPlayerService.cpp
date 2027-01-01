@@ -316,6 +316,11 @@ void MusicPlayerService::RestoreQueueFromPersistedStateLocked() {
   const int cursor =
       std::clamp(persistedState.queueCursorIndex, 0,
                  static_cast<int>(nowPlayingTracks.size()) - 1);
+  if (const auto source = findPlaylistById(playlists, persistedState.queueSourcePlaylistId)) {
+    persistedState.queueDisplayName = source->name;
+  } else {
+    persistedState.queueSourcePlaylistId = 0;
+  }
   std::string displayName = persistedState.queueDisplayName;
   if (displayName.empty()) {
     displayName = music_playlist::kNowPlayingDisplayName;
@@ -329,17 +334,18 @@ void MusicPlayerService::PersistPlayerStateLocked() {
   repository.SavePlayerState(persistedState);
 }
 
-void MusicPlayerService::PersistQueueTracksLocked() {
+bool MusicPlayerService::PersistQueueTracksLocked(int sourcePlaylistId) {
   sessionOnlyQueueOrder = false;
   const auto &tracks = queue.Tracks();
   const auto snapshot = queue.Snapshot();
   std::string databaseError;
   if (!EnsureRepositoryReadyLocked(databaseError)) {
     SyncNativeQueueLocked();
-    return;
+    return false;
   }
 
   MusicPlayerStateRecord nextState = persistedState;
+  nextState.queueSourcePlaylistId = sourcePlaylistId;
   nextState.repeatMode = repeatModeToRecordValue(snapshot.repeatMode);
   nextState.queueDisplayName = snapshot.displayName;
   if (snapshot.currentIndex) {
@@ -357,10 +363,14 @@ void MusicPlayerService::PersistQueueTracksLocked() {
     chartMetas.push_back(track.representativeChart);
   }
 
-  if (repository.SaveNowPlayingState(chartMetas, nextState)) {
+  const bool saved = repository.SaveNowPlayingState(chartMetas, nextState);
+  if (saved) {
     persistedState = std::move(nextState);
+  } else {
+    persistedState.queueSourcePlaylistId = 0;
   }
   SyncNativeQueueLocked();
+  return saved;
 }
 
 void MusicPlayerService::PersistQueueCursorLocked() {
@@ -513,6 +523,12 @@ bool MusicPlayerService::RenameSelectedPlaylist(const std::string &name,
     errorMessage = "Could not rename playlist. The name may already exist.";
     return false;
   }
+  if (persistedState.queueSourcePlaylistId == playlistId) {
+    if (const auto source = findPlaylistById(playlists, playlistId)) {
+      queue.SetDisplayName(source->name);
+      PersistQueueCursorLocked();
+    }
+  }
   return true;
 }
 
@@ -557,12 +573,35 @@ bool MusicPlayerService::AddChartToPlaylist(
     errorMessage = "Select a playlist first.";
     return false;
   }
-  const bool inserted =
-      playlistId > 0 && repository.InsertTrack(playlistId, chartMeta);
+  return AddChartToPlaylistLocked(playlistId, chartMeta, errorMessage);
+}
+
+bool MusicPlayerService::AddChartToPlaylistLocked(
+    int playlistId, const bms_parser::ChartMeta &chartMeta, std::string &errorMessage) {
+  const bool linked = persistedState.queueSourcePlaylistId == playlistId;
+  MusicPlaylistEdit edit;
+  auto state = persistedState;
+  if (linked && queue.Empty()) state.queueCursorIndex = 0;
+  const bool inserted = repository.InsertTrack(playlistId, chartMeta, &edit,
+                                                linked ? &state : nullptr);
   RefreshPlaylistCachesLocked(selectedPlaylistId);
   if (!inserted) {
     errorMessage = "Could not add selected chart to the playlist.";
     return false;
+  }
+  if (linked) {
+    MusicTrackRecord record;
+    record.storedItemId = edit.itemId;
+    record.useChartPathIdentity = true;
+    record.representativeChart = chartMeta;
+    auto track = music_playlist::MakeTrack(record);
+    if (edit.inserted) {
+      queue.Append(std::move(track), state.queueDisplayName);
+    } else {
+      queue.RefreshTrack(std::move(track));
+    }
+    persistedState = std::move(state);
+    SyncNativeQueueLocked();
   }
   return true;
 }
@@ -654,6 +693,10 @@ bool MusicPlayerService::DeleteSelectedPlaylist(std::string &errorMessage) {
 
   const bool deleted = repository.DeletePlaylist(playlistId);
   RefreshPlaylistCachesLocked(0);
+  if (deleted && persistedState.queueSourcePlaylistId == playlistId) {
+    persistedState.queueSourcePlaylistId = 0;
+    PersistPlayerStateLocked();
+  }
   if (persistedState.selectedPlaylistId == playlistId) {
     persistedState.selectedPlaylistId = selectedPlaylistId;
     persistedState.playlistCursorIndex = -1;
@@ -716,13 +759,7 @@ bool MusicPlayerService::AddChartToDefaultPlaylist(
     errorMessage = "Could not create music playlist.";
     return false;
   }
-  const bool inserted = repository.InsertTrack(defaultPlaylistId, chartMeta);
-  RefreshPlaylistCachesLocked(selectedPlaylistId);
-  if (!inserted) {
-    errorMessage = "Could not add selected chart to the music playlist.";
-    return false;
-  }
-  return true;
+  return AddChartToPlaylistLocked(defaultPlaylistId, chartMeta, errorMessage);
 }
 
 bool MusicPlayerService::RemoveChartFromDefaultPlaylist(
@@ -804,7 +841,10 @@ bool MusicPlayerService::StartSelectedPlaylist(std::string &errorMessage) {
   const auto selectedPlaylist = findPlaylistById(playlists, selectedPlaylistId);
   queue.SetPlaylist(selectedPlaylistTracks, 0,
                     selectedPlaylist ? selectedPlaylist->name : "");
-  PersistQueueTracksLocked();
+  if (!PersistQueueTracksLocked(selectedPlaylistId)) {
+    errorMessage = "Could not save the music queue.";
+    return false;
+  }
   return true;
 }
 
@@ -833,7 +873,10 @@ bool MusicPlayerService::StartDefaultPlaylist(std::string &errorMessage) {
     return false;
   }
   queue.SetPlaylist(defaultPlaylistTracks, 0, kDefaultPlaylistName);
-  PersistQueueTracksLocked();
+  if (!PersistQueueTracksLocked(defaultPlaylistId)) {
+    errorMessage = "Could not save the music queue.";
+    return false;
+  }
   return true;
 }
 
@@ -847,19 +890,19 @@ void MusicPlayerService::SetNowPlaying(
 
 void MusicPlayerService::SetPlaylist(
     std::vector<music_playlist::MusicTrack> tracks, std::size_t startIndex,
-    std::string displayName) {
+    std::string displayName, int sourcePlaylistId) {
   std::lock_guard<std::mutex> lock(stateMutex);
   queue.SetPlaylist(std::move(tracks), startIndex, std::move(displayName));
-  PersistQueueTracksLocked();
+  PersistQueueTracksLocked(sourcePlaylistId);
 }
 
 void MusicPlayerService::SetPlaylistAfterCurrentRemoved(
     std::vector<music_playlist::MusicTrack> tracks, std::size_t nextIndex,
-    std::string displayName) {
+    std::string displayName, int sourcePlaylistId) {
   std::lock_guard<std::mutex> lock(stateMutex);
   queue.SetPlaylistAfterCurrentRemoved(std::move(tracks), nextIndex,
                                        std::move(displayName));
-  PersistQueueTracksLocked();
+  PersistQueueTracksLocked(sourcePlaylistId);
 }
 
 bool MusicPlayerService::AppendToQueue(
@@ -872,6 +915,7 @@ bool MusicPlayerService::AppendToQueue(
     return false;
   }
   MusicPlayerStateRecord next = persistedState;
+  next.queueSourcePlaylistId = 0;
   next.repeatMode = repeatModeToRecordValue(queue.RepeatMode());
   next.queueDisplayName = displayName.empty() ? queue.DisplayName() : std::move(displayName);
   if (queue.Empty() && next.queueCursorIndex < 0) {

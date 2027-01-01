@@ -19,6 +19,12 @@ struct MusicPlayerStateRecord {
   int queueCursorIndex = -1;
   int repeatMode = 2;
   std::string queueDisplayName;
+  int queueSourcePlaylistId = 0; // 0 for independent queues, including pre-v3.
+};
+
+struct MusicPlaylistEdit {
+  int itemId = 0;
+  bool inserted = false;
 };
 
 struct MusicLibraryQueryMetrics {
@@ -46,7 +52,9 @@ public:
   bool RenamePlaylist(int playlistId, const std::string &name);
   std::vector<MusicPlaylistInfo> SelectPlaylists();
   bool InsertTrack(int playlistId,
-                   const bms_parser::ChartMeta &chartMeta);
+                   const bms_parser::ChartMeta &chartMeta,
+                   MusicPlaylistEdit *edit = nullptr,
+                   const MusicPlayerStateRecord *linkedQueue = nullptr);
   bool DeleteTrack(int playlistId,
                    const bms_parser::ChartMeta &chartMeta,
                    int storedItemId = 0);

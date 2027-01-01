@@ -73,6 +73,8 @@ public:
                                       std::size_t nextIndex,
                                       std::string displayName = {});
   void Append(MusicTrack track, std::string displayName);
+  void RefreshTrack(MusicTrack track);
+  void SetDisplayName(std::string name) { displayName = std::move(name); }
   void Clear();
   void SetRepeatMode(QueueRepeatMode mode) { repeatMode = mode; }
 

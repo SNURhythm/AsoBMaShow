@@ -2949,7 +2949,7 @@ bool MusicPlayerScene::selectedPlaylistIsActiveQueue() const {
       playlistTracks.empty()) {
     return false;
   }
-  if (queueDisplayName(displayedQueueName) != selectedPlaylistName()) {
+  if (context.musicPlayer.PlayerStateSnapshot().queueSourcePlaylistId != selectedPlaylistId) {
     return false;
   }
   return sameTrackList(queueTracks, playlistTracks);
@@ -3465,21 +3465,11 @@ void MusicPlayerScene::addTrackBrowserTrackToPlaylist(TrackBrowserKind kind) {
     return;
   }
   const int targetPlaylistId = targetPlaylist->id;
-  const std::string targetPlaylistName = selectedLibraryPlaylistName();
   if (isNowPlayingPlaylistId(targetPlaylistId)) {
     addLibraryTrackToNowPlaying(*track);
     return;
   }
 
-  const bool wasActiveQueue =
-      targetPlaylistId == selectedPlaylistId && selectedPlaylistIsActiveQueue();
-  const bool targetWasActiveQueue =
-      !queueTracks.empty() &&
-      queueDisplayName(displayedQueueName) == targetPlaylistName;
-  const std::size_t preferredQueueIndex =
-      selectedQueueIndex >= 0 ? static_cast<std::size_t>(selectedQueueIndex)
-                              : queueTracks.size();
-  const auto previousCurrent = context.musicPlayer.CurrentTrackSnapshot();
   std::string errorMessage;
   if (context.musicPlayer.AddChartToPlaylist(
           targetPlaylistId, track->representativeChart, errorMessage)) {
@@ -3487,19 +3477,7 @@ void MusicPlayerScene::addTrackBrowserTrackToPlaylist(TrackBrowserKind kind) {
     playlists = context.musicPlayer.PlaylistsSnapshot();
     selectedPlaylistId = context.musicPlayer.SelectedPlaylistId();
     playlistTracks = context.musicPlayer.SelectedPlaylistTracksSnapshot();
-    if (targetWasActiveQueue) {
-      std::string queueError;
-      if (!context.musicPlayer.AppendToQueue(*track, preferredQueueIndex,
-                                             targetPlaylistName, queueError)) {
-        setStatus(queueError);
-        refreshUi();
-        return;
-      }
-      refreshActiveQueueList(true);
-    } else {
-      syncActiveQueueAfterPlaylistEdit(wasActiveQueue, previousCurrent,
-                                       selectedQueueIndex);
-    }
+    refreshActiveQueueList(true);
     refreshLibraryPlaylistList(targetPlaylistId);
     refreshPlaylistDirectoryList(selectedPlaylistId);
     refreshPlaylistList(selectedPlaylistId == targetPlaylistId
@@ -3718,9 +3696,9 @@ void MusicPlayerScene::syncActiveQueueAfterPlaylistEdit(
   if (playlistTracks.empty()) {
     if (previousCurrent && playback.loaded) {
       context.musicPlayer.SetPlaylistAfterCurrentRemoved(
-          {}, 0, selectedPlaylistName());
+          {}, 0, selectedPlaylistName(), selectedPlaylistId);
     } else {
-      context.musicPlayer.SetPlaylist({}, 0, selectedPlaylistName());
+      context.musicPlayer.SetPlaylist({}, 0, selectedPlaylistName(), selectedPlaylistId);
     }
     refreshActiveQueueList(true);
     return;
@@ -3760,11 +3738,11 @@ void MusicPlayerScene::syncActiveQueueAfterPlaylistEdit(
         playlistTracks.size());
     context.musicPlayer.SetPlaylistAfterCurrentRemoved(
         playlistTracks, static_cast<std::size_t>(nextIndex),
-        selectedPlaylistName());
+        selectedPlaylistName(), selectedPlaylistId);
   } else {
     context.musicPlayer.SetPlaylist(playlistTracks,
                                     static_cast<std::size_t>(queueIndex),
-                                    selectedPlaylistName());
+                                    selectedPlaylistName(), selectedPlaylistId);
   }
   refreshActiveQueueList(true);
 }
@@ -3883,7 +3861,7 @@ void MusicPlayerScene::playSelectedPlaylistTrack() {
   context.jukebox.stop();
   context.musicPlayer.SetPlaylist(
       playlistTracks, static_cast<std::size_t>(selectedPlaylistIndex),
-      selectedPlaylistName());
+      selectedPlaylistName(), selectedPlaylistId);
   std::string status;
   context.musicPlayer.PlayCurrentAsync(status, i18n::message("music_player.playlist.playing_playlist_track.message"));
   refreshActiveQueueList(true);

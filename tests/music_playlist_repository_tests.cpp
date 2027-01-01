@@ -427,6 +427,7 @@ void testLegacyQueueMigration() {
       assert(repository.SelectNowPlayingTracks().size() == 2);
       const auto state = repository.SelectPlayerState();
       assert(state.selectedPlaylistId == 7 && state.queueCursorIndex == 2 && state.repeatMode == 0);
+      assert(state.queueSourcePlaylistId == 0);
       repository.Shutdown();
       auto connection = openDatabase(db);
       assert(queryInt(connection.get(), "PRAGMA user_version") == 3);

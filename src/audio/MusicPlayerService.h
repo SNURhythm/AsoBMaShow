@@ -89,10 +89,10 @@ public:
                      std::size_t startIndex = 0);
   void SetPlaylist(std::vector<music_playlist::MusicTrack> tracks,
                    std::size_t startIndex = 0,
-                   std::string displayName = {});
+                   std::string displayName = {}, int sourcePlaylistId = 0);
   void SetPlaylistAfterCurrentRemoved(
       std::vector<music_playlist::MusicTrack> tracks, std::size_t nextIndex = 0,
-      std::string displayName = {});
+      std::string displayName = {}, int sourcePlaylistId = 0);
   bool AppendToQueue(const music_playlist::MusicTrack &track,
                      std::size_t preferredIndex, std::string displayName,
                      std::string &errorMessage);
@@ -172,7 +172,10 @@ private:
   void RefreshPlaylistCachesLocked(int preferredSelectedPlaylistId);
   void RestoreQueueFromPersistedStateLocked();
   void PersistPlayerStateLocked();
-  void PersistQueueTracksLocked();
+  bool PersistQueueTracksLocked(int sourcePlaylistId = 0);
+  bool AddChartToPlaylistLocked(int playlistId,
+                                const bms_parser::ChartMeta &meta,
+                                std::string &errorMessage);
   void PersistQueueCursorLocked();
   void SyncNativeQueueLocked();
   void StopPlaybackWorker();

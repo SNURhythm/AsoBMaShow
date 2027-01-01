@@ -919,7 +919,8 @@ struct MusicPlaylistRepository::Impl {
   bool RenamePlaylist(sqlite3 *db, int playlistId, const std::string &name);
   std::vector<MusicPlaylistInfo> SelectPlaylists(sqlite3 *db);
   bool InsertTrack(sqlite3 *db, int playlistId,
-                   const bms_parser::ChartMeta &chartMeta);
+                   const bms_parser::ChartMeta &chartMeta,
+                   MusicPlaylistEdit *edit = nullptr);
   bool DeleteTrack(sqlite3 *db, int playlistId,
                    const bms_parser::ChartMeta &chartMeta,
                    int storedItemId);
@@ -1282,7 +1283,8 @@ std::vector<MusicPlaylistInfo> MusicPlaylistRepository::Impl::SelectPlaylists(sq
 }
 
 bool MusicPlaylistRepository::Impl::InsertTrack(sqlite3 *db, int playlistId,
-                                  const bms_parser::ChartMeta &chartMeta) {
+                                  const bms_parser::ChartMeta &chartMeta,
+                                  MusicPlaylistEdit *edit) {
   if (playlistId <= 0 || !CreateTables(db)) {
     return false;
   }
@@ -1305,7 +1307,10 @@ bool MusicPlaylistRepository::Impl::InsertTrack(sqlite3 *db, int playlistId,
                                              identity)) {
       return false;
     }
-    compactPlaylistPositions(db, playlistId);
+    if (!compactPlaylistPositions(db, playlistId)) {
+      return false;
+    }
+    if (edit) *edit = {.itemId = existingRowId, .inserted = false};
     touchPlaylistUpdatedAt(db, playlistId);
     return true;
   }
@@ -1331,6 +1336,8 @@ bool MusicPlaylistRepository::Impl::InsertTrack(sqlite3 *db, int playlistId,
     return false;
   }
 
+  if (sqlite3_changes(db) != 1) return false;
+  if (edit) *edit = {.itemId = static_cast<int>(sqlite3_last_insert_rowid(db)), .inserted = true};
   touchPlaylistUpdatedAt(db, playlistId);
   return true;
 }
@@ -1561,6 +1568,7 @@ MusicPlayerStateRecord MusicPlaylistRepository::Impl::SelectPlayerState(sqlite3 
   state.queueCursorIndex = stateInt(values, "queue_cursor_index", -1);
   state.repeatMode = stateInt(values, "queue_repeat_mode", 2);
   state.queueDisplayName = stateString(values, "queue_display_name");
+  state.queueSourcePlaylistId = stateInt(values, "queue_source_playlist_id", 0);
   return state;
 }
 
@@ -1623,7 +1631,8 @@ bool MusicPlaylistRepository::Impl::SavePlayerState(sqlite3 *db,
       saveValue("queue_cursor_index",
                 std::to_string(state.queueCursorIndex)) &&
       saveValue("queue_repeat_mode", std::to_string(state.repeatMode)) &&
-      saveValue("queue_display_name", state.queueDisplayName);
+      saveValue("queue_display_name", state.queueDisplayName) &&
+      saveValue("queue_source_playlist_id", std::to_string(state.queueSourcePlaylistId));
   if (!saved) {
     return false;
   }
@@ -1967,11 +1976,61 @@ std::vector<MusicPlaylistInfo> MusicPlaylistRepository::SelectPlaylists() {
              : std::vector<MusicPlaylistInfo>{};
 }
 
+namespace {
+bool appendNowPlayingRow(sqlite3 *db, const StoredMusicTrackIdentity &identity) {
+  // The chart join can omit temporarily disconnected files. Append after the
+  // last raw row so their relative positions survive reconnection.
+  const char *sql =
+      "INSERT INTO music_now_playing_items "
+      "(position,music_key_type,music_key,chart_path,chart_md5,chart_sha256) "
+      "VALUES ((SELECT COALESCE(MAX(position),-1)+1 FROM music_now_playing_items),"
+      "?1,?2,?3,?4,?5)";
+  SqliteStatementHandle insert;
+  if (!prepareSqliteStatementLogged(db, sql, insert, "appending now playing track",
+                                    logSqlErrorText)) {
+    return false;
+  }
+  bindStoredMusicTrackIdentity(insert, 1, identity);
+  return sqlite3_step(insert) == SQLITE_DONE && sqlite3_changes(db) == 1;
+}
+
+bool refreshLinkedRow(sqlite3 *db, const StoredMusicTrackIdentity &identity) {
+  // Match one occurrence using the same precedence as the source playlist.
+  const std::string sql =
+      "UPDATE music_now_playing_items SET music_key_type=?1,music_key=?2,chart_path=?3,"
+      "chart_md5=?4,chart_sha256=?5 WHERE id=(SELECT id FROM music_now_playing_items WHERE " +
+      storedMusicTrackRowPredicate(1) + " ORDER BY " + storedMusicTrackRowPreferenceOrderBy(1) +
+      ",position,id LIMIT 1)";
+  SqliteStatementHandle update;
+  if (prepareSqliteStatement(db, sql, update) != SQLITE_OK) return false;
+  bindStoredMusicTrackIdentity(update, 1, identity);
+  return sqlite3_step(update) == SQLITE_DONE;
+}
+} // namespace
+
 bool MusicPlaylistRepository::InsertTrack(
-    int playlistId, const bms_parser::ChartMeta &chartMeta) {
+    int playlistId, const bms_parser::ChartMeta &chartMeta,
+    MusicPlaylistEdit *edit, const MusicPlayerStateRecord *linkedQueue) {
   std::lock_guard lock(impl_->mutex);
-  return impl_->EnsureDatabase() &&
-         impl_->InsertTrack(impl_->database, playlistId, chartMeta);
+  if (!impl_->EnsureDatabase()) return false;
+  sqlite3 *db = impl_->database;
+  std::string error;
+  SqliteTransactionHandle transaction(db, "BEGIN", error);
+  MusicPlaylistEdit result;
+  if (!transaction.active() || !impl_->InsertTrack(db, playlistId, chartMeta, &result)) {
+    return false;
+  }
+  if (linkedQueue) {
+    const auto identity = storedMusicTrackIdentity(chartMeta);
+    if (linkedQueue->queueSourcePlaylistId != playlistId ||
+        !(result.inserted ? appendNowPlayingRow(db, identity) : refreshLinkedRow(db, identity)) ||
+        !impl_->SavePlayerState(db, *linkedQueue)) {
+      return false;
+    }
+  }
+  if (!transaction.commit(error)) return false;
+  if (edit) *edit = result;
+  return true;
 }
 
 bool MusicPlaylistRepository::DeleteTrack(
@@ -2034,21 +2093,7 @@ bool MusicPlaylistRepository::AppendNowPlayingTrack(
   sqlite3 *db = impl_->database;
   std::string error;
   SqliteTransactionHandle transaction(db, "BEGIN", error);
-  // The chart join can omit temporarily disconnected files. Append after the
-  // last raw row so their relative positions survive reconnection.
-  const char *sql =
-      "INSERT INTO music_now_playing_items "
-      "(position,music_key_type,music_key,chart_path,chart_md5,chart_sha256) "
-      "VALUES ((SELECT COALESCE(MAX(position),-1)+1 FROM music_now_playing_items),"
-      "?1,?2,?3,?4,?5)";
-  SqliteStatementHandle insert;
-  if (!transaction.active() ||
-      !prepareSqliteStatementLogged(db, sql, insert, "appending now playing track",
-                                    logSqlErrorText)) {
-    return false;
-  }
-  bindStoredMusicTrackIdentity(insert, 1, identity);
-  return sqlite3_step(insert) == SQLITE_DONE && sqlite3_changes(db) == 1 &&
+  return transaction.active() && appendNowPlayingRow(db, identity) &&
          impl_->SavePlayerState(db, state) && transaction.commit(error);
 }
 

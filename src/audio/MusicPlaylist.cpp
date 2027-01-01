@@ -217,6 +217,17 @@ void MusicQueue::Append(MusicTrack track, std::string newDisplayName) {
   }
 }
 
+void MusicQueue::RefreshTrack(MusicTrack track) {
+  for (auto &item : tracks) {
+    if (item.chartId == track.chartId ||
+        item.representativeChart.BmsPath == track.representativeChart.BmsPath) {
+      track.queueItemId = item.queueItemId;
+      item = std::move(track);
+      return;
+    }
+  }
+}
+
 void MusicQueue::SetPlaylist(std::vector<MusicTrack> newTracks,
                              std::size_t startIndex,
                              std::string newDisplayName) {
