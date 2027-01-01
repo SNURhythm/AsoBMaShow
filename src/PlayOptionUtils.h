@@ -750,15 +750,22 @@ prepareCourseEntryFacts(const CoursePlaySession &session,
   return facts;
 }
 
+inline bool applyReplayChartSetup(bms_parser::Chart &chart,
+                                  const ReplayData &replay,
+                                  std::atomic_bool &cancelled) {
+  if (cancelled || !applyReplayPlayOptions(chart, replay)) return false;
+  applyEffectiveLongNoteModeToChart(chart, replay.chartMeta.LnMode);
+  return !cancelled;
+}
+
 inline std::unique_ptr<bms_parser::Chart>
 prepareReplayChart(const std::filesystem::path &path, const ReplayData &replay,
                    std::atomic_bool &cancelled,
                    std::string *diagnostic = nullptr) {
   auto chart = parseChartForReplay(path, replay, cancelled, diagnostic);
-  if (chart == nullptr || cancelled || !applyReplayPlayOptions(*chart, replay)) {
+  if (chart == nullptr || !applyReplayChartSetup(*chart, replay, cancelled)) {
     return nullptr;
   }
-  applyEffectiveLongNoteModeToChart(*chart, replay.chartMeta.LnMode);
   return chart;
 }
 

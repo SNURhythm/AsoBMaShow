@@ -204,7 +204,10 @@ struct ConsumerHarness {
   ModernCourseResultRecord listed{.result = savedResult()};
   ReplayCourseDocument replay = document(listed.result);
   std::vector<std::string> calls;
+  std::vector<const bms_parser::Chart *> parsed;
   bool contextReady = true;
+  bool cancelSetup = false;
+  bool changeIdentity = false;
   bool disagreeingCarriedGauge = false;
   bool disagreeingStageResult = false;
   bool perfectCourse = false;
@@ -226,7 +229,9 @@ struct ConsumerHarness {
                      provenance ==
                          listed.result.stages[index].score.provenance,
                  "consumer parses each stage on its saved random branch");
-          return chartFor(listed.result.stages[index]);
+          auto chart = chartFor(listed.result.stages[index]);
+          parsed.push_back(chart.get());
+          return chart;
         },
         .loadContext = [this](std::string_view attemptId,
                               const ParsedCourseReplayFacts &facts) {
@@ -256,20 +261,21 @@ struct ConsumerHarness {
               .verified = std::move(verified),
           };
         },
-        .prepareChart = [this](const std::filesystem::path &path,
+        .prepareChart = [this](bms_parser::Chart &chart,
                                const ReplaySetup &stageSetup,
                                const ScoreProvenance &stageProvenance,
-                               const bms_parser::ChartMeta &parsedMeta,
-                               std::atomic_bool &, std::string &) {
-          const std::size_t index = path.filename() == "stage-0.bms" ? 0 : 1;
+                               std::atomic_bool &cancelled, std::string &) {
+          const std::size_t index = &chart == parsed[0] ? 0 : 1;
           calls.push_back("prepare-" + std::to_string(index));
           expect(stageSetup == replay.playback.stages[index].setup &&
                      stageProvenance ==
                          listed.result.stages[index].score.provenance &&
-                     parsedMeta.SHA256 ==
+                     &chart == parsed[index] && chart.Meta.SHA256 ==
                          listed.result.stages[index].score.chartSha256,
                  "consumer prepares each stage from verified setup only");
-          return chartFor(listed.result.stages[index]);
+          if (cancelSetup) cancelled.store(true);
+          if (changeIdentity) chart.Meta.SHA256 = std::string(64, 'f');
+          return true;
         },
         .materializeStage = [this](
                                 const ReplayChartDocument &stageDocument,
@@ -360,11 +366,33 @@ void testConsumerOwnsOneVerifiedCoursePipelineAndContinuation() {
              loaded.replayData->entryFacts[2].totalNotes == 5 &&
              loaded.replayData->entryFacts[2].playLengthMicros == 3'000'000,
          "partial course export adapter preserves saved facts for every entry");
+  expect(loaded.charts.size() == 2 && harness.parsed.size() == 2 &&
+             loaded.charts[0].get() == harness.parsed[0] &&
+             loaded.charts[1].get() == harness.parsed[1],
+         "verified course launch retains the exact charts parsed for identity");
   expect(harness.calls ==
              std::vector<std::string>{"parse-0", "parse-1", "context",
                                       "prepare-0", "materialize-0",
                                       "prepare-1", "materialize-1"},
          "course consumer has one ordered parse/context/setup/judge pipeline");
+}
+
+void testInPlacePreparationChecksCancellationAndIdentity() {
+  for (const bool cancel : {true, false}) {
+    ConsumerHarness harness;
+    harness.cancelSetup = cancel;
+    harness.changeIdentity = !cancel;
+    auto consumer = harness.makeConsumer();
+    std::atomic_bool cancelled = false;
+    const std::vector<std::filesystem::path> paths{
+        "selected/stage-0.bms", "selected/stage-1.bms"};
+    const auto loaded = consumer.load(harness.listed, paths, cancelled);
+    expect(loaded.state == (cancel ? CourseReplayConsumerState::SetupUnavailable
+                                   : CourseReplayConsumerState::PreparedStageMismatch) &&
+               loaded.charts.empty() && !loaded.replayData &&
+               harness.calls.back() == "prepare-0",
+           "cancelled or changed chart stops before materialization");
+  }
 }
 
 void testReplayFailureStopsBeforeSetupAndProducesNoAdapter() {
@@ -615,6 +643,7 @@ void testVerifiedLaunchAdaptersSeparateWatchFromRetrySame() {
 int main() {
 #if ASOBMASHOW_HAS_COURSE_REPLAY_CONSUMER
   testConsumerOwnsOneVerifiedCoursePipelineAndContinuation();
+  testInPlacePreparationChecksCancellationAndIdentity();
   testReplayFailureStopsBeforeSetupAndProducesNoAdapter();
   testMaterializedCarriedStateDriftRejectsPlayback();
   testStageResultDriftProducesStaleCourseLaunchAdapters();

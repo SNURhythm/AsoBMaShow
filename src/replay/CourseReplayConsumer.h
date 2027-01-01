@@ -74,10 +74,9 @@ struct CourseReplayConsumerDependencies {
   std::function<CourseReplayContextOutcome(
       std::string_view, const ParsedCourseReplayFacts &)>
       loadContext;
-  std::function<std::unique_ptr<bms_parser::Chart>(
-      const std::filesystem::path &, const ReplaySetup &,
-      const ScoreProvenance &, const bms_parser::ChartMeta &,
-      std::atomic_bool &, std::string &)>
+  std::function<bool(bms_parser::Chart &, const ReplaySetup &,
+                     const ScoreProvenance &, std::atomic_bool &,
+                     std::string &)>
       prepareChart;
   std::function<ReplayPlaybackMaterializationOutcome(
       const ReplayChartDocument &, const result_persistence::ModernChartResult &,

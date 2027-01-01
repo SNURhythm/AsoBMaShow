@@ -339,11 +339,9 @@ CourseReplayConsumerOutcome CourseReplayConsumer::load(
                      std::move(context));
     }
 
-    std::vector<std::unique_ptr<bms_parser::Chart>> preparedCharts;
     std::vector<CourseReplayStageData> compatibilityStages;
     std::vector<CourseReplayMaterializedStage> materializedStages;
     std::vector<result_persistence::ModernCourseStageResult> judgedStages;
-    preparedCharts.reserve(parsedCharts.size());
     compatibilityStages.reserve(parsedCharts.size());
     materializedStages.reserve(parsedCharts.size());
     judgedStages.reserve(parsedCharts.size());
@@ -364,11 +362,14 @@ CourseReplayConsumerOutcome CourseReplayConsumer::load(
                        "A saved course stage has no unique replay setup.",
                        std::move(context));
       }
-      auto prepared = dependencies_.prepareChart(
-          completedChartPaths[index], stagePlayback.setup,
-          savedStage.score.provenance, parsedCharts[index]->Meta, cancelled,
-          diagnostic);
-      if (!prepared || cancelled.load()) {
+      // The context has verified the saved branch and BRD setup. Apply it
+      // to the exact chart that supplied the identity and undefined-LN facts.
+      auto &prepared = parsedCharts[index];
+      if (cancelled.load() ||
+          !dependencies_.prepareChart(*prepared, stagePlayback.setup,
+                                      savedStage.score.provenance, cancelled,
+                                      diagnostic) ||
+          cancelled.load()) {
         return failure(CourseReplayConsumerState::SetupUnavailable,
                        diagnostic.empty()
                            ? "A course replay stage setup could not be reproduced."
@@ -476,7 +477,6 @@ CourseReplayConsumerOutcome CourseReplayConsumer::load(
           {.replay = std::move(*materialized.replayData),
            .restMicrosAfterStage =
                verified.document.playback.restMicrosAfterStage[index]});
-      preparedCharts.push_back(std::move(prepared));
     }
 
     if (!continuation || !continuation->complete()) {
@@ -520,7 +520,7 @@ CourseReplayConsumerOutcome CourseReplayConsumer::load(
     replayData->clearType = result_clear_lamp::effectiveRank(*judgedCourse);
     return {.state = CourseReplayConsumerState::Ready,
             .context = std::move(context),
-            .charts = std::move(preparedCharts),
+            .charts = std::move(parsedCharts),
             .materializedStages = std::move(materializedStages),
             .replayData = std::move(replayData),
             .continuation = std::move(continuation),

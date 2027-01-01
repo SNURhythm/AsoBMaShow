@@ -18,35 +18,36 @@ CourseReplayConsumer makeRuntimeCourseReplayConsumer(
                            const ScoreProvenance &provenance,
                            std::atomic_bool &cancelled,
                            std::string &diagnostic) {
-        bms_parser::ChartMeta savedChart;
-        savedChart.MD5 = identity.md5;
-        savedChart.SHA256 = identity.sha256;
-        const auto setup = score_provenance::savedChartRandomParseSetup(
-            provenance, savedChart, diagnostic);
+        ReplayData saved;
+        saved.chartMeta.MD5 = identity.md5;
+        saved.chartMeta.SHA256 = identity.sha256;
+        saved.chartMeta.KeyMode = identity.keyMode;
+        saved.chartMeta.BmsPath = path;
+        saved.provenance = provenance;
+        auto setup = score_provenance::savedChartRandomParseSetup(
+            provenance, saved.chartMeta, diagnostic);
         if (!setup) {
           return std::unique_ptr<bms_parser::Chart>{};
         }
-        return play_options::parseChart(
-            path, setup->randomSeed, setup->randomPrng, setup->randomValues,
-            cancelled, "modern course replay identity", &diagnostic);
+        saved.randomSeed = setup->randomSeed;
+        saved.randomPrng = std::move(setup->randomPrng);
+        if (setup->randomValues)
+          saved.randomValues = std::move(*setup->randomValues);
+        return play_options::parseChartForReplay(path, saved, cancelled,
+                                                &diagnostic);
       },
       .loadContext = [context](std::string_view attemptId,
                                const ParsedCourseReplayFacts &facts) {
         return context->load(attemptId, facts);
       },
-      .prepareChart = [](const std::filesystem::path &path,
-                         const ReplaySetup &setup,
+      .prepareChart = [](bms_parser::Chart &chart, const ReplaySetup &setup,
                          const ScoreProvenance &provenance,
-                         const bms_parser::ChartMeta &parsedMeta,
                          std::atomic_bool &cancelled,
                          std::string &diagnostic) {
         auto runtimeSetup =
-            makeReplayDataFromSetup(setup, provenance, parsedMeta, diagnostic);
-        if (!runtimeSetup) {
-          return std::unique_ptr<bms_parser::Chart>{};
-        }
-        auto prepared = play_options::prepareReplayChart(
-            path, *runtimeSetup, cancelled, &diagnostic);
+            makeReplayDataFromSetup(setup, provenance, chart.Meta, diagnostic);
+        const bool prepared = runtimeSetup &&
+            play_options::applyReplayChartSetup(chart, *runtimeSetup, cancelled);
         if (!prepared && diagnostic.empty()) {
           diagnostic = "The course replay stage setup could not be applied.";
         }
