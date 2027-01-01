@@ -274,7 +274,7 @@ int main() {
     irBadge = badge(list);
     require(row == reusedRow && row->boundStableKey() == hidden.stableKey(),
             "hidden rebind replaces the remote stable row identity");
-    require(rowText(*row, "recordTitle")->getText() == "IR Record" &&
+    require(rowText(*row, "recordTitle")->getText() == "Time unknown" &&
                 rowText(*row, "recordScore")->getText() == "0" &&
                 rowText(*row, "recordRank")->getText() == "F",
             "hidden rebind replaces all remote labels");
@@ -343,8 +343,18 @@ int main() {
     emptyLegacySummary.partial = true;
     const auto emptyLegacy =
         makeLegacyChartResultRecord(emptyLegacySummary);
+    auto remoteUnknown = remote;
+    remoteUnknown.displayedTime.clear();
+    reusedRow->setSummary(remoteUnknown);
+    require(rowText(*reusedRow, "recordTitle")->getText() == "IR Record",
+            "undated remote rows retain their provider title");
+    legacyCourseSummary.createdAt.reset();
+    reusedRow->setSummary(makeLegacyCourseResultRecord(legacyCourseSummary));
+    require(rowText(*reusedRow, "recordTitle")->getText() == "Time unknown",
+            "undated legacy course is still a local record");
     reusedRow->setSummary(emptyLegacy);
-    require(rowText(*reusedRow, "recordScore")->getText() == "—" &&
+    require(rowText(*reusedRow, "recordTitle")->getText() == "Time unknown" &&
+                rowText(*reusedRow, "recordScore")->getText() == "—" &&
                 rowText(*reusedRow, "recordRank")->getText() == "—" &&
                 rowText(*reusedRow, "recordDetail")->getText() == "—" &&
                 !badge(list)->getVisible(),

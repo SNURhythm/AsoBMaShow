@@ -1394,6 +1394,7 @@
 {"records.show.label", "Show", "표시", "表示", "显示", "顯示"},
 {"records.skip.label", "Skip", "건너뛰기", "スキップ", "跳过", "略過"},
 {"records.sort.label", "Sort", "정렬", "並べ替え", "排序", "排序"},
+{"records.time_unknown.label", "Time unknown", "시각 미상", "日時不明", "时间未知", "時間未知"},
 {"records.touch_points.label", "Touch Points", "터치 위치", "タッチ位置", "触控点", "觸控點"},
 {"records.view_result.label", "View Result", "결과 보기", "リザルトを見る", "查看成绩", "檢視成績"},
 {"records.watch.label", "Watch", "보기", "視聴", "观看", "觀看"},

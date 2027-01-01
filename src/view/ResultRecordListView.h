@@ -151,8 +151,9 @@ public:
     titleText->setLocalizedText(
         summary.autoPlay
             ? i18n::message("records.auto_play.label")
-            : (!summary.displayedTime.empty() ? i18n::Text(summary.displayedTime)
-                                              : i18n::message("records.ir_record.label")));
+            : !summary.displayedTime.empty() ? i18n::Text(summary.displayedTime)
+            : summary.isRemote() ? i18n::message("records.ir_record.label")
+                                 : i18n::message("records.time_unknown.label"));
     detailText->setText(result_record_ui::detailLabel(summary));
     scoreText->setText(result_record_ui::scoreLabel(summary));
     currentRank = result_record_ui::scoreRank(summary).value_or("");
