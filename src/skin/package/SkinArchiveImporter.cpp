@@ -14,7 +14,6 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <map>
 #include <set>
 #include <string_view>
@@ -183,8 +182,9 @@ std::optional<OwnedArchiveFile>
 copyArchiveSource(const fs::path &path, std::stop_token stop, bool &cancelled,
                   const std::shared_ptr<const SkinImportIoObserver> &observer,
                   std::vector<SkinDiagnostic> &diagnostics,
-                  std::uint64_t maximumArchiveBytes) {
+                  std::uint64_t maximumArchiveBytes, std::string &digest) {
   OwnedArchiveFile owned;
+  file_checksum::Sha256 copiedHash;
   if (!owned.valid()) {
     diagnostics.push_back(
         diagnostic("skin_archive_owned_copy_failed",
@@ -246,6 +246,7 @@ copyArchiveSource(const fs::path &path, std::stop_token stop, bool &cancelled,
                                        "unable to copy the opened skin archive"));
       return std::nullopt;
     }
+    copiedHash.update(std::as_bytes(std::span(buffer.data(), read)));
     total += read;
     observe(observer, SkinImportIoOperation::OwnedArchiveCopyChunk, path);
     if (stop.stop_requested()) {
@@ -317,6 +318,8 @@ copyArchiveSource(const fs::path &path, std::stop_token stop, bool &cancelled,
                                        "unable to copy the opened skin archive"));
       return std::nullopt;
     }
+    copiedHash.update(std::as_bytes(
+        std::span(buffer.data(), static_cast<std::size_t>(count))));
     total += chunk;
     observe(observer, SkinImportIoOperation::OwnedArchiveCopyChunk, path);
     if (stop.stop_requested()) {
@@ -355,6 +358,7 @@ copyArchiveSource(const fs::path &path, std::stop_token stop, bool &cancelled,
     return std::nullopt;
   }
   owned.setBytes(total);
+  digest = copiedHash.finalHex();
   return owned;
 }
 
@@ -1032,8 +1036,6 @@ inventoryArchive(OwnedArchiveFile &owned, const SkinPackageId &package,
     }
     if (!report(callback,
                 {.phase = SkinProgressPhase::Inspecting,
-                 .completedBytes = inventory.totalBytes,
-                 .totalBytes = inventory.totalBytes,
                  .completedFiles = memberCount},
                 diagnostics)) {
       return std::nullopt;
@@ -2467,7 +2469,8 @@ bool extractArchive(OwnedArchiveFile &owned, ArchiveInventory &inventory,
           crc32, std::span(buffer.data(), static_cast<std::size_t>(count)));
       streamedHash.update(std::as_bytes(
           std::span(buffer.data(), static_cast<std::size_t>(count))));
-      if (!report(callback,
+      if (fileBytes < member.declaredSize &&
+          !report(callback,
                   {.phase = SkinProgressPhase::Copying,
                    .completedBytes = completedBytes,
                    .totalBytes = inventory.totalBytes,
@@ -2503,6 +2506,13 @@ bool extractArchive(OwnedArchiveFile &owned, ArchiveInventory &inventory,
     observe(observer, SkinImportIoOperation::AfterVisibleFileWritten,
             staging.path() / pathFromUtf8(member.installedPath));
     ++completedFiles;
+    if (!report(callback,
+                {.phase = SkinProgressPhase::Copying,
+                 .completedBytes = completedBytes,
+                 .totalBytes = inventory.totalBytes,
+                 .completedFiles = completedFiles}, diagnostics)) {
+      return false;
+    }
   }
   if (index != inventory.members.size() ||
       completedBytes != inventory.totalBytes ||
@@ -2688,163 +2698,6 @@ digestArchivePayload(const ArchiveInventory &inventory,
   return hash.finalHex();
 }
 
-bool copyStableCandidate(
-    const fs::path &source, SecureStagingTree &staging, std::stop_token stop,
-    const std::shared_ptr<const SkinImportIoObserver> &observer,
-    std::vector<SkinDiagnostic> &diagnostics, bool &cancelled) {
-  std::error_code error;
-  for (fs::recursive_directory_iterator iterator(source, error), end;
-       !error && iterator != end; ++iterator) {
-    if (stop.stop_requested()) {
-      cancelled = true;
-      return false;
-    }
-    const fs::path relative = iterator->path().lexically_relative(source);
-    const std::string relativeUtf8 = utf8Path(relative);
-    if (iterator->is_directory(error)) {
-      if (!staging.createDirectory(relativeUtf8, observer, diagnostics)) {
-        error = std::make_error_code(std::errc::io_error);
-      }
-    } else if (iterator->is_regular_file(error)) {
-      std::ifstream input(iterator->path(), std::ios::binary);
-#if defined(_WIN32)
-      HANDLE output = staging.createFile(relativeUtf8, observer, diagnostics);
-      const bool outputValid = output != INVALID_HANDLE_VALUE;
-#else
-      int output = staging.createFile(relativeUtf8, observer, diagnostics);
-      const bool outputValid = output >= 0;
-#endif
-      if (input && outputValid) {
-        file_checksum::Sha256 sourceHash;
-        std::array<char, 64 * 1024> buffer{};
-        bool writeOk = true;
-        while (input && writeOk) {
-          if (stop.stop_requested()) {
-#if defined(_WIN32)
-            CloseHandle(output);
-#else
-            ::close(output);
-#endif
-            cancelled = true;
-            return false;
-          }
-          input.read(buffer.data(),
-                     static_cast<std::streamsize>(buffer.size()));
-          const std::streamsize count = input.gcount();
-          if (count > 0) {
-            sourceHash.update(std::as_bytes(
-                std::span(buffer.data(), static_cast<std::size_t>(count))));
-#if defined(_WIN32)
-            DWORD written = 0;
-            writeOk = WriteFile(output, buffer.data(),
-                                static_cast<DWORD>(count), &written, nullptr) &&
-                      written == static_cast<DWORD>(count);
-#else
-            std::size_t written = 0;
-            while (written < static_cast<std::size_t>(count)) {
-              const ssize_t amount =
-                  ::write(output, buffer.data() + written,
-                          static_cast<std::size_t>(count) - written);
-              if (amount < 0 && errno == EINTR) {
-                continue;
-              }
-              if (amount <= 0) {
-                writeOk = false;
-                break;
-              }
-              written += static_cast<std::size_t>(amount);
-            }
-#endif
-          }
-        }
-        if (!input.eof() || !writeOk) {
-          error = std::make_error_code(std::errc::io_error);
-        } else {
-          file_checksum::Sha256 copiedHash;
-#if defined(_WIN32)
-          LARGE_INTEGER beginning{};
-          bool verificationOk =
-              SetFilePointerEx(output, beginning, nullptr, FILE_BEGIN) != 0;
-#else
-          bool verificationOk = ::lseek(output, 0, SEEK_SET) == 0;
-#endif
-          while (verificationOk) {
-            if (stop.stop_requested()) {
-#if defined(_WIN32)
-              CloseHandle(output);
-#else
-              ::close(output);
-#endif
-              cancelled = true;
-              return false;
-            }
-#if defined(_WIN32)
-            DWORD count = 0;
-            verificationOk = ReadFile(output, buffer.data(),
-                                      static_cast<DWORD>(buffer.size()), &count,
-                                      nullptr) != 0;
-#else
-            ssize_t count = ::read(output, buffer.data(), buffer.size());
-            if (count < 0 && errno == EINTR) {
-              continue;
-            }
-            verificationOk = count >= 0;
-#endif
-            if (!verificationOk || count == 0) {
-              break;
-            }
-            if (count > 0) {
-              copiedHash.update(std::as_bytes(
-                  std::span(buffer.data(), static_cast<std::size_t>(count))));
-            }
-          }
-          if (!verificationOk ||
-              sourceHash.finalHex() != copiedHash.finalHex()) {
-            error = std::make_error_code(std::errc::io_error);
-          }
-        }
-#if defined(_WIN32)
-        if (!FlushFileBuffers(output)) {
-          error = std::make_error_code(std::errc::io_error);
-        }
-        if (!CloseHandle(output)) {
-          error = std::make_error_code(std::errc::io_error);
-        }
-#else
-        if (::fsync(output) != 0) {
-          error = std::error_code(errno, std::generic_category());
-        }
-        ::close(output);
-#endif
-        if (!staging.finishFile(relativeUtf8, diagnostics)) {
-          error = std::make_error_code(std::errc::io_error);
-        }
-      } else {
-        if (outputValid) {
-#if defined(_WIN32)
-          CloseHandle(output);
-#else
-          ::close(output);
-#endif
-        }
-        error = std::make_error_code(std::errc::io_error);
-      }
-    } else {
-      error = std::make_error_code(std::errc::invalid_argument);
-    }
-    if (error) {
-      break;
-    }
-  }
-  if (error) {
-    diagnostics.push_back(
-        diagnostic("skin_import_visible_copy_failed",
-                   "unable to copy the stable package into visible staging"));
-    return false;
-  }
-  return true;
-}
-
 std::optional<std::vector<SkinEntryId>>
 discoverEntries(const SkinRevisionReadView &view, std::stop_token stop,
                 std::vector<SkinDiagnostic> &diagnostics, bool &cancelled) {
@@ -3028,8 +2881,9 @@ PreparePackageResult SkinArchiveImporter::prepareArchive(
   const std::uint64_t maximumExpandedBytes = safetyPolicy_.limit(
       SkinSafetyGuard::PackageResourceLimit,
       SkinPackagePolicy::maxExpandedBytes);
+  std::string beforeDigest;
   auto owned = copyArchiveSource(archivePath, stop, result.cancelled, observer_,
-                                 result.diagnostics, maximumArchiveBytes);
+                                 result.diagnostics, maximumArchiveBytes, beforeDigest);
   if (!owned) {
     return result;
   }
@@ -3043,15 +2897,6 @@ PreparePackageResult SkinArchiveImporter::prepareArchive(
       return result;
     }
   }
-  const auto beforeDigest =
-      hashOwnedArchive(*owned, stop, result.cancelled, observer_);
-  if (!beforeDigest) {
-    if (!result.cancelled) {
-      result.diagnostics.push_back(diagnostic("skin_archive_input_read_failed",
-                                              "unable to hash owned skin archive"));
-    }
-    return result;
-  }
   auto inventory =
       inventoryArchive(*owned, *normalizedPackage.package, rawMembers, stop,
                        callback, result.diagnostics, safetyPolicy_);
@@ -3063,7 +2908,7 @@ PreparePackageResult SkinArchiveImporter::prepareArchive(
               {.phase = SkinProgressPhase::Inspecting,
                .completedBytes = inventory->totalBytes,
                .totalBytes = inventory->totalBytes,
-               .completedFiles = inventory->fileCount},
+               .completedFiles = inventory->members.size()},
               result.diagnostics)) {
     return result;
   }
@@ -3084,7 +2929,7 @@ PreparePackageResult SkinArchiveImporter::prepareArchive(
   }
   const auto afterDigest =
       hashOwnedArchive(*owned, stop, result.cancelled, observer_);
-  if (!afterDigest || *afterDigest != *beforeDigest) {
+  if (!afterDigest || *afterDigest != beforeDigest) {
     if (!result.cancelled) {
       result.diagnostics.push_back(diagnostic(
           "skin_archive_source_changed",
@@ -3169,55 +3014,72 @@ PreparePackageResult SkinArchiveImporter::prepareFolder(
         "direct-child package folder"));
     return result;
   }
-  SkinTreeSnapshotter snapshotter(roots_, aliases_, {}, safetyPolicy_);
-  auto snapshot = snapshotter.snapshot(folder, *normalizedPackage.package, stop,
-                                       std::move(callback));
-  if (!snapshot.prepared) {
-    appendSnapshotFailure(snapshot, result);
+  // Private revisions keep their source stability checks. In direct-source
+  // mode the only read of the incoming bytes happens in the copy below.
+  SnapshotTreeResult original;
+  if (!roots_.liveSources) {
+    SkinTreeSnapshotter snapshotter(roots_, aliases_, {}, safetyPolicy_);
+    original = snapshotter.snapshot(folder, *normalizedPackage.package, stop,
+                                    callback);
+    if (!original.prepared) {
+      appendSnapshotFailure(original, result);
+      return result;
+    }
+  }
+  std::shared_ptr<SecureStagingTree> visibleStaging;
+  const SkinSnapshotCopyTarget target{
+      .begin = [&] {
+        visibleStaging = SecureStagingTree::create(roots_, observer_, result.diagnostics);
+        return static_cast<bool>(visibleStaging);
+      },
+      .createDirectory = [&](std::string_view relative) {
+        return visibleStaging->createDirectory(relative, observer_, result.diagnostics);
+      },
+      .createFile = [&](std::string_view relative) {
+        return visibleStaging->createFile(relative, observer_, result.diagnostics);
+      },
+      .finishFile = [&](std::string_view relative) {
+        if (!visibleStaging->finishFile(relative, result.diagnostics)) return false;
+        observe(observer_, SkinImportIoOperation::AfterVisibleFileWritten,
+                visibleStaging->path() / pathFromUtf8(relative));
+        return true;
+      }};
+  auto liveRoots = roots_;
+  liveRoots.liveSources = true;
+  SkinTreeSnapshotter stream(liveRoots, aliases_, {}, safetyPolicy_);
+  const auto &source = original.prepared ? original.prepared->stagingRoot() : folder;
+  auto copied = stream.snapshot(source, *normalizedPackage.package, stop, callback,
+                                SkinSnapshotSourceRootPin::None, &target);
+  if (!copied.prepared) {
+    appendSnapshotFailure(copied, result);
     return result;
   }
-  auto entries = discoverEntries(snapshot.prepared->readView(), stop,
-                                 result.diagnostics, result.cancelled);
-  if (!entries) {
-    return result;
-  }
-  auto visibleStaging =
-      SecureStagingTree::create(roots_, observer_, result.diagnostics);
-  if (!visibleStaging) {
-    return result;
-  }
-  if (!copyStableCandidate(snapshot.prepared->stagingRoot(), *visibleStaging,
-                           stop, observer_, result.diagnostics,
-                           result.cancelled)) {
-    return result;
-  }
-  if (!visibleStaging->verifyIdentity(result.diagnostics)) {
-    return result;
-  }
+  if (!visibleStaging->verifyIdentity(result.diagnostics)) return result;
   const fs::path visibleStagingPath = visibleStaging->path();
-  if (roots_.liveSources) {
-    // The direct-source lease must describe the exact tree that will be
-    // renamed into Documents/Skins. The incoming folder remains user-owned
-    // and can be edited while it is being imported.
-    auto staged = snapshotter.snapshot(visibleStagingPath,
-                                       *normalizedPackage.package, stop, {},
-                                       SkinSnapshotSourceRootPin::RetainedByCaller);
-    if (!staged.prepared) {
-      appendSnapshotFailure(staged, result);
-      return result;
-    }
-    auto stagedEntries = discoverEntries(staged.prepared->readView(), stop,
-                                         result.diagnostics, result.cancelled);
-    if (!stagedEntries) {
-      return result;
-    }
-    result.prepared =
-        PreparedPackage(std::move(*staged.prepared), std::move(*stagedEntries),
-                        visibleStagingPath, std::move(visibleStaging));
+  observe(observer_, SkinImportIoOperation::BeforeVisibleSnapshot, visibleStagingPath);
+  auto staged = stream.snapshot(visibleStagingPath, *normalizedPackage.package,
+                                stop, std::move(callback),
+                                SkinSnapshotSourceRootPin::RetainedByCaller);
+  if (!staged.prepared) {
+    appendSnapshotFailure(staged, result);
     return result;
   }
+  // Both digests cover normalized paths, per-file lengths and bytes, and
+  // empty directories. Any staged mutation invalidates the entire import.
+  const auto &digest = staged.prepared->revision().lowercaseSha256;
+  if (digest != copied.prepared->revision().lowercaseSha256 ||
+      (original.prepared && digest != original.prepared->revision().lowercaseSha256)) {
+    result.diagnostics.push_back(diagnostic(
+        "skin_import_folder_digest_mismatch",
+        "visible skin staging does not match the copied folder"));
+    return result;
+  }
+  auto &candidate = original.prepared ? original.prepared : staged.prepared;
+  auto entries = discoverEntries(candidate->readView(), stop, result.diagnostics,
+                                 result.cancelled);
+  if (!entries || !visibleStaging->verifyIdentity(result.diagnostics)) return result;
   result.prepared =
-      PreparedPackage(std::move(*snapshot.prepared), std::move(*entries),
+      PreparedPackage(std::move(*candidate), std::move(*entries),
                       visibleStagingPath, std::move(visibleStaging));
   return result;
 }

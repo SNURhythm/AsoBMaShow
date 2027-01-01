@@ -1489,6 +1489,64 @@ void testArchiveMutationAndMidOperationCancellationRejectCleanly() {
   }
 }
 
+void testImportProgressAndIndependentVerification() {
+  TempDirectory temp;
+  auto roots = rootsBelow(temp.root());
+  roots.liveSources = true;
+  const auto source = temp.root() / "source";
+  const std::vector<ZipMember> members{
+      {"play.luaskin", "return {type = 0}\n"},
+      {"small.txt", "small"}, {"large.bin", std::string(1024 * 1024, 'x')}};
+  for (const auto &member : members) writeBytes(source / member.path, member.bytes);
+  const auto archive = makeZip(temp.root() / "payload.zip", members);
+  unsigned copied = 0;
+  unsigned verified = 0;
+  auto observer = std::make_shared<ImportIoObserver>(
+      [&](SkinImportIoOperation operation, const fs::path &) {
+        if (operation == SkinImportIoOperation::OwnedArchiveCopyChunk) ++copied;
+        if (operation == SkinImportIoOperation::OwnedArchiveHashChunk) ++verified;
+      });
+  bool unknownTotal = false;
+  SkinProgress copy;
+  SkinProgress validation;
+  const auto progress = [&](const SkinProgress &step) {
+    if (step.phase == SkinProgressPhase::Inspecting && step.completedFiles == 1) {
+      unknownTotal = step.totalBytes == 0;
+    } else if (step.phase == SkinProgressPhase::Copying) {
+      copy = step;
+    } else if (step.phase == SkinProgressPhase::Validating) {
+      validation = step;
+    }
+  };
+  auto zip = prepareZip(archive, roots, {}, progress, observer);
+  expect(zip.prepared && unknownTotal && copy.completedFiles == members.size() &&
+             copy.completedBytes == copy.totalBytes,
+         "archive inspection omits unknown total and copy finishes the final file");
+  expect(copied && copied == verified,
+         "archive verification reads the copied bytes independently just once");
+  copy = {};
+  validation = {};
+  auto folder = prepareFolder(source, roots, {}, progress);
+  expect(folder.prepared && zip.prepared &&
+             folder.prepared->candidateRevision().lowercaseSha256 ==
+                 zip.prepared->candidateRevision().lowercaseSha256 &&
+             copy.completedFiles == members.size() && copy.completedBytes == copy.totalBytes &&
+             validation.completedFiles == members.size() && validation.completedBytes == copy.totalBytes,
+         "live folders report actual copy and verification progress with ZIP-equivalent bytes");
+  auto mutation = std::make_shared<ImportIoObserver>(
+      [&](SkinImportIoOperation operation, const fs::path &path) {
+        if (operation == SkinImportIoOperation::AfterVisibleFileWritten &&
+            path.filename() == "small.txt") writeBytes(path, "other");
+      });
+  auto changed = prepareFolder(source, roots, {}, {}, mutation);
+  expect(!changed.prepared, "live folder rejects a changed staged file of identical size");
+  std::stop_source stop;
+  auto cancelled = prepareFolder(source, roots, stop.get_token(), [&](const SkinProgress &step) {
+    if (step.phase == SkinProgressPhase::Copying) stop.request_stop();
+  });
+  expect(!cancelled.prepared && cancelled.cancelled, "live folder copy can be cancelled");
+}
+
 void testCancellationCoversOwnedCopyRawScanAndHash() {
   struct Case {
     SkinImportIoOperation operation;
@@ -1723,6 +1781,7 @@ int main() {
   testFolderAppleDoubleRejectsWithArchiveParity();
   testArchiveMutationAndMidOperationCancellationRejectCleanly();
   testCancellationCoversOwnedCopyRawScanAndHash();
+  testImportProgressAndIndependentVerification();
   testVisibleSkinsRootIsNotWidenedIntoOnePackage();
   testVisibleStagingPreservesExistingFileProviderPermissions();
   testVisibleStagingIsNotCreatedOwnerOnly();

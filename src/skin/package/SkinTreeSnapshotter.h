@@ -6,10 +6,12 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace skin {
@@ -117,6 +119,21 @@ enum class SkinSnapshotSourceRootPin : std::uint8_t {
   RetainedByCaller,
 };
 
+// Live folder import uses the same no-follow traversal and canonical digest
+// as verification. The importer owns the directory handles. The snapshotter
+// takes ownership of each new file handle, writes, syncs and closes it.
+struct SkinSnapshotCopyTarget {
+#if defined(_WIN32)
+  using NativeFile = void *;
+#else
+  using NativeFile = int;
+#endif
+  std::function<bool()> begin;
+  std::function<bool(std::string_view)> createDirectory;
+  std::function<NativeFile(std::string_view)> createFile;
+  std::function<bool(std::string_view)> finishFile;
+};
+
 class SkinTreeSnapshotter {
 public:
   SkinTreeSnapshotter(
@@ -127,7 +144,8 @@ public:
                               const SkinPackageId &, std::stop_token,
                               SkinProgressCallback,
                               SkinSnapshotSourceRootPin =
-                                  SkinSnapshotSourceRootPin::None);
+                                  SkinSnapshotSourceRootPin::None,
+                              const SkinSnapshotCopyTarget * = nullptr);
 
 private:
   SkinStorageRoots roots_;

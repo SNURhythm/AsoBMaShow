@@ -1050,7 +1050,8 @@ std::optional<std::string> digestAndMaybeCopy(
     const SkinProgressCallback &callback,
     std::vector<SkinDiagnostic> &diagnostics,
     const std::shared_ptr<const SkinSnapshotFailureInjector> &failures = {},
-    bool requireStable = true, bool includeEmptyDirectories = true) {
+    bool requireStable = true, bool includeEmptyDirectories = true,
+    const SkinSnapshotCopyTarget *copyTarget = nullptr) {
   file_checksum::Sha256 hash;
   hashText(hash, "ASOBMSKIN-TREE-V1");
   const std::array<std::byte, 1> terminator{std::byte{0}};
@@ -1062,6 +1063,9 @@ std::optional<std::string> digestAndMaybeCopy(
   std::array<char, 64 * 1024> buffer{};
   for (const InventoryEntry &entry : inventory.entries) {
     if (entry.metadata.directory) {
+      if (copyTarget && !copyTarget->createDirectory(entry.normalizedPath)) {
+        return std::nullopt;
+      }
       if (destination) {
         std::error_code createError;
         fs::create_directories(
@@ -1083,6 +1087,13 @@ std::optional<std::string> digestAndMaybeCopy(
                   static_cast<std::uint32_t>(entry.normalizedPath.size()));
     hashText(hash, entry.normalizedPath);
     hashBigEndian(hash, entry.metadata.size);
+    const auto reportChunk = [&](std::uint64_t bytes) {
+      return !callback || bytes >= entry.metadata.size ||
+             report(callback, {.phase = phase,
+                               .completedBytes = completedBytes + bytes,
+                               .totalBytes = inventory.totalBytes,
+                               .completedFiles = completedFiles}, diagnostics);
+    };
 
 #if defined(_WIN32)
     auto input = openInventoryFileNoFollow(inventory, entry);
@@ -1094,7 +1105,11 @@ std::optional<std::string> digestAndMaybeCopy(
       return std::nullopt;
     }
     std::optional<WindowsHandleWalk> output;
-    if (destination) {
+    if (copyTarget) {
+      UniqueHandle file(copyTarget->createFile(entry.normalizedPath));
+      if (!file) return std::nullopt;
+      output.emplace().handles.push_back(std::move(file));
+    } else if (destination) {
       const fs::path target = *destination / pathFromUtf8(entry.normalizedPath);
       std::error_code createError;
       fs::create_directories(target.parent_path(), createError);
@@ -1144,6 +1159,7 @@ std::optional<std::string> digestAndMaybeCopy(
         }
       }
       readTotal += read;
+      if (!reportChunk(readTotal)) return std::nullopt;
     }
     const bool stable =
         !requireStable ||
@@ -1179,7 +1195,13 @@ std::optional<std::string> digestAndMaybeCopy(
       return std::nullopt;
     }
     int output = -1;
-    if (destination) {
+    if (copyTarget) {
+      output = copyTarget->createFile(entry.normalizedPath);
+      if (output < 0) {
+        ::close(input);
+        return std::nullopt;
+      }
+    } else if (destination) {
       const fs::path target = *destination / pathFromUtf8(entry.normalizedPath);
       std::error_code createError;
       fs::create_directories(target.parent_path(), createError);
@@ -1255,6 +1277,11 @@ std::optional<std::string> digestAndMaybeCopy(
         }
       }
       readTotal += static_cast<std::uint64_t>(count);
+      if (!reportChunk(readTotal)) {
+        if (output >= 0) ::close(output);
+        ::close(input);
+        return std::nullopt;
+      }
     }
     const bool stable =
         !requireStable || (readTotal == entry.metadata.size &&
@@ -1280,6 +1307,12 @@ std::optional<std::string> digestAndMaybeCopy(
       return std::nullopt;
     }
 #endif
+    if (copyTarget) {
+#if defined(_WIN32)
+      output.reset();
+#endif
+      if (!copyTarget->finishFile(entry.normalizedPath)) return std::nullopt;
+    }
     completedBytes += entry.metadata.size;
     ++completedFiles;
     if (!report(callback,
@@ -1610,11 +1643,12 @@ SkinTreeSnapshotter::SkinTreeSnapshotter(
 SnapshotTreeResult SkinTreeSnapshotter::snapshot(
     const fs::path &sourceRoot, const SkinPackageId &package,
     std::stop_token stop, SkinProgressCallback callback,
-    SkinSnapshotSourceRootPin sourceRootPin) {
+    SkinSnapshotSourceRootPin sourceRootPin,
+    const SkinSnapshotCopyTarget *target) {
   SnapshotTreeResult result;
   const bool externallyPinnedRoot =
       sourceRootPin == SkinSnapshotSourceRootPin::RetainedByCaller;
-  if (roots_.liveSources) {
+  if (roots_.liveSources || target) {
     const auto normalizedPackage = normalizePackageId(package.directoryName);
     if (!normalizedPackage.package ||
         normalizedPackage.package->collisionKey != package.collisionKey) {
@@ -1643,7 +1677,8 @@ SnapshotTreeResult SkinTreeSnapshotter::snapshot(
           "skin_snapshot_empty_tree", "skin source contains no regular files"));
       return result;
     }
-    if (!report(callback,
+    if (!externallyPinnedRoot &&
+        !report(callback,
                 {.phase = SkinProgressPhase::Inspecting,
                  .completedBytes = inventory->totalBytes,
                  .totalBytes = inventory->totalBytes,
@@ -1651,10 +1686,16 @@ SnapshotTreeResult SkinTreeSnapshotter::snapshot(
                 result.diagnostics)) {
       return result;
     }
+    if (stop.stop_requested() || (target && !target->begin())) {
+      result.cancelled = stop.stop_requested();
+      return result;
+    }
+    const auto phase = target ? SkinProgressPhase::Copying
+                              : SkinProgressPhase::Validating;
     const auto digest = digestAndMaybeCopy(
-        *inventory, std::nullopt, SkinProgressPhase::Validating, stop,
-        std::move(callback), result.diagnostics, failures_, false);
-    if (!digest) {
+        *inventory, std::nullopt, phase, stop, callback, result.diagnostics,
+        failures_, target || externallyPinnedRoot, true, target);
+    if (!digest || stop.stop_requested()) {
       result.cancelled = stop.stop_requested();
       return result;
     }
