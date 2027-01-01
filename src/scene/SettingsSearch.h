@@ -1,8 +1,13 @@
 #pragma once
 
+#include "../text/UnicodeWhitespace.h"
+
+#include <utf8proc.h>
+
 #include <algorithm>
 #include <array>
-#include <cctype>
+#include <cstdlib>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -84,9 +89,26 @@ inline constexpr std::string_view sectionTitle(Destination destination) {
 }
 
 inline std::string folded(std::string_view text) {
-  std::string result(text);
-  for (auto &c : result) if (static_cast<unsigned char>(c) < 128)
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (text.empty()) return {};
+  // Normalize comparison copies only. Composed Hangul and kana, width
+  // variants and Unicode spaces should all find the same destinations.
+  utf8proc_uint8_t *bytes = nullptr;
+  const auto length = utf8proc_map(
+      reinterpret_cast<const utf8proc_uint8_t *>(text.data()),
+      static_cast<utf8proc_ssize_t>(text.size()), &bytes,
+      static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPAT |
+                                     UTF8PROC_COMPOSE | UTF8PROC_CASEFOLD));
+  const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> mapped(bytes, &std::free);
+  if (length <= 0) return {};
+  std::string_view remaining(reinterpret_cast<const char *>(mapped.get()),
+                             static_cast<std::size_t>(length));
+  std::string result;
+  result.reserve(remaining.size());
+  while (!remaining.empty()) {
+    const auto space = asobmashow::text::whitespaceBytes(remaining);
+    result += space ? ' ' : remaining.front();
+    remaining.remove_prefix(space ? space : 1);
+  }
   return result;
 }
 
@@ -102,7 +124,7 @@ std::vector<Result> search(std::string_view query, Resolve resolve) {
   if (words.empty()) return {};
   std::vector<Result> results;
   for (const auto &entry : entries) {
-    auto haystack = folded(resolve(entry.title)) + " " + std::string(entry.aliases);
+    auto haystack = folded(resolve(entry.title)) + " " + folded(entry.aliases);
     const auto section = sectionTitle(entry.destination);
     if (section != entry.title) haystack += " " + folded(resolve(section));
     if (std::ranges::all_of(words, [&](const auto &word) { return haystack.find(word) != std::string::npos; }))

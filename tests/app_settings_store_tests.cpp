@@ -3553,7 +3553,22 @@ void testSettingsSearch() {
     expect(countIn.size() == 1 && countIn[0].title == "settings.audio.count_in.label",
            "the hyphenated Count-in alias resolves directly to the setting");
   }
+  const auto sameResults = [&](const std::string &plain, const std::string &variant) {
+    const auto original = variant;
+    const auto expected = search(plain, resolve);
+    const auto actual = search(variant, resolve);
+    expect(!expected.empty() && variant == original &&
+               std::ranges::equal(expected, actual, [](const Result &a, const Result &b) {
+                 return a.destination == b.destination && a.title == b.title;
+               }), "equivalent Unicode input keeps the same ordered settings and the original text");
+  };
+  i18n::setLanguage(i18n::Language::Japanese);
+  sameResults("オーディオ カウントイン", "オーディオ　カウントイン");
+  sameResults("オーディオ", "オーテ\u3099ィオ");
+  sameResults("Audio", "Ａｕｄｉｏ");
   i18n::setLanguage(i18n::Language::Korean);
+  sameResults("오디오", "오디오");
+  expect(search("　\u00a0", resolve).empty(), "Unicode spaces alone produce no results");
   for (const auto query : {"채터링", "debounce"}) {
     const auto matches = search(query, resolve);
     expect(matches.size() == 1 && matches.front().destination == Destination::Input,
