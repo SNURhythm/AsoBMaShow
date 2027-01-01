@@ -4,6 +4,8 @@
 
 [전체 색인](INDEX.md) · [우선 확인할 항목](INDEX.md#p1) · [필터용 CSV](findings.csv) · [검사 범위와 한계](platform.md) · [재현 방법](probes/README.md) · [실험 출력](probes/observations.md) · [조사 일지](investigation.md)
 
+**수정 후에도 이전 점수와 리플레이를 보존하려면** [하위 호환성 검토](compatibility/README.md)에서 시작한다. [주의할 100건](compatibility/INDEX.md)과 [556건 전체의 보존 방법·회귀 검사](compatibility/matrix.csv), [구버전 대조 실험](compatibility/evidence.md)을 따로 정리했다.
+
 ## 먼저 확인할 문제
 
 - **파일을 정리할 때 선택하지 않은 원본이 사라진다.** [A02](archive.md#a02)에서 ZIP·TAR 모두 가상 폴더 `song.mp4/`만 선택했는데 폴더 바깥의 동명 동영상까지 삭제됐다. [N04](native.md#n04)에서는 Android 폴더 이동의 마지막 목록 조회 뒤 추가한 파일이 복사되지 않은 채 원본과 함께 사라졌다. 후자는 하위 파일을 재귀 삭제하는 합성 공급자로 확인했다.
