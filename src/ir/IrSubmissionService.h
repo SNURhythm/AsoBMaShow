@@ -39,6 +39,9 @@ struct IrAttemptStatusSnapshot {
   std::optional<std::int64_t> nextAttemptAtUnixMillis;
   std::string errorCode;
   std::string diagnostic;
+  std::int64_t updatedAtUnixMillis = 0;
+  bool checking = false;
+  bool receiptConfirmed = false;
 
   bool operator==(const IrAttemptStatusSnapshot &) const = default;
 };
@@ -147,6 +150,10 @@ public:
   statuses(std::string_view providerId) const;
   [[nodiscard]] IrAttemptStatusSnapshot
   status(std::string_view providerId, std::string_view attemptId) const;
+  // Only the active result should schedule a miss. Bulk record lists use
+  // status() to observe activity on rows they have already read from disk.
+  [[nodiscard]] IrAttemptStatusSnapshot
+  statusForDisplay(std::string_view providerId, std::string_view attemptId);
   [[nodiscard]] IrReconciliationRequestStatus
   requestUserScoreReconciliation(std::string_view providerId);
   [[nodiscard]] IrReconciliationStatusSnapshot

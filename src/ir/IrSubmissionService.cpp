@@ -153,7 +153,8 @@ IrAttemptStatusSnapshot snapshotFrom(const IrOutboxEntry &entry,
           .consecutiveFailureCount = entry.consecutiveFailureCount,
           .nextAttemptAtUnixMillis = entry.nextAttemptAtUnixMillis,
           .errorCode = entry.lastErrorCode,
-          .diagnostic = sanitizeDiagnostic(entry.lastErrorMessage)};
+          .diagnostic = sanitizeDiagnostic(entry.lastErrorMessage),
+          .updatedAtUnixMillis = entry.updatedAtUnixMillis};
 }
 
 bool providerCanSubmit(const IrDriverRegistry &drivers,
@@ -238,6 +239,12 @@ struct IrSubmissionService::Impl {
   std::optional<ReconciliationCommand> activeReconciliation;
   std::map<StatusKey, IrAttemptStatusSnapshot> statusSnapshots;
   std::map<std::int64_t, StatusKey> rowKeys;
+  std::map<std::pair<std::int64_t, std::int64_t>, StatusKey> byUpdate;
+  struct DisplayLookup {
+    StatusKey key;
+    IrAttemptStatusSnapshot snapshot;
+  };
+  std::optional<DisplayLookup> display;
   std::map<std::string, IrOutboxCounts, std::less<>> countSnapshots;
   std::map<std::string, CredentialFingerprint, std::less<>> credentials;
   std::map<std::string, IrReconciliationStatusSnapshot, std::less<>>
@@ -308,21 +315,78 @@ struct IrSubmissionService::Impl {
 
   void publishLocked(const IrOutboxEntry &entry) {
     const StatusKey key{entry.providerId, entry.attemptId};
-    if (!statusSnapshots.contains(key) &&
-        statusSnapshots.size() >= kMaximumAttemptStatusSnapshots) {
-      const auto oldest = statusSnapshots.begin();
-      rowKeys.erase(oldest->second.rowId);
-      statusSnapshots.erase(oldest);
+    if (display && display->key == key)
+      display.reset();
+    if (auto found = statusSnapshots.find(key); found != statusSnapshots.end()) {
+      byUpdate.erase({found->second.updatedAtUnixMillis, found->second.rowId});
+      rowKeys.erase(found->second.rowId);
     }
-    ++statusRevision;
-    statusSnapshots[key] = snapshotFrom(entry, statusRevision);
+    statusSnapshots[key] = snapshotFrom(entry, ++statusRevision);
     rowKeys[entry.id] = key;
+    byUpdate[{entry.updatedAtUnixMillis, entry.id}] = key;
+    // Same tie breaker as the durable updated_at_ms DESC, id DESC query.
+    if (byUpdate.size() > kMaximumAttemptStatusSnapshots) {
+      const auto oldest = byUpdate.begin();
+      rowKeys.erase(oldest->first.second);
+      statusSnapshots.erase(oldest->second);
+      byUpdate.erase(oldest);
+    }
   }
 
   void eraseLocked(const StatusKey &key, std::int64_t rowId) {
-    statusSnapshots.erase(key);
+    if (display && display->key == key)
+      display.reset();
+    if (auto found = statusSnapshots.find(key); found != statusSnapshots.end()) {
+      byUpdate.erase({found->second.updatedAtUnixMillis, found->second.rowId});
+      statusSnapshots.erase(found);
+    }
     rowKeys.erase(rowId);
     ++statusRevision;
+  }
+
+  std::optional<StatusKey> keyForRowLocked(std::int64_t rowId) const {
+    if (const auto found = rowKeys.find(rowId); found != rowKeys.end())
+      return found->second;
+    if (display && display->snapshot.rowId == rowId && rowId > 0)
+      return display->key;
+    return std::nullopt;
+  }
+
+  void readDisplayStatus(const DisplayLookup &pending,
+                         std::uint64_t expectedGeneration,
+                         const IrActiveProfileConfig &config) {
+    const auto &[provider, attempt] = pending.key;
+    IrAttemptStatusSnapshot snapshot;
+    const auto row = repository.LoadIrOutbox(provider, attempt);
+    bool invalid = false;
+    if (row.status == IrOutboxReadStatus::Found && row.entry) {
+      snapshot = snapshotFrom(*row.entry, 0);
+    } else if (row.status == IrOutboxReadStatus::NotFound) {
+      const auto settings = config.providers.find(provider);
+      const auto origin = settings == config.providers.end()
+          ? std::nullopt : normalizeServerOrigin(settings->second.serverOrigin);
+      if (origin) {
+        const auto receipt = repository.LoadIrSubmissionReceipt(
+            provider, *origin, attempt);
+        snapshot.receiptConfirmed = receipt.status == IrReceiptReadStatus::Found;
+        invalid = !snapshot.receiptConfirmed &&
+                  receipt.status != IrReceiptReadStatus::NotFound;
+      }
+    } else {
+      invalid = true;
+    }
+    if (invalid) {
+      snapshot.found = true;
+      snapshot.state = IrOutboxState::BlockedConfiguration;
+      snapshot.errorCode = "invalid_stored_submission";
+      snapshot.diagnostic = "Stored submission could not be read.";
+    }
+    std::lock_guard lock(mutex);
+    if (generation != expectedGeneration || !display ||
+        display->snapshot.revision != pending.snapshot.revision)
+      return;
+    snapshot.revision = ++statusRevision;
+    display->snapshot = std::move(snapshot);
   }
 
   void refreshCount(std::string_view providerId,
@@ -397,6 +461,8 @@ struct IrSubmissionService::Impl {
       // snapshot is loading. Re-read instead of replacing their newer state.
       if (statusRevision != observedRevision) continue;
       statusSnapshots.clear();
+      byUpdate.clear();
+      display.reset();
       rowKeys.clear();
       countSnapshots = std::move(counts);
       if (refreshCredentials) {
@@ -1258,6 +1324,7 @@ struct IrSubmissionService::Impl {
       std::uint64_t currentGeneration = 0;
       std::uint64_t observedWakeRevision = 0;
       std::optional<ReconciliationCommand> reconciliation;
+      std::optional<DisplayLookup> lookup;
       {
         std::unique_lock lock(mutex);
         while (!stopToken.stop_requested() &&
@@ -1275,6 +1342,8 @@ struct IrSubmissionService::Impl {
           reconciliation = std::move(pendingReconciliation);
           pendingReconciliation.reset();
           activeReconciliation = reconciliation;
+        } else if (display && display->snapshot.checking) {
+          lookup = display;
         }
       }
 
@@ -1284,6 +1353,8 @@ struct IrSubmissionService::Impl {
           runReconciliation(*reconciliation);
           nextWallTime = safeNow(options);
         } else {
+          if (lookup)
+            readDisplayStatus(*lookup, currentGeneration, config);
           nextWallTime = runOne(currentGeneration, config);
         }
       } catch (...) {
@@ -1495,7 +1566,13 @@ void IrSubmissionService::notifyConfigurationChanged() {
   impl_->signal();
 }
 
-void IrSubmissionService::notifyOutboxChanged() { impl_->signal(); }
+void IrSubmissionService::notifyOutboxChanged() {
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->display.reset();
+  }
+  impl_->signal();
+}
 
 void IrSubmissionService::stop() {
   std::jthread worker;
@@ -1623,10 +1700,7 @@ IrOutboxMutationOutcome IrSubmissionService::retry(std::int64_t rowId) {
   {
     std::lock_guard lock(impl_->mutex);
     currentGeneration = impl_->generation;
-    const auto found = impl_->rowKeys.find(rowId);
-    if (found != impl_->rowKeys.end()) {
-      key = found->second;
-    }
+    key = impl_->keyForRowLocked(rowId);
   }
   auto result = impl_->repository.RetryIrOutbox(rowId, safeNow(impl_->options));
   if (key) {
@@ -1659,10 +1733,7 @@ IrOutboxMutationOutcome IrSubmissionService::discard(std::int64_t rowId) {
   {
     std::lock_guard lock(impl_->mutex);
     currentGeneration = impl_->generation;
-    const auto found = impl_->rowKeys.find(rowId);
-    if (found != impl_->rowKeys.end()) {
-      key = found->second;
-    }
+    key = impl_->keyForRowLocked(rowId);
   }
   auto result = impl_->repository.DiscardIrOutbox(rowId);
   if (result.status == IrOutboxMutationStatus::Updated && key) {
@@ -1691,14 +1762,10 @@ std::vector<IrAttemptStatusSnapshot>
 IrSubmissionService::statuses(std::string_view providerId) const {
   std::vector<IrAttemptStatusSnapshot> result;
   std::lock_guard lock(impl_->mutex);
-  for (const auto &[key, snapshot] : impl_->statusSnapshots) {
-    if (key.first == providerId) {
-      result.push_back(snapshot);
-    }
+  for (auto it = impl_->byUpdate.rbegin(); it != impl_->byUpdate.rend(); ++it) {
+    if (it->second.first == providerId)
+      result.push_back(impl_->statusSnapshots.at(it->second));
   }
-  std::ranges::sort(result, [](const auto &left, const auto &right) {
-    return left.rowId > right.rowId;
-  });
   return result;
 }
 
@@ -1706,12 +1773,33 @@ IrAttemptStatusSnapshot
 IrSubmissionService::status(std::string_view providerId,
                             std::string_view attemptId) const {
   std::lock_guard lock(impl_->mutex);
-  const auto found = impl_->statusSnapshots.find(
-      StatusKey{std::string(providerId), std::string(attemptId)});
-  if (found == impl_->statusSnapshots.end()) {
+  const StatusKey key{std::string(providerId), std::string(attemptId)};
+  if (const auto found = impl_->statusSnapshots.find(key);
+      found != impl_->statusSnapshots.end())
+    return found->second;
+  if (impl_->display && impl_->display->key == key)
+    return impl_->display->snapshot;
+  return {.revision = impl_->statusRevision};
+}
+
+IrAttemptStatusSnapshot IrSubmissionService::statusForDisplay(
+    std::string_view providerId, std::string_view attemptId) {
+  std::unique_lock lock(impl_->mutex);
+  const StatusKey key{std::string(providerId), std::string(attemptId)};
+  if (const auto found = impl_->statusSnapshots.find(key);
+      found != impl_->statusSnapshots.end())
+    return found->second;
+  if (impl_->display && impl_->display->key == key)
+    return impl_->display->snapshot;
+  if (!impl_->started || impl_->stopped || impl_->profilePaused ||
+      !impl_->profile.providers.contains(providerId) || attemptId.empty())
     return {.revision = impl_->statusRevision};
-  }
-  return found->second;
+  IrAttemptStatusSnapshot pending{.revision = ++impl_->statusRevision,
+                                  .checking = true};
+  impl_->display = Impl::DisplayLookup{.key = key, .snapshot = pending};
+  lock.unlock();
+  impl_->signal();
+  return pending;
 }
 
 IrReconciliationRequestStatus

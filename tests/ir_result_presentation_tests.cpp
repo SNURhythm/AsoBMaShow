@@ -166,6 +166,15 @@ void testLegacyQueuedProofShowsBlockingReason() {
   REQUIRE(blocked.statusText == "Submission blocked");
   REQUIRE(blocked.detailText == "Stored submission could not be read.");
   REQUIRE(!blocked.canRetry && !blocked.showSubmit);
+
+  auto checking = baseInput();
+  checking.snapshot.checking = true;
+  const auto pending = ir::makeIrResultPresentation(checking);
+  REQUIRE(!pending.canRetry && !pending.showSubmit && !pending.canSubmit);
+  checking.snapshot = {.receiptConfirmed = true};
+  const auto settled = ir::makeIrResultPresentation(std::move(checking));
+  REQUIRE(settled.state == ir::IrResultState::Submitted);
+  REQUIRE(!settled.canSubmit && !settled.showSubmit);
 }
 
 void testLocalPersistenceMustBeSavedBeforeAnyIrControlAppears() {

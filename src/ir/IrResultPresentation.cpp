@@ -26,6 +26,15 @@ IrResultPresentation makeIrResultPresentation(IrResultPresentationInput input) {
     return result;
   }
 
+  if (input.snapshot.checking) {
+    result.state = IrResultState::Waiting;
+    result.statusText = i18n::tr("gameplay.loading.loading.progress");
+    return result;
+  }
+  if (input.snapshot.receiptConfirmed) {
+    input.snapshot.found = true;
+    input.snapshot.state = IrOutboxState::Succeeded;
+  }
   if (!input.snapshot.found) {
     result.state = IrResultState::NotSubmitted;
     result.showSubmit = true;

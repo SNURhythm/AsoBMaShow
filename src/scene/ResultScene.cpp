@@ -1708,7 +1708,7 @@ ir::IrResultPresentation ResultScene::makeIrResultPresentation() const {
   }
   ir::IrAttemptStatusSnapshot snapshot;
   if (local->persistenceOptions.irSubmission && context.irSubmissionService) {
-    snapshot = context.irSubmissionService->status(
+    snapshot = context.irSubmissionService->statusForDisplay(
         ir::kTachiProviderId,
         local->persistenceOptions.irSubmission->attemptId);
   }
@@ -4542,7 +4542,7 @@ void ResultScene::update(float dt) {
   auto *local = localSource();
   if (local != nullptr && local->persistenceOptions.irSubmission &&
       context.irSubmissionService) {
-    const auto snapshot = context.irSubmissionService->status(
+    const auto snapshot = context.irSubmissionService->statusForDisplay(
         ir::kTachiProviderId,
         local->persistenceOptions.irSubmission->attemptId);
     if (!local->irObservedSnapshotInitialized ||

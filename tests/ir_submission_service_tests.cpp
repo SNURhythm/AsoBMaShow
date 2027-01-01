@@ -9,6 +9,7 @@
 #include "scene/play/GameplayRuleset.h"
 #include "support/AllocationFailure.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -2063,6 +2064,48 @@ void testManualEnqueueRequiresFreshRulesetProof() {
          "invalid manual proof creates no durable row");
 }
 
+void testStatusEvictionMatchesReloadAndVisibleMissIsReadAsynchronously() {
+  Harness h;
+  h.service->setApplicationActive(false);
+  h.service->start(profile(true));
+  const auto item = [&](int ordinal) {
+    auto value = draft(1, h.now.load());
+    char id[40]{};
+    std::snprintf(id, sizeof(id), "00000000-0000-4000-8000-%012x",
+                  static_cast<unsigned>(ordinal));
+    value.attemptId = id;
+    return value;
+  };
+  std::vector<ir::IrOutboxDraft> batch;
+  for (int i = 2; i <= 1025; ++i)
+    batch.push_back(item(i));
+  expect(h.service->enqueueManualBatch(batch).storageAvailable,
+         "fill the complete status cache");
+  for (int i : {1, 1026})
+    expect(h.service->enqueueManual(item(i)).entry.has_value(),
+           "new status at either end of ID order is queued");
+  const auto recent = h.service->statuses("fake");
+  expect(recent.size() == ir::kMaximumAttemptStatusSnapshots &&
+             !h.service->status("fake", item(3).attemptId).found &&
+             h.service->status("fake", item(1).attemptId).found,
+         "eviction follows stored update order even on timestamp ties");
+  h.service->activateProfile(profile(false));
+  const auto reloaded = h.service->statuses("fake");
+  expect(recent.size() == reloaded.size() &&
+             std::ranges::equal(recent, reloaded, [](const auto &a, const auto &b) {
+               return a.rowId == b.rowId;
+             }), "reactivation retains the same ordered recent rows");
+  h.service->setApplicationActive(true);
+  const auto checking = h.service->statusForDisplay("fake", item(3).attemptId);
+  expect(checking.checking && !checking.found,
+         "visible miss starts a lookup without blocking the caller");
+  expect(h.waitForState(item(3).attemptId, ir::IrOutboxState::Pending),
+         "visible status can recover an older row asynchronously");
+  expect(h.service->statuses("fake").size() == recent.size() &&
+             h.service->status("fake", item(1).attemptId).found,
+         "one older status lookup never displaces recent entries");
+}
+
 void testManualBatchPublishesAndWakesOnceWithSingularCompatibility() {
   Harness harness;
   harness.service->setApplicationActive(false);
@@ -4109,6 +4152,14 @@ void testReconciliationRefreshesSettledOutboxSnapshots() {
   expect(harness.service->counts("fake").pending == 0 &&
              !harness.service->status("fake", attemptId(35)).found,
          "service snapshots refresh after reconciliation settles outbox work");
+  auto visible = harness.service->statusForDisplay("fake", attemptId(35));
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  while (visible.checking && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+    visible = harness.service->statusForDisplay("fake", attemptId(35));
+  }
+  expect(visible.receiptConfirmed && !visible.found,
+         "a settled receipt is distinct from an unsubmitted visible attempt");
 }
 
 void testReconciliationRequestRejectsUnavailableServiceAndConfiguration() {
@@ -4178,6 +4229,7 @@ int main() {
   testRetryAllSnapshotCannotOverwriteConcurrentDeliveryCompletion();
   testProviderRuntimeChangeUnblocksRows();
   testManualEnqueueRequiresFreshRulesetProof();
+  testStatusEvictionMatchesReloadAndVisibleMissIsReadAsynchronously();
   testManualBatchPublishesAndWakesOnceWithSingularCompatibility();
   testAutomaticAndManualRequestsUseCurrentOrigin();
   testDeferredPollingPinsOriginAndNeverReposts();
