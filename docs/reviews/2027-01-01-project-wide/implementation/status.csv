@@ -14,7 +14,7 @@ A12,P2,낮음,보관 파일과 저장 공간,ZIP에서 사라진 곡 폴더가 �
 A13,P2,낮음,보관 파일과 저장 공간,"일반 폴더에서 100개 파일 삭제에 디렉터리 항목 15,350개를 확인한다",f4fcf494 862f0501,tests/storage_file_transaction_tests.cpp tests/storage_optimizer_tests.cpp,../archive.md#a13
 A14,P3,낮음,보관 파일과 저장 공간,USTAR 변환에서 사용하지 않는 CRC를 위해 인코딩 결과를 한 번 더 읽는다,4adade3a fc109d68,tests/storage_archive_tests.cpp,../archive.md#a14
 A15,P3,낮음,보관 파일과 저장 공간,용량 측정 완료 시 이미 화면에 전달한 모든 행을 다시 보낸다,6a94c72d,tests/settings_event_lifetime_extract.py tests/settings_event_lifetime_fixture.cpp tests/storage_inventory_task_tests.cpp,../archive.md#a15
-A16,P3,낮음,보관 파일과 저장 공간,플레이 스킨의 보관 파일 일괄 읽기가 실행되지 않고 누락 파일은 두 번 찾는다,0ad73eac 8ef0d20a d7385f63,tests/archive_file_concurrency_tests.cpp tests/skin_resource_catalog_tests.cpp,../archive.md#a16
+A16,P3,낮음,보관 파일과 저장 공간,플레이 스킨의 보관 파일 일괄 읽기가 실행되지 않고 누락 파일은 두 번 찾는다,0ad73eac 8ef0d20a d7385f63 f4987132,tests/archive_file_concurrency_tests.cpp tests/gameplay_builtin_image_batch_tests.py tests/skin_resource_catalog_tests.cpp,../archive.md#a16
 A17,P3,낮음,보관 파일과 저장 공간,이미 디코딩한 표지도 플레이 스킨 준비 중 원본을 다시 추출하고 해시한다,d7385f63,tests/skin_resource_catalog_tests.cpp,../archive.md#a17
 A18,P2,낮음,보관 파일과 저장 공간,일반 폴더와 그 안의 ZIP·TAR를 함께 정리하면 부모 폴더 용량이 크게 남는다,d92c5a86,tests/storage_archive_tests.cpp,../archive.md#a18
 A19,P3,낮음,보관 파일과 저장 공간,보관 파일 앞부분을 건드리지 않아도 모든 항목마다 진행 알림과 잠금이 발생한다,4adade3a fc109d68,tests/storage_archive_tests.cpp,../archive.md#a19
@@ -47,7 +47,7 @@ C08,P2,설정,선곡·스캔·난이도표,난이도표 갱신이 오류 응답�
 C09,P2,낮음,선곡·스캔·난이도표,COURSE의 미분류 그룹에 다른 그룹의 스테이지까지 나타난다,ac00308a 1c776586,tests/chart_repository_tests.cpp,../catalog.md#c09
 C10,P2,낮음,선곡·스캔·난이도표,레벨 이름이 빈 난이도표 행의 램프와 건수가 잘못된 키에 모인다,ac00308a 1c776586,tests/chart_repository_tests.cpp,../catalog.md#c10
 C11,P3,낮음,선곡·스캔·난이도표,난이도표 목록에서 새 항목을 전부 실패해도 건너뛴 항목이 있으면 성공한다,d3849812 1c776586,tests/difficulty_table_importer_tests.cpp,../catalog.md#c11
-C12,P2,낮음,선곡·스캔·난이도표,설정에서 난이도표 작업을 중단해도 다운로드와 저장이 계속되고 종료가 기다린다,d3849812 1c776586,tests/difficulty_table_importer_tests.cpp,../catalog.md#c12
+C12,P2,낮음,선곡·스캔·난이도표,설정에서 난이도표 작업을 중단해도 다운로드와 저장이 계속되고 종료가 기다린다,d3849812 1c776586 e94f1cea,tests/difficulty_table_importer_tests.cpp tests/settings_library_scene_fixture.h tests/settings_library_task_tests.cpp,../catalog.md#c12
 C13,P2,낮음,선곡·스캔·난이도표,스킨의 페이지식 선곡에서 Assist Easy와 Light Assist Easy 순서가 뒤집힌다,8f96ad01 1c776586,tests/chart_selector_query_tests.cpp,../catalog.md#c13
 C14,P3,낮음,선곡·스캔·난이도표,전체 곡 폴더의 개수에 숨겨진 복사본도 포함된다,7a0324cf 1c776586,tests/chart_repository_tests.cpp tests/main_menu_chart_reload_fixture.cpp,../catalog.md#c14
 C15,P2,낮음,선곡·스캔·난이도표,상위 폴더 등록을 해제하면 별도로 등록한 하위 폴더의 채보도 사라진다,46b8df63 1c776586,tests/chart_repository_tests.cpp,../catalog.md#c15
@@ -83,9 +83,9 @@ D09,P2,낮음,음악·영상 재생과 변환,미리듣기 도중 BGA를 껐다 
 D10,P2,낮음,음악·영상 재생과 변환,소프트웨어 디코딩에서 제한 범위 영상의 검정과 흰색이 흐려진다,0bf9d333,tests/gameplay_bga_target_tests.cpp tests/visual_catch_up_tests.cpp,../audiovisual.md#d10
 D11,P2,낮음,음악·영상 재생과 변환,음악 영상의 파일이 전부 누락돼도 로딩 성공으로 처리한다,f04abe75,tests/music_player_video_lifecycle_fixture.cpp tests/scene_presentation_activity_fixture.cpp tests/visual_catch_up_tests.cpp,../audiovisual.md#d11
 D12,P2,낮음,음악·영상 재생과 변환,전체 화면을 열거나 다음 곡으로 넘어갈 때 채보와 영상을 화면 스레드에서 모두 읽는다,de3560a9 5df89509,tests/chart_preload_worker_tests.cpp tests/music_player_video_lifecycle_fixture.cpp tests/visual_catch_up_tests.cpp,../audiovisual.md#d12
-D13,P2,낮음,음악·영상 재생과 변환,스킨 선곡에서 재생 중인 채보 미리듣기는 음량 슬라이더를 따라가지 않는다,a0633c58,tests/music_select_preview_tests.cpp tests/paged_preview_source_tests.cpp tests/preview_stream_player_tests.cpp,../audiovisual.md#d13
-D14,P2,낮음,음악·영상 재생과 변환,미리듣기 시작과 스킨 음량 변경이 같은 설정 객체를 동기화 없이 읽고 쓴다,a0633c58,tests/music_select_preview_tests.cpp tests/paged_preview_source_tests.cpp tests/preview_stream_player_tests.cpp,../audiovisual.md#d14
-D15,P2,낮음,음악·영상 재생과 변환,채보 미리듣기 장치가 열렸지만 시작에 실패하면 대체 음악으로 돌아가지 않는다,a0633c58,tests/music_select_preview_tests.cpp tests/paged_preview_source_tests.cpp tests/preview_stream_player_tests.cpp,../audiovisual.md#d15
+D13,P2,낮음,음악·영상 재생과 변환,스킨 선곡에서 재생 중인 채보 미리듣기는 음량 슬라이더를 따라가지 않는다,a0633c58 f3d717cf fd44a4a0,tests/music_select_error_flow_contract_tests.py tests/music_select_preview_tests.cpp tests/music_select_scene_export_preload_fixture.cpp tests/music_select_scene_export_preload_tests.py tests/music_select_scene_preload_fixture.cpp tests/music_select_scene_sound_settings_fixture.cpp tests/paged_preview_source_tests.cpp tests/preview_stream_player_tests.cpp,../audiovisual.md#d13
+D14,P2,낮음,음악·영상 재생과 변환,미리듣기 시작과 스킨 음량 변경이 같은 설정 객체를 동기화 없이 읽고 쓴다,a0633c58 f3d717cf fd44a4a0,tests/music_select_error_flow_contract_tests.py tests/music_select_preview_tests.cpp tests/music_select_scene_export_preload_fixture.cpp tests/music_select_scene_export_preload_tests.py tests/music_select_scene_preload_fixture.cpp tests/music_select_scene_sound_settings_fixture.cpp tests/paged_preview_source_tests.cpp tests/preview_stream_player_tests.cpp,../audiovisual.md#d14
+D15,P2,낮음,음악·영상 재생과 변환,채보 미리듣기 장치가 열렸지만 시작에 실패하면 대체 음악으로 돌아가지 않는다,a0633c58 f3d717cf,tests/music_select_error_flow_contract_tests.py tests/music_select_preview_tests.cpp tests/music_select_scene_preload_fixture.cpp tests/music_select_scene_sound_settings_fixture.cpp tests/paged_preview_source_tests.cpp tests/preview_stream_player_tests.cpp,../audiovisual.md#d15
 D16,P2,낮음,음악·영상 재생과 변환,마스터가 0이어도 스킨 선곡의 전용 미리듣기 파일은 소리가 난다,e3162202 d1f4137e,tests/audio_wrapper_lifecycle_tests.cpp tests/main_menu_preview_visuals_fixture.cpp tests/skin_sound_bundle_decode_tests.cpp,../audiovisual.md#d16
 D17,P2,낮음,음악·영상 재생과 변환,같은 곡을 두 번 넣고 뒤쪽 곡을 들을 때 목록에 추가하면 앞쪽 곡으로 커서가 옮겨간다,332b9645,tests/music_player_service_fixture.cpp tests/music_playlist_repository_tests.cpp,../audiovisual.md#d17
 D18,P2,낮음,음악·영상 재생과 변환,"다음 곡 준비에 실패하면 소리는 이전 곡에, 목록과 저장 위치는 실패한 곡에 남는다",d5ec9c2d,tests/chart_audio_renderer_tests.cpp tests/music_player_service_fixture.cpp tests/music_player_status_fixture.cpp tests/music_player_video_lifecycle_fixture.cpp tests/storage_music_admission_extract.py tests/storage_music_admission_fixture.cpp,../audiovisual.md#d18
@@ -125,9 +125,9 @@ E10,P2,낮음,앱 수명 주기와 화면 전환,스킨 선곡에서 같은 경�
 E11,P3,낮음,앱 수명 주기와 화면 전환,스킨에서 곡을 고르자마자 시작해도 스크롤 중복 방지 대기 시간이 그대로 남는다,d45df79e 8dcc46f7,tests/chart_preload_worker_tests.cpp tests/music_select_error_flow_contract_tests.py tests/music_select_scene_export_preload_fixture.cpp tests/music_select_scene_export_preload_tests.py tests/music_select_scene_preload_fixture.cpp tests/music_select_scene_replay_audio_fixture.cpp,../lifecycle.md#e11
 E12,P3,낮음,앱 수명 주기와 화면 전환,곡에서 폴더로 이동해도 떠난 곡의 사전 로드와 캐시 보관이 계속된다,6d613841,tests/music_select_scene_background_fixture.cpp tests/music_select_scene_directory_loading_fixture.cpp tests/music_select_scene_export_preload_fixture.cpp tests/music_select_scene_export_preload_tests.py tests/music_select_scene_replay_audio_fixture.cpp,../lifecycle.md#e12
 E13,P2,낮음,앱 수명 주기와 화면 전환,iOS에서 앱이 활성화되기 전에 선곡과 연주 장면에 복귀를 알린다,f46c6413,tests/ios_application_lifecycle_tests.cpp tests/sdl_application_runtime_tests.cpp,../lifecycle.md#e13
-E14,P2,낮음,앱 수명 주기와 화면 전환,iOS에서 시작 복구 중 화면을 돌리면 이전 방향과 출력 크기로 첫 장면이 시작될 수 있다,9df67a79,tests/ios_foreground_ingress_tests.py,../lifecycle.md#e14
+E14,P2,낮음,앱 수명 주기와 화면 전환,iOS에서 시작 복구 중 화면을 돌리면 이전 방향과 출력 크기로 첫 장면이 시작될 수 있다,9df67a79 95f84a51,tests/display_orientation_sync_extract.py tests/display_orientation_sync_fixture.cpp tests/ios_foreground_ingress_tests.py,../lifecycle.md#e14
 E15,P3,낮음,앱 수명 주기와 화면 전환,저장 작업이 중단됐는지 검사하기도 전에 복구 화면을 요청한다,6b609511,tests/storage_task_tests.cpp,../lifecycle.md#e15
-E16,P2,낮음,앱 수명 주기와 화면 전환,iPad의 확대 모드에서 안티앨리어싱을 바꾸면 패널 해상도 보정이 풀린다,9df67a79,tests/ios_foreground_ingress_tests.py,../lifecycle.md#e16
+E16,P2,낮음,앱 수명 주기와 화면 전환,iPad의 확대 모드에서 안티앨리어싱을 바꾸면 패널 해상도 보정이 풀린다,9df67a79 95f84a51,tests/display_orientation_sync_extract.py tests/display_orientation_sync_fixture.cpp tests/ios_foreground_ingress_tests.py,../lifecycle.md#e16
 E17,P2,낮음,앱 수명 주기와 화면 전환,연습을 빠르게 두 번 시작하면 닫을 수 없는 연주 장면이 남아 저장 공간 관리를 막는다,0aa23af5,tests/chart_viewer_lifecycle_extract.py tests/chart_viewer_lifecycle_fixture.cpp tests/kombo_navigation_fixture.cpp tests/kombo_scene_tests.py tests/scene_language_lifecycle_fixture.cpp tests/settings_event_lifetime_extract.py tests/settings_event_lifetime_fixture.cpp,../lifecycle.md#e17
 E18,P2,낮음,앱 수명 주기와 화면 전환,PC에서 프레임 대기 중 창을 닫아도 예약한 연습 로드와 장면 전환을 실행한다,6ac73c51,tests/application_event_queue_tests.cpp tests/background_gameplay_dispatch_tests.py tests/sdl_application_runtime_tests.cpp,../lifecycle.md#e18
 E19,P2,낮음,앱 수명 주기와 화면 전환,사전 로드가 두 검사 사이에 끝나면 준비된 곡을 놓친다,8dcc46f7,tests/music_select_error_flow_contract_tests.py tests/music_select_scene_export_preload_fixture.cpp tests/music_select_scene_export_preload_tests.py tests/music_select_scene_preload_fixture.cpp tests/music_select_scene_replay_audio_fixture.cpp,../lifecycle.md#e19
@@ -180,19 +180,19 @@ H02,P2,낮음,언어·텍스트 입력·번역,음악 탭에서 이름이나 타
 H03,P2,낮음,언어·텍스트 입력·번역,앱 언어를 바꿔도 음악 탭의 클럽 비트와 재생 방식은 이전 언어로 남는다,adf54b5f,tests/localization_tests.cpp,../localization.md#h03
 H04,P2,낮음,언어·텍스트 입력·번역,한 글자짜리 단어를 지우면 옆 단어까지 지운다,7b1d6b35,tests/text_input_box_tests.cpp,../localization.md#h04
 H05,P3,낮음,언어·텍스트 입력·번역,조합이 끝난 한 글자도 유니코드 표현에 따라 삭제 결과가 달라진다,7b1d6b35 9484e143,scripts/check_ios_native_text_editor_sync.py tests/text_input_box_tests.cpp,../localization.md#h05
-H06,P2,낮음,언어·텍스트 입력·번역,문자열 끝을 클릭해도 커서가 앞 글자에 놓인다,533eed29,tests/text_input_box_tests.cpp,../localization.md#h06
+H06,P2,낮음,언어·텍스트 입력·번역,문자열 끝을 클릭해도 커서가 앞 글자에 놓인다,533eed29 19e85f9b,tests/text_input_box_tests.cpp,../localization.md#h06
 H07,P2,낮음,언어·텍스트 입력·번역,폴더에 끊어진 음원 링크가 하나 있으면 정상 리드미도 열 수 없다,edcb218c,tests/chart_readme_tests.cpp,../localization.md#h07
 H08,P2,낮음,언어·텍스트 입력·번역,설정 검색에서 일본어 전각 공백과 분해형 탁점이 일치하지 않는다,247f2f64,tests/app_settings_store_tests.cpp,../localization.md#h08
 H09,P3,낮음,언어·텍스트 입력·번역,첫 실행에서 언어 저장에 실패해도 체크 표시만 새 언어로 이동한다,69911c75 27c1f896,tests/newcomer_tutorial_view_tests.cpp,../localization.md#h09
 H10,P3,낮음,언어·텍스트 입력·번역,첫 화면에서 언어를 선택하고 시작하면 같은 설정을 두 번 저장한다,69911c75 27c1f896,tests/newcomer_tutorial_view_tests.cpp,../localization.md#h10
 H11,P3,낮음,언어·텍스트 입력·번역,미리보기의 수치 편집에서 엔터와 포커스 이동으로 종료 콜백이 두 번 실행된다,8484340d,tests/application_event_queue_tests.cpp tests/text_input_box_tests.cpp,../localization.md#h11
-H12,P2,낮음,언어·텍스트 입력·번역,iOS에서 마지막 입력 직후 외부 버튼을 누르면 직전 문자열을 적용할 수 있다,8484340d 9484e143,scripts/check_ios_native_text_editor_sync.py tests/application_event_queue_tests.cpp tests/text_input_box_tests.cpp,../localization.md#h12
+H12,P2,낮음,언어·텍스트 입력·번역,iOS에서 마지막 입력 직후 외부 버튼을 누르면 직전 문자열을 적용할 수 있다,8484340d 9484e143 19e85f9b,scripts/check_ios_native_text_editor_sync.py tests/application_event_queue_tests.cpp tests/text_input_box_tests.cpp,../localization.md#h12
 H13,P2,낮음,언어·텍스트 입력·번역,번역표의 여러 줄 항목을 정렬하면 서로 다른 키의 번역이 뒤바뀐다,cede2cc9,tests/localization_catalog_tests.py,../localization.md#h13
 H14,P2,낮음,언어·텍스트 입력·번역,클립보드 복사가 실패해도 잘라내기가 선택한 원문을 지운다,ef423717,tests/text_input_box_tests.cpp,../localization.md#h14
 H15,P2,낮음,언어·텍스트 입력·번역,Android에서 시스템 언어를 바꿔도 실행 중인 앱의 자동 언어가 그대로다,18ea2021,tests/application_event_queue_tests.cpp tests/localization_tests.cpp,../localization.md#h15
 H16,P2,낮음,언어·텍스트 입력·번역,편집 중이 아닌 칸의 위치 변경이 한글·일본어 후보창 위치를 덮어쓴다,8484340d,tests/application_event_queue_tests.cpp tests/text_input_box_tests.cpp,../localization.md#h16
 H17,P2,낮음,언어·텍스트 입력·번역,조합 중 Esc가 검색창 전체를 닫아 입력한 검색어를 잃는다,ea0e539f,tests/intro_scene_navigation_tests.cpp,../localization.md#h17
-H18,P2,낮음,언어·텍스트 입력·번역,최대 BPM을 한 자리씩 입력하면 최소·최대값 모두 다른 수로 바뀐다,a2db5eb2,tests/chart_record_filters_tests.cpp,../localization.md#h18
+H18,P2,낮음,언어·텍스트 입력·번역,최대 BPM을 한 자리씩 입력하면 최소·최대값 모두 다른 수로 바뀐다,a2db5eb2 19e85f9b,tests/chart_record_filters_tests.cpp,../localization.md#h18
 H19,P2,낮음,언어·텍스트 입력·번역,전각 숫자로 지정한 BPM 제한이 화면에만 남고 필터에는 적용되지 않는다,a2db5eb2,tests/chart_record_filters_tests.cpp,../localization.md#h19
 H20,P2,낮음,언어·텍스트 입력·번역,취침 타이머에서 소수점 오타가 다른 시간으로 적용된다,634183ed,tests/music_player_sleep_timer_extract.py tests/music_player_sleep_timer_fixture.cpp,../localization.md#h20
 H21,P3,낮음,언어·텍스트 입력·번역,양수인 취침 시간을 0으로 반올림해 기존 예약을 해제한다,634183ed,tests/music_player_sleep_timer_extract.py tests/music_player_sleep_timer_fixture.cpp,../localization.md#h21
@@ -200,7 +200,7 @@ H22,P3,낮음,언어·텍스트 입력·번역,영어 재생 목록과 대기열
 H23,P3,설정,언어·텍스트 입력·번역,전각 공백만으로 재생 목록 이름을 지정할 수 있다,5bc33023,tests/music_player_sleep_timer_fixture.cpp tests/music_playlist_repository_tests.cpp,../localization.md#h23
 H24,P2,낮음,언어·텍스트 입력·번역,긴 검색어를 편집하면 커서와 조합 중인 글자가 입력란 밖으로 사라진다,533eed29 3ffcb5b6,tests/text_input_box_tests.cpp tests/ui_scale_tests.py,../localization.md#h24
 H25,P3,낮음,언어·텍스트 입력·번역,최대 BPM 입력란 위에서 마우스 포인터가 기본 화살표로 돌아간다,73a87030,tests/text_input_box_tests.cpp,../localization.md#h25
-H26,P3,낮음,언어·텍스트 입력·번역,곡 선택의 폴더 로딩과 재시도 안내가 앱 언어와 무관하게 영어로 나온다,154239c9,tests/music_select_error_flow_contract_tests.py tests/music_select_scene_directory_loading_fixture.cpp,../localization.md#h26
+H26,P3,낮음,언어·텍스트 입력·번역,곡 선택의 폴더 로딩과 재시도 안내가 앱 언어와 무관하게 영어로 나온다,154239c9 19e85f9b,tests/music_select_error_flow_contract_tests.py tests/music_select_scene_directory_loading_fixture.cpp,../localization.md#h26
 H27,P3,낮음,언어·텍스트 입력·번역,재생 목록 이름이 겹치면 실패 이유만 영어로 표시한다,92a86cea,tests/music_player_service_fixture.cpp,../localization.md#h27
 H28,P3,낮음,언어·텍스트 입력·번역,번역 추가 지침대로 작성하면 두 중국어 열이 빠진다,cede2cc9,tests/localization_catalog_tests.py,../localization.md#h28
 H29,P3,낮음,언어·텍스트 입력·번역,iOS 검색 입력란에 번역된 용도 설명을 전달하지 않는다,c4a95366 5df89509 9484e143,scripts/check_ios_native_text_editor_sync.py tests/text_input_box_tests.cpp,../localization.md#h29
@@ -219,7 +219,7 @@ I11,P3,낮음,온라인 랭킹·동기화·알림,순위표 다음 페이지마�
 I12,P2,낮음,온라인 랭킹·동기화·알림,스킨 선곡 화면은 가져온 원격 최고점을 랭킹의 로컬 기록으로 표시한다,3801a0a1 ab63053c,scripts/check_main_menu_ranking_flow.py tests/ir_score_import_projection_tests.cpp,../ranking.md#i12
 I13,P2,기록,온라인 랭킹·동기화·알림,읽을 수 없는 대기열 한 행이 다른 행의 전송과 설정 목록을 막는다,e7598e59,tests/ir_result_presentation_tests.cpp tests/ir_submission_service_tests.cpp,../ranking.md#i13
 I14,P3,낮음,온라인 랭킹·동기화·알림,상태 캐시가 가득 차면 오래된 기록보다 방금 등록한 기록이 먼저 사라질 수 있다,207f76c2,tests/ir_result_presentation_tests.cpp tests/ir_submission_service_tests.cpp,../ranking.md#i14
-I15,P3,낮음,온라인 랭킹·동기화·알림,설정 화면을 연 채로 제출이 실패하면 실패 수만 갱신되고 재시도는 비활성 상태로 남는다,7c952e7f,tests/ir_settings_presentation_tests.cpp,../ranking.md#i15
+I15,P3,낮음,온라인 랭킹·동기화·알림,설정 화면을 연 채로 제출이 실패하면 실패 수만 갱신되고 재시도는 비활성 상태로 남는다,7c952e7f f63c9ecb,tests/ir_settings_presentation_tests.cpp tests/utility_tab_resume_tests.py,../ranking.md#i15
 I16,P3,낮음,온라인 랭킹·동기화·알림,"64건을 한 번 보내기 위해 점수 객체를 4,160번 직렬화한다",41f709b4,tests/tachi_batch_manual_tests.cpp,../ranking.md#i16
 I17,P2,낮음,온라인 랭킹·동기화·알림,API 키가 없고 대기열을 갱신할 수 없으면 쉬지 않고 같은 작업을 반복한다,750b6414,tests/ir_submission_service_tests.cpp,../ranking.md#i17
 I18,P2,낮음,온라인 랭킹·동기화·알림,전송 직전 일시적인 DB 쓰기 실패 후 다음 작업 예약이 사라진다,750b6414,tests/ir_submission_service_tests.cpp,../ranking.md#i18
@@ -227,7 +227,7 @@ I19,P2,낮음,온라인 랭킹·동기화·알림,원격 점수가 그대로여�
 I20,P2,낮음,온라인 랭킹·동기화·알림,갱신 실패로 보이지 않는 기록을 전체 선택하고 업로드 준비까지 진행할 수 있다,bbea17bb,tests/ir_candidate_load_task_tests.h tests/ir_uploads_controller_tests.cpp,../ranking.md#i20
 I21,P3,낮음,온라인 랭킹·동기화·알림,업로드를 한 번 준비하고 나면 새로 읽은 목록의 누락 안내가 이전 작업 결과에 가려진다,bbea17bb,tests/ir_candidate_load_task_tests.h tests/ir_uploads_controller_tests.cpp,../ranking.md#i21
 I22,P3,낮음,온라인 랭킹·동기화·알림,여러 쪽의 제외 건수와 목록 상한 안내가 첫 번째 누락 안내 하나로 줄어든다,6c204fde bbea17bb,tests/ir_candidate_load_task_tests.h tests/ir_uploads_controller_tests.cpp,../ranking.md#i22
-I23,P3,낮음,온라인 랭킹·동기화·알림,전송 준비 진행률만 바뀌어도 화면이 선택 ID 전체를 매번 비교한다,bbea17bb,tests/ir_candidate_load_task_tests.h tests/ir_uploads_controller_tests.cpp,../ranking.md#i23
+I23,P3,낮음,온라인 랭킹·동기화·알림,전송 준비 진행률만 바뀌어도 화면이 선택 ID 전체를 매번 비교한다,bbea17bb f63c9ecb,tests/ir_candidate_load_task_tests.h tests/ir_uploads_controller_tests.cpp tests/utility_tab_resume_tests.py,../ranking.md#i23
 J01,P2,낮음,판정·게이지·자동 연주,LR2 자동 연주에서 연습 시작점에 놓인 노트가 POOR가 된다,4eb1bd56,tests/gameplay_simulation_tests.cpp,../judgement.md#j01
 J02,P2,낮음,판정·게이지·자동 연주,LR2 자동 연주에서 CN·HCN 끝점이 워커 지연으로 BAD가 된다,4eb1bd56,tests/gameplay_simulation_tests.cpp,../judgement.md#j02
 J03,P2,낮음,판정·게이지·자동 연주,LR2 실시간 플레이의 스킨 게이지 그래프가 초기값에서 멈춘다,a8140d67,tests/gameplay_simulation_tests.cpp,../judgement.md#j03
@@ -237,7 +237,7 @@ J06,P2,재생,판정·게이지·자동 연주,LR2 리플레이에서 HCN을 끝
 J07,P2,재생,판정·게이지·자동 연주,LR2 리플레이에서 끝난 POOR 판정이 다음 노트의 PGREAT 뒤로 밀린다,78f9fc67 8efc9b29 99ee2c92 8c50931f d6233778 fa62b3e6,tests/beatoraja_replay_codec_tests.cpp tests/chart_replay_persistence_tests.cpp tests/course_replay_capture_tests.cpp tests/gameplay_terminal_scene_fixture.cpp tests/realtime_gameplay_worker_tests.cpp tests/replay_playback_driver_tests.cpp,../judgement.md#j07
 J08,P2,낮음,판정·게이지·자동 연주,긴 HCN을 여러 레인에서 유지하면 기록한 Beatoraja 리플레이를 열 수 없다,37e193a9 fa62b3e6,tests/replay_playback_driver_tests.cpp,../judgement.md#j08
 J09,P2,재생,판정·게이지·자동 연주,Beatoraja의 긴 판정창에서 마지막 노트를 놓쳐도 HAZARD가 풀콤보로 끝난다,fb4c8fca 8497380b 3ae537a6 c9e38087,tests/gameplay_terminal_scene_fixture.cpp tests/realtime_gameplay_authority_policy_tests.cpp,../judgement.md#j09
-J10,P3,낮음,판정·게이지·자동 연주,곡 종료 후 마지막 판정 통계 때문에 워커가 같은 상태를 계속 발행한다,a8140d67,tests/gameplay_simulation_tests.cpp,../judgement.md#j10
+J10,P3,낮음,판정·게이지·자동 연주,곡 종료 후 마지막 판정 통계 때문에 워커가 같은 상태를 계속 발행한다,a8140d67 67228764,tests/gameplay_simulation_tests.cpp,../judgement.md#j10
 J11,P3,낮음,판정·게이지·자동 연주,Beatoraja 게이지 표본을 발행할 때마다 워커의 벡터가 재할당된다,439eaac2,tests/realtime_gameplay_worker_tests.cpp,../judgement.md#j11
 J12,P2,낮음,판정·게이지·자동 연주,LR2 자동 연주에서 같은 레인의 다음 LN이 앞선 판정을 지운다,4eb1bd56,tests/gameplay_simulation_tests.cpp,../judgement.md#j12
 J13,P2,재생,판정·게이지·자동 연주,시작 안내 중 눌렀다 뗀 키가 리플레이에서는 첫 노트로 채점된다,78f9fc67 8efc9b29 99ee2c92 8c50931f d6233778 05ac1b7d fa62b3e6 7874a49a 9111d6b8,tests/beatoraja_replay_codec_tests.cpp tests/chart_replay_persistence_tests.cpp tests/course_replay_capture_tests.cpp tests/gameplay_terminal_scene_fixture.cpp tests/realtime_gameplay_worker_tests.cpp tests/replay_playback_driver_tests.cpp,../judgement.md#j13
@@ -330,7 +330,7 @@ O01,P2,낮음,출력 장치·오디오 캐시,출력 전환과 복원이 모두 
 O02,P2,낮음,출력 장치·오디오 캐시,데스크톱에서 실행 중 연결한 출력 장치와 변경한 기본 장치를 다시 찾지 않는다,0939e04f 407cefef,tests/audio_backend_catalog_tests.cpp tests/audio_device_manager_tests.cpp,../audio-devices.md#o02
 O03,P2,이관,출력 장치·오디오 캐시,이름이 같은 출력 장치의 순서가 바뀌면 저장한 장치 ID가 다른 출력을 가리킨다,a4bb7050 bd254080 0939e04f,tests/app_settings_store_tests.cpp tests/audio_backend_catalog_tests.cpp tests/audio_device_manager_tests.cpp tests/settings_audio_video_model_tests.cpp,../audio-devices.md#o03
 O04,P2,낮음,출력 장치·오디오 캐시,저장한 장치를 찾지 못해 기본 출력으로 시작해도 채보 미리듣기는 없는 장치를 계속 연다,89e05f3a,tests/main_menu_preview_visuals_fixture.cpp tests/music_select_scene_preload_fixture.cpp,../audio-devices.md#o04
-O05,P2,낮음,출력 장치·오디오 캐시,스킨 음량만 바꿔도 시작할 때 열지 못한 장치로 전환을 다시 시도한다,03a57829,tests/audio_device_manager_tests.cpp tests/music_select_scene_export_preload_fixture.cpp,../audio-devices.md#o05
+O05,P2,낮음,출력 장치·오디오 캐시,스킨 음량만 바꿔도 시작할 때 열지 못한 장치로 전환을 다시 시도한다,03a57829 fd44a4a0,tests/audio_device_manager_tests.cpp tests/music_select_scene_export_preload_fixture.cpp tests/music_select_scene_export_preload_tests.py,../audio-devices.md#o05
 O06,P3,낮음,출력 장치·오디오 캐시,장치 설정을 고친 뒤에도 설정 화면을 다시 열면 시작 당시의 오류를 표시한다,03a57829 2badc36c,tests/audio_device_manager_tests.cpp tests/music_select_scene_export_preload_fixture.cpp tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp,../audio-devices.md#o06
 O07,P2,설정,출력 장치·오디오 캐시,데스크톱 출력 설정을 가져오면 iOS에서 지원하는 버퍼 크기도 적용할 수 없다,f634a1ed,tests/settings_audio_video_model_tests.cpp,../audio-devices.md#o07
 O08,P3,낮음,출력 장치·오디오 캐시,스킨 선곡을 스크롤할 때 이미 로드한 효과음도 매번 파일을 다시 찾는다,60ee94d5,tests/music_select_scene_sound_settings_fixture.cpp tests/music_select_system_sound_tests.cpp,../audio-devices.md#o08
@@ -414,12 +414,12 @@ R28,P2,낮음,점수·프로필·목표·Kombo,진행 중인 목표를 열어도
 S01,P2,설정,옵션·미리보기·화면 설정,9K·24K·48K의 레인 너비를 바꿀 수 없다,37011eb3,tests/app_settings_store_tests.cpp,../settings.md#s01
 S02,P2,설정,옵션·미리보기·화면 설정,배경 설정을 바꿔도 스킨 선곡의 BGA 표시와 다음 선택은 이전 상태를 따른다,3488bbbf 28498840,tests/app_settings_store_tests.cpp tests/music_select_event_controller_tests.cpp tests/music_select_property_projection_tests.cpp,../settings.md#s02
 S03,P2,낮음,옵션·미리보기·화면 설정,빈 스크래치 레인을 표시하도록 바꿔도 미리보기에서는 숨긴다,4094bf32 a9f31f3a,tests/builtin_renderer_characterization_tests.cpp tests/settings_preview_chart_tests.cpp tests/settings_scene_preview_authority_tests.cpp,../settings.md#s03
-S04,P3,낮음,옵션·미리보기·화면 설정,257번째 스크래치 없는 표를 선택하면 체크만 남고 설정은 사라진다,5212dc10 1ed61445,tests/app_settings_store_tests.cpp,../settings.md#s04
+S04,P3,낮음,옵션·미리보기·화면 설정,257번째 스크래치 없는 표를 선택하면 체크만 남고 설정은 사라진다,5212dc10 1ed61445 ce173fdb,tests/app_settings_store_tests.cpp tests/settings_gameplay_skin_initialization_contract_tests.py,../settings.md#s04
 S05,P3,설정,옵션·미리보기·화면 설정,잘못된 리플레이 자동 저장 인덱스가 다른 숫자로 조용히 변환된다,16f7bc68,tests/app_settings_store_tests.cpp,../settings.md#s05
 S06,P2,낮음,옵션·미리보기·화면 설정,스킨 선곡에서 코스가 금지한 옵션을 바꾸면 다른 곡의 설정까지 바뀐다,6a4198a0 734a5935 a8b7d247 489f8fc1,tests/main_menu_lane_cover_fixture.cpp tests/music_select_event_controller_tests.cpp tests/play_options_panel_view_tests.cpp,../settings.md#s06
 S07,P3,낮음,옵션·미리보기·화면 설정,고정 BPM 곡에서 BPM GUIDE만 켜도 보조 판정 경고가 나온다,6a4198a0 734a5935,tests/main_menu_lane_cover_fixture.cpp tests/music_select_event_controller_tests.cpp tests/play_options_panel_view_tests.cpp,../settings.md#s07
-S08,P2,낮음,옵션·미리보기·화면 설정,화면 자동 복원이 실패해도 이전 설정으로 돌아왔다고 안내한다,314741a7 a14e7574,tests/display_settings_manager_tests.cpp tests/sdl_display_backend_tests.cpp tests/settings_audio_video_model_tests.cpp tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp,../settings.md#s08
-S09,P2,낮음,옵션·미리보기·화면 설정,시간 만료로 화면 설정이 복구돼도 드롭다운에는 취소된 값이 남는다,a14e7574,tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp,../settings.md#s09
+S08,P2,낮음,옵션·미리보기·화면 설정,화면 자동 복원이 실패해도 이전 설정으로 돌아왔다고 안내한다,314741a7 a14e7574 dd772995,tests/display_settings_manager_tests.cpp tests/sdl_display_backend_tests.cpp tests/settings_audio_video_model_tests.cpp tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp tests/settings_event_lifetime_extract.py tests/settings_event_lifetime_fixture.cpp,../settings.md#s08
+S09,P2,낮음,옵션·미리보기·화면 설정,시간 만료로 화면 설정이 복구돼도 드롭다운에는 취소된 값이 남는다,a14e7574 dd772995,tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp tests/settings_event_lifetime_extract.py tests/settings_event_lifetime_fixture.cpp,../settings.md#s09
 S10,P3,낮음,옵션·미리보기·화면 설정,15초가 지난 뒤에도 만료 처리가 실행되기 전까지 화면 설정을 확정할 수 있다,314741a7,tests/display_settings_manager_tests.cpp tests/sdl_display_backend_tests.cpp tests/settings_audio_video_model_tests.cpp,../settings.md#s10
 S11,P2,낮음,옵션·미리보기·화면 설정,오디오·화면 설정 파일을 쓰지 못해도 저장 성공으로 안내한다,88377d8f,tests/settings_audio_video_model_tests.cpp tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp,../settings.md#s11
 S12,P2,낮음,옵션·미리보기·화면 설정,같은 화면 방향에서 창 크기나 출력 경로가 바뀌면 입력 중인 값이 사라진다,ec7fa311 ffbead38 820003c9 fe4ef2e3 9f356876,tests/settings_rotation_edit_tests.py tests/settings_sound_set_lifecycle_fixture.cpp tests/text_input_box_tests.cpp tests/ui_scale_tests.py,../settings.md#s12
@@ -427,7 +427,7 @@ S13,P3,낮음,옵션·미리보기·화면 설정,현재 오디오 장치나 모
 S14,P3,낮음,옵션·미리보기·화면 설정,세로 화면의 오디오·디스플레이 드롭다운이 없는 탭 열의 너비까지 차감한다,e4f602b0,tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp,../settings.md#s14
 S15,P3,낮음,옵션·미리보기·화면 설정,미리보기 차트에 투명 노트가 없어 표시 설정을 레인에서 확인할 수 없다,a9f31f3a,tests/builtin_renderer_characterization_tests.cpp tests/settings_preview_chart_tests.cpp,../settings.md#s15
 S16,P3,낮음,옵션·미리보기·화면 설정,미리보기와 보정을 처음 열 때 플레이 시뮬레이션을 두 번 만든다,f2bfc89c,tests/playfield_presentation_coordinator_tests.cpp tests/settings_preview_input_extract.py,../settings.md#s16
-S17,P3,낮음,옵션·미리보기·화면 설정,수동 미리보기에서 한 프레임에 터치 레이아웃을 다섯 번 만든다,d0f0f992 a9f31f3a,tests/builtin_renderer_characterization_tests.cpp tests/settings_preview_chart_tests.cpp,../settings.md#s17
+S17,P3,낮음,옵션·미리보기·화면 설정,수동 미리보기에서 한 프레임에 터치 레이아웃을 다섯 번 만든다,d0f0f992 a9f31f3a 65471328,tests/builtin_renderer_characterization_tests.cpp tests/custom_touch_cancel_extract.py tests/custom_touch_cancel_fixture.cpp tests/settings_preview_chart_tests.cpp,../settings.md#s17
 S18,P3,설정,옵션·미리보기·화면 설정,잘못된 재생 방식 번호가 정상적인 타임 스트레치 옵션으로 바뀐다,16f7bc68,tests/app_settings_store_tests.cpp,../settings.md#s18
 S19,P3,낮음,옵션·미리보기·화면 설정,고밀도 보정에서 렌더 한 번에 노트 상태 배열 576 KiB를 새로 채운다,a9f31f3a,tests/builtin_renderer_characterization_tests.cpp tests/settings_preview_chart_tests.cpp,../settings.md#s19
 S20,P3,낮음,옵션·미리보기·화면 설정,음량만 바꿔도 모든 디스플레이의 지원 모드를 다시 조회한다,e4f602b0,tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp,../settings.md#s20
@@ -458,11 +458,11 @@ U05,P2,낮음,결과 화면·기록 창·이미지,실패한 코스 곡의 상�
 U06,P2,낮음,결과 화면·기록 창·이미지,원격 14키의 양쪽 랜덤 옵션이 모두 NORMAL 필터로 들어간다,797e37b5,tests/replay_record_filters_tests.cpp tests/result_record_summary_tests.cpp,../results.md#u06
 U07,P3,낮음,결과 화면·기록 창·이미지,기록 목록에서 AAA로 보이는 점수가 AAA 필터로 사라진다,797e37b5,tests/replay_record_filters_tests.cpp tests/result_record_summary_tests.cpp,../results.md#u07
 U08,P3,낮음,결과 화면·기록 창·이미지,시각 정보 없는 구형 로컬 기록에 IR 기록이라고 표시한다,3d4a8a5e,tests/result_record_list_view_tests.cpp,../results.md#u08
-U09,P2,낮음,결과 화면·기록 창·이미지,기록 창을 닫은 뒤에도 전체 목록과 게이지 이력이 세 벌씩 남는다,84b2d442,tests/replay_record_filters_tests.cpp tests/replay_records_modal_tests.cpp,../results.md#u09
-U10,P3,낮음,결과 화면·기록 창·이미지,스킨 선곡에서 기록 창을 한 번 열면 닫은 뒤에도 매 갱신마다 옵션 페이지 배치를 다시 계산한다,84b2d442,tests/replay_record_filters_tests.cpp tests/replay_records_modal_tests.cpp,../results.md#u10
+U09,P2,낮음,결과 화면·기록 창·이미지,기록 창을 닫은 뒤에도 전체 목록과 게이지 이력이 세 벌씩 남는다,84b2d442 7ce52cf2,tests/main_menu_records_lifecycle_fixture.cpp tests/main_menu_records_lifecycle_tests.py tests/replay_record_filters_tests.cpp tests/replay_records_modal_tests.cpp,../results.md#u09
+U10,P3,낮음,결과 화면·기록 창·이미지,스킨 선곡에서 기록 창을 한 번 열면 닫은 뒤에도 매 갱신마다 옵션 페이지 배치를 다시 계산한다,84b2d442 7ce52cf2,tests/main_menu_records_lifecycle_fixture.cpp tests/main_menu_records_lifecycle_tests.py tests/replay_record_filters_tests.cpp tests/replay_records_modal_tests.cpp,../results.md#u10
 U11,P2,낮음,결과 화면·기록 창·이미지,리플레이가 없는 MIRROR 기록을 열면 결과와 사진에 NORMAL이 표시된다,a9e3188f,tests/remote_result_scene_tests.cpp tests/result_skin_export_fixture.cpp,../results.md#u11
-U12,P2,낮음,결과 화면·기록 창·이미지,코스 중단 확인창 위에서 다음 곡 버튼을 누를 수 있다,a06cf363,tests/result_skin_export_fixture.cpp tests/result_skin_ir_scene_fixture.cpp tests/result_skin_timeout_extract.py tests/result_skin_timeout_fixture.cpp,../results.md#u12
-U13,P2,낮음,결과 화면·기록 창·이미지,랭킹이나 코스 중단 확인창을 보는 도중 스킨 시간이 끝나면 자동으로 나간다,a06cf363 a193ca4b,tests/result_skin_export_fixture.cpp tests/result_skin_ir_scene_fixture.cpp tests/result_skin_timeout_extract.py tests/result_skin_timeout_fixture.cpp,../results.md#u13
+U12,P2,낮음,결과 화면·기록 창·이미지,코스 중단 확인창 위에서 다음 곡 버튼을 누를 수 있다,a06cf363 65471328,tests/custom_touch_cancel_extract.py tests/custom_touch_cancel_fixture.cpp tests/result_skin_export_fixture.cpp tests/result_skin_ir_scene_fixture.cpp tests/result_skin_timeout_extract.py tests/result_skin_timeout_fixture.cpp,../results.md#u12
+U13,P2,낮음,결과 화면·기록 창·이미지,랭킹이나 코스 중단 확인창을 보는 도중 스킨 시간이 끝나면 자동으로 나간다,a06cf363 a193ca4b 65471328 1f014776,tests/custom_touch_cancel_extract.py tests/custom_touch_cancel_fixture.cpp tests/kombo_result_input_fixture.cpp tests/kombo_scene_tests.py tests/result_skin_export_fixture.cpp tests/result_skin_ir_scene_fixture.cpp tests/result_skin_timeout_extract.py tests/result_skin_timeout_fixture.cpp,../results.md#u13
 U14,P2,낮음,결과 화면·기록 창·이미지,시작에 성공한 결과 스킨이 도중에 실패하면 기본 점수표가 나오지 않는다,8f2ee6bb,tests/result_presentation_model_tests.cpp tests/result_skin_timeout_extract.py tests/result_skin_timeout_fixture.cpp,../results.md#u14
 U15,P3,낮음,결과 화면·기록 창·이미지,빈 구간 뒤의 마지막 게이지 값이 원격 결과와 사진에서 사라진다,0374e297,tests/result_gauge_history_tests.cpp tests/result_image_exporter_partial_tests.cpp tests/result_presentation_model_tests.cpp tests/result_skin_export_fixture.cpp,../results.md#u15
 U16,P2,낮음,결과 화면·기록 창·이미지,연습에서 한 회차를 골라도 사진에는 첫 그룹 합산 통계가 들어간다,a9e3188f,tests/remote_result_scene_tests.cpp tests/result_skin_export_fixture.cpp,../results.md#u16
