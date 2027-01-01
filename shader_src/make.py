@@ -113,6 +113,10 @@ def compile_all_shaders():
         dst = "../shaders/spirv/" + fs_shader.replace(".sc", ".bin")
         if should_recompile_shader(fs_shader, dst):
             compile_shader(fs_shader, dst, "f", "windows", "spirv")
+        dst = "../shaders/glsl/" + fs_shader.replace(".sc", ".bin")
+        if should_recompile_shader(fs_shader, dst):
+            # bgfx's desktop OpenGL backend requires GL 4.3 or later.
+            compile_shader(fs_shader, dst, "f", "linux", "430")
         dst = "../shaders/essl/" + fs_shader.replace(".sc", ".bin")
         if essl_shader_needs_recompile(fs_shader, dst):
             # shaderc 1.18.129 corrupts some ESSL 100/300 float constants into
@@ -136,6 +140,9 @@ def compile_all_shaders():
         dst = "../shaders/spirv/" + vs_shader.replace(".sc", ".bin")
         if should_recompile_shader(vs_shader, dst):
             compile_shader(vs_shader, dst, "v", "windows", "spirv")
+        dst = "../shaders/glsl/" + vs_shader.replace(".sc", ".bin")
+        if should_recompile_shader(vs_shader, dst):
+            compile_shader(vs_shader, dst, "v", "linux", "430")
         dst = "../shaders/essl/" + vs_shader.replace(".sc", ".bin")
         if essl_shader_needs_recompile(vs_shader, dst):
             # shaderc 1.18.129 corrupts some ESSL 100/300 float constants into
@@ -155,6 +162,7 @@ if __name__ == "__main__":
     if len(args) > 0 and args[0] == "clean":
         shutil.rmtree("../shaders/metal", ignore_errors=True)
         shutil.rmtree("../shaders/spirv", ignore_errors=True)
+        shutil.rmtree("../shaders/glsl", ignore_errors=True)
         shutil.rmtree("../shaders/essl", ignore_errors=True)
         shutil.rmtree("../shaders/dx11", ignore_errors=True)
     else:

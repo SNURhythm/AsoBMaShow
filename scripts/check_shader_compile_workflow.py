@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as temp_dir:
     shader_source = sandbox / "shader_src"
     shader_source.mkdir()
     shader_root = sandbox / "shaders"
-    backends = ("metal", "spirv", "essl", "dx11")
+    backends = ("metal", "spirv", "essl", "dx11", "glsl")
     for backend in backends:
         output = shader_root / backend
         output.mkdir(parents=True)

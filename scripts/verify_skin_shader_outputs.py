@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import NoReturn
 
 
-KNOWN_BACKENDS = ("metal", "spirv", "essl", "dx11")
+# Preserve the existing pinned gameplay manifest's explicit backend set.
+MANIFEST_BACKENDS = ("metal", "spirv", "essl", "dx11")
+KNOWN_BACKENDS = (*MANIFEST_BACKENDS, "glsl")
 PINNED_BEATORAJA_COMMIT = "ad42f56c4658e968f93b24bf23440fe51cb9878e"
 GIT_EXECUTABLE_ENV = "ASOBMASHOW_GIT_EXECUTABLE"
 
@@ -131,7 +133,7 @@ def parse_arguments() -> argparse.Namespace:
     selection.add_argument("--all-gameplay-programs", action="store_true")
     parser.add_argument(
         "--require-backends",
-        default=",".join(KNOWN_BACKENDS),
+        default=",".join(MANIFEST_BACKENDS),
         help="comma-separated backend directories",
     )
     manifest = parser.add_mutually_exclusive_group()

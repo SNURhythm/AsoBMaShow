@@ -14,6 +14,21 @@ VERIFY_SHADER_OUTPUTS = ROOT / "scripts/verify_skin_shader_outputs.py"
 
 
 class WindowsSkinShaderArtifactTests(unittest.TestCase):
+    def test_desktop_renderer_fallbacks_ship_all_shader_stages(self):
+        sources = ROOT / "shader_src"
+        for backend in ("dx11", "spirv", "glsl"):
+            for source in sources.rglob("[fv]s_*.sc"):
+                if source.name.endswith("def.sc"):
+                    continue
+                path = ROOT / "shaders" / backend / source.relative_to(sources).with_suffix(".bin")
+                with self.subTest(shader=path):
+                    data = path.read_bytes()
+                    self.assertGreater(len(data), 16)
+                    self.assertEqual(data[:3], b"VSH" if source.name.startswith("vs_") else b"FSH")
+                    if backend == "glsl":
+                        self.assertIn(b"#version 430", data)
+                        self.assertNotIn(b"(-1.0/0.0)", data)
+
     def test_incremental_compilation_tracks_varying_nested_includes_and_options(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -102,7 +117,7 @@ class WindowsSkinShaderArtifactTests(unittest.TestCase):
             root = Path(directory)
             files = ("vs_skin_quad", "fs_skin_quad", "fs_skin_distance_field",
                      "vs_skin_yuvrgb", "fs_skin_yuvrgb", "fs_skin_video_nv12")
-            backends = ("metal", "spirv", "essl", "dx11")
+            backends = ("metal", "spirv", "essl", "dx11", "glsl")
             (root / "shader_src").mkdir()
             for stem in files:
                 (root / f"shader_src/{stem}.sc").write_bytes(b"source")
@@ -113,7 +128,8 @@ class WindowsSkinShaderArtifactTests(unittest.TestCase):
                     (folder / f"{stem}.bin").write_bytes(b"shader")
             def check():
                 return subprocess.run([sys.executable, str(VERIFY_SHADER_OUTPUTS), "--root", directory,
-                                       "--all-gameplay-programs"], text=True, capture_output=True)
+                                       "--all-gameplay-programs", "--require-backends", ",".join(backends)],
+                                      text=True, capture_output=True)
             result = check()
             self.assertEqual(0, result.returncode, result.stderr)
             for backend in backends:
