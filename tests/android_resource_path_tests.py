@@ -22,11 +22,13 @@ class AndroidResourcePathTests(unittest.TestCase):
         signatures = ["private String resolveDocumentId(", "private String findChildDocumentId(",
                       "static void requireChartFilesCursor(", "public String clearTransientTreeFileCache(",
                       "private String normalizeRelativePath(", "public String listTreeTextFiles(",
-                      "public String cacheTreeDirectory(", "public String releaseTreePermission("]
+                      "public String cacheTreeDirectory(", "public String releaseTreePermission(",
+                      "public String deferTreePermissionRelease(", "public String pendingTreePermissionReleases("]
         for optional in ["private String readResourceDirectory("]:
             if optional in activity:
                 signatures.append(optional)
         methods = "\n".join(method(activity, signature) for signature in signatures).replace("org.json.JSONArray", "JsonNames")
+        methods = methods.replace("org.json.JSONObject", "JsonObject")
         fixture = (ROOT / "tests/java/AndroidResourcePathFixture.java").read_text()
         helper = JAVA / "ResourceDirectoryCache.java"
         fields = "private final ResourceDirectoryCache resourceDirectoryCache = new ResourceDirectoryCache();" if helper.exists() else ""

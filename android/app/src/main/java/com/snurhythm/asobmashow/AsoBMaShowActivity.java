@@ -3319,6 +3319,16 @@ public class AsoBMaShowActivity extends SDLActivity {
         };
     }
 
+    public String deferTreePermissionRelease(String uri, String root) {
+        return getSharedPreferences("pending-tree-releases", MODE_PRIVATE).edit()
+                .putString(uri, root).commit() ? SUCCESS_RESULT : ERROR_PREFIX + "Could not remember folder removal.";
+    }
+
+    public String pendingTreePermissionReleases() {
+        return new org.json.JSONObject(getSharedPreferences("pending-tree-releases", MODE_PRIVATE)
+                .getAll()).toString();
+    }
+
     public String releaseTreePermission(String uri) {
         try {
             Uri tree = Uri.parse(uri);
@@ -3329,7 +3339,8 @@ public class AsoBMaShowActivity extends SDLActivity {
                 chartIdsByTree.remove(uri);
                 resourceDirectoryCache.forgetTree(cacheKey(tree, ""));
             }
-            return SUCCESS_RESULT;
+            return getSharedPreferences("pending-tree-releases", MODE_PRIVATE).edit()
+                    .remove(uri).commit() ? SUCCESS_RESULT : ERROR_PREFIX + "Could not record folder release.";
         } catch (RuntimeException error) {
             return ERROR_PREFIX + "Could not release folder access.";
         }

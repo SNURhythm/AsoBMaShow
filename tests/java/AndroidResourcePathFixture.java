@@ -7,6 +7,22 @@ public final class AndroidResourcePathFixture {
     private static final String ERROR_PREFIX = "ERROR:", SUCCESS_RESULT = "OK";
     private static class Intent { static final int FLAG_GRANT_READ_URI_PERMISSION = 1; }
     boolean hasPersistedReadPermission(Uri uri) { return resolver.persisted; }
+    static final int MODE_PRIVATE = 0;
+    static class Preferences {
+        Map<String, String> pending = new HashMap<>();
+        Preferences edit() { return this; }
+        Preferences putString(String uri, String root) { pending.put(uri, root); return this; }
+        Preferences remove(String uri) { pending.remove(uri); return this; }
+        Map<String, String> getAll() { return pending; }
+        boolean commit() { return true; }
+    }
+    static class JsonObject {
+        final Map<String, String> values;
+        JsonObject(Map<String, String> values) { this.values = values; }
+        public String toString() { return values.toString(); }
+    }
+    Preferences store = new Preferences();
+    Preferences getSharedPreferences(String name, int mode) { return store; }
     private static final class JsonNames {
         final List<String> names = new ArrayList<>();
         JsonNames() {}
@@ -111,7 +127,11 @@ public final class AndroidResourcePathFixture {
     }
 
     private static void testReleaseClearsOnlyRemovedChartIndex() {
+        var original = new AndroidResourcePathFixture();
+        check(original.deferTreePermissionRelease("tree", "root").equals(SUCCESS_RESULT), "Saved release");
         var f = new AndroidResourcePathFixture();
+        f.store = original.store;
+        check(f.pendingTreePermissionReleases().equals("{tree=root}"), "Pending release survives restart");
         f.chartIdsByTree.put("tree", Map.of("first.bms", "stale"));
         f.chartIdsByTree.put("other", Map.of("second.bms", "retained"));
         f.resourceDirectoryCache.rememberAlias("tree:asset", "old");
@@ -119,6 +139,7 @@ public final class AndroidResourcePathFixture {
         f.resourceDirectoryCache.remember("tree:root", new ResourceDirectoryCache.Directory(null));
         f.resourceDirectoryCache.remember("other:root", new ResourceDirectoryCache.Directory(null));
         check(f.releaseTreePermission("tree").equals(SUCCESS_RESULT), "Released tree");
+        check(f.pendingTreePermissionReleases().equals("{}"), "Released tree leaves the pending set");
         check(!f.chartIdsByTree.containsKey("tree") && f.chartIdsByTree.containsKey("other")
                 && f.resourceDirectoryCache.alias("tree:asset") == null && f.resourceDirectoryCache.get("tree:root") == null
                 && f.resourceDirectoryCache.alias("other:asset").equals("other") && f.resourceDirectoryCache.get("other:root") != null,

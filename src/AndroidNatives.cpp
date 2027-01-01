@@ -180,6 +180,7 @@ constexpr const char *kSuccessResult = "__OK__";
 constexpr const char *kPendingImportResult = "__PENDING_ARCHIVE_IMPORT__";
 
 android_tree_access::Registry gAndroidTrees;
+std::atomic_bool gRestoreTreeReleases{true};
 std::mutex gExternalActivityPauseMutex;
 std::condition_variable gExternalActivityPauseCv;
 unsigned gExternalActivityPauseRequests = 0;
@@ -1913,15 +1914,44 @@ void RetireAndroidChartFolder(const std::filesystem::path &rootPath,
   std::string id;
   std::filesystem::path relative;
   if (splitAndroidTreePath(rootPath, id, relative) && relative.empty() &&
-      id == stable_hash::hex64(stable_hash::fnv1a64(treeUri)))
+      id == stable_hash::hex64(stable_hash::fnv1a64(treeUri))) {
+    std::string error;
+    const auto result = callActivityStringMethod2("deferTreePermissionRelease",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        treeUri.c_str(), rootPath.generic_string().c_str(), error);
+    if (!error.empty() || result != kSuccessResult)
+      SDL_Log("Could not persist pending Android tree cleanup");
     gAndroidTrees.retire(id, treeUri);
+  }
 }
 
-bool AndroidTreeReleasesPending() { return gAndroidTrees.pending(); }
+bool AndroidTreeReleasesPending() {
+  return gRestoreTreeReleases.load() || gAndroidTrees.pending();
+}
 
 void ReleaseUnusedAndroidTrees(ChartRepository &repository,
                                const android_tree_access::ProfileUsers &users,
                                std::stop_token stop) {
+  if (gRestoreTreeReleases.load()) {
+    std::string error;
+    const auto encoded = callActivityStringMethod("pendingTreePermissionReleases",
+        "()Ljava/lang/String;", nullptr, error);
+    const auto pending = nlohmann::json::parse(encoded, nullptr, false);
+    if (!error.empty() || !pending.is_object()) return;
+    for (const auto &[uri, saved] : pending.items()) {
+      if (!saved.is_string() || !uri.starts_with("content://")) continue;
+      const std::filesystem::path root(saved.get<std::string>());
+      std::filesystem::path relative;
+      std::string id;
+      if (!splitAndroidTreePath(root, id, relative) || !relative.empty() ||
+          id != stable_hash::hex64(stable_hash::fnv1a64(uri))) continue;
+      // The journal identifies candidates only. Check all current users again.
+      gAndroidTrees.remember(id, uri, root);
+      gAndroidTrees.retire(id, uri);
+    }
+    gRestoreTreeReleases = false;
+  }
+  if (!gAndroidTrees.pending()) return;
   auto session = repository.OpenSession();
   if (!session) return;
   for (const auto &candidate : gAndroidTrees.candidates()) {
