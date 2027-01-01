@@ -241,6 +241,29 @@ bool testBuiltInPracticeCapturesGeneratedModifierSeed() {
                 "built-in practice provenance captures the generated seed");
 }
 
+bool testWatchSettingsSurviveResultReplay() {
+  StartOptions watch;
+  watch.autoKeySound = true;
+  watch.replayData = std::make_shared<ReplayData>();
+  watch.touchVisualizationEnabled = false;
+  watch.replayGhostRenderingEnabled = false;
+  const auto saved = replayWatchOptionsForResult(watch);
+  StartOptions again;
+  applyReplayProvenanceToStartOptions(again, *watch.replayData);
+  saved.applyTo(again);
+  if (!expect(again.autoKeySound && again.touchVisualizationEnabled == false &&
+                  again.replayGhostRenderingEnabled == false,
+              "watching again retains explicit hidden overlays and automatic keysounds")) {
+    return false;
+  }
+  watch.replayData.reset();
+  StartOptions firstWatch;
+  replayWatchOptionsForResult(watch).applyTo(firstWatch);
+  return expect(!firstWatch.autoKeySound && !firstWatch.touchVisualizationEnabled &&
+                    !firstWatch.replayGhostRenderingEnabled,
+                "live play does not override the first Watch settings");
+}
+
 bool testCourseRetrySameUsesValidatedSetupWithoutReplayInput() {
   auto session = std::make_shared<CoursePlaySession>();
   session->autoKeySound = true;
@@ -335,6 +358,7 @@ int main() {
       !testRetainedSkinMenuAttemptProjectsCompleteRetryOptions() ||
       !testBuiltInPracticeAppliesConfiguredViewerModifiers() ||
       !testBuiltInPracticeCapturesGeneratedModifierSeed() ||
+      !testWatchSettingsSurviveResultReplay() ||
       !testCourseRetrySameUsesValidatedSetupWithoutReplayInput()) {
     return 1;
   }

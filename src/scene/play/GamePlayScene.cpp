@@ -7462,7 +7462,7 @@ void GamePlayScene::scheduleResultTransition(std::uint64_t delayMillis) {
                           .targetScore = activeSkinIrTarget->score,
                           .delta = state->getScore() - activeSkinIrTarget->score}}
                     : std::nullopt,
-                skinIrPreviousUserRank),
+                skinIrPreviousUserRank, replayWatchOptionsForResult(options)),
             false);
         return false;
       };

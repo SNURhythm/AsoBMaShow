@@ -585,7 +585,7 @@ ResultScene::ResultScene(
     std::optional<std::int64_t> currentScorePlayedAtUnixMillis,
     bool guidedAccessReminderSkipped,
     std::optional<ResultPacemakerData> customSkinTargetOverride,
-    std::optional<int> previousIrRank)
+    std::optional<int> previousIrRank, ReplayWatchOptions watchOptions)
     : Scene(context),
       source(LocalResultSource{
           .meta = meta,
@@ -604,6 +604,7 @@ ResultScene::ResultScene(
                   : std::nullopt,
           .persistenceOptions = persistenceOptions,
           .practiceOptions = std::move(practiceOptions),
+          .watchOptions = watchOptions,
           .courseOptions = std::move(courseOptions),
           .tableContext = std::move(tableContext),
           .ownedReusableRetryChart = std::move(ownedReusableRetryChart),
@@ -3893,7 +3894,6 @@ void ResultScene::startReplay() {
         auto replayData = std::make_shared<ReplayData>(replaySource);
         StartOptions replayOptions{
             .startPosition = 0,
-            .autoKeySound = false,
             .autoPlay = false,
             .gaugeType = replayData->initialGaugeType,
             .gaugeAutoShift = replayData->gaugeAutoShift,
@@ -3902,6 +3902,7 @@ void ResultScene::startReplay() {
         };
         applyResultTableContext(replayOptions, local->tableContext);
         applyReplayProvenanceToStartOptions(replayOptions, *replayData);
+        local->watchOptions.applyTo(replayOptions);
         replayOptions.returnScene = local->practiceOptions.returnScene;
         context.sceneManager->changeScene(
             std::make_unique<GamePlayScene>(context, std::move(replayChart),
@@ -4101,7 +4102,7 @@ void ResultScene::startCourseReplay() {
   replaySession->constraints = constraintSettings.rules;
   replaySession->requestedPlayOption = replayData->requestedPlayOption;
   replaySession->assistOption = replayData->assistOption;
-  replaySession->autoKeySound = false;
+  replaySession->autoKeySound = local->courseOptions.session->autoKeySound;
   replaySession->courseReplayPlayback = true;
   replaySession->modernCourseAttemptId =
       local->courseOptions.session->modernCourseAttemptId;

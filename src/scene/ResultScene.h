@@ -199,6 +199,7 @@ struct LocalResultSource {
   std::optional<ResultPreviousBestData> previousLampBest;
   ResultPersistenceOptions persistenceOptions;
   ResultPracticeOptions practiceOptions;
+  ReplayWatchOptions watchOptions;
   ResultCourseOptions courseOptions;
   ResultTableContext tableContext;
   std::unique_ptr<bms_parser::Chart> ownedReusableRetryChart;
@@ -304,7 +305,8 @@ public:
           std::nullopt,
       bool guidedAccessReminderSkipped = false,
       std::optional<ResultPacemakerData> customSkinTargetOverride = std::nullopt,
-      std::optional<int> previousIrRank = std::nullopt);
+      std::optional<int> previousIrRank = std::nullopt,
+      ReplayWatchOptions watchOptions = {});
   ResultScene(ApplicationContext &context, ResultRemoteOptions remote);
   ~ResultScene() override;
 

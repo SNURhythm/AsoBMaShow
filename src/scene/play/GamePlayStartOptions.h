@@ -119,6 +119,27 @@ struct StartOptions {
   bool guidedAccessReminderSkipped = false;
 };
 
+// Watch preferences belong to the viewing session, outside the saved score.
+struct ReplayWatchOptions {
+  bool autoKeySound = false;
+  std::optional<bool> touchVisualizationEnabled;
+  std::optional<bool> replayGhostRenderingEnabled;
+
+  void applyTo(StartOptions &options) const {
+    options.autoKeySound = autoKeySound;
+    options.touchVisualizationEnabled = touchVisualizationEnabled;
+    options.replayGhostRenderingEnabled = replayGhostRenderingEnabled;
+  }
+};
+
+[[nodiscard]] inline ReplayWatchOptions
+replayWatchOptionsForResult(const StartOptions &options) {
+  if (!options.replayData) return {};
+  return {.autoKeySound = options.autoKeySound,
+          .touchVisualizationEnabled = options.touchVisualizationEnabled,
+          .replayGhostRenderingEnabled = options.replayGhostRenderingEnabled};
+}
+
 [[nodiscard]] inline std::optional<long long>
 practiceMenuSelectedOptionSeed(
     bool preserveSeeds, const std::optional<std::string> &configuredOption,
