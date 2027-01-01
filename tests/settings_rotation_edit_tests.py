@@ -17,6 +17,8 @@ class SettingsRotationEditTests(unittest.TestCase):
                                    "void SettingsScene::closeAppearanceColorPopup()")
         methods += "\n" + extract((root / "src/view/ScrollView.cpp").read_text(),
                                    "void ScrollView::setContentView(View *view)")
+        methods += "\n" + extract((root / "src/scene/SettingsSceneLayout.cpp").read_text(),
+                                   "std::function<void()> SettingsScene::captureLayoutEdit()")
         text_input = (root / "src/view/TextInputBox.cpp").read_text()
         for signature in ("void TextInputBox::endEditing()",
                           "void TextInputBox::finishEditing()",
@@ -61,6 +63,15 @@ struct ScrollView : View {
 struct TextInputBox : View {
   bool isSelected = true;
   std::string draft = "37";
+  size_t cursor = 1, anchor = 2;
+  struct Draft { std::string text; size_t cursor, anchor; };
+  Draft editingDraft() const { return {draft, cursor, anchor}; }
+  void restoreEditingDraft(const Draft &value) {
+    isSelected = true;
+    draft = value.text;
+    cursor = value.cursor;
+    anchor = value.anchor;
+  }
   std::vector<std::function<void(const std::string &)>> onEditingFinishedCallbacks;
   bool getSelected() const { return isSelected; }
   std::string getText() const { return draft; }
@@ -84,9 +95,64 @@ struct SettingsScene {
   OverlayPortal *overlayPortal = nullptr;
   void closeAppearanceColorPopup();
   void onPresentationOrientationWillChange();
+  std::function<void()> captureLayoutEdit();
+  struct Context {
+    struct Profile {
+      std::string id = "player";
+      Profile &activeProfile() { return *this; }
+    } profileManager;
+    struct Settings {
+      bool bluetooth = false, visibleTimeUseMilliseconds = false;
+      bool bluetoothAudioTimingActive() const { return bluetooth; }
+    } settings;
+  } context;
+  std::string layoutEditProfile = "player";
+  bool layoutEditBluetooth = false, layoutEditMilliseconds = false;
+  TextInputBox *visibleTimeInput{}, *bgaBrightnessInput{}, *bgaBlurInput{},
+      *noteStartPositionInput{}, *prepMetronomeMaxDurationInput{}, *offsetInput{},
+      *visualOffsetInput{}, *tableUrlInput{}, *profileCreateNameInput{},
+      *irServerOriginInput{}, *irApiKeyInput{};
+  struct Volume { TextInputBox *input; int member; };
+  std::vector<Volume> volumeInputs;
 };
 PRODUCTION_METHODS
 int main() {
+  for (bool newRoute : {false, true}) {
+    SettingsScene scene;
+    scene.context.settings.bluetooth = newRoute;
+    for (auto field : {&scene.visibleTimeInput, &scene.bgaBrightnessInput,
+                       &scene.offsetInput, &scene.visualOffsetInput}) {
+      TextInputBox old, replacement;
+      old.draft = "600";
+      replacement.isSelected = false;
+      replacement.cursor = replacement.anchor = 0;
+      *field = &old;
+      const auto restore = scene.captureLayoutEdit();
+      *field = &replacement;
+      const bool routeSpecific = field == &scene.offsetInput || field == &scene.visualOffsetInput;
+      if (restore) restore();
+      if (replacement.isSelected != (!newRoute || !routeSpecific)) return 10;
+      if (replacement.isSelected && (replacement.draft != "600" ||
+          replacement.cursor != 1 || replacement.anchor != 2)) return 11;
+      *field = nullptr;
+    }
+    TextInputBox old, other, replacement;
+    replacement.isSelected = other.isSelected = false;
+    old.draft = "49";
+    scene.volumeInputs = {{&old, 3}};
+    const auto restore = scene.captureLayoutEdit();
+    scene.volumeInputs = {{&other, 1}, {&replacement, 3}};
+    if (!restore) return 12;
+    restore();
+    if (!replacement.isSelected || replacement.draft != "49" || other.isSelected) return 13;
+    scene.volumeInputs.clear();
+    scene.visibleTimeInput = &old;
+    scene.context.settings.visibleTimeUseMilliseconds = true;
+    if (scene.captureLayoutEdit()) return 14;
+    scene.context.settings.visibleTimeUseMilliseconds = false;
+    scene.context.profileManager.id = "new player";
+    if (scene.captureLayoutEdit()) return 15;
+  }
   // Cover a plain child, settings scroll content, and nested preview content.
   for (int scrollDepth = 0; scrollDepth <= 2; ++scrollDepth) {
     View root;

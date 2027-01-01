@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <array>
 #include <stop_token>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -521,6 +522,9 @@ private:
   int lastSafeBottom = -1;
   int lastSafeRight = -1;
   SettingsTab lastLaidOutTab = SettingsTab::Profile;
+  std::string layoutEditProfile;
+  bool layoutEditBluetooth = false;
+  bool layoutEditMilliseconds = false;
   std::uint64_t observedLibraryRevision = 0;
   std::unique_ptr<SettingsAudioVideoSession> audioVideoSession;
   player_settings::AudioSettings audioDraft;
@@ -547,6 +551,7 @@ private:
 
   void initView();
   void resetViewState();
+  std::function<void()> captureLayoutEdit();
   void ensureLayoutUpToDate();
   void styleVisibilityButton(Button *button, TextView *text, bool visible);
   View *buildScratchLanePositionControl(const settings_scene::LayoutMetrics &metrics);

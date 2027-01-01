@@ -1,6 +1,7 @@
 #define ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS 1
 #include <atomic>
 #include <cassert>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <map>
@@ -133,6 +134,7 @@ struct SettingsScene {
     }
   }
   void resetViewState();
+  std::function<void()> captureLayoutEdit() { return {}; }
   void ensureLayoutUpToDate();
   void applyPendingSoundSetFolderPick();
 };
