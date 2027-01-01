@@ -23,6 +23,8 @@ struct StatusView {
 };
 struct TestSoundSession {
   bool played = true;
+  audio::ApplyResult streamResult;
+  audio::ApplyResult applyStreamIntent(const player_settings::AudioSettings &) { return streamResult; }
   bool playTestSound() { return played; }
   std::optional<audio::Volumes> applied;
   audio::ApplyResult applyVolumes(float master, float bgm, float keysound, float menu, float gameplay) {
@@ -39,6 +41,7 @@ public:
   using VolumeMember = float audio::Volumes::*;
   struct {
     struct { player_settings::AudioVideoSettings audioVideo; } settings;
+    audio::ApplyResult audioStartupApplyResult;
   } context;
   player_settings::AudioSettings audioDraft;
   void syncVolumeInputText(bool) {}
@@ -61,6 +64,23 @@ public:
 
 void require(bool condition, const char *message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+void testOnlyAWorkingStreamClearsStartupWarning() {
+  SettingsScene scene;
+  auto &startup = scene.context.audioStartupApplyResult;
+  startup = {.status = audio::ApplyStatus::Unsupported, .message = "missing output"};
+  scene.commitVolumeInput(&audio::Volumes::bgm, 30);
+  require(startup.status == audio::ApplyStatus::Unsupported && !startup.message.empty(),
+          "a gain edit leaves the startup warning intact");
+  scene.session.streamResult.status = audio::ApplyStatus::FailedRolledBack;
+  scene.applyAudioStreamDraft();
+  require(startup.status == audio::ApplyStatus::Unsupported,
+          "rejecting a new draft leaves the current profile's startup result intact");
+  scene.session.streamResult.status = audio::ApplyStatus::Applied;
+  scene.applyAudioStreamDraft();
+  require(startup.status == audio::ApplyStatus::Applied && startup.message.empty(),
+          "rebuilding the settings session cannot replay a resolved warning");
 }
 
 void testVolumeEditsKeepStreamDraft() {
@@ -132,6 +152,7 @@ void testApplyStatusesAndRawDiagnosticsKeepTheirIdentity() {
 }
 } // namespace
 int main() {
+  testOnlyAWorkingStreamClearsStartupWarning();
   testVolumeEditsKeepStreamDraft();
   testTestSoundSurvivesLanguageSwitchAndTabRebuild();
   testApplyStatusesAndRawDiagnosticsKeepTheirIdentity();

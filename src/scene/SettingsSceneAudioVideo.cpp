@@ -865,6 +865,7 @@ void SettingsScene::applyAudioStreamDraft() {
   const auto result = audioVideoSession->applyStreamIntent(audioDraft);
   setAudioStatus(audioApplyMessage(result), audioApplyColor(result.status));
   if (result.status == audio::ApplyStatus::Applied) {
+    context.audioStartupApplyResult = result;
     audioDraft = context.settings.audioVideo.audio;
   }
   refreshAudioVideoControls();

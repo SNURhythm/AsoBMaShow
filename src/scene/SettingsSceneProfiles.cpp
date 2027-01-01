@@ -537,6 +537,7 @@ void SettingsScene::activateProfile(std::string_view profileId) {
            [this]() -> i18n::Text {
              const audio::ApplyResult result = context.audioDeviceManager.apply(
                  context.settings.audioVideo.audio);
+             context.audioStartupApplyResult = result;
              setAudioStatus(
                  result.message.empty()
                      ? (result.status == audio::ApplyStatus::Applied

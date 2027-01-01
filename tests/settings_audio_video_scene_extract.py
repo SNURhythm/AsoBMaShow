@@ -15,7 +15,7 @@ def main():
     header = (args.root / "src/scene/SettingsScene.h").read_text()
     fields = [re.search(r"^  [^\n]+ " + name + r";", header, re.M).group(0)
               for name in ["audioStatusMessage", "displayStatusMessage"]]
-    method_names = ["setAudioStatus", "setDisplayStatus", "commitVolumeInput"]
+    method_names = ["setAudioStatus", "setDisplayStatus", "commitVolumeInput", "applyAudioStreamDraft"]
     declarations = [re.search(r"  void " + name + r"\([^;]+;", header).group(0)
                     for name in method_names]
     helpers = []
