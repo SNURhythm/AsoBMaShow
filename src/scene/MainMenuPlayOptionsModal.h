@@ -38,6 +38,7 @@ private:
   TextView *title_ = nullptr;
   AppSettings *settings_ = nullptr;
   std::function<void(const MusicSelectInputAction &)> settingChanged_;
+  std::function<bool(const std::string &)> isPlayOptionAllowed_;
   bool assistLocked_ = false;
   bool speedLocked_ = false;
   bool doublePlayLocked_ = false;

@@ -252,14 +252,28 @@ MusicSelectEventOutcome MusicSelectEventController::execute(
     }
     break;
   }
-  case 43:
-    settings.independentPlayer2Option = true;
-    settings.skinPlayer2RandomOption =
-        cycleInteger(settings.skinPlayer2RandomOption,
-                     context.course && context.course->gradeConstraint == "grade_random" ? 6 : 10,
-                     argument1);
-    changedWithSound(outcome);
+  case 43: {
+    // Held panels supply the same live availability check as their dropdown.
+    // Start from Normal when the song's saved arrangement cannot run here.
+    const auto allowed = [&](int index) {
+      const auto option = replay::beatorajaReplayOptionName(index);
+      if (!option) return false;
+      const std::string name(*option);
+      return (!context.course || selector_play_options::allowed(name, *context.course)) &&
+             (!context.isPlayOptionAllowed || context.isPlayOptionAllowed(name));
+    };
+    constexpr int count = static_cast<int>(replay::kBeatorajaReplayOptions.size());
+    int candidate = allowed(settings.skinPlayer2RandomOption) ? settings.skinPlayer2RandomOption : 0;
+    for (int step = 1; step < count; ++step) {
+      candidate = cycleInteger(candidate, count, argument1);
+      if (!allowed(candidate)) continue;
+      settings.independentPlayer2Option = true;
+      settings.skinPlayer2RandomOption = candidate;
+      changedWithSound(outcome);
+      break;
+    }
     break;
+  }
   case 54:
     // Skin events retain their full index range. Shortcuts offer Normal and Flip.
     settings.skinDoublePlayOption = context.source == MusicSelectEventSource::Shortcut

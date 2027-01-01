@@ -142,6 +142,7 @@ MainMenuPlayOptionsModal::Create(View *parent,
   optionsContent->setWidth(optionWidth);
 
   const std::size_t columns = !rendering::compactMenuCanvasActive && optionWidth >= 620.0f ? 4U : 2U;
+  modal->isPlayOptionAllowed_ = callbacks.isPlayOptionAllowed;
   auto *options = new PlayOptionsPanelView(
       std::move(callbacks),
       {.width = optionWidth,
@@ -210,7 +211,8 @@ void MainMenuPlayOptionsModal::applySelectorSetting(const MusicSelectInputAction
     }
     MusicSelectEventContext context{.settings = settings,
                                     .source = MusicSelectEventSource::Shortcut,
-                                    .hasSelectedPlayConfig = true};
+                                    .hasSelectedPlayConfig = true,
+                                    .isPlayOptionAllowed = isPlayOptionAllowed_};
     auto result = MusicSelectEventController::execute(
         context, action.value, {}, action.argument1, action.argument2);
     if (!result.settingsChanged) return;

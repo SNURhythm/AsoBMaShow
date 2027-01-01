@@ -874,6 +874,10 @@ void testFocusNavigatesTheRetainedPlayOptionsModal() {
             "release dismisses a transient panel and restores its opener");
     press(A::Confirm);
     shortcut(S::SetPanel, 1);
+    settings.skinPlayer2RandomOption = 1;
+    shortcut(S::Event, 43, 1);
+    require(settings.skinPlayer2RandomOption == 3,
+            "2P shortcuts skip the same disallowed RANDOM choice as the panel");
     shortcut(S::SetPanel, 0);
     require(modal->root()->getVisible(), "release keeps a manually opened panel visible");
     press(A::Back);

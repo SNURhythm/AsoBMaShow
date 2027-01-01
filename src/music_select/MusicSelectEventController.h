@@ -2,6 +2,7 @@
 
 #include "../AppSettings.h"
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -45,6 +46,7 @@ struct MusicSelectEventContext {
   int rivalCount = 0;
   int currentRivalIndex = -1;
   const CourseConstraintSettings *course = nullptr;
+  std::function<bool(const std::string &)> isPlayOptionAllowed;
 };
 
 struct MusicSelectEventOutcome {

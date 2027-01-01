@@ -63,7 +63,18 @@ void testCourseOptionsKeepSongDefaults() {
   require(run(context, 42).settingsChanged && settings.selectedPlayOption == "NORMAL" &&
               run(context, 43).settingsChanged && settings.skinPlayer2RandomOption == 0,
           "restricted random cycling skips options the course cannot apply");
+  settings.skinPlayer2RandomOption = 9;
+  require(run(context, 43).settingsChanged && settings.skinPlayer2RandomOption == 1,
+          "an unavailable second-side option cycles from the effective Normal setting");
   context.course = nullptr;
+  context.isPlayOptionAllowed = [](const std::string &option) { return option != "RANDOM"; };
+  require(run(context, 43).settingsChanged && settings.skinPlayer2RandomOption == 3,
+          "held-panel shortcuts skip the same unavailable second-side choices as the dropdown");
+  context.isPlayOptionAllowed = [](const std::string &option) { return option == "NORMAL"; };
+  settings.independentPlayer2Option = false;
+  require(!run(context, 43).settingsChanged && !settings.independentPlayer2Option &&
+              settings.skinPlayer2RandomOption == 3,
+          "a locked panel preserves both the inactive second-side value and the link to player one");
   require(run(context, 59).settingsChanged && settings.visibleTimeDurationMilliseconds == 618,
           "returning to a song restores ordinary editing at its original duration");
 }
