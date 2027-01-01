@@ -3,11 +3,14 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace bms_parser { struct Chart {}; }
 struct ReplayData { struct { std::string BmsPath = "stage.bms"; } chartMeta; };
 struct CoursePlaySession {
   int currentIndex = 1;
+  std::vector<int> entries{0, 1};
+  bool courseReplayPlayback = true;
   bool prepared = true;
   bool hasCourseReplayStage(int) const { return true; }
   auto currentCourseReplayStageReplay() { return std::make_shared<ReplayData>(); }
@@ -38,11 +41,21 @@ struct GamePlayScene {
   GamePlayScene(Context &value, std::unique_ptr<bms_parser::Chart>, StartOptions start)
       : context(value), options(std::move(start)) {}
   bool startCourseReplayChartAtCurrentIndex();
+  bool restartCourseFromBeginning();
+  struct Button { void setVisible(bool) {} } *pauseLayout = nullptr, *pauseButton = nullptr;
+  void resetCoursePauseHold() {}
+  void resetCourseForRestart(CoursePlaySession *) {}
+  bool startCourseChartAtCurrentIndex(bool restarting) { assert(restarting); return false; }
+  bool retryOffered = false;
+  void showPlaybackInitializationFailure(const std::string &, bool retry) { retryOffered = retry; }
+  void defer(std::function<bool()> action, int, bool) { action(); }
 };
 struct SceneManager {
   std::unique_ptr<GamePlayScene> gameplay;
   void *returned = nullptr;
   bool fallback = false;
+  void *retainedOwner = nullptr;
+  bool hasBackgroundScene(const void *scene) const { return scene && scene == retainedOwner; }
   void changeScene(std::unique_ptr<GamePlayScene> scene, bool retained) {
     assert(!retained);
     gameplay = std::move(scene);
@@ -56,6 +69,7 @@ struct Context {
     void stop() {}
     void loadChart(bms_parser::Chart &, bool, std::atomic_bool &cancel) { cancel = cancelled; }
   } jukebox;
+  std::function<void()> requestImprovedFramePacing;
   SceneManager manager;
   SceneManager *sceneManager = &manager;
 };
@@ -99,6 +113,24 @@ int main() {
     result.startCourseReplayStage(session);
     assert(resultContext.manager.returned == &owner && !resultContext.manager.fallback);
     assert(!resultContext.manager.gameplay);
+  }
+  for (const bool replay : {false, true}) {
+    for (const bool liveOwner : {false, true}) {
+      Context failed;
+      if (liveOwner) failed.manager.retainedOwner = &owner;
+      auto course = std::make_shared<CoursePlaySession>();
+      course->courseReplayPlayback = replay;
+      course->prepared = false;
+      GamePlayScene game(failed, {}, {.courseSession = course, .returnScene = &owner});
+      assert(game.restartCourseFromBeginning());
+      if (replay) {
+        assert(!failed.manager.gameplay && failed.manager.fallback != liveOwner);
+        assert(failed.manager.returned == (liveOwner ? &owner : nullptr));
+      } else {
+        assert(game.retryOffered && course->currentIndex == 1);
+        assert(game.options.returnScene == &owner && !failed.manager.fallback);
+      }
+    }
   }
   Context watchContext;
   ResultScene result{watchContext};

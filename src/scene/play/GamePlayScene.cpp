@@ -5451,8 +5451,13 @@ bool GamePlayScene::restartCourseFromBeginning() {
         session->currentIndex = 0;
         if (session->courseReplayPlayback) {
           resetCourseForRestart(session.get());
-          if (!startCourseReplayChartAtCurrentIndex())
-            context.sceneManager->changeScene("MainMenu");
+          if (!startCourseReplayChartAtCurrentIndex()) {
+            if (context.sceneManager->hasBackgroundScene(options.returnScene)) {
+              context.sceneManager->changeScene(options.returnScene, false);
+            } else {
+              context.sceneManager->changeScene("MainMenu");
+            }
+          }
         } else if (!startCourseChartAtCurrentIndex(true)) {
           session->currentIndex = previous;
           showPlaybackInitializationFailure(

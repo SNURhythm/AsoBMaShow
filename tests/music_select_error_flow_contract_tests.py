@@ -236,6 +236,7 @@ int main() {
         methods = []
         for file, signature in (
             ("src/scene/play/GamePlayScene.cpp", "bool GamePlayScene::startCourseReplayChartAtCurrentIndex()"),
+            ("src/scene/play/GamePlayScene.cpp", "bool GamePlayScene::restartCourseFromBeginning()"),
             ("src/scene/ResultScene.cpp", "void ResultScene::startCourseReplayStage("),
             ("src/scene/ResultScene.cpp", "void ResultScene::exitResult()"),
         ):
