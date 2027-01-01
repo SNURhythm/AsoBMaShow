@@ -358,6 +358,11 @@ private:
   void appendResultSkinRenderDiagnostics();
   void consumeResultSkinBuiltinEvents();
   [[nodiscard]] bool queueResultSkinPointerEvent(SDL_Event &event);
+  [[nodiscard]] bool resultModalOpen() const;
+  void beginResultModal();
+  bool routeResultModalEvent(SDL_Event &event);
+  long long resultTimerMicros();
+  void updateCourseReplayTransition();
   void buildCourseExitConfirmation();
   void showCourseExitConfirmation();
   void hideCourseExitConfirmation();
@@ -433,6 +438,10 @@ private:
   bool komboDismissGesture_ = false;
   std::optional<std::uint64_t> komboInputBlockedThroughFrame_;
   long long komboSkinResumeMillis_ = 0;
+  std::optional<long long> resultModalOpenedMicros_;
+  long long resultPausedMicros_ = 0;
+  std::optional<long long> courseReplayContinueMicros_;
+  bool resultTransitionQueued_ = false;
   View *graphPlaceHolder = nullptr;
   View *resultTouchControlsOverlay = nullptr;
   View *resultTouchControlsPanel = nullptr;

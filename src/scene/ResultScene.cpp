@@ -775,7 +775,7 @@ bool ResultScene::startSelectedResultSkin() {
   resultSkinEntry = entry;
   resultSkinRevisionDigest = revisionDigest;
   resultSkinConfigurationDigest = configurationDigest;
-  if (resultSkinStartedMicros == 0) resultSkinStartedMicros = nowMicros();
+  if (resultSkinStartedMicros == 0) resultSkinStartedMicros = resultTimerMicros();
   return true;
 #endif
 }
@@ -2401,7 +2401,9 @@ void ResultScene::buildResultTouchControls() {
                             app_theme::withAlpha(accent, 190), accent);
     button->setStyledBorderWidth(1);
     button->setEnabled(enabled);
-    button->setOnClickListener(std::move(callback));
+    button->setOnClickListener([this, callback = std::move(callback)] {
+      if (!resultModalOpen()) callback();
+    });
     panel->addView(button);
   };
   for (const auto action : presentation.actions) {
@@ -2418,8 +2420,9 @@ void ResultScene::buildResultTouchControls() {
   restore->setHeight(static_cast<float>(rendering::window_height));
   restore->setBackgroundColors(Color(0, 0, 0, 0), Color(0, 0, 0, 0),
                                Color(0, 0, 0, 0));
-  restore->setOnClickListener(
-      [this]() { setResultTouchControlsHidden(false); });
+  restore->setOnClickListener([this]() {
+    if (!resultModalOpen()) setResultTouchControlsHidden(false);
+  });
   restore->setVisible(presentation.capturesRestoreTouch);
   restore->setDisplay(presentation.capturesRestoreTouch ? YGDisplayFlex
                                                          : YGDisplayNone);
@@ -2760,7 +2763,7 @@ void ResultScene::updateSelectedResultSkinRankings() {
     const auto status = context.irSubmissionService->status(
         ir::kTachiProviderId, local->persistenceOptions.irSubmission->attemptId);
     if (resultSkinSubmissionTimers.observe(
-            status, std::max(0LL, nowMicros() - resultSkinStartedMicros))) {
+            status, std::max(0LL, resultTimerMicros() - resultSkinStartedMicros))) {
       resultSkinRankingRefreshPending = true;
     }
   }
@@ -2815,6 +2818,7 @@ void ResultScene::updateSelectedResultSkinRankings() {
 }
 
 void ResultScene::openRankings() {
+  if (resultModalOpen()) return;
   if (!rankingsAvailable() || rankingOverlayPortal == nullptr ||
       context.irRankingService == nullptr) {
     refreshRankingsButton();
@@ -2879,6 +2883,7 @@ void ResultScene::openRankings() {
        .chart = *chartQuery,
        .localComparison = std::move(comparison)},
       std::move(title));
+  if (rankingsModal->isOpen()) beginResultModal();
 }
 
 void ResultScene::showCourseDetails() {
@@ -3114,8 +3119,9 @@ void ResultScene::buildCourseExitConfirmation() {
     return;
   }
 
-  auto *overlay = new Button();
+  auto *overlay = new BlockingOverlayView();
   overlay->setName("courseExitConfirmation");
+  overlay->setOnNavigationBack([this] { hideCourseExitConfirmation(); });
   overlay->setPositionType(YGPositionTypeAbsolute);
   overlay->setPosition(Edge::Left, 0);
   overlay->setPosition(Edge::Top, 0);
@@ -3124,10 +3130,8 @@ void ResultScene::buildCourseExitConfirmation() {
   overlay->setFlexDirection(FlexDirection::Column);
   overlay->setAlignItems(YGAlignCenter);
   overlay->setJustifyContent(YGJustifyCenter);
-  overlay->setBackgroundColors(app_theme::scrim(), app_theme::scrim(),
-                               app_theme::scrim());
-  overlay->setOnClickListener([]() {});
-  overlay->setZIndex(100);
+  overlay->setBackgroundColor(app_theme::scrim());
+  overlay->setZIndex(2400);
 
   auto *panel = new View();
   panel->setWidth(560);
@@ -3198,16 +3202,18 @@ void ResultScene::buildCourseExitConfirmation() {
 }
 
 void ResultScene::showCourseExitConfirmation() {
-  if (courseExitConfirmation != nullptr) {
+  if (courseExitConfirmation != nullptr && !resultModalOpen()) {
     courseExitConfirmation->setVisible(true);
-    rootLayout->applyYogaLayout();
+    beginResultModal();
+    viewportLayout->applyYogaLayout();
   }
 }
 
 void ResultScene::hideCourseExitConfirmation() {
   if (courseExitConfirmation != nullptr) {
     courseExitConfirmation->setVisible(false);
-    rootLayout->applyYogaLayout();
+    resultTimerMicros();
+    viewportLayout->applyYogaLayout();
   }
 }
 
@@ -3269,7 +3275,7 @@ void ResultScene::exportPhoto(bool share) {
       auto skinData = makeResultSkinData();
       skinData.showControls = false;
       const long long elapsedMillis =
-          std::max(0LL, (nowMicros() - resultSkinStartedMicros) / 1000LL);
+          std::max(0LL, (resultTimerMicros() - resultSkinStartedMicros) / 1000LL);
       const auto renderSkin =
           [this, &skinData, elapsedMillis](RenderContext &renderContext) {
             if (resultSkinSession->requiresRuntimeStringRefresh(skinData) &&
@@ -4308,14 +4314,10 @@ void ResultScene::init() {
       local->courseOptions.session->courseReplayPlayback) {
     const long long restMicros =
         local->courseOptions.session->restMicrosAfterCurrentStage();
-    const Uint64 delayMs =
-        static_cast<Uint64>((std::max(0LL, restMicros) + 999LL) / 1000LL);
-    defer(
-        [this]() {
-          continueCourse();
-          return false;
-        },
-        delayMs, true);
+    const auto now = resultTimerMicros();
+    courseReplayContinueMicros_ = now + std::clamp(
+        restMicros, 0LL, std::numeric_limits<long long>::max() - now);
+    updateCourseReplayTransition();
   }
 }
 
@@ -4507,7 +4509,9 @@ void ResultScene::update(float dt) {
   }
   if (rankingsModal) {
     rankingsModal->update();
+    resultTimerMicros();
   }
+  updateCourseReplayTransition();
   updateSelectedResultSkinRankings();
 }
 
@@ -4520,7 +4524,7 @@ bool ResultScene::queueResultSkinPointerEvent(SDL_Event &event) {
   UiLogicalPoint point;
   const long long eventMicros = resultSkinStartedMicros == 0
                                     ? 0
-                                    : std::max(0LL, nowMicros() - resultSkinStartedMicros);
+                                    : std::max(0LL, resultTimerMicros() - resultSkinStartedMicros);
   switch (event.type) {
   case SDL_EVENT_MOUSE_BUTTON_DOWN:
     if (event.button.button != SDL_BUTTON_LEFT ||
@@ -4645,7 +4649,65 @@ void ResultScene::consumeResultSkinBuiltinEvents() {
 #endif
 }
 
+bool ResultScene::resultModalOpen() const {
+  return (courseExitConfirmation && courseExitConfirmation->getVisible()) ||
+         (rankingsModal && rankingsModal->isOpen());
+}
+
+void ResultScene::beginResultModal() {
+  viewportLayout->cancelPointerInput();
+#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
+  resultSkinMouseCapture.reset();
+  resultSkinTouchCaptures.clear();
+#endif
+  resultTimerMicros();
+}
+
+bool ResultScene::routeResultModalEvent(SDL_Event &event) {
+  const bool back = event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE;
+  if (courseExitConfirmation && courseExitConfirmation->getVisible()) {
+    if (back) hideCourseExitConfirmation();
+    else courseExitConfirmation->handleEvents(event);
+    return true;
+  }
+  if (rankingsModal && rankingsModal->isOpen()) {
+    if (back) rankingsModal->close();
+    else if (rankingOverlayPortal) rankingOverlayPortal->handleEvents(event);
+    resultTimerMicros();
+    return true;
+  }
+  return false;
+}
+
+// The authored scene and playback rest use one clock. Live course recording
+// deliberately keeps using the elapsed wall time captured by the original play.
+long long ResultScene::resultTimerMicros() {
+  const auto now = nowMicros();
+  if (resultModalOpen()) {
+    if (!resultModalOpenedMicros_) resultModalOpenedMicros_ = now;
+  } else if (resultModalOpenedMicros_) {
+    resultPausedMicros_ += std::max(0LL, now - *resultModalOpenedMicros_);
+    resultModalOpenedMicros_.reset();
+  }
+  return resultModalOpenedMicros_.value_or(now) - resultPausedMicros_;
+}
+
+void ResultScene::updateCourseReplayTransition() {
+  if (!courseReplayContinueMicros_ || resultTransitionQueued_) return;
+  const auto now = resultTimerMicros();
+  if (resultModalOpen() || now < *courseReplayContinueMicros_) return;
+  resultTransitionQueued_ = true;
+  defer([this] {
+    resultTransitionQueued_ = false;
+    if (!courseReplayContinueMicros_ || resultModalOpen()) return true;
+    courseReplayContinueMicros_.reset();
+    continueCourse();
+    return false;
+  }, 0, true);
+}
+
 EventHandleResult ResultScene::handleEvents(SDL_Event &event) {
+  if (routeResultModalEvent(event)) return {};
   if (handleKomboProgressEvent(event)) return {};
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
   std::optional<UiLogicalPoint> observedPointer;
@@ -4734,7 +4796,7 @@ void ResultScene::renderScene() {
       }
     }
     const long long elapsedMillis =
-        std::max(0LL, (nowMicros() - resultSkinStartedMicros) / 1000LL);
+        std::max(0LL, (resultTimerMicros() - resultSkinStartedMicros) / 1000LL);
     const auto *local = localSource();
     const bool courseReplayRestOwnsTransition =
         local != nullptr && isCourseStageResult() &&
@@ -4743,7 +4805,7 @@ void ResultScene::renderScene() {
     if (goalPresentation_.active() || komboPresentation_.active() || persistenceDecisionRequired() ||
         (courseDetailsModalRoot != nullptr && courseDetailsModalRoot->getVisible())) {
       resultSkinFadeoutStartedMillis.reset();
-    } else if (!courseReplayRestOwnsTransition &&
+    } else if (!resultModalOpen() && !courseReplayRestOwnsTransition &&
                elapsedMillis > komboSkinResumeMillis_ + resultSkinSession->sceneMillis()) {
       if (!resultSkinFadeoutStartedMillis) {
         resultSkinFadeoutStartedMillis = elapsedMillis;
@@ -4751,7 +4813,14 @@ void ResultScene::renderScene() {
                  resultSkinSession->fadeoutMillis()) {
         // Scene::render still draws overlays after this method returns.
         // Keep the scene alive until that render pass has unwound.
+        if (resultTransitionQueued_) return;
+        resultTransitionQueued_ = true;
         defer([this]() {
+          resultTransitionQueued_ = false;
+          if (!resultSkinSession || !resultSkinFadeoutStartedMillis || resultModalOpen() ||
+              goalPresentation_.active() || komboPresentation_.active() ||
+              persistenceDecisionRequired() ||
+              (courseDetailsModalRoot && courseDetailsModalRoot->getVisible())) return true;
           if (isCourseStageResult()) {
             continueCourse();
           } else {
@@ -4858,7 +4927,7 @@ void ResultScene::updateGoalAchievement() {
   if (goalPresentation_.finish(now)) {
     if (goalAchievementView_) goalAchievementView_->setVisible(false);
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
-    komboSkinResumeMillis_ = std::max(0LL, (nowMicros() - resultSkinStartedMicros) / 1000LL);
+    komboSkinResumeMillis_ = std::max(0LL, (resultTimerMicros() - resultSkinStartedMicros) / 1000LL);
 #endif
     ui::invalidate();
     return;
@@ -5023,7 +5092,7 @@ void ResultScene::dismissKomboProgress(bool swallowRelease) {
   komboDismissGesture_ = swallowRelease;
   if (komboOverlay_) { komboOverlay_->cancelPointerInput(); komboOverlay_->setVisible(false); }
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
-  komboSkinResumeMillis_ = std::max(0LL, (nowMicros() - resultSkinStartedMicros) / 1000LL);
+  komboSkinResumeMillis_ = std::max(0LL, (resultTimerMicros() - resultSkinStartedMicros) / 1000LL);
   resultSkinFadeoutStartedMillis.reset();
 #endif
   ui::invalidate();

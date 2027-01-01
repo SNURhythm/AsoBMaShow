@@ -80,6 +80,7 @@ struct ResultScene {
   } local;
   const Local *localSource() const { return &local; }
   bool resultSkinSession = true;
+  long long resultTimerMicros() { return nowMicros(); }
   long long resultSkinStartedMicros = 1'000;
   std::unique_ptr<RankingModal> rankingsModal = std::make_unique<RankingModal>();
   std::optional<ir::IrRankingRequest> resultSkinRankingRequest = ir::IrRankingRequest{

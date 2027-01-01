@@ -143,6 +143,7 @@ struct ResultScene {
   ApplicationContext context;
   std::unique_ptr<ResultSkinSession> resultSkinSession;
   std::uint64_t resultSkinFrameSerial = 0;
+  long long resultTimerMicros() { return nowMicros(); }
   long long resultSkinStartedMicros = 1'000'000;
   bool resultPhotoExportInProgress = false;
   int diagnosticPublications = 0;

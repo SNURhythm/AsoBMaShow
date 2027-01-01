@@ -28,9 +28,16 @@ def main():
     ):
         fixture = fixture.replace(
             marker, without_includes((args.root / filename).read_text()))
-    fixture = fixture.replace("PRODUCTION_RESULT_RENDER", extract(
-        (args.root / "src/scene/ResultScene.cpp").read_text(),
-        "void ResultScene::renderScene()"))
+    source = (args.root / "src/scene/ResultScene.cpp").read_text()
+    fixture = fixture.replace("PRODUCTION_RESULT_RENDER", "\n".join(
+        extract(source, signature) for signature in (
+            "bool ResultScene::resultModalOpen() const",
+            "void ResultScene::beginResultModal()",
+            "bool ResultScene::routeResultModalEvent(SDL_Event &event)",
+            "long long ResultScene::resultTimerMicros()",
+            "void ResultScene::updateCourseReplayTransition()",
+            "void ResultScene::renderScene()",
+        )))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(fixture)
 

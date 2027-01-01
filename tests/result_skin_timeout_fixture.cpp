@@ -33,7 +33,9 @@ using Uint64 = std::uint64_t;
 static long long clockMicros = 1'000'000;
 Uint64 SDL_GetTicks() { return static_cast<Uint64>(clockMicros / 1000); }
 long long nowMicros() { return clockMicros; }
-struct SDL_Event {};
+enum { SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_FINGER_DOWN,
+       SDL_EVENT_FINGER_UP, SDL_EVENT_KEY_DOWN, SDLK_ESCAPE };
+struct SDL_Event { int type = 0; struct { int key = 0; } key; };
 struct UiLogicalPoint { float x = 0, y = 0; };
 namespace rendering {
 constexpr int window_width = 1280, window_height = 720;
@@ -60,11 +62,13 @@ struct RenderContext {
   };
 };
 struct View {
-  void cancelPointerInput() {}
+  bool cancelled = false;
+  void cancelPointerInput() { cancelled = true; }
   bool visible = false;
   int *renderCount = nullptr;
   virtual ~View() = default;
-  bool handleEvents(SDL_Event &) { return true; }
+  int handled = 0;
+  bool handleEvents(SDL_Event &) { ++handled; return true; }
   void propagateLanguageChange() {}
   void render(RenderContext &) { if (renderCount) ++*renderCount; }
   bool getVisible() const { return visible; }
@@ -172,14 +176,43 @@ struct ResultScene final : Scene {
   View *persistenceDetailsModalRoot = nullptr;
   View *courseDetailsModalRoot = nullptr;
   View *rankingOverlayPortal = nullptr;
+  View *courseExitConfirmation = nullptr;
+  struct RankingModal {
+    bool visible = false;
+    bool isOpen() const { return visible; }
+    void close() { visible = false; }
+  };
+  std::unique_ptr<RankingModal> rankingsModal = std::make_unique<RankingModal>();
+  View *viewportLayout = nullptr;
+  std::optional<int> resultSkinMouseCapture;
+  std::vector<int> resultSkinTouchCaptures;
 
   void init() override {
     courseDetailsModalRoot = new View;
     courseDetailsModalRoot->renderCount = &observations.overlayRenders;
     addView(courseDetailsModalRoot);
+    courseExitConfirmation = new View;
+    addView(courseExitConfirmation);
+    rankingOverlayPortal = new View;
+    addView(rankingOverlayPortal);
+    viewportLayout = new View;
+    addView(viewportLayout);
   }
   void update(float) override {}
   void renderScene() override;
+  std::optional<long long> resultModalOpenedMicros_;
+  long long resultPausedMicros_ = 0;
+  std::optional<long long> courseReplayContinueMicros_;
+  bool resultTransitionQueued_ = false;
+  bool resultModalOpen() const;
+  void beginResultModal();
+  bool routeResultModalEvent(SDL_Event &event);
+  long long resultTimerMicros();
+  void updateCourseReplayTransition();
+  void hideCourseExitConfirmation() {
+    courseExitConfirmation->visible = false;
+    resultTimerMicros();
+  }
   bool renderViewBeforeScene(const View *) const override { return false; }
   void cleanupScene() override {
     require(!observations.rendering,
@@ -302,6 +335,82 @@ void testBlockedFadeout(bool courseDetails) {
   fixture.requireTransition(false);
 }
 
+void testPauseWhileModalOpen(bool course) {
+  Fixture fixture(course);
+  fixture.renderAt(40);
+  auto &visible = course ? fixture.result->courseExitConfirmation->visible
+                         : fixture.result->rankingsModal->visible;
+  fixture.result->resultSkinMouseCapture = 1;
+  fixture.result->resultSkinTouchCaptures = {2};
+  visible = true;
+  fixture.result->beginResultModal();
+  require(!fixture.result->resultSkinMouseCapture &&
+              fixture.result->resultSkinTouchCaptures.empty() &&
+              fixture.result->viewportLayout->cancelled,
+          "a modal cancels all outstanding application and skin captures");
+  fixture.renderAt(40);
+  fixture.renderAt(10'000);
+  fixture.nextFrame();
+  fixture.requireStillResult();
+  require(!fixture.result->resultSkinFadeoutStartedMillis,
+          "a modal must pause the skin clock before fade starts");
+  visible = false;
+  fixture.renderAt(10'000);
+  fixture.renderAt(10'060);
+  require(!fixture.result->resultSkinFadeoutStartedMillis,
+          "closing a modal preserves the remaining viewing time");
+  fixture.renderAt(10'061);
+  fixture.renderAt(10'082);
+  visible = true;
+  fixture.nextFrame();
+  fixture.requireStillResult();
+  fixture.renderAt(10'500);
+  visible = false;
+  fixture.renderAt(10'500);
+  fixture.nextFrame();
+  fixture.requireTransition(course);
+}
+
+void testModalPointerOwnershipAndReplayRest() {
+  Fixture fixture(true);
+  auto *scene = fixture.result;
+  scene->local.courseOptions.session->courseReplayPlayback = true;
+  scene->courseReplayContinueMicros_ = scene->resultTimerMicros() + 100'000;
+  fixture.renderAt(60);
+  scene->courseExitConfirmation->visible = true;
+  scene->updateCourseReplayTransition();
+  for (const auto type : {SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP,
+                          SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_UP}) {
+    SDL_Event event{.type = type};
+    require(scene->routeResultModalEvent(event),
+            "the course dialog takes mouse and touch before underlying actions");
+  }
+  require(scene->courseExitConfirmation->handled == 4,
+          "the dialog receives every pointer event");
+  fixture.renderAt(500);
+  scene->updateCourseReplayTransition();
+  fixture.nextFrame();
+  fixture.requireStillResult();
+  SDL_Event escape{.type = SDL_EVENT_KEY_DOWN, .key = {.key = SDLK_ESCAPE}};
+  require(scene->routeResultModalEvent(escape) && !scene->resultModalOpen(),
+          "back cancels course exit without continuing");
+  SDL_Event tap{.type = SDL_EVENT_FINGER_DOWN};
+  require(!scene->routeResultModalEvent(tap), "cancellation re-enables underlying actions");
+  fixture.renderAt(539);
+  scene->updateCourseReplayTransition();
+  fixture.nextFrame();
+  fixture.requireStillResult();
+  fixture.renderAt(540);
+  scene->updateCourseReplayTransition();
+  scene->courseExitConfirmation->visible = true;
+  fixture.nextFrame();
+  fixture.requireStillResult();
+  scene->hideCourseExitConfirmation();
+  scene->updateCourseReplayTransition();
+  fixture.nextFrame();
+  fixture.requireTransition(true);
+}
+
 void testCourseReplayOwnsTransition() {
   Fixture fixture(true);
   fixture.result->local.courseOptions.session->courseReplayPlayback = true;
@@ -345,5 +454,8 @@ int main() {
   testTimeout(true);
   testBlockedFadeout(false);
   testBlockedFadeout(true);
+  testModalPointerOwnershipAndReplayRest();
+  testPauseWhileModalOpen(false);
+  testPauseWhileModalOpen(true);
   testCourseReplayOwnsTransition();
 }
