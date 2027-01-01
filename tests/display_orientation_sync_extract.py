@@ -14,6 +14,8 @@ def main():
     fixture = (args.root / "tests/display_orientation_sync_fixture.cpp").read_text()
     # Extract the complete bodies; platform graphics calls are observed by the
     # fixture, while orientation policy uses the production state machine.
+    fixture = fixture.replace("PRODUCTION_WINDOW_GEOMETRY", extract(
+        source, "bool publishWindowGeometry("))
     transaction = extract(source, "std::string &syncError) {")
     fixture = fixture.replace("PRODUCTION_DISPLAY_SYNC", transaction[transaction.index("{"):])
     fixture = fixture.replace("PRODUCTION_RESIZE", extract(

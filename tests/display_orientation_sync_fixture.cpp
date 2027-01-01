@@ -1,3 +1,9 @@
+#ifndef TARGET_OS_IPHONE
+#define TARGET_OS_IPHONE 0
+#endif
+#ifndef TARGET_OS_ANDROID
+#define TARGET_OS_ANDROID (!TARGET_OS_IPHONE)
+#endif
 #include "settings/PresentationOrientationState.h"
 
 #include <atomic>
@@ -36,6 +42,7 @@ struct SceneManager {
 struct Context {
   SceneManager *sceneManager;
   std::atomic_bool replayVideoExportActive{false};
+  std::atomic_bool appInBackground{false};
   std::atomic_uint32_t bgfxResetFlags{0};
   std::mutex bgfxRenderMutex;
   struct {
@@ -59,13 +66,15 @@ void windowSize(void *, int *width, int *height) {
   *height = windowHeight;
 }
 }
+int drawableScale = 1;
 void getWindowDrawableSize(void *, int width, int height, int &rw, int &rh) {
-  rw = width;
-  rh = height;
+  rw = width * drawableScale;
+  rh = height * drawableScale;
 }
 void getIOSMetalDrawableSize(void *window, int width, int height, int &rw, int &rh) {
   getWindowDrawableSize(window, width, height, rw, rh);
 }
+PRODUCTION_WINDOW_GEOMETRY
 #define APP_DEBUG_LOG(...) ((void)0)
 
 int main() {
@@ -139,7 +148,29 @@ int main() {
   iosPreparedFrame.prepared = false;
   assert(applyWindowResize(640, 480));
   assert(sceneManager.orientation == PresentationOrientation::Landscape);
+#elif TARGET_OS_ANDROID
+  context.appInBackground = true;
+  const int resetsBeforeBackground = bgfx::resets;
+  assert(!applyWindowResize(640, 480));
+  assert(bgfx::resets == resetsBeforeBackground);
+  context.appInBackground = false;
+  assert(applyWindowResize(640, 480));
+  assert(sceneManager.orientation == PresentationOrientation::Landscape);
 #endif
+  windowWidth = 480;
+  windowHeight = 640;
+  drawableScale = 2;
+  assert(syncDisplay(128, error));
+  assert(rendering::render_width == 960 && rendering::render_height == 1280);
+  assert(rendering::widthScale == 2 && rendering::heightScale == 2);
+  assert(sceneManager.orientation == PresentationOrientation::Portrait);
+  const int resetsBeforeInvalid = bgfx::resets;
+  drawableScale = 0;
+  assert(!syncDisplay(0, error));
+  assert(bgfx::resets == resetsBeforeInvalid);
+  assert(rendering::render_width == 960 && rendering::render_height == 1280);
+  assert(rendering::widthScale == 2 && rendering::heightScale == 2);
+  drawableScale = 1;
   const int changesAfterFold = sceneManager.changes;
   windowWidth = 0;
   assert(!syncDisplay(0, error));
