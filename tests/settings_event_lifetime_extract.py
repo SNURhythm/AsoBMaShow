@@ -31,6 +31,9 @@ def main():
     ):
         fixture = fixture.replace(
             marker, without_includes((args.root / filename).read_text()))
+    fixture = fixture.replace("PRODUCTION_SETTLE_DISPLAY_PREVIEW", extract(
+        (args.root / "src/scene/SettingsSceneAudioVideo.cpp").read_text(),
+        "void SettingsScene::settleDisplayPreview("))
     fixture = fixture.replace("PRODUCTION_SETTINGS_EVENTS", extract(
         (args.root / "src/scene/SettingsScene.cpp").read_text(),
         "EventHandleResult SettingsScene::handleEvents(SDL_Event &event)"))

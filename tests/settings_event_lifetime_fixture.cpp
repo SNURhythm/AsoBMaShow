@@ -287,16 +287,28 @@ PRODUCTION_MANAGER_METHODS
 PRODUCTION_RETURN_TARGET
 PRODUCTION_RETURN_METHOD
 
+namespace display {
+enum class ApplyStatus { Applied, RollbackPending, FailedUnrecoverable };
+struct ApplyResult {
+  ApplyStatus status;
+  std::string message;
+  int effective = 0;
+};
+}
 struct DisplaySession {
-  struct Result { std::string message; };
+  display::ApplyResult result{display::ApplyStatus::Applied, "Display restored"};
   int focusLosses = 0;
-  bool hasDisplayPreview() const { return true; }
-  std::optional<Result> onFocusLost() {
+  bool preview = true;
+  bool hasDisplayPreview() const { return preview; }
+  std::optional<display::ApplyResult> onFocusLost() {
     ++focusLosses;
-    return Result{"Display restored"};
+    preview = result.status == display::ApplyStatus::RollbackPending;
+    return result;
   }
 };
 struct Color { int r, g, b, a; };
+std::string displayApplyMessage(const display::ApplyResult &result) { return result.message; }
+Color displayApplyColor(display::ApplyStatus) { return {}; }
 struct SettingsScene : Scene {
   using Scene::Scene;
   DisplaySession *audioVideoSession = nullptr;
@@ -319,7 +331,9 @@ struct SettingsScene : Scene {
   int previewInputCleanups = 0;
   int *destructions = nullptr;
   std::string displayStatus;
-  int displayPreviewUpdates = 0;
+  int displayPreviewUpdates = 0, controlRefreshes = 0;
+  void settleDisplayPreview(const display::ApplyResult &result);
+  void refreshAudioVideoControls() { ++controlRefreshes; }
   ~SettingsScene() override { if (destructions) ++*destructions; }
   void setDisplayStatus(const std::string &status, Color) { displayStatus = status; }
   void updateDisplayPreviewUi() { ++displayPreviewUpdates; }
@@ -335,6 +349,7 @@ struct SettingsScene : Scene {
   void openStorage();
 };
 
+PRODUCTION_SETTLE_DISPLAY_PREVIEW
 PRODUCTION_SETTINGS_EVENTS
 
 struct StorageManagementScene : SettingsScene {
@@ -508,7 +523,7 @@ int main() {
     manager.handleEvents(event);
     assert(display.focusLosses == 1 && active->displayDraft == 42);
     assert(active->displayStatus == "Display restored");
-    assert(active->displayPreviewUpdates == 1);
+    assert(active->displayPreviewUpdates == 1 && active->controlRefreshes == 1);
     assert(active->previewInputCleanups == (previewActive ? 1 : 0));
     assert(active->calibrationStops == (previewActive ? 1 : 0));
     assert(active->previewPaused == previewActive);
@@ -542,6 +557,18 @@ int main() {
       assert(active->previewPaused && !active->previewRendererDirty &&
              "focus gain must preserve a manually paused regular preview");
     }
+    display.preview = true;
+    display.result = {display::ApplyStatus::RollbackPending, "Waiting"};
+    active->displayDraft = 99;
+    event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    manager.handleEvents(event);
+    assert(active->displayStatus == "Waiting" && active->displayDraft == 99);
+    assert(active->controlRefreshes == 1 && display.hasDisplayPreview());
+    display.result = {display::ApplyStatus::FailedUnrecoverable, "Restore failed", 77};
+    manager.handleEvents(event);
+    assert(active->displayStatus == "Restore failed" && active->displayDraft == 77);
+    assert(active->controlRefreshes == 2 && !display.hasDisplayPreview());
+    assert(context.settings.audioVideo.video == 42);
     event.type = SDL_EVENT_MOUSE_BUTTON_UP;
     active->views.front()->eventCallback = [&manager] {
       manager.changeScene("Intro");
