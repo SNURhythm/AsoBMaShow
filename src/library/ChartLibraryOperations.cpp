@@ -223,9 +223,10 @@ TaskRunResult ChartLibraryOperations::runRefresh(
         throw TaskError(i18n::message("library.tasks.add_folder_failed"));
       }
       pausedResult.folderRegistrationCompleted = true;
-      if (dependencies_.requestReload) {
-        dependencies_.requestReload(true);
-      }
+    }
+    // The picker may already have committed the folder before queuing this scan.
+    if (dependencies_.requestReload) {
+      dependencies_.requestReload(true);
     }
     entries.push_back({.path = fspath_to_path_t(request.folderToAdd),
                        .iosBookmark = request.iosBookmark});

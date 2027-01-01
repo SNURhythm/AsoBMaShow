@@ -145,8 +145,10 @@ struct FolderActionService::Impl {
   void enqueueFolder(const std::filesystem::path &folder,
                      const std::string &bookmark) {
     if (folder.empty() || repository == nullptr || tasks == nullptr) return;
+    bool registered = false;
     if (auto session = repository->OpenSession()) {
-      if (!session->InsertEntry(folder, bookmark)) {
+      registered = session->InsertEntry(folder, bookmark);
+      if (!registered) {
         SDL_Log("Failed to add chart folder entry %s",
                 fspath_to_utf8(folder).c_str());
       }
@@ -163,7 +165,8 @@ struct FolderActionService::Impl {
                     .title = i18n::message("library.tasks.add_folder.message",
                                            {{"name", folderName}}),
                     .folderToAdd = folder,
-                    .iosBookmark = bookmark});
+                    .iosBookmark = bookmark,
+                    .folderRegistrationCompleted = registered});
   }
 
 #if TARGET_OS_ANDROID

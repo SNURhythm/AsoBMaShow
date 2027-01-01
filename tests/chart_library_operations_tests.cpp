@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -1314,13 +1315,27 @@ void testDesktopFolderPickerWaitsForOtherNativeDialogs() {
          "destroying a queued library picker cancels without opening another dialog");
 }
 
-void testDesktopFolderPickingRegistersAndQueuesScan() {
+void testDesktopFolderPickingRegistersAndQueuesScan(bool failFirst) {
+  using namespace chart_library_tasks;
   TempDirectory temp;
   ChartRepository repository(temp.path() / "chart.db");
   expect(repository.EnsureReady(), "desktop picker repository is ready");
-  chart_library_tasks::ChartLibraryTaskService tasks(
-      [](const auto &, const auto &, auto, auto) {
-        return chart_library_tasks::TaskRunResult{};
+  sqlite3 *database = nullptr;
+  if (failFirst) {
+    expect(sqlite3_open(fspath_to_utf8(temp.path() / "chart.db").c_str(), &database) == SQLITE_OK &&
+               sqlite3_exec(database,
+                   "CREATE TRIGGER fail_registration BEFORE INSERT ON entries "
+                   "BEGIN SELECT RAISE(FAIL, 'registration rejected'); END",
+                   nullptr, nullptr, nullptr) == SQLITE_OK,
+           "reject the immediate picker registration");
+  }
+  const auto before = repository.GetLibraryRevision();
+  std::promise<TaskRequest> queued;
+  auto pending = queued.get_future();
+  ChartLibraryTaskService tasks(
+      [&](const TaskRequest &request, const auto &, auto, auto) {
+        queued.set_value(request);
+        return TaskRunResult{};
       });
   const auto folder = temp.path() / std::filesystem::path(u8"한글 日本語");
   std::filesystem::create_directory(folder);
@@ -1339,6 +1354,31 @@ void testDesktopFolderPickingRegistersAndQueuesScan() {
     }
     expect(!picker.active(), "desktop picker finishes");
     picker.poll();
+    if (failFirst) {
+      expect(sqlite3_exec(database, "DROP TRIGGER fail_registration", nullptr,
+                          nullptr, nullptr) == SQLITE_OK,
+             "restore registration before the queued attempt");
+      sqlite3_close(database);
+    }
+    if (pending.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
+      expect(false, "the picker queued a scan");
+      return;
+    }
+    auto request = pending.get();
+    expect(request.folderRegistrationCompleted == !failFirst,
+           "only a successful picker write sets the registration flag");
+    bool reloadRequested = false;
+    ChartLibraryOperations operations(dependencies(repository, temp.path(), reloadRequested));
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      int checkpoints = 0;
+      const auto result = operations.run(request, {}, [](const auto &, const auto &) {},
+                                         [&] { return ++checkpoints == 1; });
+      expect(result.disposition == TaskRunDisposition::Paused && result.folderRegistrationCompleted,
+             "a pause after registration retains the completed write");
+      request.folderRegistrationCompleted = result.folderRegistrationCompleted;
+    }
+    expect(reloadRequested && repository.GetLibraryRevision() == before + 1,
+           "selection and resume publish the folder and commit one registration");
     auto session = repository.OpenSession();
     const auto entries = session->SelectEffectiveEntries();
     expect(std::ranges::any_of(entries, [&](const ChartEntry &entry) {
@@ -1425,7 +1465,8 @@ void testDesktopFolderSelectionWaitsForMaintenanceHandoff() {
 int main() {
   testDesktopFolderPickerShutdownAbandonsAnOpenDialog();
   testDesktopFolderPickerWaitsForOtherNativeDialogs();
-  testDesktopFolderPickingRegistersAndQueuesScan();
+  testDesktopFolderPickingRegistersAndQueuesScan(false);
+  testDesktopFolderPickingRegistersAndQueuesScan(true);
   testDesktopFolderRepickPreservesTheUnpolledSelection();
   testDesktopFolderSelectionWaitsForMaintenanceHandoff();
   testRefreshAcknowledgesMissingSourceAndIndexesPreservedOutput();
