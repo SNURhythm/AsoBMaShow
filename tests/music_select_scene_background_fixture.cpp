@@ -118,6 +118,7 @@ struct MusicSelectScene {
   }
   void stopPreloadWorker() { ++preloadStops; }
   void stopInputListening() {}
+  void suspendDirectoryLoad() {}
   void cancelDirectoryLoad() {}
   void continueDirectoryRestore() {}
   void startInputListening() {}

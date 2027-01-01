@@ -363,6 +363,7 @@ struct MusicSelectScene {
   Unzip *archiveUnzipModal_ = nullptr;
   struct Preview { void reset() {} void silence() {} void resumeDefaultBgm() {} } previewController_;
   Preview *previewAudio_ = nullptr;
+  void suspendDirectoryLoad() {}
   void cancelDirectoryLoad() {}
   void configureSoundServices() { ++soundResumes; }
   void continueDirectoryRestore() {}

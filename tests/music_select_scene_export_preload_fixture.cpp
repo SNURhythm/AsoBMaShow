@@ -468,6 +468,7 @@ struct MusicSelectScene {
   void updateRanking() {}
   void openDownload() {}
   void launchSelected(bool, bool) {}
+  void suspendDirectoryLoad() {}
   void cancelDirectoryLoad() { restoreDirectories_.clear(); }
   bool openSameFolder(bool) { return false; }
   bool restoreGoalDirectory(const Bar &) { return false; }

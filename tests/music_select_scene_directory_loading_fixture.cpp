@@ -292,6 +292,7 @@ struct MusicSelectScene {
   void requestDirectoryLoad(const MusicSelectBar &, bool autoplay = false);
   void openSelected();
   void applyDirectoryLoads();
+  void suspendDirectoryLoad();
   void cancelDirectoryLoad();
   void continueDirectoryRestore();
   void onApplicationBackgroundChanged(bool background);
@@ -746,6 +747,16 @@ void testForegroundResumesDirectoryRestore() {
   expect(scene.directoryRequest_ && scene.directoryLoader_ &&
              scene.directoryRequest_->directory.id == directory.id,
          "foreground must restart the directory restore deferred while backgrounded");
+  const auto generation = scene.directoryRequest_->generation;
+  scene.context.appInBackground = true;
+  scene.onApplicationBackgroundChanged(true);
+  expect(!scene.directoryRequest_ && scene.restoreSelection_ == song().id,
+         "suspending an in-flight restore must retain its song");
+  scene.context.appInBackground = false;
+  scene.onApplicationBackgroundChanged(false);
+  expect(scene.directoryRequest_ && scene.directoryRequest_->generation != generation &&
+             scene.directoryRequest_->directory.id == directory.id,
+         "the restore must resume with a fresh request generation");
   scene.directoryLoader_->completePending();
   scene.applyDirectoryLoads();
   const auto restored = scene.bars_.readView();
@@ -755,6 +766,13 @@ void testForegroundResumesDirectoryRestore() {
              scene.restoreDirectories_.empty() && !scene.restoreSelection_ &&
              !scene.directoryRequest_,
          "foreground completion must restore the original directory and selected song");
+  scene.reloadLibrary(true);
+  expect(scene.directoryRequest_.has_value(), "next restore enqueued");
+  scene.closeDirectory();
+  scene.onApplicationBackgroundChanged(true);
+  scene.onApplicationBackgroundChanged(false);
+  expect(scene.restoreDirectories_.empty() && !scene.directoryRequest_,
+         "explicit back must not be retried on resume");
 }
 
 void testFailedSceneCancelsReadyAutoplay() {

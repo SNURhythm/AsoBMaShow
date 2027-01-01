@@ -647,7 +647,7 @@ void MusicSelectScene::onApplicationBackgroundChanged(bool background) {
   }
   if (background) {
     if (archiveUnzipModal_) archiveUnzipModal_->cancelAndWait();
-    cancelDirectoryLoad();
+    suspendDirectoryLoad();
     previewController_.reset();
     if (previewAudio_) previewAudio_->silence();
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
@@ -1546,6 +1546,25 @@ void MusicSelectScene::showDirectoryStatus(std::string message) {
     directoryStatus_->setText(directoryStatusMessage_);
     directoryStatus_->setVisible(!directoryStatusMessage_.empty());
   }
+}
+
+void MusicSelectScene::suspendDirectoryLoad() {
+  // Backgrounding invalidates the worker generation, not the user's location.
+  // A normal open can also resume as a restore. Never autoplay on foreground.
+  if (restoreDirectories_.empty() && directoryRequest_ &&
+      !directoryRequest_->autoplay && !directoryRequest_->reload) {
+    const auto view = bars_.readView();
+    if (directoryRequest_->matches(directoryRequest_->generation, view,
+                                   libraryRevision_, scoreRevision_)) {
+      restoreDirectories_.push_back(directoryRequest_->directory.id);
+      restoreDirectoryBars_.assign(view.directoryBars.begin(), view.directoryBars.end());
+      restoreDirectoryBars_.push_back(directoryRequest_->directory);
+      restoreSelection_.reset();
+    }
+  }
+  if (directoryLoader_) directoryLoader_->cancel();
+  directoryRequest_.reset();
+  showDirectoryStatus({});
 }
 
 void MusicSelectScene::cancelDirectoryLoad() {

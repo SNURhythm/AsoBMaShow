@@ -567,6 +567,7 @@ int main() {
             "void MusicSelectScene::applyDirectoryLoads()",
             "void MusicSelectScene::cancelDirectoryLoad()",
             "void MusicSelectScene::continueDirectoryRestore()",
+            "void MusicSelectScene::suspendDirectoryLoad()",
             "bool MusicSelectScene::restoreGoalDirectory(",
             "void MusicSelectScene::applyFolderGoalSelection(",
             "bool MusicSelectScene::openDirectory(",

@@ -170,6 +170,7 @@ private:
   void launchDirectoryAutoplay(const MusicSelectBar &);
   void applyDirectoryLoads();
   void cancelDirectoryLoad();
+  void suspendDirectoryLoad();
   void continueDirectoryRestore();
   void showDirectoryStatus(std::string);
   void requestFolderStatus(const MusicSelectBarManagerReadView &);
