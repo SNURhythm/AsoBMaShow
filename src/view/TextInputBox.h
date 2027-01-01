@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../targets.h"
+#include "../text/GraphemeBoundaries.h"
 #include "View.h"
 #include "TextView.h"
 #include <bgfx/bgfx.h>
@@ -65,6 +66,7 @@ private:
   void onPointerInputCancelled() override;
   void renderImpl(RenderContext &context) override;
   std::string editingText;
+  asobmashow::text::GraphemeBoundaries graphemes;
   std::string composition;
   int compositionCursor = 0;
   int compositionSelectionLength = 0;
@@ -99,8 +101,6 @@ private:
   // convert x, y position to cursor position
   size_t posToCursor(int x, int y);
 
-  size_t getNextUnicodePos(size_t pos);
-  size_t getPrevUnicodePos(size_t pos);
   bool hasSelection() const;
   size_t selectionStart() const;
   size_t selectionEnd() const;

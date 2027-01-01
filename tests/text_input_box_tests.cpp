@@ -239,6 +239,49 @@ void testLayoutDraftRestoresCursorAndSelectionWithoutCommitting() {
   expect(commits == 1, "only an explicit editing finish submits the new text");
 }
 
+void testEditingGraphemesAndWordBoundaries() {
+  TextInputBox input(app_theme::font, 18);
+  input.setSize(340, 52);
+  input.beginEditing();
+  auto key = [&](SDL_Keycode code, SDL_Keymod mod = 0) {
+    SDL_Event event{};
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.key = code;
+    event.key.mod = mod;
+    input.handleEvents(event);
+  };
+  for (const auto mod : {SDL_KMOD_CTRL, SDL_KMOD_ALT}) {
+    for (const std::string space : {" ", "  ", "　", "\u00a0"}) {
+      input.setEditingText("가" + space + "나");
+      key(SDLK_BACKSPACE, mod);
+      expect(input.getText() == "가" + space, "one-letter word deletion keeps the preceding word");
+      input.setEditingText("가" + space + "나다");
+      key(SDLK_HOME);
+      key(SDLK_DELETE, mod);
+      expect(input.getText() == space + "나다", "forward word deletion leaves the following word");
+      key(SDLK_DELETE, mod);
+      expect(input.getText().empty(), "word deletion consumes leading spaces before a word");
+    }
+  }
+  for (const std::string unit : {"が", "か\u3099", "가", "👨‍👩‍👧‍👦", "🇰🇷", "👍🏽"}) {
+    input.setEditingText(unit);
+    key(SDLK_BACKSPACE);
+    expect(input.getText().empty(), "Backspace removes a complete visible character");
+    input.setEditingText(unit + "x");
+    key(SDLK_HOME);
+    key(SDLK_RIGHT);
+    expect(input.editingDraft().cursor == unit.size(), "Right follows extended grapheme boundaries");
+    key(SDLK_LEFT, SDL_KMOD_SHIFT);
+    key(SDLK_DELETE);
+    expect(input.getText() == "x", "selection and Delete use the same grapheme boundary");
+    input.setEditingText(unit + "x");
+    key(SDLK_HOME);
+    key(SDLK_DELETE);
+    expect(input.getText() == "x", "forward Delete removes the whole character");
+  }
+  input.endEditing();
+}
+
 void testBorrowedSdl3TextIsCopied() {
   TextInputBox input("assets/fonts/notosanscjkjp.ttf", 18);
   input.setSize(240, 52);
@@ -1692,6 +1735,7 @@ int main() {
   testFallbackLineBreakReuseAndInvalidation();
   testDefaultHorizontalPadding();
   testLayoutDraftRestoresCursorAndSelectionWithoutCommitting();
+  testEditingGraphemesAndWordBoundaries();
   testBorrowedSdl3TextIsCopied();
   testClearButtonVisibilityAndCallback();
   testEmptyInputHasNoClearHitTarget();

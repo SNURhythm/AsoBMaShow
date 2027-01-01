@@ -63,6 +63,7 @@ uint32_t sdlColorToAbgr(SDL_Color color) {
          (static_cast<uint32_t>(color.b) << 8) | static_cast<uint32_t>(color.a);
 }
 
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
 size_t clampUtf8Boundary(const std::string &text, size_t pos) {
   pos = std::min(pos, text.size());
   while (pos < text.size() &&
@@ -71,6 +72,7 @@ size_t clampUtf8Boundary(const std::string &text, size_t pos) {
   }
   return pos;
 }
+#endif
 
 size_t utf8CharacterOffsetToByteOffset(const std::string &text,
                                        int characterOffset) {
@@ -154,8 +156,8 @@ TextInputBox::EditingDraft TextInputBox::editingDraft() const {
 
 void TextInputBox::restoreEditingDraft(const EditingDraft &draft) {
   setEditingText(draft.text);
-  cursorPos = clampUtf8Boundary(editingText, draft.cursor);
-  selectionAnchor = clampUtf8Boundary(editingText, draft.anchor);
+  cursorPos = graphemes.atOrAfter(draft.cursor);
+  selectionAnchor = graphemes.atOrAfter(draft.anchor);
   beginEditing();
 }
 
@@ -235,6 +237,7 @@ void TextInputBox::setEditingText(const std::string &newText) {
   }
   ui::invalidate();
   editingText = newText;
+  graphemes.assign(editingText);
   clearComposition();
   cursorPos = editingText.size();
   selectionAnchor = cursorPos;
@@ -248,32 +251,6 @@ void TextInputBox::setEditingText(const std::string &newText) {
   refreshDisplay(false);
 }
 
-size_t TextInputBox::getNextUnicodePos(size_t pos) {
-  pos = std::min(pos, editingText.size());
-  if (pos >= editingText.size()) {
-    return pos;
-  }
-
-  ++pos;
-  while (pos < editingText.size() &&
-         isUtf8ContinuationByte(static_cast<unsigned char>(editingText[pos]))) {
-    ++pos;
-  }
-  return pos;
-}
-size_t TextInputBox::getPrevUnicodePos(size_t pos) {
-  pos = std::min(pos, editingText.size());
-  if (pos == 0) {
-    return 0;
-  }
-
-  --pos;
-  while (pos > 0 &&
-         isUtf8ContinuationByte(static_cast<unsigned char>(editingText[pos]))) {
-    --pos;
-  }
-  return pos;
-}
 void TextInputBox::onPointerInputCancelled() {
   pendingFocusTouchId = -1;
   activeTouchId = -1;
@@ -375,20 +352,12 @@ bool TextInputBox::handleEventsImpl(SDL_Event &event) {
       if (hasSelection()) {
         textChanged = deleteSelection();
       } else if (cursorPos > 0) {
-        size_t prevPos = getPrevUnicodePos(cursorPos);
-        if (mods & SDL_KMOD_GUI) {
-          prevPos = 0;
-        } else if (mods & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) {
-          while (prevPos > 0 && std::isspace(static_cast<unsigned char>(
-                                    editingText[getPrevUnicodePos(prevPos)]))) {
-            prevPos = getPrevUnicodePos(prevPos);
-          }
-          while (prevPos > 0 && !std::isspace(static_cast<unsigned char>(
-                                    editingText[getPrevUnicodePos(prevPos)]))) {
-            prevPos = getPrevUnicodePos(prevPos);
-          }
-        }
+        size_t prevPos = graphemes.previous(cursorPos);
+        if (mods & SDL_KMOD_GUI) prevPos = 0;
+        else if (mods & (SDL_KMOD_CTRL | SDL_KMOD_ALT))
+          prevPos = graphemes.previousWord(editingText, cursorPos);
         editingText.erase(prevPos, cursorPos - prevPos);
+        graphemes.assign(editingText);
         setCursor(prevPos, false);
         textChanged = true;
       }
@@ -397,22 +366,13 @@ bool TextInputBox::handleEventsImpl(SDL_Event &event) {
       if (hasSelection()) {
         textChanged = deleteSelection();
       } else if (cursorPos < editingText.size()) {
-        size_t nextPos = getNextUnicodePos(cursorPos);
-        if (mods & SDL_KMOD_GUI) {
-          nextPos = editingText.size();
-        } else if (mods & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) {
-          while (
-              nextPos < editingText.size() &&
-              std::isspace(static_cast<unsigned char>(editingText[nextPos]))) {
-            nextPos = getNextUnicodePos(nextPos);
-          }
-          while (
-              nextPos < editingText.size() &&
-              !std::isspace(static_cast<unsigned char>(editingText[nextPos]))) {
-            nextPos = getNextUnicodePos(nextPos);
-          }
-        }
+        size_t nextPos = graphemes.next(cursorPos);
+        if (mods & SDL_KMOD_GUI) nextPos = editingText.size();
+        else if (mods & (SDL_KMOD_CTRL | SDL_KMOD_ALT))
+          nextPos = graphemes.nextWord(editingText, cursorPos);
         editingText.erase(cursorPos, nextPos - cursorPos);
+        graphemes.assign(editingText);
+        setCursor(cursorPos, false);
         textChanged = true;
       }
       displayChanged = textChanged;
@@ -420,14 +380,14 @@ bool TextInputBox::handleEventsImpl(SDL_Event &event) {
       if (hasSelection() && !shiftHeld) {
         setCursor(selectionEnd(), false);
       } else {
-        setCursor(getNextUnicodePos(cursorPos), shiftHeld);
+        setCursor(graphemes.next(cursorPos), shiftHeld);
       }
       displayChanged = true;
     } else if (key == SDLK_LEFT) {
       if (hasSelection() && !shiftHeld) {
         setCursor(selectionStart(), false);
       } else {
-        setCursor(getPrevUnicodePos(cursorPos), shiftHeld);
+        setCursor(graphemes.previous(cursorPos), shiftHeld);
       }
       displayChanged = true;
     } else if (key == SDLK_HOME) {
@@ -729,7 +689,7 @@ size_t TextInputBox::posToCursor(int x, int y) {
   const int localX = std::max(0, x - (contentRect.x - getX()));
 
   for (cursorPos = 0; cursorPos < editingText.size();) {
-    const size_t nextPos = getNextUnicodePos(cursorPos);
+    const size_t nextPos = graphemes.next(cursorPos);
     const int glyphWidth =
         measureTextWidth(editingText.substr(cursorPos, nextPos - cursorPos));
     if (localX < measuredWidth + glyphWidth / 2) {
@@ -754,7 +714,7 @@ size_t TextInputBox::selectionEnd() const {
 void TextInputBox::clearSelection() { selectionAnchor = cursorPos; }
 
 void TextInputBox::setCursor(size_t newCursorPos, bool extendSelection) {
-  newCursorPos = clampUtf8Boundary(editingText, newCursorPos);
+  newCursorPos = graphemes.atOrAfter(newCursorPos);
   if (extendSelection) {
     if (!hasSelection()) {
       selectionAnchor = cursorPos;
@@ -779,8 +739,9 @@ bool TextInputBox::deleteSelection() {
   const size_t start = selectionStart();
   const size_t end = selectionEnd();
   editingText.erase(start, end - start);
-  cursorPos = start;
-  selectionAnchor = start;
+  graphemes.assign(editingText);
+  cursorPos = graphemes.atOrAfter(start);
+  selectionAnchor = cursorPos;
   lastRenderedCaretCursor = static_cast<size_t>(-1);
   return true;
 }
@@ -789,9 +750,10 @@ bool TextInputBox::insertTextAtCursor(const std::string &insertedText) {
   if (insertedText.empty()) {
     return false;
   }
-  deleteSelection();
-  editingText.insert(cursorPos, insertedText);
-  setCursor(cursorPos + insertedText.size(), false);
+  const auto start = selectionStart();
+  editingText.replace(start, selectionEnd() - start, insertedText);
+  graphemes.assign(editingText);
+  setCursor(start + insertedText.size(), false);
   return true;
 }
 
@@ -839,7 +801,8 @@ bool TextInputBox::commitComposition() {
   const size_t start = compositionDisplayStart();
   const size_t end = hasSelection() ? selectionEnd() : cursorPos;
   editingText.replace(start, end - start, composition);
-  cursorPos = start + composition.size();
+  graphemes.assign(editingText);
+  cursorPos = graphemes.atOrAfter(start + composition.size());
   selectionAnchor = cursorPos;
   clearComposition();
   platform::clearFocusedComposition();
@@ -927,6 +890,7 @@ void TextInputBox::clearFromButton() {
     return;
   }
   editingText.clear();
+  graphemes.assign(editingText);
   clearComposition();
   platform::clearFocusedComposition();
   cursorPos = 0;
@@ -1068,6 +1032,7 @@ bool TextInputBox::syncNativeTextEditorState(
   const bool textChanged = editingText != state.text || !composition.empty();
   if (textChanged) {
     editingText = state.text;
+    graphemes.assign(editingText);
     clearComposition();
   }
 
