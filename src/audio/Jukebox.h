@@ -204,6 +204,10 @@ public:
   // Reports whether any scheduled base or layer resource was actually loaded.
   bool loadVisuals(bms_parser::Chart &chart, std::atomic_bool &isCancelled);
   void unloadVisuals();
+  // Create on the render thread, loadVisuals on a worker, adopt on the render
+  // thread. The stage shares the clock, never the audio session's lifetime.
+  [[nodiscard]] std::unique_ptr<Jukebox> createVisualStage();
+  void adoptVisualStage(Jukebox &stage);
   // Requires all scene preparation workers to have stopped.
   audio::playback::BackendOperationResult discardLoadedMedia(
       const std::function<audio::playback::BackendOperationResult()> &beforeDiscard = {});
@@ -453,6 +457,8 @@ private:
   Stopwatch *stopwatch;
   std::unique_ptr<AudioWrapper> ownedAudio;
   AudioWrapper &audio;
+  Jukebox(Stopwatch *clock, AudioWrapper &audio, VideoRenderResources resources);
+  std::optional<VideoRenderResources> stageResources;
   void initializeBgaPrograms();
   std::vector<ScheduledAudioEvent> audioList;
   size_t audioCursor = 0;

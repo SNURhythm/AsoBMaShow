@@ -167,6 +167,7 @@ public:
   void playNowPlaying(std::vector<MusicTrack>, int, const char *, const i18n::Text &) {}
   void showVideoControls(Uint64 = 4000) {}
   void updateVideoFullscreen() {}
+  void cancelVideoPreparation(bool) {}
   void refreshVideoOverlay() {}
   void refreshUi() { ++context.e.refreshes; }
   bool loadVideoVisualsForTrack(const MusicTrack &, bool) {

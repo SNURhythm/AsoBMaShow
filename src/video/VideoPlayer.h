@@ -24,7 +24,27 @@ extern "C" {
 #include <libavutil/imgutils.h>
 }
 
-class VideoPlayer {
+// Captured from the rendering caches on the owner thread. Background music
+// video loaders copy these non-owning handles without mutating those caches.
+struct VideoRenderResources {
+  VideoRenderResources();
+  bgfx::UniformHandle s_texY = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_texU = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_texV = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle fullscreenProgram = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle tintedFullscreenProgram = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle tintedNativeFullscreenProgram = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle fullscreenTint = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle embeddedProgram = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle nativeFullscreenProgram = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle nativeEmbeddedProgram = BGFX_INVALID_HANDLE;
+  std::array<bgfx::UniformHandle, 3> videoColorUniforms{
+      bgfx::UniformHandle{bgfx::kInvalidHandle},
+      bgfx::UniformHandle{bgfx::kInvalidHandle},
+      bgfx::UniformHandle{bgfx::kInvalidHandle}};
+};
+
+class VideoPlayer : private VideoRenderResources {
 public:
   enum class MemoryPressureMode { PreserveActive, DiscardIdle };
 
@@ -67,6 +87,7 @@ public:
   };
 
   VideoPlayer(Stopwatch *stopwatch);
+  VideoPlayer(Stopwatch *stopwatch, const VideoRenderResources &resources);
   ~VideoPlayer();
   VideoPlayer(const VideoPlayer &) = delete;
   VideoPlayer &operator=(const VideoPlayer &) = delete;
@@ -127,6 +148,8 @@ private:
   std::atomic<std::uint64_t> decodeGeneration{0};
   std::thread predecodeThread;
 
+  // Only set during synchronous open/probe, before a decoder thread exists.
+  const std::atomic_bool *openingCancellation = nullptr;
   AVFormatContext *formatContext = nullptr;
   AVCodecContext *codecContext = nullptr;
   SwsContext *swsContext = nullptr;
@@ -164,23 +187,9 @@ private:
   std::uint64_t presentedContentIdentity = 0; // Protected by videoFrameMutex.
   std::size_t reservedDecodedBytes = 0;
 
-  bgfx::UniformHandle s_texY = BGFX_INVALID_HANDLE;
-  bgfx::UniformHandle s_texU = BGFX_INVALID_HANDLE;
-  bgfx::UniformHandle s_texV = BGFX_INVALID_HANDLE;
   bool renderFullscreen(bgfx::ViewId viewId, float viewX, float viewY,
                         float viewWidth, float viewHeight,
                         std::optional<float> brightness) const;
-  bgfx::ProgramHandle fullscreenProgram = BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle tintedFullscreenProgram = BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle tintedNativeFullscreenProgram = BGFX_INVALID_HANDLE;
-  bgfx::UniformHandle fullscreenTint = BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle embeddedProgram = BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle nativeFullscreenProgram = BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle nativeEmbeddedProgram = BGFX_INVALID_HANDLE;
-  std::array<bgfx::UniformHandle, 3> videoColorUniforms{
-      bgfx::UniformHandle{bgfx::kInvalidHandle},
-      bgfx::UniformHandle{bgfx::kInvalidHandle},
-      bgfx::UniformHandle{bgfx::kInvalidHandle}};
   video::HardwareVideoTextures hardwareTextures;
   bool presentingHardwareFrame = false;
   bool hardwareDecoderConfigured = false;

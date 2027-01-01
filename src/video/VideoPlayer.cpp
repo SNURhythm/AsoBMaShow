@@ -99,10 +99,15 @@ const bgfx::VertexLayout &VideoPlayer::embeddedVertexLayout() noexcept {
 }
 
 VideoPlayer::VideoPlayer(Stopwatch *stopwatch)
-    : stopwatch(stopwatch), videoFrameWidth(0), videoFrameHeight(0),
-      hasVideoFrame(false) {
+    : VideoPlayer(stopwatch, VideoRenderResources{}) {}
 
+VideoPlayer::VideoPlayer(Stopwatch *stopwatch, const VideoRenderResources &resources)
+    : VideoRenderResources(resources), stopwatch(stopwatch),
+      videoFrameWidth(0), videoFrameHeight(0), hasVideoFrame(false) {
   frameBuffer.resize(maxBufferSize, nullptr);
+}
+
+VideoRenderResources::VideoRenderResources() {
   auto &uniforms = rendering::UniformCache::getInstance();
   s_texY = uniforms.getSampler("s_texY");
   s_texU = uniforms.getSampler("s_texU");
@@ -267,12 +272,19 @@ bool VideoPlayer::loadVideo(const std::string &videoPath,
       videoStreamIndex = -1;
       return false;
     };
-    // genpts
+    // AVIO retains a copy of this callback. Its opaque pointer must outlive
+    // the caller's temporary cancellation flag.
+    openingCancellation = &isCancelled;
+    tempFormatContext->interrupt_callback = {
+        [](void *opaque) -> int {
+          const auto *cancel = static_cast<VideoPlayer *>(opaque)->openingCancellation;
+          return cancel && cancel->load(std::memory_order_relaxed);
+        }, this};
     tempFormatContext->flags |= AVFMT_FLAG_GENPTS | AVFMT_FLAG_SORT_DTS;
-    if (video::openLocalMediaInput(&tempFormatContext, videoPath.c_str()) < 0) {
-      return fail();
-    }
-    if (avformat_find_stream_info(tempFormatContext, nullptr) < 0) {
+    const bool probed = video::openLocalMediaInput(&tempFormatContext, videoPath.c_str()) >= 0 &&
+        avformat_find_stream_info(tempFormatContext, nullptr) >= 0;
+    openingCancellation = nullptr;
+    if (!probed || isCancelled) {
       return fail();
     }
 

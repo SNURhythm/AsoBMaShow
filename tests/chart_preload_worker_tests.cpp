@@ -1,4 +1,5 @@
 #include "../src/scene/ChartPreloadWorker.h"
+#include "../src/scene/MusicVideoPreparation.h"
 
 #include <atomic>
 #include <chrono>
@@ -49,6 +50,39 @@ ChartMetaRecord makeRecord(std::string title) {
   record.meta.Title = std::move(title);
   record.meta.BmsPath = "/charts/" + record.meta.Title + ".bms";
   return record;
+}
+
+void testMusicVideoSupersession() {
+  struct Stage {
+    int id;
+    std::binary_semaphore *entered;
+    std::binary_semaphore *gate;
+    std::atomic<bool> *discarded;
+    void prepare(std::atomic_bool &cancelled) {
+      if (!gate) return;
+      entered->release();
+      gate->acquire(); // slow archive/probe cannot block closing or reopening
+      *discarded = cancelled.load();
+    }
+  };
+  std::binary_semaphore entered(0), gate(0);
+  std::atomic<bool> discarded = false;
+  MusicVideoPreparation<Stage> loader;
+  const auto sameChart = makeRecord("same path");
+  loader.request(sameChart, std::make_unique<Stage>(1, &entered, &gate, &discarded));
+  entered.acquire();
+  loader.cancel();
+  loader.request(sameChart, std::make_unique<Stage>(2, nullptr, nullptr, nullptr));
+  loader.request(sameChart, std::make_unique<Stage>(3, nullptr, nullptr, nullptr));
+  expect(!loader.take(), "cancel immediately hides prior work");
+  gate.release();
+  std::unique_ptr<Stage> result;
+  for (int i = 0; i < 2000 && !result; ++i) {
+    result = loader.take();
+    if (!result) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  expect(discarded && result && result->id == 3 && !loader.take(),
+         "only the latest playback generation publishes a stage");
 }
 
 void testProcessorFailureReleasesTheRequest() {
@@ -579,6 +613,7 @@ void testActiveCancelDefersCleanupUntilProcessorReturns() {
 }  // namespace
 
 int main() {
+  testMusicVideoSupersession();
   testImmediateRequestsAndPendingPromotion();
   testSamePathReplacementAndExplicitPromotion();
   testImmediateSelectionDoesNotBypassLaterBrowsing();

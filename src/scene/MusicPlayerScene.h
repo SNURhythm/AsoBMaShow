@@ -228,6 +228,10 @@ private:
   void watchVideo();
   bool loadVideoVisualsForTrack(const MusicTrack &track,
                                 bool showStatusMessage);
+  struct VideoJob;
+  std::shared_ptr<VideoJob> videoJob;
+  void cancelVideoPreparation(bool drain);
+  void finishVideoPreparation();
   void exitVideoFullscreen();
   void updateVideoFullscreen();
   void refreshVideoOverlay();

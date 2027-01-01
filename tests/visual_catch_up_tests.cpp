@@ -514,7 +514,15 @@ void testMissAndExternalClock(const std::filesystem::path &clip) {
   appendEvent(chart, 0, 99, -1);
   appendEvent(chart, 100'000, 1, -1);
   std::atomic_bool cancelled = false;
-  require(jukebox.loadVisuals(chart, cancelled), "a late valid base is sufficient");
+  auto stage = jukebox.createVisualStage();
+  auto prepared = std::async(std::launch::async, [&] { return stage->loadVisuals(chart, cancelled); });
+  require(prepared.get(), "a late valid base is sufficient");
+  require(!jukebox.hasActiveVisuals() && jukebox.activeMaterializedVideoPaths().empty(),
+          "a completed stage cannot change the active rendering tables");
+  jukebox.adoptVisualStage(*stage);
+  stage.reset();
+  require(jukebox.activeMaterializedVideoPaths().size() == 1,
+          "the selected stage survives retirement of its worker");
   fixture::awaitWorkers(1);
   jukebox.seekVisualsToSongTime(100'000);
   const auto *player = seekEvents().at(0).player;

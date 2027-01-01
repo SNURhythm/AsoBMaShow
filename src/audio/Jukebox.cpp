@@ -987,6 +987,34 @@ Jukebox::Jukebox(Stopwatch *stopwatch, AudioWrapper &gameplayAudio)
   initializeBgaPrograms();
 }
 
+Jukebox::Jukebox(Stopwatch *clock, AudioWrapper &gameplayAudio, VideoRenderResources resources)
+    : stopwatch(clock), audio(gameplayAudio), stageResources(std::move(resources)) {
+  visualsSuspended.store(true);
+}
+
+std::unique_ptr<Jukebox> Jukebox::createVisualStage() {
+  return std::unique_ptr<Jukebox>(new Jukebox(stopwatch, audio, VideoRenderResources{}));
+}
+
+void Jukebox::adoptVisualStage(Jukebox &stage) {
+  if (!stage.stageResources || stage.stopwatch != stopwatch) return;
+  unloadVisuals();
+  std::scoped_lock lock(seekLock, visualMaterializationMutex, videoPlayerTableMutex,
+                        imageTableMutex);
+  bmpList.swap(stage.bmpList);
+  bmpLayerList.swap(stage.bmpLayerList);
+  poorBgaSequences.swap(stage.poorBgaSequences);
+  gameplayBgaLayerImageIds.swap(stage.gameplayBgaLayerImageIds);
+  gameplayBgaBlackTransparent = stage.gameplayBgaBlackTransparent;
+  videoPlayerTable.swap(stage.videoPlayerTable);
+  videoMaterializedPathTable.swap(stage.videoMaterializedPathTable);
+  imageTable.swap(stage.imageTable);
+  visualPathTable.swap(stage.visualPathTable);
+  visualDescriptors.swap(stage.visualDescriptors);
+  // The first activation resumes only the selected clip. Application-level
+  // suspension and the live display settings belong to the destination.
+}
+
 void Jukebox::initializeBgaPrograms() {
   s_texColor = rendering::UniformCache::getInstance().getSampler("s_texColor");
   skinSampling = rendering::UniformCache::getInstance().getVec4("u_skinSampling");
@@ -1022,11 +1050,13 @@ Jukebox::~Jukebox() {
   wakeScheduler();
   if (playThread.joinable())
     playThread.join();
-  const auto unloaded = audio.unloadSounds();
-  if (!unloaded.success) {
-    SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
-                 "Jukebox::~Jukebox could not unload audio: %s",
-                 unloaded.diagnostic.c_str());
+  if (!stageResources) {
+    const auto unloaded = audio.unloadSounds();
+    if (!unloaded.success) {
+      SDL_LogError(SDL_LOG_CATEGORY_AUDIO,
+                   "Jukebox::~Jukebox could not unload audio: %s",
+                   unloaded.diagnostic.c_str());
+    }
   }
   clearVisualResources();
 }
@@ -2025,7 +2055,10 @@ bool Jukebox::loadMaterializedVideoPath(
   if (isCancelled) {
     return false;
   }
-  auto videoPlayer = std::make_unique<VideoPlayer>(stopwatch);
+  auto videoPlayer = stageResources
+      ? std::make_unique<VideoPlayer>(stopwatch, *stageResources)
+      : std::make_unique<VideoPlayer>(stopwatch);
+  if (stageResources) videoPlayer->setDecodeSuspended(true);
   const path_t playablePath = fspath_to_path_t(materializedPath);
 
   if (videoPlayer->loadVideo(path_t_to_utf8(playablePath), isCancelled)) {
@@ -2913,7 +2946,7 @@ Jukebox::reconcileChartResources(
   std::vector<path_t> archiveBatchOrder;
   std::unordered_map<path_t, std::vector<int>> regularSoundIds;
   std::vector<path_t> regularSoundPaths;
-  const auto decodedCache = audio.decodedAssetCacheSnapshot();
+  const auto decodedCache = sounds ? audio.decodedAssetCacheSnapshot() : nullptr;
   std::unordered_map<path_t, std::optional<audio::DecodedAssetCache::ArchiveBatch>> cacheBatches;
   std::unordered_map<path_t, std::shared_ptr<const audio::DecodedAssetCache::DecodedSound>> preparedSounds;
 

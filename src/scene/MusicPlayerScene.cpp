@@ -1,6 +1,7 @@
 #include "../rendering/ResponsiveUi.h"
 #include "../i18n/Localization.h"
 #include "MusicPlayerScene.h"
+#include "MusicVideoPreparation.h"
 
 #include "../audio/NativeMusicPlayer.h"
 #include "../PlayOptionUtils.h"
@@ -455,6 +456,26 @@ private:
 
 } // namespace
 
+struct MusicPlayerScene::VideoJob {
+  struct Stage {
+    std::unique_ptr<Jukebox> visuals;
+    MusicTrack track;
+    std::string trackId;
+    bool showStatus = true;
+    std::unique_ptr<bms_parser::Chart> chart;
+    bool hasEvents = false;
+    bool loaded = false;
+
+    void prepare(std::atomic_bool &cancelled) {
+      chart = play_options::parseChart(track.representativeChart, cancelled, "music video");
+      if (cancelled || !chart) return;
+      hasEvents = chartHasBgaEvents(*chart);
+      if (hasEvents && !cancelled) loaded = visuals->loadVisuals(*chart, cancelled);
+    }
+  };
+  MusicVideoPreparation<Stage> loader;
+};
+
 MusicPlayerScene::~MusicPlayerScene() {
   persistPlaybackRate();
   // Unused or already-exited players must not reset another owner's BGA state.
@@ -482,6 +503,7 @@ void MusicPlayerScene::setTabTopInset(float topInset) {
 bool MusicPlayerScene::prepareForStorageMaintenance(std::string &) {
   onInputQueueOverflow();
   exitVideoFullscreen();
+  cancelVideoPreparation(true);
   return true;
 }
 
@@ -762,6 +784,7 @@ void MusicPlayerScene::renderScene() { updateVideoFullscreen(); }
 
 void MusicPlayerScene::cleanupScene() {
   persistPlaybackRate();
+  cancelVideoPreparation(true);
   if (videoVisualsLoaded || videoFullscreenActive) {
     context.jukebox.unloadVisuals();
   }
@@ -4465,48 +4488,57 @@ bool MusicPlayerScene::loadVideoVisualsForTrack(const MusicTrack &track,
                                                 bool showStatusMessage) {
   if (context.storageMaintenanceActive) return false;
   videoTrackId = favoriteKeyForTrack(track) + ":" + std::to_string(track.playbackId);
-  std::atomic_bool cancelled{false};
-  auto chart = play_options::parseChart(track.representativeChart, cancelled,
-                                        "music video");
-  if (cancelled.load() || !chart || !chartHasBgaEvents(*chart)) {
-    context.jukebox.unloadVisuals();
-    videoChart.reset();
-    videoVisualsLoaded = false;
-    showVideoArtwork(track);
-    if (showStatusMessage) {
-      if (cancelled.load()) {
-        setStatus(i18n::tr("music_player.video_cancelled.message"));
-      } else if (!chart) {
-        setStatus(i18n::tr("music_player.could_not_play_video.message"));
-      } else {
-        setStatus(i18n::tr("music_player.no_bga_available.message"));
-      }
-    }
-    return false;
-  }
-
-  if (!context.jukebox.loadVisuals(*chart, cancelled) || cancelled.load()) {
-    context.jukebox.unloadVisuals();
-    videoChart.reset();
-    videoVisualsLoaded = false;
-    showVideoArtwork(track);
-    if (showStatusMessage) {
-      setStatus(i18n::tr(cancelled.load() ? "music_player.video_cancelled.message"
-                                          : "music_player.could_not_play_video.message"));
-    }
-    return false;
-  }
-
+  cancelVideoPreparation(false);
+  context.jukebox.unloadVisuals();
+  videoChart.reset();
+  videoVisualsLoaded = false;
   hideVideoArtwork();
-  videoChart = std::move(chart);
-  videoVisualsLoaded = true;
-  if (showStatusMessage) {
-    setStatus("");
+  try {
+    if (!videoJob) videoJob = std::make_shared<VideoJob>();
+    auto stage = std::make_unique<VideoJob::Stage>();
+    stage->visuals = context.jukebox.createVisualStage();
+    stage->track = track;
+    stage->trackId = videoTrackId;
+    stage->showStatus = showStatusMessage;
+    videoJob->loader.request(ChartMetaRecord{.meta = track.representativeChart},
+                             std::move(stage));
+    return true;
+  } catch (...) {
+    showVideoArtwork(track);
+    if (showStatusMessage) setStatus(i18n::tr("music_player.could_not_play_video.message"));
+    return false;
   }
-  return true;
+}
+
+void MusicPlayerScene::cancelVideoPreparation(bool drain) {
+  if (!videoJob) return;
+  videoJob->loader.cancel();
+  if (drain) videoJob.reset();
+}
+
+void MusicPlayerScene::finishVideoPreparation() {
+  if (!videoJob) return;
+  auto stage = videoJob->loader.take();
+  if (!stage || !videoFullscreenActive || context.storageMaintenanceActive ||
+      stage->trackId != videoTrackId) return;
+  if (!stage->loaded) {
+    showVideoArtwork(stage->track);
+    if (stage->showStatus) {
+      setStatus(stage->chart && !stage->hasEvents
+                    ? i18n::tr("music_player.no_bga_available.message")
+                    : i18n::tr("music_player.could_not_play_video.message"));
+    }
+    return;
+  }
+  context.jukebox.adoptVisualStage(*stage->visuals);
+  videoChart = std::move(stage->chart);
+  videoVisualsLoaded = true;
+  if (stage->showStatus) setStatus("");
+  ui::invalidate();
 }
 
 void MusicPlayerScene::exitVideoFullscreen() {
+  cancelVideoPreparation(false);
   if (!videoFullscreenActive && !videoVisualsLoaded &&
       !videoRestoresVisualsEnabled) {
     return;
@@ -4553,10 +4585,14 @@ void MusicPlayerScene::updateVideoFullscreen() {
   }
 
   const auto current = context.musicPlayer.CurrentTrackSnapshot();
-  if (current && !videoTrackId.empty() &&
-      favoriteKeyForTrack(*current) + ":" + std::to_string(current->playbackId) != videoTrackId) {
+  if (!current) {
+    exitVideoFullscreen();
+    return;
+  }
+  if (favoriteKeyForTrack(*current) + ":" + std::to_string(current->playbackId) != videoTrackId) {
     loadVideoVisualsForTrack(*current, true);
   }
+  finishVideoPreparation();
 
   const auto playback = context.musicPlayer.PlaybackState();
   const long long position = playback.loaded ? playback.positionMicros : 0;
