@@ -267,14 +267,14 @@ void testCompletePresentationUsesSceneCardsAndGaugePlan() {
   expect(sceneGraph.has_value() && exportPlan.gauge.has_value(),
          "scene and export both select the supplied first gauge series");
   if (sceneGraph && exportPlan.gauge) {
-    expect(sceneGraph->geometry.strips.size() == 2 &&
-               sceneGraph->geometry.segments.size() == 2 &&
-               sceneGraph->geometry.markers.size() ==
-                   exportPlan.gauge->geometry.markers.size() &&
-               sceneGraph->geometry.strips.size() ==
-                   exportPlan.gauge->geometry.strips.size() &&
-               sceneGraph->geometry.segments.size() ==
-                   exportPlan.gauge->geometry.segments.size(),
+    expect(sceneGraph->geometry.stripCount == 2 &&
+               sceneGraph->geometry.segmentCount() == 2 &&
+               sceneGraph->geometry.markerIndices.size() ==
+                   exportPlan.gauge->geometry.markerIndices.size() &&
+               sceneGraph->geometry.stripCount ==
+                   exportPlan.gauge->geometry.stripCount &&
+               sceneGraph->geometry.segmentCount() ==
+                   exportPlan.gauge->geometry.segmentCount(),
            "nullable gauge runs remain disconnected with shared markers");
     expect(sceneGraph->label && exportPlan.gauge->label &&
                sceneGraph->label->text == "HARD" &&
@@ -371,8 +371,8 @@ void testExplicitRemoteZerosRemainSuppliedExportValues() {
                textView(root.get(), name)->getText() == "0",
            "explicit remote zero is rendered as zero text");
   }
-  expect(plan.gauge && plan.gauge->geometry.markers.size() == 1 &&
-             plan.gauge->geometry.markers.front().value == 0.0F,
+  expect(plan.gauge && plan.gauge->geometry.markerIndices.size() == 1 &&
+             plan.gauge->geometry.points[plan.gauge->geometry.markerIndices.front()].value == 0.0F,
          "explicit zero gauge remains a present exported marker");
 }
 
@@ -447,8 +447,8 @@ void testProductionPresentationExportWritesCompleteAndSparseArtifacts() {
              !completeBackend.cards.contains("resultJudgementTile:kpoor"),
          "production export backend receives the complete remote card set");
   expect(completeBackend.gauge.has_value() &&
-             completeBackend.gauge->geometry.strips.size() == 2 &&
-             completeBackend.gauge->geometry.segments.size() == 2,
+             completeBackend.gauge->geometry.stripCount == 2 &&
+             completeBackend.gauge->geometry.segmentCount() == 2,
          "production export preserves nullable gauge gaps");
 
   ResultPresentationModel sparse;

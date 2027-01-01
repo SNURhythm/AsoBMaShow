@@ -12,6 +12,8 @@
 #include "rendering/Color.h"
 #include "rendering/PngStripWriter.h"
 #include "rendering/ImageReadback.h"
+#include "rendering/FrameSubmission.h"
+#include "rendering/ResultGaugeGraphDrawing.h"
 #include "rendering/RenderPlan.h"
 #include "rendering/SimpleBatchRenderer.h"
 #include "rendering/common.h"
@@ -193,45 +195,6 @@ void configureResultImageViews(int width, int height,
   bgfx::setViewRect(rendering::readback_view, 0, 0, viewWidth, viewHeight);
   rendering::applyViewOrder(rendering::blur_view_h, rendering::blur_view_v,
                             rendering::final_view);
-}
-
-void drawResultGaugeGraphPrimitive(
-    rendering::SimpleBatchRenderer &batch,
-    const result_gauge_history::ResultGaugeGraph &graph, float x, float y,
-    float w, float h) {
-  batch.addRect(x, y, w, h, app_theme::resultPanelSubtle().toABGR());
-
-  const float padding = 8.0f;
-  const float graphX = x + padding;
-  const float graphY = y + padding;
-  const float graphW = std::max(1.0f, w - padding * 2.0f);
-  const float graphH = std::max(1.0f, h - padding * 2.0f);
-  const auto pointX = [graphX, graphW](const auto &point) {
-    return graphX + point.normalizedX * graphW;
-  };
-  const auto pointY = [graphY, graphH](const auto &point) {
-    return graphY + point.normalizedY * graphH;
-  };
-
-  const uint32_t guideColor = app_theme::hairlineSubtle().toABGR();
-  const float guide80Y = graphY + graph.geometry.guide80Y * graphH;
-  const float guide30Y = graphY + graph.geometry.guide30Y * graphH;
-  batch.addLine(graphX, guide80Y, graphX + graphW, guide80Y, 1.0F,
-                guideColor);
-  batch.addLine(graphX, guide30Y, graphX + graphW, guide30Y, 1.0F,
-                guideColor);
-
-  for (const auto &segment : graph.geometry.segments) {
-    batch.addLine(pointX(segment.from), pointY(segment.from),
-                  pointX(segment.to), pointY(segment.to), 3.0F,
-                  segment.to.color.toABGR());
-  }
-
-  const float markerRadius = graph.geometry.segments.empty() ? 3.5F : 2.5F;
-  for (const auto &marker : graph.geometry.markers) {
-    batch.addCircle(pointX(marker), pointY(marker), markerRadius,
-                    marker.color.toABGR());
-  }
 }
 
 class ResultImageGaugeGraphView final : public View {
@@ -593,6 +556,7 @@ ResultImageExportResult renderResultImageWithSkinData(
   }
   if (resultRoot) resultRoot->applyYogaLayout();
 
+  const rendering::FrameSubmission frameSubmission;
   context.uiBatchRenderer.beginFrame();
   RenderContext renderContext(context.uiBatchRenderer);
   rendering::SimpleBatchRenderer backdropBatch;
@@ -624,6 +588,11 @@ ResultImageExportResult renderResultImageWithSkinData(
   }
   if (!renderSkin && !attachGaugeAsView) {
     drawResultGaugeGraph(graphBatch, gaugeGraph, graphPlaceHolder);
+  }
+  if (!frameSubmission.accepted() || !context.uiBatchRenderer.frameComplete()) {
+    bgfx::frame();
+    return {.success = false, .outputPath = path,
+            .message = "Result image drawing was incomplete"};
   }
   bgfx::blit(rendering::readback_view, readbackTexture, 0, 0, outputTexture);
   uint32_t currentFrame = bgfx::frame();
@@ -855,6 +824,7 @@ ResultImageExportResult ResultImageExporter::ExportView(
       const int rows = std::min(stripHeight, height - offset);
       configureResultImageViews(width, stripHeight, framebuffer);
       view.setPositionNoLayout(0, -offset);
+      const rendering::FrameSubmission frameSubmission;
       context.uiBatchRenderer.beginFrame();
       RenderContext renderContext(context.uiBatchRenderer);
       renderContext.pushScissor(0, 0, width, stripHeight);
@@ -863,6 +833,11 @@ ResultImageExportResult ResultImageExporter::ExportView(
       {
         RenderContext::UiBatchScope batch(renderContext);
         view.render(renderContext);
+      }
+      if (!frameSubmission.accepted() || !context.uiBatchRenderer.frameComplete()) {
+        bgfx::frame();
+        return {.success = false, .outputPath = path,
+                .message = "Receipt image drawing was incomplete"};
       }
       bgfx::blit(rendering::readback_view, readback, 0, 0, output);
       auto currentFrame = bgfx::frame();

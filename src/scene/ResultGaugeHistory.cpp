@@ -159,17 +159,20 @@ ResultGaugeGraphGeometry geometryFor(const ResultGaugeSeries &series) {
   geometry.guide80Y = normalizedY(80.0F);
   geometry.guide30Y = normalizedY(30.0F);
 
-  std::vector<ResultGaugeGraphPoint> presentPoints;
-  presentPoints.reserve(count);
-  ResultGaugeGraphStrip *strip = nullptr;
+  const std::size_t present = std::ranges::count_if(
+      series.points, [](const auto &point) { return point.has_value(); });
+  const std::size_t markerStep = std::max<std::size_t>(1, present / 40);
+  geometry.points.reserve(present);
   for (std::size_t index = 0; index < count; ++index) {
-    if (!series.points[index].has_value()) {
-      strip = nullptr;
-      continue;
-    }
+    if (!series.points[index]) continue;
+    const bool first = !index || !series.points[index - 1];
+    const bool last = index + 1 == count || !series.points[index + 1];
+    if (first) ++geometry.stripCount;
+    if (first || last || geometry.points.size() % markerStep == 0)
+      geometry.markerIndices.push_back(geometry.points.size());
 
     const float value = std::clamp(*series.points[index], 0.0F, maximum);
-    ResultGaugeGraphPoint point{
+    geometry.points.push_back({
         .index = index,
         .normalizedX = count <= 1
                            ? 0.0F
@@ -178,23 +181,7 @@ ResultGaugeGraphGeometry geometryFor(const ResultGaugeSeries &series) {
         .normalizedY = normalizedY(value),
         .value = value,
         .color = lineColor(value),
-    };
-    presentPoints.push_back(point);
-
-    if (strip == nullptr) {
-      geometry.strips.push_back({});
-      strip = &geometry.strips.back();
-    } else {
-      geometry.segments.push_back({.from = strip->points.back(), .to = point});
-    }
-    strip->points.push_back(point);
-  }
-
-  const std::size_t markerStep =
-      std::max<std::size_t>(1, presentPoints.size() / 40);
-  for (std::size_t index = 0; index < presentPoints.size();
-       index += markerStep) {
-    geometry.markers.push_back(presentPoints[index]);
+    });
   }
   return geometry;
 }

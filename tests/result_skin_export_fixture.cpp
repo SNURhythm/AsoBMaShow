@@ -175,7 +175,17 @@ void frame() { ++submittedFrames; }
 void drawResultGaugeGraph(int, int, View *) { ++nativeGaugeDraws; }
 ResultImageExportResult drawExportFrame(
     View *resultRoot, const std::function<bool(RenderContext &)> &renderSkin,
-    bool attachGaugeAsView = false) {
+    bool attachGaugeAsView = false, bool accepted = true, bool uiComplete = true) {
+  struct Submission {
+    bool result;
+    bool accepted() const { return result; }
+  } frameSubmission{accepted};
+  struct {
+    struct {
+      bool result;
+      bool frameComplete() const { return result; }
+    } uiBatchRenderer;
+  } context{{uiComplete}};
   RenderContext renderContext;
   std::filesystem::path path = "result.png";
   int graphBatch = 0, gaugeGraph = 0;
@@ -295,5 +305,11 @@ int main() {
   image = drawExportFrame(&nativeRoot, {}, true);
   expect(image.success && nativeRoot.renders == 2 && nativeGaugeDraws == 1,
          "native presentation gauge is not drawn twice");
+  image = drawExportFrame(&nativeRoot, {}, false, false, true);
+  expect(!image.success && bgfx::submittedFrames == 2,
+         "a dropped native gauge submission prevents readback and publication");
+  image = drawExportFrame(&nativeRoot, [](RenderContext &) { return true; }, false, true, false);
+  expect(!image.success && bgfx::submittedFrames == 3,
+         "an incomplete UI batch prevents sharing a partially rendered skin");
   return failures == 0 ? 0 : 1;
 }

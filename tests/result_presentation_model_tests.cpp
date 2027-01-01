@@ -566,10 +566,10 @@ void testSceneAndExporterShareInitialGaugeChoice() {
              sceneChoice->label->text == exporterChoice->label->text &&
              sameColor(sceneChoice->label->background,
                        exporterChoice->label->background) &&
-             sceneChoice->geometry.segments.size() ==
-                 exporterChoice->geometry.segments.size() &&
-             sceneChoice->geometry.markers.size() ==
-                 exporterChoice->geometry.markers.size(),
+             sceneChoice->geometry.segmentCount() ==
+                 exporterChoice->geometry.segmentCount() &&
+             sceneChoice->geometry.markerIndices.size() ==
+                 exporterChoice->geometry.markerIndices.size(),
          "scene model and photo exporter adapter share one initial graph choice");
 }
 
@@ -683,12 +683,11 @@ void testFullyPopulatedRemotePresentation() {
              !model.gaugeSeries.front().points[1].has_value(),
          "remote gauge card preserves null segments and supplied label");
   const auto graph = result_gauge_history::graphFor(model.gaugeSeries, 0);
-  expect(graph && graph->geometry.strips.size() == 2 &&
-             graph->geometry.segments.size() == 2 &&
-             graph->geometry.segments[0].from.index == 2 &&
-             graph->geometry.segments[0].to.index == 3 &&
-             graph->geometry.segments[1].from.index == 3 &&
-             graph->geometry.segments[1].to.index == 4,
+  expect(graph && graph->geometry.stripCount == 2 &&
+             graph->geometry.segmentCount() == 2 &&
+             graph->geometry.points[1].index == 2 &&
+             graph->geometry.points[2].index == 3 &&
+             graph->geometry.points[3].index == 4,
          "remote null history preserves separate strips with adjacent segments");
   expect(!model.timingAnalytics.has_value(),
          "remote presentation never creates replay timing analytics");

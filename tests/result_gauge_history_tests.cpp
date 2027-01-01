@@ -118,22 +118,63 @@ void testNullRunsCreateSeparateStripsWithoutBridge() {
   const auto graph = result_gauge_history::graphFor(
       std::span<const ResultGaugeSeries>(&series, 1), 0);
   require(graph.has_value(), "a nullable history with values has graph geometry");
-  require(graph->geometry.strips.size() == 2,
+  require(graph->geometry.stripCount == 2,
           "a null run divides gauge history into two strips");
-  require(indices(graph->geometry.strips[0].points) ==
-              std::vector<std::size_t>({0, 1}) &&
-              indices(graph->geometry.strips[1].points) ==
-                  std::vector<std::size_t>({4, 5}),
-          "strip point indices preserve the null gap");
-  require(graph->geometry.segments.size() == 2 &&
-              graph->geometry.segments[0].from.index == 0 &&
-              graph->geometry.segments[0].to.index == 1 &&
-              graph->geometry.segments[1].from.index == 4 &&
-              graph->geometry.segments[1].to.index == 5,
-          "segments join only adjacent present points");
-  require(indices(graph->geometry.markers) ==
-              std::vector<std::size_t>({0, 1, 4, 5}),
+  require(indices(graph->geometry.points) == std::vector<std::size_t>({0, 1, 4, 5}),
+          "point indices preserve the null gap");
+  std::vector<std::size_t> joined;
+  graph->geometry.forEachSegment(1, [&](const auto &from, const auto &to) {
+    joined.push_back(from.index);
+    joined.push_back(to.index);
+  });
+  require(graph->geometry.segmentCount() == 2 &&
+              joined == std::vector<std::size_t>({0, 1, 4, 5}),
+          "segments join only adjacent present points even in one column");
+  require(graph->geometry.markerIndices == std::vector<std::size_t>({0, 1, 2, 3}),
           "markers are emitted only for present points");
+}
+
+void testEveryRunRetainsItsEndpoints() {
+  for (int count : {78, 79}) {
+    ResultGaugeSeries series;
+    series.points.assign(count, 20.0F);
+    series.points.push_back(std::nullopt);
+    series.points.push_back(95.0F);
+    for (int middle : {0, 1}) {
+      if (middle) series.points.insert(series.points.end(), {std::nullopt, 35.0F, 55.0F});
+      const auto graph = result_gauge_history::graphFor(std::span(&series, 1), 0);
+      require(graph.has_value(), "a sparse history has a graph");
+      const auto &g = graph->geometry;
+      const auto marked = [&](std::size_t index) {
+        return std::ranges::any_of(g.markerIndices, [&](auto i) { return g.points[i].index == index; });
+      };
+      require(marked(0) && marked(count - 1) && marked(count + 1) &&
+                  (!middle || (marked(count + 3) && marked(count + 4))),
+              "endpoints and singletons survive marker stride boundaries");
+    }
+  }
+}
+
+void testDenseGraphKeepsExtremaWithinTheDrawingBudget() {
+  ResultGaugeSeries series;
+  series.points.assign(300'000, 50.0F);
+  series.points[7] = 100.0F;
+  series.points[10] = 0.0F;
+  const auto graph = result_gauge_history::graphFor(std::span(&series, 1), 0);
+  require(graph && graph->geometry.points.size() == series.points.size() &&
+              graph->geometry.segmentCount() == series.points.size() - 1,
+          "one source point per sample retains the complete history");
+  std::size_t previous = 0, count = 0;
+  bool high = false, low = false;
+  graph->geometry.forEachSegment(1024, [&](const auto &from, const auto &to) {
+    require(from.index == previous && to.index > from.index, "draw order remains chronological");
+    previous = to.index;
+    ++count;
+    high |= to.index == 7 && to.value == 100.0F;
+    low |= to.index == 10 && to.value == 0.0F;
+  });
+  require(high && low && previous == series.points.size() - 1 && count <= 4 * 1024,
+          "a peak and trough in the same pixel remain visible at bounded cost");
 }
 
 void testEmptyAllNullAndSinglePresentGeometry() {
@@ -153,12 +194,12 @@ void testEmptyAllNullAndSinglePresentGeometry() {
       .label = "NORMAL",
   }};
   const auto graph = result_gauge_history::graphFor(single, 0);
-  require(graph && graph->geometry.strips.size() == 1 &&
-              graph->geometry.strips.front().points.size() == 1 &&
-              graph->geometry.strips.front().points.front().index == 1 &&
-              graph->geometry.segments.empty() &&
-              graph->geometry.markers.size() == 1 &&
-              graph->geometry.markers.front().index == 1,
+  require(graph && graph->geometry.stripCount == 1 &&
+              graph->geometry.points.size() == 1 &&
+              graph->geometry.points.front().index == 1 &&
+              graph->geometry.segmentCount() == 0 &&
+              graph->geometry.markerIndices.size() == 1 &&
+              graph->geometry.points[graph->geometry.markerIndices.front()].index == 1,
           "one present value emits one marker and no segment");
   require(result_gauge_history::nextSeriesIndex({}, 17) == 0,
           "cycling an empty series list remains safely at zero");
@@ -223,6 +264,8 @@ int main() {
   testBestClearStartsWithAdoptedGaugeAndCyclesEverySeries();
   testSurvivalToGrooveAndNonGasSeriesStayCompatible();
   testNullRunsCreateSeparateStripsWithoutBridge();
+  testEveryRunRetainsItsEndpoints();
+  testDenseGraphKeepsExtremaWithinTheDrawingBudget();
   testEmptyAllNullAndSinglePresentGeometry();
   testSuppliedAndSemanticLabelsKeepCorrectColors();
   return 0;
