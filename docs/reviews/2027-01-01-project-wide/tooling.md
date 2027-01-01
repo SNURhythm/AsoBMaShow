@@ -99,6 +99,12 @@ APK와 AAB의 매니페스트에서 패키지명·버전 코드를 읽어 확정
 
 [무서명 iOS 검사](probes/tool_ios_audit.py)에서 기존 네 파일만 넣은 앱이 통과했다. 현재 저장소에는 두 파일 모두 있으며, 패키지에서 빠졌을 때를 검증한 결과다. 백엔드별 실제 프로그램 조합을 한 목록으로 관리해 각 단계에서 필요한 파일을 누락·빈 파일 사례로 검사한다.
 
+## T19 · P3 · 재현 · macOS의 두 Foundation 테스트에 지정한 ARC 옵션이 컴파일 명령에서 빠진다
+
+[CMake 프로젝트](../../../CMakeLists.txt#L8)는 C와 C++만 활성화한다. [첫 번째 테스트](../../../CMakeLists.txt#L8786)와 [두 번째 테스트](../../../CMakeLists.txt#L8802)는 Objective-C++ 언어로 분류된 단위에만 `-fobjc-arc`를 준다. 이 macOS 프리셋의 두 대상 모두 `.mm` 파일을 C++ 규칙으로 컴파일해 해당 인자를 받지 못했다.
+
+[tool_arc.py](probes/tool_arc.py)로 실제 명령의 옵션을 가져와 짧은 입력의 `__has_feature(objc_arc)`를 전처리했다. 두 테스트 모두 0, ARC를 명시한 대조군은 1이었다. 이 구성이면 [할당한 문자열](../../../src/skin/beatoraja/LuaSkinFoundationHttpTransport.mm#L185)에 대응하는 해제가 없다는 정적 분석 경고와 맞아떨어진다. [iOS 타깃](../../../ios/Xcode/AsoBMaShow/AsoBMaShow.xcodeproj/project.pbxproj#L1841)은 ARC가 켜진 별도 빌드다. 앱에서 누수가 발생한다고 판단하지 않았다. [다른 Apple 소스의 파일별 옵션](../../../CMakeLists.txt#L51)과 맞추거나 CMake에서 언어를 활성화하고, 두 빌드에서 동일한 메모리 관리 방식을 검사한다.
+
 ## 보류·제외
 
 - [iOS 릴리스 선택식](../../../scripts/ios_release_verify.sh#L73)의 68개 이름은 기존 CTest 559개에서 모두 확인했다. 지정 빌드 대상 61개에도 대응하지 않는 항목이 없었다. 별도 Metal 샘플링 테스트는 같은 실행 파일을 쓰지만 릴리스 필수 범위인지는 보류했다.

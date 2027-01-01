@@ -43,37 +43,67 @@ def commands(target):
     raise ValueError(f"Missing standalone link command for {target}")
 
 
-def observe(name, scratch):
+def compile_probe(name, scratch, work):
+    obj, executable = work / "observation.o", work / name
+    if name == "life_scenes":
+        subprocess.run([sys.executable, "-B", ROOT / "tests/scene_language_lifecycle_extract.py",
+                        "--root", ROOT, "--output", work / "scene_language_lifecycle_tests.cpp"],
+                       cwd=ROOT, check=True)
+        subprocess.run(["clang++", "-std=c++23", "-Isrc", "-Itests", f"-I{work}", "-O2",
+                        HERE / "life_scenes.cpp", BUILD / "libasobmashow_localization.a",
+                        "-o", executable], cwd=ROOT, check=True)
+        return executable
+    if name == "native_readme":
+        # This probe supplies its own platform bridge.
+        subprocess.run(["clang++", "-O2", "-std=c++20", "-Isrc", "-Iyoga/lib",
+                        HERE / "native_readme.cpp", "src/library/ReadmeTranslation.cpp",
+                        "src/platform/ReadmeTranslationPlatform.cpp", "-o", executable],
+                       cwd=ROOT, check=True)
+        return executable
     target = TEST_DRIVERS.get(name, "main")
     compiler, original, entry_object, entry_source = commands(target)
+    if name == "fmt_source":
+        lines = (ROOT / "src/scene/ChartViewerScene.cpp").read_text().splitlines(keepends=True)
+        drawer = "".join(lines[316:328] + lines[4776:4958]).replace("ChartViewerScene::", "Drawer::")
+        (work / "fmt_drawer.inc").write_text(drawer)
+        (work / "fmt_canvas.inc").write_text("".join(lines[1541:1661] + lines[1781:1833]))
+        compiler = compiler + [f"-I{work}"]
     linker = original.copy()
     entry = scratch / "app_entry.o"
     if target == "main" and not entry.exists():
         subprocess.run(compiler + ["-Dmain=audit_unused_app_main", "-c", entry_source, "-o", entry],
                        cwd=BUILD, check=True)
+    subprocess.run(compiler + ["-c", HERE / f"{name}.cpp", "-o", obj], cwd=BUILD, check=True)
+    linker[linker.index("-o") + 1] = executable
+    if target == "main":
+        linker[linker.index(entry_object)] = entry
+        linker.extend([obj, "-Wl,-dead_strip"])
+    else:
+        linker[linker.index(entry_object)] = obj
+    subprocess.run(linker, cwd=BUILD, check=True)
+    return executable
+
+
+def observe(name, scratch):
     with TemporaryDirectory(dir=scratch) as tmp:
         work = Path(tmp)
-        obj, executable = work / "observation.o", work / name
-        subprocess.run(compiler + ["-c", HERE / f"{name}.cpp", "-o", obj], cwd=BUILD, check=True)
-        linker[linker.index("-o") + 1] = executable
-        if target == "main":
-            linker[linker.index(entry_object)] = entry
-            linker.extend([obj, "-Wl,-dead_strip"])
-        else:
-            linker[linker.index(entry_object)] = obj
-        subprocess.run(linker, cwd=BUILD, check=True)
+        executable = compile_probe(name, scratch, work)
         run_dir = work / "isolated"
         run_dir.mkdir()
         home = work / "home"
         home.mkdir()
         env = dict(os.environ, GFX_ROOT=str(ROOT), HOME=str(home), TMPDIR=str(work))
         args = [executable]
+        if name in {"res_records", "res_analysis"}:
+            (run_dir / "assets").mkdir()
+            (run_dir / "assets/fonts").symlink_to(ROOT / "assets/fonts")
+        if name in {"av_video", "res_render"}:
+            (run_dir / "shaders").symlink_to(ROOT / "shaders")
         if name == "av_video":
             subprocess.run([sys.executable, ROOT / "tests/skin_movie_clock_tests.py",
                             "--prepare-only", run_dir], cwd=run_dir, env=env, check=True)
             clip = run_dir / "marker.mp4"
             shutil.copyfile(run_dir / "timestamp-coded.mkv", clip)
-            (run_dir / "shaders").symlink_to(ROOT / "shaders")
             args.append(clip)
         subprocess.run(args, cwd=run_dir, env=env, check=True, timeout=240)
 

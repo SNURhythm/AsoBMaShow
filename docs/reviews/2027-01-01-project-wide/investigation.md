@@ -73,3 +73,9 @@
 - Android 파일 이동과 내보내기, 문서 선택·번역, 빌드 및 패키지 검사는 합성 파일과 테스트 대역에서 다시 실행했다. [I01](ranking.md)은 기록 리비전 변경, [N02·N03](native.md)은 각각 앱 복귀와 타이머 경로로 분리했다. T11의 실행 범위는 전처리까지다.
 - `AudioWrapper.cpp:554`의 널 포인터 경고는 `AudioWrapper.cpp:708`에서 장치 시작 전 객체의 표본율 주소로 초기화한다. 정상 사용에서 이 포인터가 비어 있는 호출을 확인하지 못해 제외했다. R27의 첫 실험 빌드는 SQLite 헤더가 빠져 실패했다. 헤더를 포함한 뒤 동일한 조건으로 다시 측정했다.
 - 추천 배지는 전 모드의 후보 존재 여부를 알린다. 모드 필터로 인해 개별 화면에서 처음에 추천이 안 보일 수 있으나, [선택 모드로 시작하는 사양](../../features/personal-chart-goals.md#L38)과 [화면 내 모드 전환](../../../src/scene/ChartGoalsScene.cpp#L798)이 있어 동작 차이만으로 결함으로 세지 않았다.
+
+### 정적 분석 중간 판정
+
+- [가상 목록 자식](../../../src/view/View.cpp#L631)은 널 삽입을 거절한다. `FolderGoalsScene.cpp:478`, `PlayRecapScene.cpp:495`, `SettingsScene.cpp:210`과 `DefaultSkin.cpp:187`의 재귀 호출도 널 경로가 확인되지 않았다. [포커스 탐색](../../../src/view/FocusNavigation.cpp#L12)도 보이기 전에 널을 거른다.
+- `StorageArchive.cpp:485`는 [require의 예외](../../../src/storage/StorageArchiveDb.h#L8)로 파일을 열지 못하면 쓰기 단계에 진입하지 않는다. `StoragePlatform.cpp:226`도 직전 `matches`가 음수 파일 기술자를 거부한다. `StorageScanScheduler.cpp:239`의 이동 후 벡터는 비어 있는지 확인한 뒤 다시 사용한다. 이동 그 자체를 실행 오류로 분류하지 않았다.
+- `Skin2DRendererSubmit.cpp:228,409`는 동영상 명령을 넣을 때 제출 목록에도 함께 추가한다. 동영상 장치가 없고 명령이 하나라도 있으면 [첫 경로](../../../src/skin/beatoraja/Skin2DRendererSubmit.cpp#L204)와 [두 번째 경로](../../../src/skin/beatoraja/Skin2DRendererSubmit.cpp#L335)가 모두 준비 실패로 반환한다. 반면 Foundation의 객체 수명 경고에서는 실제 테스트의 ARC 옵션 누락이 드러났다. [T19](tooling.md)에 전처리로 확인한 차이를 남겼다.
