@@ -75,8 +75,7 @@ ir::IrSubmissionReceipt receiptFor(const ir::IrLocalReceiptCandidate &local,
 void testExactRemoteIdIsObserved() {
   auto local = localCandidate();
   local.currentReceipt = receiptFor(local, "remote-exact");
-  const std::vector remote{
-      remoteScore("remote-exact", 'd', 'c', 120, kClearTypeHardClearRank)};
+  const std::vector remote{remoteScore("remote-exact")};
 
   const auto plan = ir::planScoreReconciliation(
       kProvider, kOrigin, std::span{&local, 1}, remote, kConfirmedAt);
@@ -91,6 +90,30 @@ void testExactRemoteIdIsObserved() {
   assert(upsert.observedInSnapshot);
   assert(upsert.confirmedAtUnixMillis == kConfirmedAt);
   assert(plan.deletedReceiptIds.empty());
+}
+
+void testConflictingHistoricalReceiptsCannotReassignOrPurge() {
+  auto local = localCandidate();
+  local.outboxRowId = 31;
+  local.outboxState = ir::IrOutboxState::Succeeded;
+  for (const bool observed : {false, true}) {
+    local.currentReceipt = receiptFor(local, "remote-exact", observed);
+    auto wrongUser = remoteScore("remote-exact");
+    wrongUser.remoteUserId = 73;
+    for (auto mismatch : {remoteScore("remote-exact", 'd', 'c', 120, kClearTypeHardClearRank),
+                          remoteScore("remote-exact", 'b', 'a', 149),
+                          remoteScore("remote-exact", 'b', 'a', 150, kClearTypeFailedRank),
+                          remoteScore("remote-exact", 'b', 'a', 150, kClearTypeNormalClearRank, "bms-14k"),
+                          wrongUser}) {
+      const std::vector remote{mismatch, remoteScore("other")};
+      const auto plan = ir::planScoreReconciliation(
+          kProvider, kOrigin, std::span{&local, 1}, remote, kConfirmedAt);
+      assert(plan.status == ir::IrScoreReconciliationPlan::Status::Planned);
+      assert(plan.upsertedReceipts.empty() && plan.deletedReceiptIds.empty());
+      assert(plan.purgedSucceededOutboxRowIds.empty() && plan.settledOutboxRowIds.empty());
+      assert(plan.ambiguousReceiptsPreserved == 1);
+    }
+  }
 }
 
 void testEligibleLocalProofCreatesSnapshotReceipt() {
@@ -243,6 +266,8 @@ void testPlanMutationsHaveDeterministicIdentityOrder() {
   higher.outboxRowId = 309;
   higher.outboxState = ir::IrOutboxState::Pending;
   auto lower = localCandidate(8);
+  lower.chartMd5 = std::string(32, 'd');
+  lower.chartSha256 = std::string(64, 'c');
   lower.currentReceipt = receiptFor(lower, "remote-lower");
   lower.outboxRowId = 308;
   lower.outboxState = ir::IrOutboxState::Succeeded;
@@ -437,6 +462,7 @@ int main() {
   }
 
   testExactRemoteIdIsObserved();
+  testConflictingHistoricalReceiptsCannotReassignOrPurge();
   testEligibleLocalProofCreatesSnapshotReceipt();
   testIneligibleCustomModeDoesNotInvalidateEligibleHistory();
   testForeignReceiptBoundaryIsNeverMutatedOrReused();

@@ -4,6 +4,7 @@
 #include "IrRemoteScoreModels.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -36,6 +37,21 @@ struct IrScoreReconciliationPlan {
   std::vector<std::int64_t> purgedSucceededOutboxRowIds;
   int ambiguousReceiptsPreserved = 0;
   std::string diagnostic;
+};
+
+// The immutable remote snapshot must outlive the index and all page queries.
+class IrScoreReconciliationIndex {
+public:
+  IrScoreReconciliationIndex(std::string_view providerId, std::string_view serverOrigin,
+                             std::span<const IrRemoteScore> remote,
+                             std::int64_t confirmedAtUnixMillis);
+  ~IrScoreReconciliationIndex();
+  [[nodiscard]] IrScoreReconciliationPlan
+  planPage(std::span<const IrLocalReceiptCandidate> local) const;
+
+private:
+  struct Index;
+  std::unique_ptr<Index> index_;
 };
 
 [[nodiscard]] IrScoreReconciliationPlan planScoreReconciliation(

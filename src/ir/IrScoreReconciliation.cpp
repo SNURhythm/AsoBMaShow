@@ -42,9 +42,13 @@ int providerLampRank(std::string_view providerId, int rank) {
   return providerId == tachi::kProviderId ? std::min(rank, kClearTypeFullComboRank) : rank;
 }
 
-using ProofIndex =
-    std::unordered_map<ProofKey, std::vector<const IrRemoteScore *>,
-                       ProofKeyHash>;
+// No entry means no evidence. A null entry is permanently ambiguous.
+using ProofIndex = std::unordered_map<ProofKey, const IrRemoteScore *, ProofKeyHash>;
+
+void addProof(ProofIndex &index, const ProofKey &key, const IrRemoteScore &score) {
+  const auto [it, inserted] = index.emplace(key, &score);
+  if (!inserted) it->second = nullptr;
+}
 
 IrScoreReconciliationPlan invalidPlan(std::string_view diagnostic) {
   return {.status = IrScoreReconciliationPlan::Status::Invalid,
@@ -134,45 +138,34 @@ const IrRemoteScore *findUniqueProofMatch(std::string_view providerId,
                                           const IrLocalReceiptCandidate &local,
                                           const ProofIndex &sha256Index,
                                           const ProofIndex &md5Index) {
-  std::unordered_set<const IrRemoteScore *> possible;
-  const auto games = candidateGames(local.keyMode);
-  for (const std::string_view game : games) {
-    if (game.empty()) {
-      continue;
-    }
-    if (!local.chartSha256.empty()) {
-      const auto found = sha256Index.find({.game = game,
-                                           .hash = local.chartSha256,
-                                           .score = local.score,
-                                           .lampRank = providerLampRank(providerId, local.lampRank)});
-      if (found != sha256Index.end()) {
-        possible.insert(found->second.begin(), found->second.end());
-      }
-    }
-    if (!local.chartMd5.empty()) {
-      const auto found = md5Index.find({.game = game,
-                                        .hash = local.chartMd5,
-                                        .score = local.score,
-                                        .lampRank = providerLampRank(providerId, local.lampRank)});
-      if (found != md5Index.end()) {
-        possible.insert(found->second.begin(), found->second.end());
-      }
-    }
-  }
-
   const IrRemoteScore *match = nullptr;
-  bool disagreement = false;
-  for (const IrRemoteScore *remote : possible) {
-    if (!hashesAgree(local, *remote)) {
-      disagreement = true;
-      continue;
-    }
-    if (match != nullptr) {
+  const int lamp = providerLampRank(providerId, local.lampRank);
+  for (const auto game : candidateGames(local.keyMode)) {
+    if (game.empty()) continue;
+    const auto merge = [&](const ProofIndex &index, std::string_view hash) {
+      if (hash.empty()) return true;
+      const auto found = index.find({game, hash, local.score, lamp});
+      if (found == index.end()) return true;
+      if (!found->second || (match && match != found->second)) return false;
+      match = found->second;
+      return true;
+    };
+    if (!merge(sha256Index, local.chartSha256) || !merge(md5Index, local.chartMd5))
       return nullptr;
-    }
-    match = remote;
   }
-  return disagreement ? nullptr : match;
+  return match && hashesAgree(local, *match) ? match : nullptr;
+}
+
+bool consistentReceipt(std::string_view providerId,
+                       const IrLocalReceiptCandidate &local,
+                       const IrRemoteScore &remote) {
+  const auto games = candidateGames(local.keyMode);
+  return (!local.currentReceipt->remoteUserId ||
+          *local.currentReceipt->remoteUserId == remote.remoteUserId) &&
+         std::ranges::find(games, remote.game) != games.end() &&
+         local.score == remote.score &&
+         providerLampRank(providerId, local.lampRank) == providerLampRank(providerId, remote.lampRank) &&
+         hashesAgree(local, remote);
 }
 
 IrSubmissionReceipt snapshotReceipt(std::string_view providerId,
@@ -224,21 +217,59 @@ void recordRepresentedOutbox(const IrLocalReceiptCandidate &local,
 
 } // namespace
 
-IrScoreReconciliationPlan planScoreReconciliation(
+struct IrScoreReconciliationIndex::Index {
+  std::string providerId;
+  std::string serverOrigin;
+  std::int64_t confirmedAtUnixMillis = 0;
+  std::string diagnostic;
+  std::unordered_map<std::string_view, const IrRemoteScore *> remoteById;
+  ProofIndex sha256Index;
+  ProofIndex md5Index;
+};
+
+IrScoreReconciliationIndex::~IrScoreReconciliationIndex() = default;
+
+IrScoreReconciliationIndex::IrScoreReconciliationIndex(
     std::string_view providerId, std::string_view serverOrigin,
-    std::span<const IrLocalReceiptCandidate> local,
-    std::span<const IrRemoteScore> remote, std::int64_t confirmedAtUnixMillis) {
-  IrScoreReconciliationPlan plan;
+    std::span<const IrRemoteScore> remote, std::int64_t confirmedAtUnixMillis)
+    : index_(std::make_unique<Index>()) {
+  auto &index = *index_;
   const auto normalizedOrigin = normalizeServerOrigin(serverOrigin);
   if (!ir::isValidProviderId(providerId) || !normalizedOrigin ||
       *normalizedOrigin != serverOrigin || confirmedAtUnixMillis <= 0) {
-    return invalidPlan("IR reconciliation identity or confirmation time is "
-                       "invalid");
+    index.diagnostic = "IR reconciliation identity or confirmation time is invalid";
+    return;
   }
-  if (local.size() > kMaximumIrRemoteScoreSnapshotEntries ||
-      remote.size() > kMaximumIrRemoteScoreSnapshotEntries) {
-    return invalidPlan("IR reconciliation input is oversized");
+  if (remote.size() > kMaximumIrRemoteScoreSnapshotEntries) {
+    index.diagnostic = "IR reconciliation remote input is oversized";
+    return;
   }
+  index.providerId = providerId;
+  index.serverOrigin = serverOrigin;
+  index.confirmedAtUnixMillis = confirmedAtUnixMillis;
+  index.remoteById.reserve(remote.size());
+  index.sha256Index.reserve(remote.size());
+  index.md5Index.reserve(remote.size());
+  for (const auto &score : remote) {
+    if (!validateIrRemoteScore(score, index.diagnostic)) return;
+    if (!index.remoteById.emplace(score.remoteScoreId, &score).second) {
+      index.diagnostic = "IR reconciliation remote identities are duplicated";
+      return;
+    }
+    const int lamp = providerLampRank(providerId, score.lampRank);
+    if (!score.chartSha256.empty())
+      addProof(index.sha256Index, {score.game, score.chartSha256, score.score, lamp}, score);
+    if (!score.chartMd5.empty())
+      addProof(index.md5Index, {score.game, score.chartMd5, score.score, lamp}, score);
+  }
+}
+
+IrScoreReconciliationPlan IrScoreReconciliationIndex::planPage(
+    std::span<const IrLocalReceiptCandidate> local) const {
+  const auto &[providerId, serverOrigin, confirmedAtUnixMillis, error,
+               remoteById, sha256Index, md5Index] = *index_;
+  if (!error.empty()) return invalidPlan(error);
+  IrScoreReconciliationPlan plan;
   std::unordered_set<int> modernResultIds;
   std::unordered_set<std::string_view> attemptIds;
   std::unordered_set<std::int64_t> outboxIds;
@@ -280,36 +311,6 @@ IrScoreReconciliationPlan planScoreReconciliation(
       }
     }
   }
-  std::unordered_map<std::string_view, const IrRemoteScore *> remoteById;
-  ProofIndex sha256Index;
-  ProofIndex md5Index;
-  remoteById.reserve(remote.size());
-  sha256Index.reserve(remote.size());
-  md5Index.reserve(remote.size());
-  for (const auto &score : remote) {
-    std::string diagnostic;
-    if (!validateIrRemoteScore(score, diagnostic)) {
-      return invalidPlan(diagnostic);
-    }
-    if (!remoteById.emplace(score.remoteScoreId, &score).second) {
-      return invalidPlan("IR reconciliation remote identities are duplicated");
-    }
-    if (!score.chartSha256.empty()) {
-      sha256Index[{.game = score.game,
-                   .hash = score.chartSha256,
-                   .score = score.score,
-                   .lampRank = providerLampRank(providerId, score.lampRank)}]
-          .push_back(&score);
-    }
-    if (!score.chartMd5.empty()) {
-      md5Index[{.game = score.game,
-                .hash = score.chartMd5,
-                .score = score.score,
-                .lampRank = providerLampRank(providerId, score.lampRank)}]
-          .push_back(&score);
-    }
-  }
-
   for (const auto &candidate : local) {
     const auto preserveAmbiguousSubmission = [&] {
       if (candidate.currentReceipt &&
@@ -328,6 +329,12 @@ IrScoreReconciliationPlan planScoreReconciliation(
       const auto found =
           remoteById.find(candidate.currentReceipt->remoteScoreId);
       if (found != remoteById.end()) {
+        // Older deferred batches could attach a sibling's ID. Keep the
+        // original receipt and its duplicate protection until resolved.
+        if (!consistentReceipt(providerId, candidate, *found->second)) {
+          ++plan.ambiguousReceiptsPreserved;
+          continue;
+        }
         IrSubmissionReceipt receipt = *candidate.currentReceipt;
         receipt.remoteUserId = found->second->remoteUserId;
         receipt.remoteChartId = found->second->remoteChartId;
@@ -356,7 +363,8 @@ IrScoreReconciliationPlan planScoreReconciliation(
     }
     const IrRemoteScore *match =
         findUniqueProofMatch(providerId, candidate, sha256Index, md5Index);
-    if (match == nullptr || match->chartSha256.empty()) {
+    if (match == nullptr || match->chartSha256.empty() ||
+        (candidate.currentReceipt && !consistentReceipt(providerId, candidate, *match))) {
       preserveAmbiguousSubmission();
       continue;
     }
@@ -377,6 +385,14 @@ IrScoreReconciliationPlan planScoreReconciliation(
   std::ranges::sort(plan.settledOutboxRowIds);
   std::ranges::sort(plan.purgedSucceededOutboxRowIds);
   return plan;
+}
+
+IrScoreReconciliationPlan planScoreReconciliation(
+    std::string_view providerId, std::string_view serverOrigin,
+    std::span<const IrLocalReceiptCandidate> local,
+    std::span<const IrRemoteScore> remote, std::int64_t confirmedAtUnixMillis) {
+  return IrScoreReconciliationIndex(providerId, serverOrigin, remote, confirmedAtUnixMillis)
+      .planPage(local);
 }
 
 } // namespace ir
