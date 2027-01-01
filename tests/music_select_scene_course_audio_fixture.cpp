@@ -520,7 +520,7 @@ void testAsyncCourseOptionsAndParseRetry() {
   MusicSelectBar course;
   course.courseId = 12;
   course.courseKey = "key";
-  course.title = "title";
+  course.title = "group title";
   course.courseGroupName = "group";
   course.courseConstraintJson = "constraints";
   course.courseCharts = {{{"first.bms"}}, {{"second.bms"}}};

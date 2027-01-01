@@ -2732,9 +2732,7 @@ void MusicSelectScene::launchCourse(const MusicSelectBar &bar,
   auto session = buildCourseGameplaySession(
       {.courseId = bar.courseId,
        .courseKey = bar.courseKey,
-       .courseName = bar.courseGroupName.empty()
-                         ? bar.title
-                         : bar.courseGroupName + " " + bar.title,
+       .courseName = bar.title,
        .courseGroupName = bar.courseGroupName,
        .constraintJson = bar.courseConstraintJson,
        .records = bar.courseCharts,
