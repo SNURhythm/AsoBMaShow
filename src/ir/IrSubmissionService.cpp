@@ -1029,17 +1029,23 @@ struct IrSubmissionService::Impl {
             return std::nullopt;
           }
         }
+        bool retryStorage = false;
         for (const auto &entry : planned) {
-          repository.BlockIrOutboxConfiguration(
+          const auto blocked = repository.BlockIrOutboxConfiguration(
               entry.id, entry.state, "missing_api_key",
               "IR API key is required", now);
+          if (blocked.status == IrOutboxMutationStatus::StorageFailure ||
+              blocked.status == IrOutboxMutationStatus::Invalid) {
+            retryStorage = true;
+            break;
+          }
         }
         for (const auto &entry : planned) {
           refreshEntry({entry.providerId, entry.attemptId},
                        expectedGeneration);
         }
         refreshCount(firstDue.providerId, expectedGeneration);
-        return now;
+        return retryStorage ? safeAdd(now, 1'000) : now;
       }
 
       std::vector<IrOutboxClaimRequest> claimRequests;
@@ -1049,9 +1055,15 @@ struct IrSubmissionService::Impl {
             {.rowId = entry.id, .expectedState = entry.state});
       }
       auto claim = repository.ClaimIrOutboxBatch(claimRequests, now);
+      if (claim.status == IrOutboxClaimStatus::NotFound ||
+          claim.status == IrOutboxClaimStatus::StateMismatch) {
+        return now; // Refresh a stale batch after a concurrent edit.
+      }
       if (claim.status != IrOutboxClaimStatus::Claimed ||
           claim.entries.size() != planned.size()) {
-        continue;
+        // Nothing was sent. Already-due rows are absent from the future
+        // deadline query, so schedule a fresh read explicitly.
+        return safeAdd(now, 1'000);
       }
       std::stop_token requestToken;
       {

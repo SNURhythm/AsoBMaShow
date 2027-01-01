@@ -1850,6 +1850,38 @@ void testFutureWakeIgnoresBoundedSkippedProviderRows() {
          "due enabled-provider attempt succeeds despite skipped rows");
 }
 
+void testPreflightStorageFailuresScheduleBoundedRecovery() {
+  for (const auto [key, count] : {std::pair{false, 1}, {true, 1}, {true, 64}}) {
+    Harness h;
+    if (key) h.setCredential("offline");
+    for (int i = 1; i <= count; ++i)
+      expect(h.enqueueReady(draft(i, h.now.load()), true).entry.has_value(), "seed a manual upload");
+    const auto path = h.temp.path() / "replays.db";
+    expect(executeSql(path, "CREATE TRIGGER unavailable BEFORE UPDATE OF state ON ir_outbox "
+        "WHEN NEW.state=" + std::to_string(key ? 1 : 3) +
+        " BEGIN SELECT RAISE(ABORT,'unavailable'); END"), "inject preflight storage error");
+    h.driver->pushSubmit({.status = ir::DeliveryStatus::Succeeded, .remoteUserId = 42});
+    h.service->start(profile());
+    expect(h.waiter.waitForEntries(2) && h.waiter.deadline() ==
+               std::chrono::steady_clock::time_point(std::chrono::milliseconds(h.now.load() + 1'000)),
+           "storage errors before delivery have a one-second retry deadline");
+    expect(h.wallNowCalls.load() < 30 && h.driver->calls().empty() &&
+           load(h, 1).state == ir::IrOutboxState::Pending && load(h, count).nextRequestUserIntent,
+           "a failed preflight neither spins nor consumes user intent");
+    expect(executeSql(path, "DROP TRIGGER unavailable"), "restore preflight writes");
+    h.now += 1'000;
+    h.waiter.wake(); // Elapse the scheduled timer without an outbox-change notification.
+    expect(h.waitForState(attemptId(count), key ? ir::IrOutboxState::Succeeded :
+                                              ir::IrOutboxState::BlockedConfiguration),
+           "the failed operation resumes after the storage retry deadline");
+    const auto calls = h.driver->calls();
+    expect(key ? calls.size() == 1 && calls.front().rowIds.size() == static_cast<std::size_t>(count) &&
+                     calls.front().userIntent
+               : calls.empty() && load(h, 1).nextRequestUserIntent,
+           "recovering a whole batch submits once or preserves intent when the key is missing");
+  }
+}
+
 void testMissingKeyPreservesManualIntentAndReplacementWakes() {
   Harness harness;
   const auto inserted = harness.enqueueReady(draft(5, harness.now.load()), true);
@@ -4094,6 +4126,7 @@ int main() {
   testStartupRecovery();
   testDisabledAndReadOnlyProvidersStayPaused();
   testFutureWakeIgnoresBoundedSkippedProviderRows();
+  testPreflightStorageFailuresScheduleBoundedRecovery();
   testMissingKeyPreservesManualIntentAndReplacementWakes();
   testProfileReactivationPreservesCredentialReplacementUnblock();
   testProfileActivationPublishesSnapshotBeforeResumingDelivery();
