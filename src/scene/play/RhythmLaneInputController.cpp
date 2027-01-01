@@ -42,28 +42,6 @@ JudgeResult judgeInputNote(const gameplay::CompiledGameplayJudge &judge,
   return judge.judgeAt(role, noteTimingMicros(note), inputTime);
 }
 
-std::size_t inputCandidateCapacity(const bms_parser::Chart *chart) {
-  std::size_t count = 1;
-  if (chart == nullptr) {
-    return count;
-  }
-  for (const auto *measure : chart->Measures) {
-    if (measure == nullptr) {
-      continue;
-    }
-    for (const auto *timeline : measure->TimeLines) {
-      if (timeline == nullptr) {
-        continue;
-      }
-      count += static_cast<std::size_t>(std::ranges::count_if(
-          timeline->Notes, [](bms_parser::Note *note) {
-            return note != nullptr && !note->IsLandmineNote();
-          }));
-    }
-  }
-  return count;
-}
-
 JudgeResult judgeClassicLongNoteRelease(
     GameplayRuleset ruleset, const JudgeResult &acceptedHeadJudge,
     const JudgeResult &tailJudge) {
@@ -117,14 +95,41 @@ RhythmLaneInputController::RhythmLaneInputController(
       latePoorTiming = std::max(latePoorTiming, static_cast<long long>(window.lateMicros));
     }
   }
-  const std::size_t capacity = inputCandidateCapacity(chart);
-  inputTransactions.reserve(capacity);
-  judgeCandidateNotes.reserve(capacity);
-  judgeCandidates.reserve(capacity);
-  multiBadSourceIndices.reserve(capacity);
-  acceptedLongHeadJudges.reserve(capacity);
-  indexKeysoundNotes();
   resetLaneStates();
+}
+
+void RhythmLaneInputController::prepareOrdinaryInput() {
+  if (ordinaryInputPrepared || chart == nullptr) return;
+  indexKeysoundNotes();
+  // Only LR2 collects candidate arrays. A press examines at most its own
+  // lane and one compensation lane, never all chart lanes.
+  std::size_t capacity = 0;
+  if (judge.rules().multiBad) {
+    for (const auto &[lane, notes] : keysoundNotesByLane) {
+      (void)lane;
+      capacity = std::max(capacity, notes.size() * 2);
+    }
+    judgeCandidateNotes.reserve(capacity);
+    judgeCandidates.reserve(capacity);
+    multiBadSourceIndices.reserve(capacity);
+  }
+  inputTransactions.reserve(std::max<std::size_t>(2, capacity + 1));
+  ordinaryInputPrepared = true;
+}
+
+void RhythmLaneInputController::trackHeldTail(bms_parser::LongNote *head) {
+  auto *tail = head->Tail;
+  if (!tail || !tail->IsHolding || tail->IsPlayed) return;
+  auto &held = heldTailsByLane[head->Lane];
+  std::erase_if(held, [](const auto *item) {
+    return !item->IsHolding || item->IsPlayed;
+  });
+  if (std::ranges::find(held, tail) != held.end()) return;
+  const auto position = std::ranges::upper_bound(
+      held, noteTimingMicros(head), {}, [](const auto *item) {
+        return noteTimingMicros(item->Head);
+      });
+  held.insert(position, tail);
 }
 
 void RhythmLaneInputController::indexKeysoundNotes() {
@@ -145,10 +150,10 @@ void RhythmLaneInputController::indexKeysoundNotes() {
         if (note == nullptr || note->IsLandmineNote()) {
           continue;
         }
-        const auto *longNote =
-            dynamic_cast<const bms_parser::LongNote *>(note);
-        if (longNote != nullptr && longNote->IsTail()) {
-          continue;
+        auto *longNote = dynamic_cast<bms_parser::LongNote *>(note);
+        if (longNote != nullptr) {
+          if (longNote->IsTail()) continue;
+          trackHeldTail(longNote);
         }
         keysoundNotesByLane[note->Lane].push_back(note);
         if (longNote != nullptr && effectiveLongNoteIsHellCharge(longNote, chart, longNoteModeOverride))
@@ -338,6 +343,7 @@ RhythmLaneInputController::pressLaneForPreparation(
     return result;
   }
 
+  prepareOrdinaryInput();
   const long long eventTime = inputTimeMicros(context);
   result.keySoundNote =
       selectFallbackKeysound(mainLane, compensateLane, eventTime);
@@ -405,6 +411,7 @@ RhythmLaneInputController::ResultBatch RhythmLaneInputController::pressLane(
     return resultBatch(result);
   }
 
+  prepareOrdinaryInput();
   const long long inputTime = inputTimeMicros(context);
   if (const auto pending = pendingReleases.find(mainLane); pending != pendingReleases.end() &&
       inputTime < pending->second.deadline) {
@@ -622,40 +629,24 @@ RhythmLaneInputController::releaseLane(int lane,
   }
 
   const long long inputTime = inputTimeMicros(context);
+  // An external controller can hand off a chart with a head already held
+  // before our first press. Fully counted tap-only charts need no such index.
+  if (!ordinaryInputPrepared && !heldTailsByLane.contains(lane) &&
+      (chart->Meta.TotalLongNotes > 0 || chart->Meta.TotalNotes == 0)) {
+    prepareOrdinaryInput();
+  }
   updateHellChargeVoice(result, lane, inputTime, isBackSpin);
-  for (const auto *measure : chart->Measures) {
-    if (measure == nullptr) {
-      continue;
-    }
-    for (const auto *timeline : measure->TimeLines) {
-      if (timeline == nullptr) {
-        continue;
-      }
-      if (lane < 0 || static_cast<size_t>(lane) >= timeline->Notes.size()) {
-        continue;
-      }
-      auto *note = timeline->Notes[lane];
-      auto *longNote = dynamic_cast<bms_parser::LongNote *>(note);
-      // Java releases the held processing pointer, including a tail displaced
-      // from its lane slot. The active head still identifies that pointer.
-      if (longNote != nullptr && !longNote->IsTail()) {
-        longNote = longNote->Tail;
-        note = longNote;
-      }
-      if (longNote == nullptr || !longNote->IsTail() ||
-          !longNote->IsHolding) {
-        continue;
-      }
-      if (note == nullptr || note->IsPlayed || !noteAllowed(note)) {
-        continue;
-      }
-      // Releasing an early-judged next HCN can mute two independent voices.
-      // Do not overwrite the prior authored HCN's gain with the tail result.
-      if (result.gainNote != nullptr) {
-        inputTransactions.push_back(result);
-      }
-      result = releaseNote(note, inputTime, inputTime, isBackSpin);
-      result.note = note;
+  if (auto found = heldTailsByLane.find(lane); found != heldTailsByLane.end()) {
+    auto &held = found->second;
+    std::erase_if(held, [](const auto *tail) {
+      return !tail->IsHolding || tail->IsPlayed;
+    });
+    for (auto *tail : held) {
+      if (!noteAllowed(tail)) continue;
+      // The accepted head owns its tail even if a later chart row has
+      // displaced that endpoint. A prior HCN may also need muting here.
+      if (result.gainNote != nullptr) inputTransactions.push_back(result);
+      result = releaseNote(tail, inputTime, inputTime, isBackSpin);
       if (!result.hasReplayEvent) {
         setReplayEvent(result, ReplayEventAction::Release, lane, nullptr,
                        inputTime, inputTime, result.judge);
@@ -682,6 +673,7 @@ bool RhythmLaneInputController::chargeTailJudgedSuccessfully(
 void RhythmLaneInputController::resetLaneStates() {
   lanePressed.clear();
   acceptedLongHeadJudges.clear();
+  heldTailsByLane.clear();
   quickRetryProjection_ = {};
   acceptedChargeTailJudges.clear();
   suppressedBackspinPressMicros.clear();
@@ -734,6 +726,7 @@ void RhythmLaneInputController::resolveQuickRetryNote(const bms_parser::Note *no
 void RhythmLaneInputController::rememberAcceptedLongHeadJudge(
     bms_parser::LongNote *head, const JudgeResult &judgeResult) {
   resolveQuickRetryNote(head);
+  trackHeldTail(head);
   const bool pending = head->Tail != nullptr && !head->Tail->IsPlayed &&
                        effectiveLongNoteIsClassic(head, chart, longNoteModeOverride);
   acceptedLongHeadJudges.insert_or_assign(head, AcceptedLongHeadJudge{judgeResult, pending});

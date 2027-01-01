@@ -231,6 +231,56 @@ void testActualInputAndJudgeRange() {
           "ordinary gameplay remains unrestricted");
 }
 
+void testOrdinaryIndexesAreDeferredUntilManualInput() {
+  struct ObservedNote final : bms_parser::Note {
+    ObservedNote() : Note(1) {}
+    int queries = 0;
+    bool IsLandmineNote() override { ++queries; return false; }
+  };
+  bms_parser::Chart chart;
+  chart.Meta.KeyMode = 7;
+  chart.Meta.TotalNotes = 1;
+  auto *measure = new bms_parser::Measure();
+  auto *note = new ObservedNote();
+  addTimeline(*measure, 1000000)->SetNote(1, note);
+  chart.Measures.push_back(measure);
+  std::unordered_map<int, bool> pressed;
+  RhythmLaneInputController controller(&chart, nullptr, pressed, Judge(1));
+  require(pressed.contains(1) && !pressed.at(1) && note->queries == 0,
+          "realtime setup initializes lanes without walking ordinary notes");
+  const auto preparation = controller.pressLaneForPreparation(1, 1, {});
+  require(preparation.keySoundNote == note && note->queries > 0,
+          "the first preparation press already has its fallback keysound");
+  controller.resetLaneStates();
+  const auto hit = controller.pressLane(1, {.songTimeMicros = 1000000});
+  require(hit.note == note && hit.judge.judgement == PGreat,
+          "practice restart retains first-press judgement and identity");
+}
+
+void testHeldPairSurvivesDisplacedSlots() {
+  bms_parser::Chart chart;
+  chart.Meta.KeyMode = 7;
+  auto *measure = new bms_parser::Measure();
+  auto *head = addLongNote(*measure, 1000000, 2000000, 1,
+                           bms_parser::LongNoteType::ChargeNote);
+  chart.Measures.push_back(measure);
+  std::unordered_map<int, bool> pressed;
+  RhythmLaneInputController controller(&chart, nullptr, pressed, Judge(1));
+  require(controller.pressLane(1, {.songTimeMicros = 1000000}).note == head,
+          "the lane owns the accepted head");
+  for (auto *note : {head, head->Tail}) {
+    note->Timeline->Notes[1] = nullptr;
+    chart.DetachedNotes.emplace_back(note);
+  }
+  const auto result = controller.releaseLane(1, {.songTimeMicros = 2000000});
+  require(result.note == head->Tail && result.judge.judgement == PGreat &&
+              result.replayEvent.note == head->Tail && !head->IsHolding,
+          "release resolves the accepted pair even after slot displacement");
+  pressed[1] = true;
+  require(!controller.releaseLane(1, {.songTimeMicros = 2000001}).hasJudge,
+          "a displaced tail is judged once");
+}
+
 void testManualKeysoundFallbackRespectsPracticeRangeAndDeadHeads() {
   constexpr long long startMicros = 1'000'000;
   constexpr long long endMicros = 2'000'000;
@@ -491,6 +541,8 @@ int main() {
   testReferenceLongNoteReleaseSemantics();
   testControllerUsesResolvedEffectiveJudge();
   testActualInputAndJudgeRange();
+  testOrdinaryIndexesAreDeferredUntilManualInput();
+  testHeldPairSurvivesDisplacedSlots();
   testManualKeysoundFallbackRespectsPracticeRangeAndDeadHeads();
   testExactPendingNoteFinalization();
   testPressedCrossingClassicReplayAnalyticsStream();

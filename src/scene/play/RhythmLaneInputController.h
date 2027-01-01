@@ -60,6 +60,9 @@ public:
       int longNoteModeOverride = 0,
       std::optional<NoteTimeRange> allowedNoteRange = std::nullopt);
 
+  // Worker-owned gameplay needs lane state only. A fallback can prepare
+  // synchronous judgement before accepting the first ordinary event.
+  void prepareOrdinaryInput();
   ResultBatch pressLane(int lane, const InputContext &context);
   ResultBatch pressLane(int mainLane, int compensateLane,
                         const InputContext &context);
@@ -93,9 +96,11 @@ private:
   gameplay::CompiledGameplayJudge judge;
   std::optional<NoteTimeRange> allowedNoteRange;
   long long latePoorTiming = 0;
+  bool ordinaryInputPrepared = false;
   std::unordered_map<int, std::vector<bms_parser::Note *>>
       keysoundNotesByLane;
   std::unordered_map<int, std::vector<bms_parser::Note *>> hellChargeHeadsByLane;
+  std::unordered_map<int, std::vector<bms_parser::LongNote *>> heldTailsByLane;
   std::vector<Result> inputTransactions;
   std::vector<bms_parser::Note *> judgeCandidateNotes;
   std::vector<gameplay::JudgeCandidateDescriptor> judgeCandidates;
@@ -122,6 +127,7 @@ private:
   void updateHellChargeVoice(Result &result, int lane, long long time, bool pressed);
   Result resolveRelease(bms_parser::LongNote *tail, const JudgeResult &applied,
                          long long releasedTime, long long songTime, bool mute);
+  void trackHeldTail(bms_parser::LongNote *head);
   void indexKeysoundNotes();
   [[nodiscard]] bms_parser::Note *
   selectFallbackKeysound(int mainLane, int compensateLane,
