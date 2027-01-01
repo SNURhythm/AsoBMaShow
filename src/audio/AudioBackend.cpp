@@ -36,6 +36,8 @@
 
 #if TARGET_OS_DESKTOP || TARGET_OS_LINUX
 #include <portaudio.h>
+#include "PortAudioEndpoints.h"
+#include <mutex>
 #endif
 #if TARGET_OS_WINDOWS
 #include <pa_asio.h>
@@ -460,14 +462,54 @@ public:
 
 #if TARGET_OS_DESKTOP || TARGET_OS_LINUX
 
+// PortAudio enumeration is fixed at initialization. The gameplay and
+// preview factories share one lifetime and may only reset it when every
+// stream has closed. No callback enters this control mutex.
+struct PortAudioCatalog {
+  std::recursive_mutex mutex;
+  unsigned factories = 0, streams = 0;
+  bool initialized = false;
+  std::string session;
+  std::map<std::string, std::vector<std::uint32_t>> rates;
+  bool prepare(std::string &error) {
+    if (initialized && streams == 0) {
+      (void)Pa_Terminate();
+      initialized = false;
+      rates.clear();
+    }
+    if (initialized) return true;
+    const auto result = Pa_Initialize();
+    if (result == paNoError) {
+      initialized = true;
+      return true;
+    }
+    error = std::string("PortAudio init failed: ") + Pa_GetErrorText(result);
+    return false;
+  }
+  void releaseUnused() {
+    if (initialized && !factories && !streams) {
+      (void)Pa_Terminate();
+      initialized = false;
+      rates.clear();
+    }
+  }
+};
+
+PortAudioCatalog &portAudioCatalog() {
+  static PortAudioCatalog catalog;
+  return catalog;
+}
+
 struct PortAudioDeviceRecord {
   DeviceInfo info;
+  bool native = false;
+  std::string address;
   PaDeviceIndex index = paNoDevice;
   double defaultSampleRate = 0.0;
   double defaultLowOutputLatency = 0.0;
 };
 
-std::vector<PortAudioDeviceRecord> enumeratePortAudioDevices() {
+std::vector<PortAudioDeviceRecord> enumeratePortAudioDevices(bool queryRates) {
   constexpr std::array<std::uint32_t, 6> sampleRates{44100, 48000,  88200,
                                                      96000, 176400, 192000};
   constexpr std::array<std::uint32_t, 7> bufferFrames{0,   64,   128, 256,
@@ -479,7 +521,9 @@ std::vector<PortAudioDeviceRecord> enumeratePortAudioDevices() {
     return result;
   }
   const PaDeviceIndex defaultOutput = Pa_GetDefaultOutputDevice();
-  std::map<std::string, std::size_t> duplicateOrdinals;
+  std::optional<std::vector<portaudio_endpoints::Endpoint>> endpoints;
+  std::string nativeHost;
+  std::map<std::string, unsigned> labels;
   for (PaDeviceIndex index = 0; index < deviceCount; ++index) {
     const PaDeviceInfo *device = Pa_GetDeviceInfo(index);
     if (device == nullptr || device->maxOutputChannels < kOutputChannels) {
@@ -490,8 +534,36 @@ std::vector<PortAudioDeviceRecord> enumeratePortAudioDevices() {
         host != nullptr && host->name != nullptr ? host->name : "unknown";
     const std::string deviceName =
         device->name != nullptr ? device->name : "Unnamed Output";
-    const std::string fingerprint = hostName + "\n" + deviceName;
-    const std::size_t ordinal = ++duplicateOrdinals[fingerprint];
+    const auto label = hostName + " — " + deviceName;
+    PortAudioDeviceRecord record;
+    record.info.name = label;
+    record.info.isDefault = index == defaultOutput;
+    if (host && host->type == portaudio_endpoints::nativeHost) {
+      if (nativeHost.empty()) {
+        nativeHost = hostName;
+        endpoints = portaudio_endpoints::snapshot();
+      }
+      if (endpoints) {
+        const auto address = portaudio_endpoints::address(index, deviceName);
+        if (!address.empty()) {
+          const auto endpoint = std::ranges::find_if(*endpoints, [&](const auto &entry) {
+            return entry.address == address;
+          });
+          if (endpoint == endpoints->end()) continue; // Unplugged since Pa_Initialize.
+          record.address = address;
+          record.info.id = portaudio_endpoints::identifier(endpoint->key);
+          record.native = !record.info.id.empty();
+          record.info.isDefault = endpoint->isDefault;
+          endpoints->erase(endpoint);
+        }
+      }
+    }
+    if (record.info.id.empty()) {
+      // No durable identifier was provided. Allow an explicit choice in
+      // this session, never restore a prior catalog's ordinal automatically.
+      record.info.id = "portaudio-session:" + portAudioCatalog().session + ":" +
+          stable_hash::hex64(stable_hash::fnv1a64(label)) + ":" + std::to_string(index);
+    }
 
     PaStreamParameters parameters{};
     parameters.device = index;
@@ -499,18 +571,18 @@ std::vector<PortAudioDeviceRecord> enumeratePortAudioDevices() {
     parameters.sampleFormat = paInt16;
     parameters.suggestedLatency = device->defaultLowOutputLatency;
 
-    PortAudioDeviceRecord record;
-    record.info.id = "portaudio:" +
-                     stable_hash::hex64(stable_hash::fnv1a64(fingerprint)) +
-                     ":" + std::to_string(ordinal);
-    record.info.name = hostName + " — " + deviceName;
-    record.info.isDefault = index == defaultOutput;
-    for (const auto rate : sampleRates) {
-      if (Pa_IsFormatSupported(nullptr, &parameters,
-                               static_cast<double>(rate)) ==
-          paFormatIsSupported) {
-        record.info.sampleRates.push_back(rate);
+    if (queryRates) {
+      auto &rates = portAudioCatalog().rates;
+      const auto cacheKey = record.info.id + ":" + std::to_string(index) + ":" +
+          std::to_string(device->defaultSampleRate);
+      auto [cached, first] = rates.try_emplace(cacheKey);
+      if (first) {
+        for (const auto rate : sampleRates) {
+          if (Pa_IsFormatSupported(nullptr, &parameters, static_cast<double>(rate)) ==
+              paFormatIsSupported) cached->second.push_back(rate);
+        }
       }
+      record.info.sampleRates = cached->second;
     }
     record.index = index;
     record.defaultSampleRate = device->defaultSampleRate;
@@ -540,7 +612,40 @@ std::vector<PortAudioDeviceRecord> enumeratePortAudioDevices() {
 #endif
     record.info.bufferFrames =
         SelectPortAudioBufferFrameOptions(bufferFrames, nativeBufferLimits);
+    ++labels[record.info.name];
     result.push_back(std::move(record));
+  }
+  // Hot-plugged devices are visible while the old stream is still live.
+  // Automatic rate/buffer are always available. Reopen enumerates PortAudio
+  // again after the old stream closes, before using a new native index.
+  if (endpoints) {
+    for (const auto &endpoint : *endpoints) {
+      if (endpoint.key.empty()) continue;
+      PortAudioDeviceRecord record;
+      record.info.id = portaudio_endpoints::identifier(endpoint.key);
+      record.info.name = nativeHost + " — " + endpoint.name;
+      record.address = endpoint.address;
+      record.info.isDefault = endpoint.isDefault;
+      record.native = true;
+      ++labels[record.info.name];
+      result.push_back(std::move(record));
+    }
+  }
+  std::map<std::string, unsigned> ids;
+  const bool hasSystemDefault = std::ranges::any_of(result, [](const auto &record) {
+    return record.native && record.info.isDefault;
+  });
+  for (const auto &record : result) ++ids[record.info.id];
+  for (auto &record : result) {
+    if (hasSystemDefault && !record.native) record.info.isDefault = false;
+    if (ids[record.info.id] > 1) {
+      record.native = false;
+      record.info.id = "portaudio-session:" + portAudioCatalog().session + ":" +
+          std::to_string(record.index);
+    }
+    if (labels[record.info.name] <= 1) continue;
+    if (record.native) record.info.name += " [" + record.info.id.substr(record.info.id.size() - 6) + "]";
+    else record.info.name += " [" + std::to_string(record.index + 1) + "]";
   }
   return result;
 }
@@ -574,6 +679,17 @@ public:
       stream_ = nullptr;
       return;
     }
+#if TARGET_OS_OSX
+    // Name matching only proposes a CoreAudio index. Never start the
+    // candidate unless the opened stream actually owns the selected UID.
+    if (device.native && portaudio_endpoints::streamIdentifier(stream_) != device.info.id) {
+      (void)Pa_CloseStream(stream_);
+      stream_ = nullptr;
+      errorMessage = "Requested CoreAudio output changed";
+      return;
+    }
+#endif
+    ++portAudioCatalog().streams;
     state_.request = request;
     state_.activeDeviceId = device.info.id;
     state_.effectiveSampleRate = static_cast<std::uint32_t>(sampleRate + 0.5);
@@ -587,10 +703,14 @@ public:
 
   ~PortAudioStream() override {
     if (stream_ != nullptr) {
+      auto &catalog = portAudioCatalog();
+      std::lock_guard lock(catalog.mutex);
       if (!stopped_ && observeState().state != audio::playback::BackendRunState::Stopped) {
         (void)Pa_AbortStream(stream_);
       }
       (void)Pa_CloseStream(stream_);
+      --catalog.streams;
+      catalog.releaseUnused();
     }
   }
 
@@ -728,21 +848,31 @@ private:
 class PortAudioFactory final : public IBackendFactory {
 public:
   PortAudioFactory() {
-    const PaError result = Pa_Initialize();
-    if (result != paNoError) {
-      throw std::runtime_error(std::string("PortAudio init failed: ") +
-                               Pa_GetErrorText(result));
+    auto &catalog = portAudioCatalog();
+    std::lock_guard lock(catalog.mutex);
+    if (!catalog.factories) {
+      static std::uint64_t sequence = 0;
+      catalog.session = std::to_string(steadyMicros()) + "-" + std::to_string(++sequence);
     }
-    devices_ = enumeratePortAudioDevices();
+    ++catalog.factories;
   }
 
-  ~PortAudioFactory() override { (void)Pa_Terminate(); }
+  ~PortAudioFactory() override {
+    auto &catalog = portAudioCatalog();
+    std::lock_guard lock(catalog.mutex);
+    --catalog.factories;
+    catalog.releaseUnused();
+  }
 
   [[nodiscard]] Capabilities capabilities() const override {
+    auto &catalog = portAudioCatalog();
+    std::lock_guard lock(catalog.mutex);
+    std::string error;
+    if (!catalog.prepare(error)) return {};
     Capabilities result{.canSelectOutputDevice = true,
                         .canSelectSampleRate = true,
                         .canSelectBufferFrames = true};
-    for (const auto &record : devices_) {
+    for (const auto &record : enumeratePortAudioDevices(true)) {
       result.outputDevices.push_back(record.info);
     }
     return result;
@@ -753,35 +883,33 @@ public:
                                  void *renderUserData,
                                  std::string &errorMessage) override {
     errorMessage.clear();
+    auto &catalog = portAudioCatalog();
+    std::lock_guard lock(catalog.mutex);
+    if (!catalog.prepare(errorMessage)) return nullptr;
+    const auto devices = enumeratePortAudioDevices(false);
     const PortAudioDeviceRecord *selected = nullptr;
     if (request.deviceId.empty()) {
       const auto defaultDevice = std::find_if(
-          devices_.begin(), devices_.end(),
+          devices.begin(), devices.end(),
           [](const auto &device) { return device.info.isDefault; });
-      if (defaultDevice != devices_.end()) {
+      if (defaultDevice != devices.end()) {
         selected = &*defaultDevice;
-      } else if (!devices_.empty()) {
-        selected = &devices_.front();
+      } else if (!devices.empty()) {
+        selected = &devices.front();
       }
     } else {
       const auto exact = std::find_if(
-          devices_.begin(), devices_.end(), [&](const auto &device) {
+          devices.begin(), devices.end(), [&](const auto &device) {
             return device.info.id == request.deviceId;
           });
-      if (exact != devices_.end()) {
+      if (exact != devices.end()) {
         selected = &*exact;
       }
     }
-    if (selected == nullptr) {
+    if (selected == nullptr || selected->index == paNoDevice) {
       errorMessage = request.deviceId.empty()
                          ? "No PortAudio output device is available"
                          : "Requested PortAudio output device is unavailable";
-      return nullptr;
-    }
-    if (request.sampleRate != 0 &&
-        !std::ranges::contains(selected->info.sampleRates,
-                               request.sampleRate)) {
-      errorMessage = "Requested PortAudio sample rate is unsupported";
       return nullptr;
     }
     if (request.bufferFrames != 0 &&
@@ -792,11 +920,26 @@ public:
     }
     auto stream = std::make_unique<PortAudioStream>(
         *selected, request, renderCallback, renderUserData, errorMessage);
+#if TARGET_OS_OSX
+    // A pair of identical names may be ordered differently by the two
+    // enumerators. Check each candidate's actual UID before starting it.
+    if (!stream->valid() && selected->native) {
+      for (const auto &other : devices) {
+        if (!other.native || other.index == paNoDevice || other.index == selected->index ||
+            other.address != selected->address) continue;
+        auto candidate = other;
+        candidate.info.id = selected->info.id;
+        stream = std::make_unique<PortAudioStream>(
+            candidate, request, renderCallback, renderUserData, errorMessage);
+        if (stream->valid()) {
+          errorMessage.clear();
+          break;
+        }
+      }
+    }
+#endif
     return stream->valid() ? std::move(stream) : nullptr;
   }
-
-private:
-  std::vector<PortAudioDeviceRecord> devices_;
 };
 
 class DesktopAudioFactory final : public IBackendFactory {

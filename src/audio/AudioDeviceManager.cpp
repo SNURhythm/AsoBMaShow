@@ -115,7 +115,11 @@ AudioDeviceManager::apply(const player_settings::AudioSettings &intent) {
                      .message = std::move(validationMessage)});
   }
 
-  if (previousRuntime.outputAvailable && request == previousRuntime.request) {
+  const bool changedDefault = request.deviceId.empty() && !previousRuntime.activeDeviceId.empty() &&
+      std::ranges::any_of(capabilities.outputDevices, [&](const DeviceInfo &device) {
+        return device.isDefault && device.id != previousRuntime.activeDeviceId;
+      });
+  if (previousRuntime.outputAvailable && request == previousRuntime.request && !changedDefault) {
     lastWorkingSettings_ = candidate;
     return remember(
         {.status = ApplyStatus::Applied, .effective = runtime_.runtimeState()});

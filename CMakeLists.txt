@@ -5039,6 +5039,15 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     )
     target_compile_features(video_decode_state_tests PRIVATE cxx_std_23)
 
+    add_executable(audio_backend_catalog_tests
+        tests/audio_backend_catalog_tests.cpp
+        src/audio/SharedAudioOutput.cpp
+        src/audio/AudioMix.cpp
+    )
+    target_include_directories(audio_backend_catalog_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_compile_features(audio_backend_catalog_tests PRIVATE cxx_std_23)
+    target_link_libraries(audio_backend_catalog_tests PRIVATE ${COMMON_LIBS})
+
     add_executable(audio_route_graph_tests tests/audio_route_graph_tests.cpp)
     target_include_directories(audio_route_graph_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(audio_route_graph_tests PRIVATE cxx_std_23)
@@ -9063,6 +9072,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     set_tests_properties(foundation_av_audio_wrapper_lifecycle PROPERTIES TIMEOUT 15)
     asobmashow_register_test(skin_sound_bundle_decode_tests foundation_av_skin_sound_bundle_decode)
     set_tests_properties(foundation_av_skin_sound_bundle_decode PROPERTIES TIMEOUT 15)
+    asobmashow_register_test(audio_backend_catalog_tests)
     asobmashow_register_test(audio_route_graph_tests)
     asobmashow_register_test(audio_device_manager_tests foundation_av_audio_device)
     asobmashow_register_test(jukebox_restore_tests foundation_av_jukebox_restore)

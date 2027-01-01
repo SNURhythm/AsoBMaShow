@@ -33,6 +33,7 @@ asobmashow_label_tests(area_app
 )
 
 asobmashow_label_tests(area_audio
+    audio_backend_catalog_tests
     audio_route_graph_tests
     android_audio_latency_tests
     android_native_music_focus_tests

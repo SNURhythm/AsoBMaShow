@@ -362,6 +362,21 @@ void testPlaybackResumeFailureRollsBackNewStream() {
           "effective state returns to the previous stream");
 }
 
+void testDefaultRequestFollowsSystemChange() {
+  FakeRuntime runtime;
+  FakePlayback playback;
+  runtime.state.request = {};
+  runtime.state.activeDeviceId = "default";
+  audio::AudioDeviceManager manager(runtime, playback, {});
+  require(manager.apply({}).status == audio::ApplyStatus::Applied && playback.suspendCount == 0,
+          "unchanged system default keeps its stream");
+  runtime.capabilitiesValue.outputDevices[0].isDefault = false;
+  runtime.capabilitiesValue.outputDevices[1].isDefault = true;
+  require(manager.apply({}).status == audio::ApplyStatus::Applied && playback.suspendCount == 1 &&
+              runtime.state.request.deviceId.empty() && manager.lastWorkingSettings().outputDeviceId.empty(),
+          "same empty preference reopens a changed system default without pinning the device");
+}
+
 void testSameRequestRetriesAnUnavailableOutput() {
   FakeRuntime runtime;
   FakePlayback playback;
@@ -514,6 +529,7 @@ int main() {
   testSuccessfulRestartRestoresPlaybackInOrder();
   testOpenFailureRollsBackAndResumesPreviousPlayback();
   testPlaybackResumeFailureRollsBackNewStream();
+  testDefaultRequestFollowsSystemChange();
   testSameRequestRetriesAnUnavailableOutput();
   testDoubleFailureLeavesPlaybackStopped();
   testFailedDrainNeverTouchesTheRuntime();
