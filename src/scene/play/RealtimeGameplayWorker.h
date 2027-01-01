@@ -319,6 +319,9 @@ private:
   void recordAcceptedReplayInput(const RealtimeGameplayInput &,
                                  std::int64_t songTimeMicros) noexcept;
   bool advanceAutomatic();
+  bool advanceScoringClock(std::int64_t songTimeMicros);
+  bool finishPracticeBeforeInput(const RealtimeGameplayInput &input,
+                                 std::int64_t songTimeMicros);
   bool commitVoiceControl(const GameplayInputResult &transaction);
   bool commitAutomaticTransactions(
       std::span<const GameplayInputResult> transactions);

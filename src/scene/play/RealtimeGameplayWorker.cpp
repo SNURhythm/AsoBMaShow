@@ -388,12 +388,19 @@ bool RealtimeGameplayWorker::processQueuedInputs() {
     }
     const auto effectiveTime = chart_timing::subtract(*queued.songTimeMicros,
                                                       queued.input.inputDelayMicros);
+    if (finishPracticeBeforeInput(queued.input, *queued.songTimeMicros)) {
+      if (fault() != RealtimeGameplayFault::None) break;
+      ++first;
+      continue;
+    }
     const bool preparation = config_.activationSongTimeMicros.has_value() &&
                              *queued.songTimeMicros < *config_.activationSongTimeMicros;
     std::size_t end = first + 1;
     while (end < queuedInputs_.size()) {
       const auto &next = queuedInputs_[end];
       if (next.input.epoch != config_.epoch || !next.songTimeMicros.has_value() ||
+          (config_.practiceCompletionSongTimeMicros &&
+           *next.songTimeMicros >= *config_.practiceCompletionSongTimeMicros) ||
           chart_timing::subtract(*next.songTimeMicros, next.input.inputDelayMicros) != effectiveTime ||
           (config_.activationSongTimeMicros.has_value() &&
            *next.songTimeMicros < *config_.activationSongTimeMicros) != preparation) break;
@@ -561,6 +568,7 @@ void RealtimeGameplayWorker::processInput(
     latchFault(RealtimeGameplayFault::ClockUnavailable);
     return;
   }
+  if (finishPracticeBeforeInput(input, *songTime)) return;
 
   if (input.hasReplayControl &&
       (input.replayControl.kind == replay::LogicalControlKind::Start ||
@@ -969,6 +977,23 @@ bool RealtimeGameplayWorker::commitAutomaticTransactions(
   return true;
 }
 
+bool RealtimeGameplayWorker::finishPracticeBeforeInput(
+    const RealtimeGameplayInput &input, std::int64_t songTimeMicros) {
+  const auto end = config_.practiceCompletionSongTimeMicros;
+  if (!end || (songTimeMicros < *end &&
+               chart_timing::subtract(songTimeMicros, input.inputDelayMicros) < *end))
+    return false;
+  // The queue drains before the audio clock. Close the same half-open range
+  // here before a later edge can supply physical state to mines or HCN.
+  if (!simulation_.terminal()) (void)advanceScoringClock(*end);
+  if (const auto ticket = input.touchPressTicket) {
+    auto &slot = touchPressResults_[ticket % touchPressResults_.size()];
+    if (slot.load(std::memory_order_relaxed) / 2 < ticket)
+      slot.store(ticket * 2 + 1, std::memory_order_release);
+  }
+  return true;
+}
+
 bool RealtimeGameplayWorker::advanceAutomatic() {
   if (config_.clock.currentSongTime == nullptr ||
       suspendRequested_.load(std::memory_order_acquire)) {
@@ -985,6 +1010,10 @@ bool RealtimeGameplayWorker::advanceAutomatic() {
       *songTime < *config_.activationSongTimeMicros) {
     return false;
   }
+  return advanceScoringClock(*songTime);
+}
+
+bool RealtimeGameplayWorker::advanceScoringClock(std::int64_t songTimeMicros) {
   const auto before = simulation_.snapshot();
   const std::size_t gaugeSamplesBefore =
       simulation_.skinGameplayGraphState().gaugeHistories.front().size();
@@ -992,14 +1021,14 @@ bool RealtimeGameplayWorker::advanceAutomatic() {
   const auto terminalBefore = simulation_.terminalReason();
   const auto practiceEnd = config_.practiceCompletionSongTimeMicros;
   const std::int64_t advanceTime =
-      practiceEnd.has_value() && *songTime >= *practiceEnd
+      practiceEnd.has_value() && songTimeMicros >= *practiceEnd
           ? *practiceEnd - 1
-          : *songTime;
+          : songTimeMicros;
   const auto result = simulation_.advanceTo(advanceTime, advanceTime);
   if (!commitAutomaticTransactions(result.transactions)) {
     return true;
   }
-  if (practiceEnd.has_value() && *songTime >= *practiceEnd &&
+  if (practiceEnd.has_value() && songTimeMicros >= *practiceEnd &&
       !simulation_.terminal()) {
     const auto finalized = simulation_.finalizePracticeRange(
         *practiceEnd - 1, *practiceEnd - 1);

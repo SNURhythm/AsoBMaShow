@@ -2761,6 +2761,45 @@ void testPracticeCountInPressOutsideJudgeWindowStaysUnjudged() {
   worker.stop();
 }
 
+void testPracticeInputCannotAdvancePastExclusiveEnd() {
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    for (const auto edge : {1'200'000LL, 1'200'001LL}) {
+      auto chart = bmsonReleaseFixture(3, 1, false);
+      chart->Meta.Total = 40;
+      chart->Meta.TotalIsRelative = false;
+      chart->Meta.HasTotal = true;
+      chart->Meta.TotalNotes = 2;
+      FakeClock clock;
+      FakeAudio audio;
+      auto config = makeConfig(clock, audio);
+      config.simulation.judge = gameplay::CompiledGameplayJudge::from(
+          gameplay::compileGameplayJudgeRules(ruleset, 2));
+      config.simulation.allowedNoteRange = gameplay::GameplayTimeRange{500'000, 1'200'000};
+      config.practiceCompletionSongTimeMicros = 1'200'000;
+      config.inputTriggeredKeysounds = false;
+      gameplay::RealtimeGameplayWorker worker(
+          gameplay::buildGameplayDefinition(*chart, 3), std::move(config));
+      const auto press = [&](int lane, std::int64_t stamp) {
+        require(worker.enqueueInput({.epoch = 7,
+            .type = gameplay::RealtimeGameplayInputType::Press,
+            .lane = lane, .steadyTimestampMicros = stamp}), "practice input queues");
+      };
+      press(0, 1'000'000);
+      press(1, 1'199'999);
+      press(2, edge);
+      require(worker.start() && worker.suspend(), "practice input drains before audio advances");
+      const auto snapshot = worker.acquireLatestSnapshot();
+      require(snapshot->terminalReason == gameplay::GameplayTerminalReason::PracticeComplete &&
+                  snapshot->attempt.score == 2 && snapshot->attempt.gauge == 40 &&
+                  !snapshot->lanePressed[2] && audio.reserveCount == 0,
+              "out-of-range input closes practice before another HCN tick or audio reservation");
+      for (const auto &event : worker.copyReplayEventsWhileQuiescent())
+        require(event.songTimeMicros < 1'200'000, "practice events stay inside the interval");
+      worker.stop();
+    }
+  }
+}
+
 void testPracticeCompletesFromAudioClockWithoutFramePump() {
   FakeClock clock;
   FakeAudio audio;
@@ -4180,6 +4219,7 @@ int main() {
   testPreparationAudioReservationFailureDoesNotClaimLane();
   testPracticeCountInPressJudgesFirstInRangeNote();
   testPracticeCountInPressOutsideJudgeWindowStaysUnjudged();
+  testPracticeInputCannotAdvancePastExclusiveEnd();
   testPracticeCompletesFromAudioClockWithoutFramePump();
   testPracticeAutoplayCompletesWithoutFramePump();
   testAutoplayCommitsGameplayAndKeysoundWithoutFramePump();
