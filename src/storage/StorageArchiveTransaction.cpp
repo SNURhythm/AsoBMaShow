@@ -621,7 +621,8 @@ public:
     const StoragePathIndex selected(summary ? summary->innerRoots : std::vector<fs::path>{}, StoragePathComparison::CaseSensitive);
     std::optional<std::uint64_t> cursor;
     Statement next(db.value, "SELECT id,offset,span,data_offset,packed,bytes,crc,method,flags,directory,name,raw_name,metadata,action,original_span "
-        "FROM entries WHERE offset>? AND complete=0 ORDER BY offset LIMIT 1"), collisions(db.value, candidateCollisionSql);
+        "FROM entries WHERE offset>? AND complete=0 ORDER BY offset LIMIT 1");
+    CandidateQueries collisions(db.value);
     std::uint64_t state[2]{};
     while (auto entry = nextArchiveEntry(next, cursor, state)) {
       cursor = entry->offset;
@@ -630,7 +631,7 @@ public:
       const bool cancelled = check && !check(); report.cancelled |= cancelled;
       if (cancelled && !started) return;
       bool deleted = false;
-      if (summary && !report.cancelled && !action && !selected.Ancestors(pathFromText(entry->name)).empty()) {
+      if (summary && !report.cancelled && !action && !selected.Ancestors(pathFromText(entry->name).parent_path()).empty()) {
         StorageDiagnostic reason; const auto candidate = archiveCandidate(*entry, policy, reason, collisions);
         if (candidate) {
           if (candidate->operation == AssetOperation::Delete) {
@@ -873,7 +874,8 @@ bool Update::FillEncodings(const StoragePolicy &policy, Checkpoint check) {
   auto unreserved = std::count_if(encodings.begin(), encodings.end(), [](const auto &entry) { return !entry.second->reservation; });
   if (!encodingSelection || encodingExhausted || unreserved >= window || (check && !check())) return false;
   Statement next(db.value, "SELECT id,offset,span,data_offset,packed,bytes,crc,method,flags,directory,name,raw_name,metadata "
-      "FROM entries WHERE offset>? AND complete=0 AND action=0 ORDER BY offset LIMIT 1"), collisions(db.value, candidateCollisionSql);
+      "FROM entries WHERE offset>? AND complete=0 AND action=0 ORDER BY offset LIMIT 1");
+  CandidateQueries collisions(db.value);
   // Bound metadata lookahead as well as media staging. A long unselected tail
   // must not delay consumption of an already completed encoder.
   unsigned scanned = 0;
@@ -881,7 +883,7 @@ bool Update::FillEncodings(const StoragePolicy &policy, Checkpoint check) {
     const auto entry = nextArchiveEntry(next, encodingCursor);
     if (!entry) { encodingExhausted = true; return false; }
     StorageDiagnostic reason;
-    const auto candidate = encodingSelection->Ancestors(pathFromText(entry->name)).empty() ? std::optional<AssetCandidate>{} :
+    const auto candidate = encodingSelection->Ancestors(pathFromText(entry->name).parent_path()).empty() ? std::optional<AssetCandidate>{} :
         archiveCandidate(*entry, policy, reason, collisions);
     if (!candidate || candidate->operation == AssetOperation::Delete) { encodingCursor = entry->offset; continue; }
     // Reuse validation owns its staging synchronously. Do not reserve later

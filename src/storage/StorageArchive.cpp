@@ -426,11 +426,31 @@ std::optional<StorageArchiveEntry> archive_detail::nextArchiveEntry(Statement &q
   q.reset(); return entry;
 }
 std::optional<AssetCandidate> StorageArchive::Candidate(const StorageArchiveEntry &entry, const StoragePolicy &policy, StorageDiagnostic &reason) const {
-  Statement collisions(db->value, candidateCollisionSql);
+  CandidateQueries collisions(db->value);
   return archiveCandidate(entry, policy, reason, collisions);
 }
+bool archive_detail::CandidateQueries::AmbiguousPath(const fs::path &source, const fs::path &destination) {
+  // A file may also name an implicit directory. Use the existing name index
+  // for both directions of that conflict, including a new output filename.
+  const auto occupied = [](Statement &query) {
+    const bool found = query.step();
+    query.reset();
+    return found;
+  };
+  for (auto parent = source.parent_path(); !parent.empty(); parent = parent.parent_path()) {
+    parentFile.text(1, pathText(parent));
+    if (occupied(parentFile)) return true;
+  }
+  const auto hasChildren = [&](const fs::path &path) {
+    const auto name = pathText(path);
+    // '/' immediately precedes '0' in the index's ASCII NOCASE ordering.
+    descendants.text(1, name + '/'); descendants.text(2, name + '0');
+    return occupied(descendants);
+  };
+  return hasChildren(source) || (source != destination && hasChildren(destination));
+}
 std::optional<AssetCandidate> archive_detail::archiveCandidate(const StorageArchiveEntry &entry,
-    const StoragePolicy &policy, StorageDiagnostic &reason, Statement &q) {
+    const StoragePolicy &policy, StorageDiagnostic &reason, CandidateQueries &queries) {
   reason = {}; if (entry.directory || !IsValid(policy)) return {};
   const auto path = pathFromText(entry.name), extension = path.extension();
   if (archive_file::isSystemEntry(path)) return {};
@@ -443,7 +463,11 @@ std::optional<AssetCandidate> archive_detail::archiveCandidate(const StorageArch
     candidate.operation = policy.bga == BgaAction::Delete ? AssetOperation::Delete : AssetOperation::CompressH264;
     if (candidate.operation != AssetOperation::Delete) candidate.destination.replace_extension("mp4");
   } else return {};
+  if (queries.AmbiguousPath(path, candidate.destination)) {
+    reason = {StorageReason::Collision, "Archive file and directory paths overlap"}; return {};
+  }
   if (candidate.operation != AssetOperation::Delete) {
+    auto &q = queries.collisions;
     auto stem = path; stem.replace_extension();
     q.reset();
     q.text(1, lower(pathText(stem))); q.bind(2, static_cast<unsigned>(kind)); q.text(3, pathText(candidate.destination)); q.bind(4, entry.id); q.step();

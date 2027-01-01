@@ -114,15 +114,20 @@ void AppendStorageArchivePreflight(StoragePreflight &result, Checkpoint check, S
         if (inner == ".") inner.clear(); summary.innerRoots.push_back(std::move(inner));
       }
       const StoragePathIndex selected(summary.innerRoots, StoragePathComparison::CaseSensitive);
+      std::vector<bool> seen;
+      for (const auto &root : summary.innerRoots) seen.push_back(root.empty());
       std::uint64_t total = 0, skippedCount = 0;
       std::vector<FileResult> skipped;
       Statement entries(db.value, "SELECT id,name,bytes,directory FROM entries ORDER BY id");
-      Statement collisions(db.value, candidateCollisionSql);
+      CandidateQueries collisions(db.value);
       while (entries.step()) {
-        active(check); if (entries.integer(3)) continue;
+        active(check);
         StorageArchiveEntry entry{.id = entries.integer(0), .bytes = entries.integer(2), .name = entries.bytes(1)};
         const auto inner = pathFromText(entry.name);
-        const auto matches = selected.Ancestors(inner); if (matches.empty()) continue;
+        const bool directory = entries.integer(3) != 0;
+        const auto matches = selected.Ancestors(directory ? inner : inner.parent_path());
+        for (const auto position : matches) seen[position] = true;
+        if (directory || matches.empty()) continue;
         total = plus(total, entry.bytes);
         const auto kind = asobmshow::chart_assets::ClassifyMediaPath(inner);
         for (const auto position : matches) {
@@ -142,8 +147,17 @@ void AppendStorageArchivePreflight(StoragePreflight &result, Checkpoint check, S
       source.CheckPath();
       require(ReadFileIdentity(path, error, result.request.pathAccessRoots) == identity,
           "Archive changed during review", StorageReason::StaleInput);
-      for (std::size_t i = 0; i < positions.size(); ++i) result.groups[positions[i]] = std::move(measured[i]);
-      summary.innerRoots = selected.MinimalRoots();
+      std::vector<fs::path> present;
+      for (std::size_t i = 0; i < positions.size(); ++i) {
+        if (seen[i]) present.push_back(std::move(summary.innerRoots[i]));
+        else {
+          measured[i].totalBytes.reset();
+          measured[i].reason = {StorageReason::StaleInput, "Folder is absent from the archive index"};
+        }
+        result.groups[positions[i]] = std::move(measured[i]);
+      }
+      if (present.empty()) continue;
+      summary.innerRoots = StoragePathIndex(std::move(present), StoragePathComparison::CaseSensitive).MinimalRoots();
       result.eligibleCount = plus(result.eligibleCount, summary.eligibleCount);
       result.eligibleBytes = plus(result.eligibleBytes, summary.eligibleBytes);
       result.skippedCount = plus(result.skippedCount, skippedCount);

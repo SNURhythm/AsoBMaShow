@@ -69,6 +69,13 @@ struct Statement {
 // but any further alternative makes retirement ambiguous.
 inline constexpr auto candidateCollisionSql = "SELECT (SELECT count(*) FROM (SELECT 1 FROM entries WHERE (stem=?1 AND media=?2) OR (name=?3 AND id!=?4) LIMIT 3)),"
     "(SELECT name FROM entries WHERE name=?3 AND id!=?4 AND directory=0)";
+struct CandidateQueries {
+  explicit CandidateQueries(sqlite3 *db) : collisions(db, candidateCollisionSql),
+      parentFile(db, "SELECT 1 FROM entries WHERE name=? AND directory=0"),
+      descendants(db, "SELECT 1 FROM entries WHERE name>=? AND name<? LIMIT 1") {}
+  Statement collisions, parentFile, descendants;
+  bool AmbiguousPath(const std::filesystem::path &source, const std::filesystem::path &destination);
+};
 inline constexpr auto nextArchiveEntrySql = "SELECT id,offset,span,data_offset,packed,bytes,crc,method,flags,directory,name,raw_name,metadata FROM entries WHERE offset > ? ORDER BY offset LIMIT 1";
 // Keyset queries are reset after copying each row, before callers mutate the
 // manifest. Their owner keeps them within one database open/close lifetime.
@@ -77,7 +84,7 @@ inline constexpr auto nextArchiveEntrySql = "SELECT id,offset,span,data_offset,p
 std::optional<StorageArchiveEntry> nextArchiveEntry(Statement &, std::optional<std::uint64_t> after = {},
     std::span<std::uint64_t> state = {});
 std::optional<AssetCandidate> archiveCandidate(const StorageArchiveEntry &, const StoragePolicy &,
-    StorageDiagnostic &, Statement &collisions);
+    StorageDiagnostic &, CandidateQueries &queries);
 struct Database {
   sqlite3 *value = nullptr;
   explicit Database(const std::filesystem::path &path, bool create = true) {

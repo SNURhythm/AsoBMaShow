@@ -429,6 +429,43 @@ void selectedArchiveFoldersAreEligible() {
       "archive review reports logical group sizes and a deduplicated union");
   require(result.EligibleRoots() == std::vector<fs::path>{archive}, "archive admission reserves the container once");
 }
+void archiveFoldersRequireDirectoryEvidence() {
+  for (bool tar : {false, true}) {
+    storage_test::TempDirectory temp;
+    const auto archive = temp.root / (tar ? "review.tar" : "review.zip");
+    writeArchive(archive, {{"song.mp4", "outside"}, {"song.mp4/chart.bms", "inside"},
+        {"song.mp4/bga.avi", "ambiguous"}, {"gone.mp4", "standalone"},
+        {"empty/", ""}, {"normal/chart.bms", "chart"}, {"normal/video.avi", "video"}}, false, tar);
+    const auto paths = MakeStoragePlatformPaths(temp.root / "private", {temp.root});
+    InventoryRequest request{.groups = {{"song", archive / "song.mp4", false, false, StorageSourceKind::Archive},
+        {"gone", archive / "gone.mp4", false, false, StorageSourceKind::Archive},
+        {"empty", archive / "empty", false, false, StorageSourceKind::Archive},
+        {"normal", archive / "normal", false, false, StorageSourceKind::Archive}},
+        .policy = {.bga = BgaAction::Delete}, .scanScratchRoot = paths.scanRoot};
+    const auto measured = MeasureStorageGroups(request);
+    const auto review = BuildStoragePreflight(request);
+    require(review.complete && review.archives.size() == 1 && review.groups[0].totalBytes == 15 &&
+        !review.groups[1].totalBytes && review.groups[1].reason.code == StorageReason::StaleInput &&
+        review.groups[2].totalBytes == 0 && review.groups[3].totalBytes == 10,
+        "a regular file never establishes a folder, including a stale selection");
+    for (std::size_t i = 0; i < review.groups.size(); ++i)
+      require(review.groups[i].totalBytes == measured.groups[i].totalBytes, "review and sizing agree on directory scope");
+    require(review.eligibleCount == 1 && review.skippedCount == 1 &&
+        review.skips.front().reason.code == StorageReason::Collision &&
+        std::ranges::find(review.archives.front().innerRoots, "gone.mp4") == review.archives.front().innerRoots.end(),
+        "ambiguous nested media and missing directories cannot enter the update");
+    request.groups.push_back({"root", archive, false, false, StorageSourceKind::Archive});
+    const auto whole = BuildStoragePreflight(request);
+    require(whole.groups.back().totalBytes == 42 && whole.eligibleCount == 2 && whole.skippedCount == 2,
+        "a root selection counts standalone files once and preserves file-directory collisions");
+    const auto report = UpdateStorageArchive(review.archives.front(), request.policy, paths, {});
+    const auto kept = readArchive(archive);
+    require(!report.failed && report.deleted == 1 && kept.at("song.mp4") == "outside" &&
+        kept.at("song.mp4/chart.bms") == "inside" && kept.at("song.mp4/bga.avi") == "ambiguous" &&
+        kept.at("gone.mp4") == "standalone" && !kept.contains("normal/video.avi"),
+        "updating a neighboring song keeps same-name files and colliding subtrees intact");
+  }
+}
 void archiveFolderSelectionPreservesCase() {
   storage_test::TempDirectory temp;
   const auto archive = temp.root / "library.zip";
@@ -851,7 +888,7 @@ void archiveTraversal(std::size_t count, bool enforceBudget) {
   const auto prepared = std::chrono::steady_clock::now();
   const auto calls = archive.io.ReadCalls(), backwards = archive.io.BackwardReads(), bytes = archive.io.BytesRead();
   storage_management::archive_detail::Statement next(archive.db->value, storage_management::archive_detail::nextArchiveEntrySql);
-  storage_management::archive_detail::Statement collisions(archive.db->value, storage_management::archive_detail::candidateCollisionSql);
+  storage_management::archive_detail::CandidateQueries collisions(archive.db->value);
   std::optional<std::uint64_t> cursor;
   std::size_t visited = 0;
   while (auto entry = storage_management::archive_detail::nextArchiveEntry(next, cursor)) {
@@ -2075,6 +2112,7 @@ void storageArchiveTests(const char *executable) {
       {"measurement-deltas", archiveChangesUpdateCachedInnerMeasurements},
       {"sparse-prefix-recovery", sparsePrefixRecovery}, {"large-batch-recovery", archiveLargeRecordRecovery}, {"delete-batches", archiveConsecutiveDeletesAreBatched},
       {"manifest", manifestsExtractEntries}, {"preflight", selectedArchiveFoldersAreEligible},
+      {"directory-evidence", archiveFoldersRequireDirectoryEvidence},
       {"case-sensitive-selection", archiveFolderSelectionPreservesCase},
       {"deflate-boundary", deflatedPayloadRefillsAtExactOutputBoundary},
       {"sandbox", archiveReviewSeparatesPrivateAndLibraryAccess}, {"sandbox-staging", archiveStagingRespectsPrivateBoundary},
