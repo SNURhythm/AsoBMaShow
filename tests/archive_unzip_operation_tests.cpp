@@ -564,6 +564,66 @@ void replacementArchivePreservesIncompleteOutput() {
   assert(std::filesystem::exists(record.outputFolder / "song/chart0.bms"));
 }
 
+std::atomic_int recoveryQueries{0}, recoveryRows{0}, chartWrites{0};
+
+int traceUnzipScan(unsigned type, void *, void *statement, void *) {
+  const auto *text = sqlite3_sql(static_cast<sqlite3_stmt *>(statement));
+  if (!text) return 0;
+  const std::string_view sql(text);
+  if (type == SQLITE_TRACE_STMT && sql.starts_with("INSERT INTO chart_meta (")) ++chartWrites;
+  if (sql.starts_with("SELECT archive_path, output_folder, archive_key, delete_original FROM archive_unzip_recovery")) {
+    if (type == SQLITE_TRACE_STMT) ++recoveryQueries;
+    if (type == SQLITE_TRACE_ROW) ++recoveryRows;
+  }
+  return 0;
+}
+int installUnzipScanTrace(sqlite3 *db, char **, const sqlite3_api_routines *) {
+  return sqlite3_trace_v2(db, SQLITE_TRACE_STMT | SQLITE_TRACE_ROW, traceUnzipScan, nullptr);
+}
+
+void reusingOutputsReconcilesOnlyChangedCharts() {
+  namespace fs = std::filesystem;
+  auto trace = reinterpret_cast<void (*)()>(installUnzipScanTrace);
+  assert(sqlite3_auto_extension(trace) == SQLITE_OK);
+  {
+    Fixture fixture;
+    for (int i = 0; i < 16; ++i) fixture.indexedArchive("pack" + std::to_string(i) + ".zip");
+    recoveryQueries = 0;
+    recoveryRows = 0;
+    const auto all = runAll(fixture.repository, false);
+    assert(all.success && all.scanCommitted && all.completedCount == 16);
+    assert(recoveryQueries == 1 && recoveryRows == 16);
+  }
+  {
+    Fixture fixture;
+    const auto record = fixture.archive(2);
+    auto run = [&] { return ArchiveUnzipOperation::Run(record, fixture.repository, {}); };
+    const auto initial = run();
+    assert(initial.success && !initial.reusedCompletedFolder && initial.libraryChanged);
+    auto session = fixture.repository.OpenSession();
+    const auto revision = fixture.repository.GetLibraryRevision();
+    chartWrites = 0;
+    const auto same = run();
+    assert(same.success && same.reusedCompletedFolder && !same.libraryChanged && fs::exists(same.chartPath));
+    assert(fixture.repository.GetLibraryRevision() == revision && chartWrites == 0);
+    const auto changedPath = initial.outputFolder / "song/chart1.bms";
+    std::ofstream(changedPath, std::ios::trunc) << "#TITLE Changed\n#BPM 120\n#00111:01\n";
+    const auto changed = run();
+    assert(changed.success && changed.libraryChanged && chartWrites == 1);
+    assert(fixture.repository.GetLibraryRevision() > revision);
+    const auto other = initial.outputFolder / "song/chart0.bms";
+    fs::rename(other, fixture.root / "moved.bms");
+    const auto partial = run();
+    assert(partial.success && partial.libraryChanged && partial.chartPath == changedPath);
+    assert(session->CountAllChartMeta() == 1 && chartWrites == 1);
+    fs::rename(changedPath, fixture.root / "second.bms");
+    const auto empty = run();
+    assert(empty.success && empty.libraryChanged && empty.chartPath.empty());
+    assert(session->CountAllChartMeta() == 0 && fs::exists(record.meta.BmsPath));
+  }
+  assert(sqlite3_cancel_auto_extension(trace));
+}
+
 void singleSuccessfulIndexAcknowledgesRecovery(bool failAcknowledgement) {
   Fixture fixture;
   const auto record = fixture.archive();
@@ -2174,6 +2234,7 @@ int main(int argc, char **argv) {
   }
   singlePartialExtractionRecoveryCleansOutputAndAllowsRetry(true);
   singlePartialExtractionRecoveryCleansOutputAndAllowsRetry(false);
+  reusingOutputsReconcilesOnlyChangedCharts();
   cancelledRetryKeepsItsCompletedFolder();
   replacementArchivePreservesIncompleteOutput();
   singleSuccessfulIndexAcknowledgesRecovery(false);

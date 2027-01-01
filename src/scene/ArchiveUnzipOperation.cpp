@@ -453,7 +453,7 @@ ArchiveUnzipResult ArchiveUnzipOperation::RunAll(
           lastError = i18n::message("library.archive.operation.delete_records_failed");
         }
         ChartLibraryScanner scanner;
-        const auto scan = scanner.ScanAddedWithResult(
+        const auto scan = scanner.ScanUnzipOutputsWithResult(
             *session, completedFolders, nullptr,
             [&](const ChartScanProgress &scanProgress) {
               if (progress) {
@@ -465,7 +465,7 @@ ArchiveUnzipResult ArchiveUnzipOperation::RunAll(
                     .indexing = true,
                 });
               }
-            }, nullptr, nullptr, nullptr, true);
+            });
         result.scanCommitted = scan.committed;
         result.libraryChanged = result.libraryChanged ||
                                 (scan.committed && scan.changedCount > 0);
@@ -566,7 +566,7 @@ ArchiveUnzipResult ArchiveUnzipOperation::Run(
       progress({.fraction = 0.98, .message = "Refreshing library"});
     }
     ChartLibraryScanner scanner;
-    const auto scan = scanner.ScanAddedWithResult(
+    const auto scan = scanner.ScanUnzipOutputsWithResult(
         *session, {result.outputFolder}, &stopToken,
         [&](const ChartScanProgress &scanProgress) {
           if (progress) {
@@ -579,7 +579,7 @@ ArchiveUnzipResult ArchiveUnzipOperation::Run(
                                : "Refreshing library",
             });
           }
-        }, nullptr, nullptr, nullptr, true);
+        });
     result.scanCommitted = scan.committed;
     result.libraryChanged = scan.committed && scan.changedCount > 0;
     if (stopToken.stop_requested()) {
@@ -605,7 +605,8 @@ ArchiveUnzipResult ArchiveUnzipOperation::Run(
       return finish();
     }
     if (!charts.empty()) {
-      result.chartPath = charts.front().meta.BmsPath;
+      const auto &candidate = charts.front().meta.BmsPath;
+      if (archive_file::exists(candidate)) result.chartPath = candidate;
     }
     result.success = true;
     result.message = scan.changedCount > 0

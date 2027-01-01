@@ -219,8 +219,8 @@ Result recover(ChartRepository::Session &session,
   bool indexed = true;
   if (!folders.empty()) {
     ChartLibraryScanner scanner;
-    const auto scan = scanner.ScanAddedWithResult(
-        session, folders, &stopToken, progress, checkpoint, nullptr, nullptr, true);
+    const auto scan = scanner.ScanUnzipOutputsWithResult(
+        session, folders, &stopToken, progress, checkpoint);
     indexed = scan.completed && scan.committed;
     if (!indexed) {
       archive_file::appendDebugLogLine("Unzip recovery pending: extracted folder scan did not commit");

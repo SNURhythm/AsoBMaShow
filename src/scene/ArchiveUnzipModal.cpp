@@ -305,10 +305,7 @@ void ArchiveUnzipModal::update() {
     cancelText_->setLocalizedText(deletion->canRetry ? i18n::message("library.archive.keep_archive.label") : i18n::message("library.archive.close.label"));
     updateProgress(1.0, deletion->message, 0, 0, true);
   }
-  const bool operationChanged =
-      !operation_.inProgress() && operation_.takeLibraryChanged();
-  const bool changed = operationChanged ||
-                       (result && !result->batch && result->success);
+  const bool changed = !operation_.inProgress() && operation_.takeLibraryChanged();
   const auto callbacks = callbacks_;
   if (changed && callbacks.libraryChanged) {
     callbacks.libraryChanged();

@@ -104,4 +104,5 @@ struct ChartScanReconcileIdentity {
   bool hasDocument = false;
   // Applies only to ordinary files. Archive preferences are updated by batch.
   bool needsSourcePreferenceRefresh = false;
+  std::string preview;
 };

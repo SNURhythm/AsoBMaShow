@@ -78,6 +78,15 @@ public:
       ChartScanFlushCompleteCallback flushCompleteCallback = nullptr,
       bool requireReadableStorage = false);
 
+  // Caller holds the unzip operation lock through reconciliation and journal
+  // acknowledgement. This keeps the recovery snapshot valid for all roots.
+  ChartScanResult ScanUnzipOutputsWithResult(
+      ChartRepository::Session &session,
+      const std::vector<std::filesystem::path> &roots,
+      const std::stop_token *stopToken = nullptr,
+      ChartScanProgressCallback progressCallback = nullptr,
+      ChartScanPauseCallback pauseCallback = nullptr);
+
   ChartScanResult ScanScopedWithResult(
       ChartRepository::Session &session,
       const std::vector<std::filesystem::path> &roots,

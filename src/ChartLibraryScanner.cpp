@@ -84,16 +84,23 @@ bool isFindBmsPrivateStorageDirectory(const std::filesystem::path &path) {
          ".asobmashow-transactions";
 }
 
+using UnzipOutputs = std::vector<ArchiveUnzipRecoveryRecord>;
+
 std::optional<bool> isIncompleteUnzipFolder(
-    const std::filesystem::path &path, ChartRepository::Session &session) {
+    const std::filesystem::path &path, ChartRepository::Session &session,
+    const UnzipOutputs *pending) {
   std::error_code error;
   const auto marker = std::filesystem::symlink_status(
       path / ".asobmashow_unzip_incomplete", error);
   if (error && error != std::errc::no_such_file_or_directory &&
       error != std::errc::not_a_directory) return std::nullopt;
   if (!std::filesystem::is_regular_file(marker)) return false;
-  const auto pending = session.LoadUnzipRecovery();
-  if (!pending) return std::nullopt;
+  std::optional<UnzipOutputs> records;
+  if (!pending) {
+    records = session.LoadUnzipRecovery();
+    if (!records) return std::nullopt;
+    pending = &*records;
+  }
   for (const auto &record : *pending) {
     error.clear();
     if (std::filesystem::equivalent(path, record.outputFolder, error) && !error) {
@@ -107,10 +114,15 @@ std::optional<bool> isIncompleteUnzipFolder(
 }
 
 std::optional<bool> hasIncompleteUnzipParent(
-    std::filesystem::path path, ChartRepository::Session &session) {
+    std::filesystem::path path, ChartRepository::Session &session,
+    const UnzipOutputs *pending) {
   path = path.lexically_normal();
-  const auto pending = session.LoadUnzipRecovery();
-  if (!pending) return std::nullopt;
+  std::optional<UnzipOutputs> records;
+  if (!pending) {
+    records = session.LoadUnzipRecovery();
+    if (!records) return std::nullopt;
+    pending = &*records;
+  }
   if (pending->empty()) return false;
   // Only owned recovery outputs can hide charts. Do not probe marker names
   // above a folder grant: sandboxed system ancestors may be inaccessible.
@@ -451,6 +463,17 @@ ChartScanResult ChartLibraryScanner::ScanAddedWithResult(
                   std::move(flushCompleteCallback), requireReadableStorage);
 }
 
+ChartScanResult ChartLibraryScanner::ScanUnzipOutputsWithResult(
+    ChartRepository::Session &session,
+    const std::vector<std::filesystem::path> &roots,
+    const std::stop_token *stopToken,
+    ChartScanProgressCallback progressCallback,
+    ChartScanPauseCallback pauseCallback) {
+  if (roots.empty()) return {};
+  return ScanImpl(session, roots, ReconcileMode::Scoped, stopToken,
+                  std::move(progressCallback), std::move(pauseCallback), nullptr, nullptr, true);
+}
+
 ChartScanResult ChartLibraryScanner::ScanScopedWithResult(
     ChartRepository::Session &session,
     const std::vector<std::filesystem::path> &roots,
@@ -528,6 +551,24 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   if (shouldStop()) {
     return {};
   }
+
+  const bool unzipOutputs = requireReadableStorage && reconcileMode == ReconcileMode::Scoped;
+  std::optional<UnzipOutputs> incompleteOutputs;
+  if (unzipOutputs) {
+    incompleteOutputs = session.LoadUnzipRecovery();
+    if (!incompleteOutputs) return {};
+    // Completed outputs represent most or all of the journal during a batch.
+    // Filter their absent markers once. Keep uncertain paths for the existing
+    // lexical and filesystem-equivalence checks, including directory aliases.
+    std::erase_if(*incompleteOutputs, [&](const auto &record) {
+      std::error_code error;
+      const auto status = std::filesystem::symlink_status(
+          record.outputFolder / ".asobmashow_unzip_incomplete", error);
+      return error == std::errc::no_such_file_or_directory ||
+             error == std::errc::not_a_directory || (!error && !std::filesystem::exists(status));
+    });
+  }
+  const auto *pendingUnzips = incompleteOutputs ? &*incompleteOutputs : nullptr;
 
   const auto scanSnapshotLoadStart = scanPhaseStart();
   const auto scopedRoots = reconcileMode == ReconcileMode::Scoped ? roots : std::vector<std::filesystem::path>{};
@@ -648,7 +689,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     if (shouldStop()) {
       return {};
     }
-    if (!reconcileIdentityHasStableIdentity(identity)) {
+    if (!unzipOutputs && !reconcileIdentityHasStableIdentity(identity)) {
       staleCharts.push_back(identity.path);
       continue;
     }
@@ -1280,7 +1321,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     return success;
   };
   auto insertChart = [&](ParsedChartMetadata &parsed, bool hasDocument,
-                         std::optional<ChartSourcePreference> preference) {
+                         std::optional<ChartSourcePreference> preference,
+                         const Identity *original = nullptr) {
     if (!ensureBatch()) return false;
     if (parsed.meta.Preview.empty()) {
       const auto folder = fspath_to_path_t(parsed.meta.Folder.lexically_normal());
@@ -1288,6 +1330,9 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         parsed.meta.Preview = it->second;
       }
     }
+    if (original && original->path == parsed.meta.BmsPath && original->hasDocument == hasDocument &&
+        original->md5 == normalizedHash(parsed.meta.MD5) && original->sha256 == normalizedHash(parsed.meta.SHA256) &&
+        original->preview == fspath_to_utf8(parsed.meta.Preview)) return true;
     const auto start = ScanClock::now();
     const bool inserted = scanBatch->UpsertChart(
         parsed.meta, preference, hasDocument, parsed.sequenceFeatures);
@@ -1329,6 +1374,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   struct PendingChart {
     std::future<std::optional<ParsedChartMetadata>> result;
     bool hasDocument;
+    std::optional<Identity> original;
   };
   std::deque<PendingChart> pendingCharts;
   std::filesystem::path lastIndividualPath;
@@ -1347,7 +1393,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         break;
       }
       if (auto parsed = next.result.get()) {
-        insertChart(*parsed, next.hasDocument, ChartSourcePreference{});
+        insertChart(*parsed, next.hasDocument, ChartSourcePreference{},
+                    next.original ? &*next.original : nullptr);
       }
       pendingCharts.pop_front();
       if (waitForOne) break;
@@ -1386,7 +1433,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     pendingCharts.push_back({submit([&, path] {
       if (shouldStop()) return std::optional<ParsedChartMetadata>{};
       return parseChartMeta(path, nullptr, path);
-    }), hasDocument});
+    }), hasDocument, unzipOutputs && stored ? std::optional{*stored} : std::nullopt});
     lastIndividualPath = path;
     ++ordinaryCount;
   };
@@ -1633,7 +1680,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     }
 
     std::error_code rootTypeError;
-    const auto incompleteRoot = hasIncompleteUnzipParent(root, session);
+    const auto incompleteRoot = hasIncompleteUnzipParent(root, session, pendingUnzips);
     if (!incompleteRoot || *incompleteRoot) {
       if (!incompleteRoot || requireReadableStorage) {
         traversalHealthy = false;
@@ -1690,7 +1737,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         if (!discoveryRunning()) return {};
         const auto &entry = children.front();
         const auto &path = entry.path();
-        const auto incomplete = isIncompleteUnzipFolder(path, session);
+        const auto incomplete = isIncompleteUnzipFolder(path, session, pendingUnzips);
         if (!incomplete || *incomplete) {
           if (!incomplete || requireReadableStorage) {
             traversalHealthy = false;

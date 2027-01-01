@@ -368,6 +368,25 @@ void singleDeleteDoesNotBlockInputWhileLibraryIsBusy() {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     assert(!modal->inProgress() && changed == 1 && finished == 1);
+    {
+      View secondParent(0, 0, rendering::window_width, rendering::window_height);
+      int refreshed = 0, reused = 0;
+      auto second = ArchiveUnzipModal::Create(&secondParent, repository, {
+          .libraryChanged = [&] { ++refreshed; },
+          .finished = [&](const auto &result) {
+            assert(result.success && result.reusedCompletedFolder && !result.chartPath.empty());
+            ++reused;
+          }});
+      assert(second->start(record));
+      while (second->inProgress() && std::chrono::steady_clock::now() < deadline) {
+        second->update();
+        bgfx::frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      assert(!second->inProgress() && !refreshed && reused == 1);
+      auto *detail = dynamic_cast<TextView *>(second->root()->getChildren().front()->getChildren()[4]);
+      assert(detail && detail->getText().empty() && !findButton(second->root(), "Delete Archive"));
+    }
     assert(findButton(modal->root(), "Delete Archive"));
 
     DeleteTraceGate gate;

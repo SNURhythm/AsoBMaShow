@@ -1445,7 +1445,7 @@ ChartRepository::Session::LoadScanReconcileIdentities(const std::vector<std::fil
   // ensureSourcePreferenceUpdateStatement's conditional update.
   visitScopedRows(impl_->database(),
       "SELECT path, md5, sha256, has_document, "
-      "source_priority IS NOT 0 OR source_archive_size IS NOT 0 FROM chart_meta",
+      "source_priority IS NOT 0 OR source_archive_size IS NOT 0, preview FROM chart_meta",
       roots, [&](sqlite3_stmt *row) {
         identities.push_back({
             .path = storedPathFromDatabase(sqliteColumnString(row, 0)),
@@ -1453,6 +1453,7 @@ ChartRepository::Session::LoadScanReconcileIdentities(const std::vector<std::fil
             .sha256 = normalizedHash(sqliteColumnString(row, 2)),
             .hasDocument = sqlite3_column_int(row, 3) != 0,
             .needsSourcePreferenceRefresh = sqlite3_column_int(row, 4) != 0,
+            .preview = roots.empty() ? std::string{} : sqliteColumnString(row, 5),
         });
       });
   return identities;
