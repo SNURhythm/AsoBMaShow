@@ -2,6 +2,10 @@
 #include "../goals/ChartGoalStore.h"
 #include "../LongNoteModeUtils.h"
 #include "SqliteRAII.h"
+#include "ChartSqlExpressions.h"
+#include "ScoreCacheQueries.h"
+#include "../BmsMetadataText.h"
+#include <tuple>
 #include <SDL3/SDL.h>
 
 namespace {
@@ -23,6 +27,67 @@ chart_goals::GoalProgress project(sqlite3 *db, chart_goals::Goal goal,
       db, identity, {}, excludeAttempt, goal.longNoteMode, {}, true);
   auto progress = chart_goals::evaluate(goal.target, std::move(bestScore), std::move(bestClear));
   return {std::move(goal), std::move(progress)};
+}
+chart_goals::Index projectIndex(sqlite3 *db) {
+  using namespace score_cache_queries::detail;
+  using asobmshow::chart_sql::normalizedSqlHash;
+  const auto goals = chart_goals::loadAll(db);
+  chart_goals::Index result;
+  if (goals.empty()) return result;
+  const auto sha = normalizedSqlHash("s.chart_sha256");
+  const auto md5 = normalizedSqlHash("s.chart_md5");
+  const auto exOrder = bestScoreOrderKey("e", "e.lamp", "id");
+  // A goal carries no path. Seek the SHA index first and use MD5 only for
+  // legacy rows with no SHA. A contradictory secondary hash is never a match.
+  // Mode -1 competes with an exact mode, mode 0 is only a fallback for LN.
+  const std::string sql =
+      "WITH targets AS MATERIALIZED (SELECT DISTINCT sha256, " +
+      normalizedSqlHash("json_extract(body,'$.md5')") + " AS md5, ln_mode FROM chart_goals),"
+      " matches AS ("
+      " SELECT t.*, s.id FROM targets t CROSS JOIN scores s WHERE " + sha +
+      "=t.sha256 AND (t.md5='' OR NULLIF(" + md5 + ",'') IS NULL OR " + md5 + "=t.md5)"
+      " UNION ALL SELECT t.*, s.id FROM targets t CROSS JOIN scores s WHERE t.md5<>'' AND " +
+      md5 + "=t.md5 AND NULLIF(" + sha + ",'') IS NULL),"
+      " evidence AS (SELECT m.sha256, m.md5, m.ln_mode, s.id, s.score, s.max_score, s.created_at,"
+      " (m.ln_mode=1 AND s.ln_mode=0) AS fallback, " +
+      fullComboClearRankExpr("s", {}, true) + " AS lamp, " +
+      scoreParticipatesInBestExpr("s") + " AS eligible FROM matches m CROSS JOIN scores s"
+      " WHERE s.id=m.id AND (s.ln_mode IN (m.ln_mode,-1) OR (m.ln_mode=1 AND s.ln_mode=0)) AND " +
+      scoreParticipatesInBestExpr("s", true) + "),"
+      " ranked AS (SELECT e.*, ROW_NUMBER() OVER (PARTITION BY sha256,md5,ln_mode"
+      " ORDER BY eligible DESC, fallback," + bestScoreOrderBySql(exOrder) + ") AS best_ex,"
+      " ROW_NUMBER() OVER (PARTITION BY sha256,md5,ln_mode ORDER BY fallback," +
+      clearLampOrderSql("e.lamp") + " DESC,score DESC,created_at DESC,id DESC) AS best_lamp"
+      " FROM evidence e)"
+      " SELECT sha256,md5,ln_mode,score,max_score,lamp,best_ex=1 AND eligible,best_lamp=1"
+      " FROM ranked WHERE best_ex=1 OR best_lamp=1";
+  SqliteStatementHandle query;
+  if (prepareSqliteStatement(db, sql, query) != SQLITE_OK)
+    throw std::runtime_error(sqliteDatabaseError(db));
+  struct Evidence { std::optional<ScoreBestSnapshot> score, lamp; };
+  std::map<std::tuple<std::string, std::string, int>, Evidence> records;
+  int rc;
+  while ((rc = sqlite3_step(query)) == SQLITE_ROW) {
+    auto &record = records[{sqliteColumnString(query, 0), sqliteColumnString(query, 1),
+                            sqlite3_column_int(query, 2)}];
+    if (sqlite3_column_int(query, 6)) {
+      auto &best = record.score.emplace();
+      best.score = sqlite3_column_int(query, 3);
+      best.maxScore = sqlite3_column_int(query, 4);
+    }
+    if (sqlite3_column_int(query, 7))
+      record.lamp.emplace().clearType = normalizeClearLamp(sqlite3_column_int(query, 5));
+  }
+  if (rc != SQLITE_DONE) throw std::runtime_error(sqliteDatabaseError(db));
+  for (const auto &goal : goals) result.modes[goal.chart.SHA256] |= 1u << goal.longNoteMode;
+  result.achievedModes = result.modes;
+  for (const auto &goal : goals) {
+    const auto &record = records[{goal.chart.SHA256, asobmshow::bms_metadata::normalizedHash(goal.chart.MD5),
+                                  goal.longNoteMode}];
+    if (!chart_goals::evaluate(goal.target, record.score, record.lamp).achieved)
+      result.achievedModes[goal.chart.SHA256] &= ~(1u << goal.longNoteMode);
+  }
+  return result;
 }
 }
 std::vector<chart_goals::Goal> score_repository_detail::RecordChartGoalAchievementsOnConnection(
@@ -79,12 +144,7 @@ std::optional<chart_goals::Index> ScoreRepository::LoadChartGoalIndex(std::strin
   SqliteTransactionHandle tx(impl_->sessionDatabase, "BEGIN", error);
   if (!tx.active()) return {};
   try {
-    auto result = chart_goals::loadIndex(impl_->sessionDatabase);
-    result.achievedModes = result.modes;
-    for (const auto &[hash, mask] : result.modes)
-      for (const auto &goal : chart_goals::loadForChart(impl_->sessionDatabase, hash))
-        if (!project(impl_->sessionDatabase, goal).progress.achieved)
-          result.achievedModes[hash] &= ~(1u << goal.longNoteMode);
+    auto result = projectIndex(impl_->sessionDatabase);
     if (!tx.commit(error)) return {};
     return result;
   }

@@ -94,6 +94,16 @@ Index loadIndex(sqlite3 *db) {
   require(rc == SQLITE_DONE, db);
   return result;
 }
+std::vector<Goal> loadAll(sqlite3 *db) {
+  std::vector<Goal> result;
+  if (!exists(db)) return result;
+  SqliteStatementHandle query;
+  require(prepareSqliteStatement(db, "SELECT sha256, ln_mode, body, rowid FROM chart_goals", query) == SQLITE_OK, db);
+  int rc;
+  while ((rc = sqlite3_step(query)) == SQLITE_ROW) result.push_back(decode(query));
+  require(rc == SQLITE_DONE, db);
+  return result;
+}
 std::vector<Goal> loadForChart(sqlite3 *db, std::string_view sha256) {
   const auto hash = normalizedHash(sha256);
   std::vector<Goal> result;

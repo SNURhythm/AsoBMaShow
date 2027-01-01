@@ -891,6 +891,54 @@ void testGoalIgnoresReplacedChartAtSamePath() {
   assert(moved && moved->progress.bestScore && moved->progress.bestScore->score == 200);
 }
 
+void testBatchedGoalIndexUsesTheSameLegacyEvidence() {
+  const auto path = testRoot("batched-goals") / "score.db";
+  static int statements;
+  const auto attach = +[](sqlite3 *db, char **, const sqlite3_api_routines *) {
+    return sqlite3_trace_v2(db, SQLITE_TRACE_PROFILE, [](unsigned, void *, void *, void *) {
+      ++statements; return 0;
+    }, nullptr);
+  };
+  assert(sqlite3_auto_extension(reinterpret_cast<void (*)()>(attach)) == SQLITE_OK);
+  ScoreRepository scores(path);
+  assert(scores.EnsureSchema());
+  std::string error;
+  chart_goals::Goal ln;
+  ln.chart.SHA256 = std::string(64, 'b'); ln.chart.MD5 = std::string(32, 'c');
+  ln.chart.TotalLongNotes = 1; ln.longNoteMode = 1; ln.target = {.lamp=300, .scoreNumerator=24};
+  auto cn = ln; cn.longNoteMode = 2;
+  assert(scores.SaveChartGoal(ln, error) && scores.SaveChartGoal(cn, error));
+  sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(attach));
+  sqlite3 *db = nullptr;
+  assert(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+  assert(sqlite3_exec(db,
+      "WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM x WHERE n<100)"
+      " INSERT INTO chart_goals(sha256,ln_mode,body)"
+      " SELECT printf('%064x',n),1,json_set((SELECT body FROM chart_goals LIMIT 1),'$.md5','') FROM x",
+      nullptr,nullptr,nullptr) == SQLITE_OK);
+  result_persistence::PendingChartScoreWrite pending;
+  pending.attemptId = "123e4567-e89b-42d3-a456-426614174047";
+  pending.replayId = 1; pending.createdAt = "2026-07-19 12:00:00.000";
+  pending.score.chartMd5 = ln.chart.MD5;
+  pending.score.chartSha256 = ln.chart.SHA256;
+  pending.score.score = 180; pending.score.maxScore = 200;
+  pending.score.comboBreak = 1; pending.score.clearType = 300;
+  pending.score.provenance = ScoreProvenance::Legacy();
+  assert(scores.SaveProjectedScore(pending).status == result_persistence::ProjectionStatus::Inserted);
+  assert(sqlite3_exec(db,"UPDATE scores SET chart_sha256='',ln_mode=0",nullptr,nullptr,nullptr)==SQLITE_OK);
+  statements = 0;
+  const auto index = scores.LoadChartGoalIndex(error);
+  assert(index && index->modes.size()==101 && statements > 0 && statements < 40);
+  assert(index->achievedModes.at(ln.chart.SHA256)==(1u<<1));
+  assert(scores.LoadChartGoal(ln.chart,1,error)->progress.achieved);
+  assert(!scores.LoadChartGoal(cn.chart,2,error)->progress.achieved);
+  assert(sqlite3_exec(db,"UPDATE scores SET ln_mode=-1",nullptr,nullptr,nullptr)==SQLITE_OK);
+  assert(scores.LoadChartGoalIndex(error)->allAchieved(ln.chart.SHA256));
+  assert(sqlite3_exec(db,"UPDATE scores SET chart_sha256=printf('%064x',1)",nullptr,nullptr,nullptr)==SQLITE_OK);
+  assert(scores.LoadChartGoalIndex(error)->achievedModes.at(ln.chart.SHA256)==0);
+  sqlite3_close(db);
+}
+
 void testGoalAchievementIsSavedOnceAndCelebrationIsProfileScoped() {
   const auto root = testRoot("goal-achievement");
   ScoreRepository scores(root / "score.db");
@@ -1304,6 +1352,7 @@ void testFolderGoalPersistenceAndPlayCredit() {
 int main() {
   testLegacyGoalsAfterSelectorAttachesScores();
   testIndependentChartGoals();
+  testBatchedGoalIndexUsesTheSameLegacyEvidence();
   testFolderGoalPersistenceAndPlayCredit();
   testGaugeRecommendationSummaries();
   testCannotSetAlreadyAchievedGoal();
