@@ -2017,6 +2017,50 @@ void testPlaybackSelectionSanitizationAndLegacyDefaults() {
          "settings without the field default start lane indicators on");
 }
 
+void testNumericSelectionRecovery() {
+  TempDirectory temp;
+  const auto path = temp.path() / "controls.json";
+  const std::string original =
+      R"({"schemaVersion":8,"autoSaveReplay":[10,10.75,4294967297,3],"selectedPlaybackRatePercent":75,)"
+      R"("selectedPlaybackMode":257,"musicPlayerPlaybackMode":1})";
+  writeFile(path, original);
+  auto loaded = AppSettingsStore::Load(path);
+  expect(loaded.status == AppSettingsLoadStatus::Loaded && readFile(path) == original,
+         "a malformed control does not reject or rewrite the profile");
+  expect(loaded.settings.autoSaveReplay == std::array<int, 4>{10, 0, 0, 3} &&
+             hasDiagnostic(loaded.diagnostics, "autoSaveReplay[1]", "integer") &&
+             hasDiagnostic(loaded.diagnostics, "autoSaveReplay[2]", "integer"),
+         "invalid slots are diagnosed independently without shifting valid entries");
+  expect(loaded.settings.selectedPlaybackRatePercent == 75 &&
+             loaded.settings.selectedPlaybackMode == audio::PlaybackMode::PitchShift &&
+             loaded.settings.musicPlayerPlaybackMode == audio::PlaybackMode::TimeStretch &&
+             hasDiagnostic(loaded.diagnostics, "selectedPlaybackMode", "range"),
+         "gameplay mode overflow leaves both rate and music-player mode unchanged");
+  std::string error;
+  loaded.settings.audioOffsetMs = 41;
+  expect(AppSettingsStore::Save(path, loaded.settings, error) &&
+             readFile(temp.path() / "controls.json.bak") == original,
+         "the first unrelated save preserves the original document in the atomic backup");
+
+  for (int mode : {-255, -1, 2, 255, 256, 257}) {
+    const nlohmann::json document = {
+        {"autoSaveReplay", {-1, 11, true, 5}}, {"selectedPlaybackMode", 1},
+        {"musicPlayerPlaybackMode", mode}, {"skinSafetyLevel", mode}};
+    writeFile(path, document.dump());
+    loaded = AppSettingsStore::Load(path);
+    expect(loaded.settings.autoSaveReplay == std::array<int, 4>{0, 0, 0, 5} &&
+               loaded.settings.selectedPlaybackMode == audio::PlaybackMode::TimeStretch &&
+               loaded.settings.musicPlayerPlaybackMode == audio::PlaybackMode::PitchShift &&
+               hasDiagnostic(loaded.diagnostics, "musicPlayerPlaybackMode", "Invalid"),
+           "invalid playback and replay selectors do not narrow to valid choices");
+    if (mode < 0 || mode > 255) {
+      expect(hasDiagnostic(loaded.diagnostics, "skinSafetyLevel", "range") &&
+                 loaded.settings.skinSafetyLevel == skin::SkinSafetyLevel::Standard,
+             "other byte-sized enums reject values outside their representation");
+    }
+  }
+}
+
 void testAllPresentationWidths() {
   using Orientation = AppSettings::PresentationOrientation;
   using settings_edit::AppearanceSection;
@@ -3511,6 +3555,7 @@ int main() {
   testGameplayRulesetDefaultsMigrationAndValidation();
   testIrDefaultsMigrationAndOriginSanitization();
   testPlaybackSelectionSanitizationAndLegacyDefaults();
+  testNumericSelectionRecovery();
   testAllPresentationWidths();
   testVersionFixturesAndNoRewrite();
   testMigrationRunsExactlyOnce();

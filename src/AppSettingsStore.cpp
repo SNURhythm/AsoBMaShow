@@ -109,9 +109,39 @@ template <typename Enum>
 void readEnum(const json &document, std::string_view key, Enum &destination,
               std::vector<std::string> &diagnostics) {
   static_assert(std::is_enum_v<Enum>);
-  int encoded = static_cast<int>(destination);
-  if (readValue(document, key, encoded, diagnostics)) {
-    destination = static_cast<Enum>(encoded);
+  std::underlying_type_t<Enum> encoded{};
+  if (!readValue(document, key, encoded, diagnostics)) return;
+  if constexpr (std::is_same_v<Enum, audio::PlaybackMode>) {
+    if (encoded != static_cast<int>(audio::PlaybackMode::PitchShift) &&
+        encoded != static_cast<int>(audio::PlaybackMode::TimeStretch)) {
+      invalidValue(key, "expected 0 or 1", diagnostics);
+      return;
+    }
+  }
+  destination = static_cast<Enum>(encoded);
+}
+
+void readAutoSaveReplay(const json &document, std::array<int, 4> &slots,
+                        std::vector<std::string> &diagnostics) {
+  const auto found = document.find("autoSaveReplay");
+  if (found == document.end()) return;
+  if (!found->is_array()) {
+    invalidValue("autoSaveReplay", "expected array", diagnostics);
+    return;
+  }
+  for (std::size_t i = 0; i < slots.size(); ++i) {
+    if (i < found->size()) {
+      const auto &value = (*found)[i];
+      if (value.is_number_integer() && value >= 0 && value <= 10) {
+        slots[i] = value.get<int>();
+        continue;
+      }
+    }
+    invalidValue("autoSaveReplay[" + std::to_string(i) + "]",
+                 "expected integer from 0 to 10", diagnostics);
+  }
+  if (found->size() > slots.size()) {
+    invalidValue("autoSaveReplay", "expected four slots", diagnostics);
   }
 }
 
@@ -1261,8 +1291,7 @@ AppSettings settingsFromJson(const json &document,
             settings.notesDisplayTimingAutoAdjust, diagnostics);
   readValue(document, "notesDisplayTimingMilliseconds",
             settings.notesDisplayTimingMilliseconds, diagnostics);
-  readValue(document, "autoSaveReplay", settings.autoSaveReplay,
-            diagnostics);
+  readAutoSaveReplay(document, settings.autoSaveReplay, diagnostics);
   readValue(document, "guideSoundEffects", settings.guideSoundEffects,
             diagnostics);
   readValue(document, "extraNoteDepth", settings.extraNoteDepth,
