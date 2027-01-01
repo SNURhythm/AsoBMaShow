@@ -19,7 +19,8 @@ class AndroidNativeStoragePathsTests(unittest.TestCase):
         utils = (ROOT / "src/Utils.cpp").read_text()
         skin = (ROOT / "src/skin/SkinStoragePaths.cpp").read_text()
         store = (ROOT / "src/skin/package/SkinPackageStore.cpp").read_text()
-        methods = extract(native, "std::string GetAndroidExternalFilesDir()")
+        methods = extract(native, "static bool prepareDocumentExport(")
+        methods += "\n" + extract(native, "std::string GetAndroidExternalFilesDir()")
         methods += "\n" + extract(native, "std::string GetAndroidCacheDir()")
         methods += "\n" + extract(utils, "std::filesystem::path\nUtils::GetDocumentsPath(")
         methods += "\n" + extract(skin, "SkinStorageRoots deriveSkinStorageRoots(")
@@ -62,6 +63,17 @@ void require(bool value, const char *message) {
 }
 int main(int argc, char **argv) {
   const fs::path base = fs::canonical(argv[1]);
+  int doc = open((base / "export").c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+  int other = open((base / "export").c_str(), O_WRONLY);
+  require(doc >= 0 && other >= 0 && prepareDocumentExport(doc), "Cannot prepare an empty export");
+  require(write(other, "late", 4) == 4 && write(doc, "new", 3) == 3, "Failed synthetic write");
+  char content[7] = {};
+  require(pread(doc, content, 7, 0) == 7 && std::string(content, 7) == "latenew",
+          "Uncooperative writer's bytes were overwritten");
+  require(!prepareDocumentExport(doc) && !prepareDocumentExport(-1),
+          "Refuse occupied or invalid descriptors");
+  close(other);
+  close(doc);
   fs::create_directories(base / "real/files");
   fs::create_directory_symlink(base / "real", base / "alias");
   externalPath = (base / "alias/files").string();

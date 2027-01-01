@@ -15,16 +15,13 @@ public class DocumentHandoffExportPolicyTest {
                 DocumentHandoffExportPolicy.decide(8);
         assertEquals(DocumentHandoffExportPolicy.Decision.REFUSE_UNKNOWN, unknown);
         assertEquals(DocumentHandoffExportPolicy.Decision.REFUSE_NONEMPTY, nonempty);
-        assertFalse(DocumentHandoffExportPolicy.shouldRestoreEmpty(unknown, false));
-        assertFalse(DocumentHandoffExportPolicy.shouldRestoreEmpty(nonempty, false));
     }
 
     @Test
-    public void acceptedEmptyDestinationIsRestoredOnlyAfterWriteAttempt() {
-        DocumentHandoffExportPolicy.Decision empty =
-                DocumentHandoffExportPolicy.decide(0);
-        assertEquals(DocumentHandoffExportPolicy.Decision.ACCEPT_EMPTY, empty);
-        assertFalse(DocumentHandoffExportPolicy.shouldRestoreEmpty(empty, false));
-        assertTrue(DocumentHandoffExportPolicy.shouldRestoreEmpty(empty, true));
+    public void emptyDestinationsRequireMatchingFinalSizes() {
+        assertEquals(DocumentHandoffExportPolicy.Decision.ACCEPT_EMPTY, DocumentHandoffExportPolicy.decide(0));
+        assertFalse(DocumentHandoffExportPolicy.complete(3, 3, 8));
+        assertFalse(DocumentHandoffExportPolicy.complete(3, 1, 3));
+        assertTrue(DocumentHandoffExportPolicy.complete(3, 3, 3));
     }
 }

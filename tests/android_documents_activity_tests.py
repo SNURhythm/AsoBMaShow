@@ -119,6 +119,17 @@ class AndroidDocumentsActivityTests(unittest.TestCase):
         readme_path = Path(cls.output.name) / "AndroidReadmeListingFixture.java"
         readme_path.write_text(readme.replace("// PRODUCTION_METHOD", readme_method))
         sources.append(str(readme_path))
+        handoff = (ROOT / "tests/java/AndroidDocumentHandoffFixture.java").read_text()
+        handoff_methods = "\n".join(method(activity, signature) for signature in (
+            "public String exportDocument(", "private long copyStreamBounded(",
+            "private void throwIfDocumentHandoffCancelled(", "private boolean isValidMimeType(",
+            "private boolean isValidSuggestedFileName(", "private static class DocumentHandoffCancelledException",
+            "private String copyDocumentUriToPrivateTemp("))
+        handoff_path = Path(cls.output.name) / "AndroidDocumentHandoffFixture.java"
+        handoff_path.write_text(handoff.replace("// PRODUCTION", handoff_methods))
+        sources.append(str(handoff_path))
+        sources += [str(JAVA / ("DocumentHandoff" + name + ".java")) for name in (
+            "ExportPolicy", "RestoreRegistry", "RollbackCoordinator", "UriKeyPolicy")]
         sources += [str(JAVA / name) for name in (
             "DocumentsPathPolicy.java", "DocumentsLibraryChanges.java", "DocumentsMutationGuard.java",
             "AsoBMaShowDocumentsProvider.java", "ChartFolderImport.java", "ChartImportCopyControl.java",
@@ -128,6 +139,11 @@ class AndroidDocumentsActivityTests(unittest.TestCase):
     def scenario(self, name):
         subprocess.run([self.java, "-cp", self.output.name,
                         "com.snurhythm.asobmashow.AndroidDocumentsActivityFixture", name],
+                       check=True, timeout=15)
+
+    def test_provider_races_and_copy_errors(self):
+        subprocess.run([self.java, "-cp", self.output.name,
+                        "com.snurhythm.asobmashow.AndroidDocumentHandoffFixture", self.output.name],
                        check=True, timeout=15)
 
     def test_readme_listing_filters_direct_children_and_reports_overflow(self):

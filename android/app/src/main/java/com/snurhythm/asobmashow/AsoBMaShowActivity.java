@@ -645,6 +645,7 @@ public class AsoBMaShowActivity extends SDLActivity {
     private static native void nativeDiscardArchiveImport(String path, String newlyGrantedUri);
     private static native String nativeArchiveImportText(String key);
     private static native void nativeSkinDirectoryImportProgress(String token, long bytes, long files);
+    private static native boolean nativePrepareDocumentExport(int descriptor);
     private static native boolean nativeCommitDocumentHandoff(String operationToken);
     static native void nativeMusicControlEvent(String eventName);
     private static native void nativeGyroscopeActivityPaused();
@@ -1258,7 +1259,8 @@ public class AsoBMaShowActivity extends SDLActivity {
             return ERROR_PREFIX + "Invalid document export request.";
         }
         File source = new File(localPath);
-        if (!source.isAbsolute() || !source.isFile() || source.length() > maxBytes) {
+        long sourceSize = source.length();
+        if (!source.isAbsolute() || !source.isFile() || sourceSize > maxBytes) {
             return ERROR_PREFIX + "Export source is unavailable or exceeds the maximum size.";
         }
 
@@ -1266,7 +1268,7 @@ public class AsoBMaShowActivity extends SDLActivity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(mimeType);
         intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
-        intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         DocumentSelection selection = awaitDocumentSelection(
                 DocumentHandoffKind.EXPORT, operationToken, intent);
         if (!selection.result.isEmpty()) {
@@ -1298,9 +1300,6 @@ public class AsoBMaShowActivity extends SDLActivity {
 
         CancellationSignal cancellation = new CancellationSignal();
         ParcelFileDescriptor descriptor = null;
-        DocumentHandoffExportPolicy.Decision destinationDecision = null;
-        boolean destinationTouched = false;
-        boolean restoreEmpty = false;
         DocumentHandoffRollbackCoordinator.Lease uriWriteLease = null;
         String operationResult = SUCCESS_RESULT;
         try {
@@ -1317,7 +1316,7 @@ public class AsoBMaShowActivity extends SDLActivity {
             throwIfDocumentHandoffCancelled(selection.operation);
             long existingSize = queryDocumentSize(selection.uri, cancellation);
             throwIfDocumentHandoffCancelled(selection.operation);
-            destinationDecision = DocumentHandoffExportPolicy.decide(existingSize);
+            DocumentHandoffExportPolicy.Decision destinationDecision = DocumentHandoffExportPolicy.decide(existingSize);
             if (destinationDecision ==
                     DocumentHandoffExportPolicy.Decision.REFUSE_UNKNOWN) {
                 throw new IOException(
@@ -1328,61 +1327,51 @@ public class AsoBMaShowActivity extends SDLActivity {
                 throw new IOException(
                         "Refusing to overwrite a non-empty export destination.");
             }
-            descriptor = getContentResolver().openFileDescriptor(
-                    selection.uri, "rwt", cancellation);
-            destinationTouched = descriptor != null;
-            if (descriptor == null || !registerDocumentHandoffIo(
-                    selection.operation, cancellation, descriptor)) {
-                throw new DocumentHandoffCancelledException();
-            }
-            try (InputStream input = new FileInputStream(source);
-                 OutputStream output = new FileOutputStream(
-                         descriptor.getFileDescriptor())) {
-                copyStreamBounded(
-                        input, output, maxBytes, selection.operation);
-                output.flush();
+            descriptor = getContentResolver().openFileDescriptor(selection.uri, "rw", cancellation);
+            try (ParcelFileDescriptor opened = descriptor) {
                 throwIfDocumentHandoffCancelled(selection.operation);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            restoreEmpty = DocumentHandoffExportPolicy.shouldRestoreEmpty(
-                    destinationDecision, destinationTouched);
-            operationResult = CANCELLED_RESULT;
-        } catch (DocumentHandoffCancelledException e) {
-            restoreEmpty = DocumentHandoffExportPolicy.shouldRestoreEmpty(
-                    destinationDecision, destinationTouched);
-            operationResult = CANCELLED_RESULT;
-        } catch (Exception e) {
-            restoreEmpty = DocumentHandoffExportPolicy.shouldRestoreEmpty(
-                    destinationDecision, destinationTouched);
-            operationResult = ERROR_PREFIX + messageForException(
-                    e, "Could not write the exported document.");
-        } finally {
-            clearDocumentHandoffIo(selection.operation, cancellation, descriptor);
-            if (descriptor != null) {
-                try {
-                    descriptor.close();
-                } catch (Exception ignored) {
+                if (opened == null) throw new IOException("Could not open the export destination.");
+                // Prepare the descriptor before publishing it to the cancellation thread.
+                // Once published it may be closed and its integer reused at any time.
+                if (!nativePrepareDocumentExport(opened.getFd())) {
+                    throw new IOException("Cannot safely write this destination. Choose a new file in local storage.");
+                }
+                if (!registerDocumentHandoffIo(selection.operation, cancellation, opened)) {
+                    throw new DocumentHandoffCancelledException();
+                }
+                try (InputStream input = new FileInputStream(source);
+                     FileOutputStream output = new FileOutputStream(opened.getFileDescriptor())) {
+                    if (output.getChannel().size() != 0) throw new IOException("Export destination changed.");
+                    long copied = copyStreamBounded(input, output, maxBytes, selection.operation);
+                    output.flush();
+                    if (!DocumentHandoffExportPolicy.complete(copied, sourceSize, output.getChannel().size())) {
+                        throw new IOException("Export source or destination changed during the transfer.");
+                    }
+                    if (opened.canDetectErrors()) opened.checkError();
+                    throwIfDocumentHandoffCancelled(selection.operation);
                 }
             }
-        }
-
-        if (SUCCESS_RESULT.equals(operationResult) &&
-                nativeCommitDocumentHandoff(operationToken) &&
-                commitDocumentHandoffOperation(selection.operation)) {
-            DOCUMENT_HANDOFF_ROLLBACKS.finish(uriWriteLease);
-            return SUCCESS_RESULT;
-        }
-        if (SUCCESS_RESULT.equals(operationResult)) {
+            throwIfDocumentHandoffCancelled(selection.operation);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             operationResult = CANCELLED_RESULT;
-            restoreEmpty = DocumentHandoffExportPolicy.shouldRestoreEmpty(
-                    destinationDecision, destinationTouched);
+        } catch (DocumentHandoffCancelledException e) {
+            operationResult = CANCELLED_RESULT;
+        } catch (Exception e) {
+            operationResult = ERROR_PREFIX + messageForException(e, "Could not write the exported document.");
+        } finally {
+            clearDocumentHandoffIo(selection.operation, cancellation, descriptor);
+            // Never reopen the URI to truncate a failed export. It may now belong
+            // to another writer, even if our original descriptor was empty.
+            DOCUMENT_HANDOFF_ROLLBACKS.finish(uriWriteLease);
         }
 
-        if (restoreEmpty && uriWriteLease != null) {
-            restoreEmptyDocument(selection.uri, uriWriteLease);
-        } else if (uriWriteLease != null) {
-            DOCUMENT_HANDOFF_ROLLBACKS.finish(uriWriteLease);
+        if (SUCCESS_RESULT.equals(operationResult)) {
+            if (!selection.operation.cancelled && nativeCommitDocumentHandoff(operationToken) &&
+                    commitDocumentHandoffOperation(selection.operation)) {
+                return SUCCESS_RESULT;
+            }
+            operationResult = CANCELLED_RESULT;
         }
         if (!finishDocumentHandoffOperation(selection.operation)) {
             return CANCELLED_RESULT;
@@ -2843,21 +2832,23 @@ public class AsoBMaShowActivity extends SDLActivity {
                 throw new IOException(
                         "The selected document exceeds the maximum size.");
             }
-            descriptor = getContentResolver().openFileDescriptor(
-                    uri, "r", cancellation);
-            if (descriptor == null) {
-                throw new IOException("Could not open the selected document.");
-            }
-            if (!registerDocumentHandoffIo(operation, cancellation, descriptor)) {
-                throw new DocumentHandoffCancelledException();
-            }
-            try (InputStream input = new FileInputStream(
-                         descriptor.getFileDescriptor());
-                 FileOutputStream outputStream = new FileOutputStream(output)) {
-                copyStreamBounded(input, outputStream, maxBytes, operation);
-                outputStream.flush();
-                outputStream.getFD().sync();
-                throwIfDocumentHandoffCancelled(operation);
+            descriptor = getContentResolver().openFileDescriptor(uri, "r", cancellation);
+            try (ParcelFileDescriptor opened = descriptor) {
+                if (opened == null) throw new IOException("Could not open the selected document.");
+                if (!registerDocumentHandoffIo(operation, cancellation, opened)) {
+                    throw new DocumentHandoffCancelledException();
+                }
+                try (InputStream input = new FileInputStream(opened.getFileDescriptor());
+                     FileOutputStream outputStream = new FileOutputStream(output)) {
+                    long received = copyStreamBounded(input, outputStream, maxBytes, operation);
+                    if (opened.canDetectErrors()) opened.checkError();
+                    if (declaredSize >= 0 && received != declaredSize) {
+                        throw new IOException("The selected document changed or was not fully received.");
+                    }
+                    outputStream.flush();
+                    outputStream.getFD().sync();
+                    throwIfDocumentHandoffCancelled(operation);
+                }
             }
             copied = true;
         } catch (Exception e) {
@@ -2868,12 +2859,6 @@ public class AsoBMaShowActivity extends SDLActivity {
             throw e;
         } finally {
             clearDocumentHandoffIo(operation, cancellation, descriptor);
-            if (descriptor != null) {
-                try {
-                    descriptor.close();
-                } catch (Exception ignored) {
-                }
-            }
             if (!copied) {
                 deleteRecursively(directory);
             }
@@ -2986,7 +2971,7 @@ public class AsoBMaShowActivity extends SDLActivity {
         return -1;
     }
 
-    private void copyStreamBounded(InputStream input, OutputStream output,
+    private long copyStreamBounded(InputStream input, OutputStream output,
                                    long maxBytes,
                                    DocumentHandoffOperation operation)
             throws IOException {
@@ -2997,13 +2982,13 @@ public class AsoBMaShowActivity extends SDLActivity {
             int read = input.read(buffer);
             throwIfDocumentHandoffCancelled(operation);
             if (read < 0) {
-                return;
+                return copied;
             }
             if (read == 0) {
                 int oneByte = input.read();
                 throwIfDocumentHandoffCancelled(operation);
                 if (oneByte < 0) {
-                    return;
+                    return copied;
                 }
                 if (copied >= maxBytes) {
                     throw new IOException("The document exceeds the maximum size.");
@@ -3020,21 +3005,6 @@ public class AsoBMaShowActivity extends SDLActivity {
             copied += read;
             throwIfDocumentHandoffCancelled(operation);
         }
-    }
-
-    private void restoreEmptyDocument(
-            Uri uri, DocumentHandoffRollbackCoordinator.Lease lease) {
-        ContentResolver resolver =
-                getApplicationContext().getContentResolver();
-        DOCUMENT_HANDOFF_ROLLBACKS.rollback(lease, () -> {
-            try (OutputStream output = resolver.openOutputStream(uri, "wt")) {
-                if (output == null) {
-                    return false;
-                }
-                output.flush();
-                return true;
-            }
-        });
     }
 
     private void finishArchivePicker() {

@@ -1230,6 +1230,30 @@ Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeMusicControlEvent(
   }
 }
 
+// Android's public Os.fcntlInt is unavailable before API 30. Use the same
+// descriptor for the advisory lock, empty-file check and append-only writes.
+// O_APPEND avoids overwriting bytes from a writer that ignores the lock.
+static bool prepareDocumentExport(int descriptor) {
+  struct flock lock {};
+  lock.l_type = F_WRLCK;
+  lock.l_whence = SEEK_SET;
+  struct stat status {};
+  const int flags = ::fcntl(descriptor, F_GETFL);
+  if (flags < 0 || ::fcntl(descriptor, F_SETLK, &lock) != 0 ||
+      ::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode) ||
+      status.st_size != 0 || ::fcntl(descriptor, F_SETFL, flags | O_APPEND) != 0) {
+    return false;
+  }
+  const int prepared = ::fcntl(descriptor, F_GETFL);
+  return prepared >= 0 && (prepared & O_APPEND) != 0;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativePrepareDocumentExport(
+    JNIEnv *, jclass, jint descriptor) {
+  return prepareDocumentExport(descriptor) ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeCommitDocumentHandoff(
     JNIEnv *env, jclass, jstring operationToken) {

@@ -15,14 +15,19 @@ portable behavior without taking a mobile dependency.
   CocoaPods, and Apple resource packaging.
 - `src/AndroidNatives.*`, `src/iOSNatives.*`, `src/platform/`, and platform
   branches in input/IR/media domains expose narrow portable interfaces.
-- Document-handoff request/restore/rollback helpers coordinate imports and
+- Document-handoff request and write-lease helpers coordinate imports and
   exports without making Android or iOS APIs leak into scenes.
 
 ## Boundaries and invariants
 
 Platform code converts OS callbacks, URIs, and permissions into explicit
-portable operations. Persisted URI access needs the minimum required grant;
-export/restore attempts keep their write lease until rollback is complete.
+portable operations. Persisted URI access needs the minimum required grant.
+Android export requires an empty, lockable regular file and a non-truncating
+descriptor with append support. The lock is advisory. Append mode preserves
+concurrent writes, and an unexpected size fails the export. Providers without
+these capabilities require a new local destination. Interrupted exports may
+leave partial data because reopening a URI to clear it could erase someone
+else's changes. The original profile and replay remain available for retry.
 Mobile storage paths remain private unless a deliberate user-selected location
 is represented through a platform document contract. iOS source membership is
 filesystem-synchronized; follow the repository instructions instead of adding

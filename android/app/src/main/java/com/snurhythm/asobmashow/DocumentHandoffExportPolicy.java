@@ -18,8 +18,8 @@ final class DocumentHandoffExportPolicy {
         return Decision.ACCEPT_EMPTY;
     }
 
-    static boolean shouldRestoreEmpty(Decision decision, boolean touched) {
-        return decision == Decision.ACCEPT_EMPTY && touched;
+    static boolean complete(long copied, long sourceSize, long destinationSize) {
+        return copied >= 0 && copied == sourceSize && copied == destinationSize;
     }
 
     private DocumentHandoffExportPolicy() {}

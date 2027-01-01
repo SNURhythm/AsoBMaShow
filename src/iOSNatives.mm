@@ -2872,6 +2872,17 @@ bool ValidateIOSTemporaryDocumentPath(
                                   allowFinalSymlink, errorMessage);
 }
 
+NSString *IOSDocumentReadError(NSInputStream *input, NSNumber *declaredSize,
+                               std::uint64_t total) {
+  if (input.streamError != nil || input.streamStatus == NSStreamStatusError) {
+    return input.streamError.localizedDescription ?: @"Reading the selected document failed.";
+  }
+  if (declaredSize != nil && total != declaredSize.unsignedLongLongValue) {
+    return @"The selected document changed or was not fully received.";
+  }
+  return nil;
+}
+
 bool CopyIOSDocumentURLBounded(NSURL *sourceURL, NSString *destinationPath,
                                std::uint64_t operationToken,
                                std::uint64_t maxBytes,
@@ -2960,7 +2971,8 @@ bool CopyIOSDocumentURLBounded(NSURL *sourceURL, NSString *destinationPath,
         break;
       }
       if (count == 0) {
-        copied = YES;
+        copyErrorMessage = IOSDocumentReadError(input, declaredSize, total);
+        copied = copyErrorMessage == nil;
         break;
       }
       const auto unsignedCount = static_cast<std::uint64_t>(count);

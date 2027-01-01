@@ -1058,6 +1058,41 @@ int main() {
             "directory.URLByResolvingSymlinksInPath", implementation
         )
 
+    def test_ios_document_import_checks_known_lengths_and_provider_errors(self):
+        source = IOS_NATIVES_SOURCE.read_text(encoding="utf-8")
+        implementation = source[source.index("NSString *IOSDocumentReadError("):
+                                source.index("bool CopyIOSDocumentURLBounded(")]
+        harness = r"""
+#include <Foundation/Foundation.h>
+#include <cassert>
+#include <cstdint>
+@interface FailedStream : NSInputStream
+@end
+@implementation FailedStream
+- (NSError *)streamError { return nil; }
+- (NSStreamStatus)streamStatus { return NSStreamStatusError; }
+@end
+IMPLEMENTATION
+int main() {
+  @autoreleasepool {
+    NSInputStream *stream = [NSInputStream inputStreamWithData:[NSData data]];
+    assert(IOSDocumentReadError(stream, @100, 3) != nil);
+    assert(IOSDocumentReadError(stream, @2, 3) != nil);
+    assert(IOSDocumentReadError(stream, @3, 3) == nil);
+    assert(IOSDocumentReadError(stream, @0, 0) == nil);
+    assert(IOSDocumentReadError(stream, nil, 3) == nil);
+    assert(IOSDocumentReadError([[FailedStream alloc] init], nil, 3) != nil);
+  }
+}
+""".replace("IMPLEMENTATION", implementation)
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "handoff.mm"
+            fixture.write_text(harness)
+            binary = Path(directory) / "handoff"
+            subprocess.run(["clang++", "-std=c++20", "-fobjc-arc", "-framework", "Foundation",
+                            str(fixture), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_ios_documents_path_resolves_the_trusted_sandbox_alias(self):
         source = IOS_NATIVES_SOURCE.read_text(encoding="utf-8")
         implementation_start = source.index("std::string GetIOSDocumentsPath()")
