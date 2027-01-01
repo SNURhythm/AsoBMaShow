@@ -2,6 +2,7 @@
 #include "../i18n/Localization.h"
 #include "GameplaySkinSettingsPresentation.h"
 #include "../skin/beatoraja/GameplaySkinSourceFormat.h"
+#include "../skin/beatoraja/SkinFileChoice.h"
 
 #include <bit>
 #include <algorithm>
@@ -430,6 +431,17 @@ gameplaySkinSettingsCatalogItems(const SkinEntryMetadataSnapshot &metadata) {
   appendUngrouped(metadata.offsets, groupedOffsets,
                   GameplaySkinCatalogItemKind::Offset);
   return result;
+}
+
+GameplaySkinFileSelection gameplaySkinFileSelection(
+    const SkinCatalogFileDeclaration &file, const EntryProfileSettings &settings) {
+  const auto saved = settings.filePaths.find(file.name);
+  const auto &value = saved != settings.filePaths.end() ? saved->second : file.defaultValue;
+  if (value.empty()) return {};
+  if (const auto index = skinFileChoiceIndex(file.choices, value)) {
+    return {.index = *index};
+  }
+  return {.index = file.choices.size(), .unavailable = value};
 }
 
 std::vector<GameplaySkinManagementPackage>

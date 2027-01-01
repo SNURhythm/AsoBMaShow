@@ -67,6 +67,14 @@ struct GameplaySkinCatalogItem {
 [[nodiscard]] std::vector<GameplaySkinCatalogItem>
 gameplaySkinSettingsCatalogItems(const SkinEntryMetadataSnapshot &metadata);
 
+struct GameplaySkinFileSelection {
+  std::size_t index = 0;
+  std::string unavailable;
+};
+
+[[nodiscard]] GameplaySkinFileSelection gameplaySkinFileSelection(
+    const SkinCatalogFileDeclaration &file, const EntryProfileSettings &settings);
+
 [[nodiscard]] std::optional<SkinTargetTrait> gameplaySkinSettingsTargetForKeyMode(
     const GameplaySkinSettingsSnapshot &snapshot, int keyMode) noexcept;
 

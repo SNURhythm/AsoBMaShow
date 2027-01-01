@@ -714,21 +714,11 @@ void SettingsScene::appendGameplaySkinCatalogSettings(
   };
 
   const auto appendFile = [&](const auto &file) {
-    if (file.choices.empty()) {
+    const auto selection = skin::gameplaySkinFileSelection(file, row.settings);
+    if (file.choices.empty() && selection.unavailable.empty()) {
       return;
     }
-    std::string selected = file.defaultValue;
-    if (const auto configured = row.settings.filePaths.find(file.name);
-        configured != row.settings.filePaths.end()) {
-      selected = configured->second;
-    }
-    auto current =
-        std::find(file.choices.begin(), file.choices.end(), selected);
-    if (current == file.choices.end()) {
-      current = file.choices.begin();
-    }
-    const auto selectedIndex = static_cast<std::size_t>(
-        std::distance(file.choices.begin(), current));
+    const auto selectedIndex = selection.index;
     {
       const std::string dropdownKey =
           row.entry.collisionKey + "|file|" + file.name;
@@ -739,6 +729,11 @@ void SettingsScene::appendGameplaySkinCatalogSettings(
             {.id = std::to_string(index),
              .label = file.choices[index],
              .available = ordinaryActionsEnabled});
+      }
+      if (!selection.unavailable.empty()) {
+        options.push_back({.id = std::to_string(selectedIndex),
+                           .label = selection.unavailable,
+                           .available = false});
       }
       auto *dropdown = new DropdownView(
           {.onOpenChanged =

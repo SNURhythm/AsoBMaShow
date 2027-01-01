@@ -376,6 +376,57 @@ void testStaticRandomOptionsReusePinnedSelections() {
   }
 }
 
+void testJsonFileChoicesAndRawSelections() {
+  TempDirectory temp;
+  const auto package = *normalizePackageId("Files").package;
+  const auto entry = *normalizeEntryPath(package, "skin/theme.json").entry;
+  const auto source = temp.root() / "source";
+  writeText(source / "skin/theme.json", R"json({
+    "type":6,"name":"Theme","w":640,"h":480,
+    "filepath":[{"name":"Art","path":"art/*","def":"red"}]
+  })json");
+  for (const auto *name : {"red.bmp", "blue.bmp", "blue.png"}) {
+    writeText(source / "skin/art" / name, "fixture");
+  }
+  NoAliases aliases;
+  SkinTreeSnapshotter snapshotter(rootsBelow(temp.root()), aliases);
+  auto snapshot = snapshotter.snapshot(source, package, {}, {});
+  if (!snapshot.prepared) {
+    expect(false, "JSON file choice fixture snapshots");
+    return;
+  }
+  auto files = LuaSkinFileSystem::create(
+      {.revision = snapshot.prepared->readView(), .entry = entry});
+  const auto check = [&](std::string raw, std::string runtime, bool useDefault = false) {
+    EntryProfileSettings desired;
+    desired.filePaths["Art"] = raw;
+    RuntimeSkinConfigurationSelection pinned;
+    pinned.orderedFiles.push_back({"Art", "art/*", "blue.png"});
+    auto request = [&] {
+      return GameplaySkinDocumentRequest{
+          .sourceFormat = GameplaySkinSourceFormat::Json, .entry = entry,
+          .documentFileSystem = *files.fileSystem,
+          .desiredSettings = useDefault ? nullptr : &desired, .pinnedRuntimeSelection = &pinned};
+    };
+    const auto inspected = GameplaySkinDocumentLoader{}.inspect(request());
+    const auto loaded = GameplaySkinDocumentLoader{}.load(request());
+    expect(inspected.configuration && loaded.document &&
+               inspected.configuration->orderedFiles.at(0).choices ==
+                   std::vector<std::string>{"blue.bmp", "blue.png", "red.bmp", "Random"} &&
+               inspected.configuration->orderedFiles.at(0).selectedValue == runtime &&
+               loaded.document->configuration.orderedFiles.at(0).selectedValue == runtime &&
+               loaded.document->reconciledSettings.filePaths == desired.filePaths &&
+               loaded.configurationDigest == skinConfigurationDigest(desired),
+           "JSON inspection and loading share actual candidates and retain raw saved choices");
+  };
+  check("red", "red.bmp", true);
+  check("red", "red.bmp");
+  check("blue", "blue");
+  check("missing.png", "missing.png");
+  check("blue.bmp", "blue.bmp");
+  check("Random", "blue.png");
+}
+
 void testLr2DecideUsesHeaderResolution() {
   // SkinHeader defaults to Resolution.SD. LR2DecideSkinLoader uses the
   // header even when destinations extend past the edge of that canvas.
@@ -886,6 +937,7 @@ int main() {
   testCatalogAdmitsSupportedTargetHeadersAcrossStaticFormats();
   testDecideFormatsAndLr2SceneConditions();
   testStaticRandomOptionsReusePinnedSelections();
+  testJsonFileChoicesAndRawSelections();
   testLr2DecideUsesHeaderResolution();
   testLr2CallerBytePolicyIsSharedAcrossRootAndIncludes();
   testCatalogDefersGameplayBindingFailureToGameplayLoading();

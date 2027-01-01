@@ -43,6 +43,8 @@ using OrderedJson = nlohmann::ordered_json;
 
 constexpr int kCatalogSchemaVersion = 1;
 constexpr int kDiagnosticHistorySchemaVersion = 1;
+constexpr std::size_t kFileChoicePageSize = 256;
+constexpr std::size_t kMaxFileChoices = SkinPackagePolicy::maxFiles + 1; // Random
 constexpr std::string_view kDiagnosticHistoryFile = "diagnostic-history.json";
 constexpr std::string_view kGlobalHistoryFile = "global-diagnostic-history.json";
 
@@ -353,11 +355,23 @@ OrderedJson encodeMetadata(const SkinEntryMetadataSnapshot &metadata) {
   }
   result["files"] = OrderedJson::array();
   for (const auto &file : metadata.files) {
-    result["files"].push_back(OrderedJson{{"category", file.category},
-                                          {"name", file.name},
-                                          {"pattern", file.pattern},
-                                          {"defaultValue", file.defaultValue},
-                                          {"choices", file.choices}});
+    OrderedJson encoded{{"category", file.category},
+                        {"name", file.name},
+                        {"pattern", file.pattern},
+                        {"defaultValue", file.defaultValue},
+                        {"choices", OrderedJson::array()}};
+    // Keep existing catalog bytes for small lists. Additional pages use
+    // the same bounded array format, including the trailing Random choice.
+    for (std::size_t i = 0; i < file.choices.size(); ++i) {
+      if (i < kFileChoicePageSize) {
+        encoded["choices"].push_back(file.choices[i]);
+      } else {
+        auto &pages = encoded["choicePages"];
+        if (i % kFileChoicePageSize == 0) pages.push_back(OrderedJson::array());
+        pages.back().push_back(file.choices[i]);
+      }
+    }
+    result["files"].push_back(std::move(encoded));
   }
   result["offsets"] = OrderedJson::array();
   for (const auto &offset : metadata.offsets) {
@@ -486,7 +500,7 @@ bool validateMetadata(SkinEntryMetadataSnapshot &metadata) {
   for (auto &file : metadata.files) {
     if (!boundedText(file.category) || !boundedText(file.name) ||
         !boundedText(file.pattern) || !boundedText(file.defaultValue) ||
-        !uniqueBoundedStrings(file.choices, maximumDeclarations)) {
+        !uniqueBoundedStrings(file.choices, kMaxFileChoices)) {
       return false;
     }
   }
@@ -866,11 +880,21 @@ bool decodeMetadata(const Json &encoded, SkinEntryMetadataSnapshot &metadata) {
         choices == item.end() || !choices->is_array()) {
       return false;
     }
-    if (choices->size() > maxDeclarations) {
+    if (!decodeStringArray(*choices, kFileChoicePageSize, file.choices)) {
       return false;
     }
-    if (!decodeStringArray(*choices, maxDeclarations, file.choices)) {
-      return false;
+    if (const auto pages = item.find("choicePages"); pages != item.end()) {
+      if (!pages->is_array() || pages->empty() ||
+          pages->size() > (kMaxFileChoices - 1) / kFileChoicePageSize) {
+        return false;
+      }
+      for (const auto &page : *pages) {
+        if (page.empty() || file.choices.empty() || file.choices.size() % kFileChoicePageSize ||
+            !decodeStringArray(page, kFileChoicePageSize, file.choices) ||
+            file.choices.size() > kMaxFileChoices) {
+          return false;
+        }
+      }
     }
     metadata.files.push_back(std::move(file));
   }

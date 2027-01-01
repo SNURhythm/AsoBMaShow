@@ -331,6 +331,11 @@ public:
       metadata.categories.push_back({.name = "Order", .items = {"Z", "A"}});
       metadata.files.push_back({.name = "Art", .pattern = "art/*",
                                 .choices = {"Z.png", "A.png", "Random"}});
+      metadata.files.push_back({.name = "Large", .pattern = "large/*"});
+      for (int i = 0; i < 256; ++i) {
+        metadata.files.back().choices.push_back(std::to_string(i) + ".png");
+      }
+      metadata.files.back().choices.push_back("Random");
     }
     for (std::size_t index = 0; index < metadataDeclarations; ++index) {
       metadata.categories.push_back(SkinCatalogCategoryDeclaration{
@@ -2085,7 +2090,10 @@ void testLiveSourceImportPublishesOnlyIntoDocumentsSkins() {
     const auto &metadata = *snapshot->entries.front().metadata;
     return !metadata.categories.empty() && !metadata.files.empty() &&
            metadata.categories.front().items == std::vector<std::string>{"Z", "A"} &&
-           metadata.files.front().choices == std::vector<std::string>{"Z.png", "A.png", "Random"};
+           metadata.files.front().choices == std::vector<std::string>{"Z.png", "A.png", "Random"} &&
+           metadata.files.back().choices.size() == 257 &&
+           metadata.files.back().choices[255] == "255.png" &&
+           metadata.files.back().choices.back() == "Random";
   };
   expect(preservesOrder(catalog), "category and file choices retain author order after import");
   SkinPackageCatalog reopened(roots.privateCatalog);

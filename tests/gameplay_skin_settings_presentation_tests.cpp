@@ -445,6 +445,24 @@ void testCatalogItemsFollowBeatorajaCategoryAndOtherOrder() {
   }
 }
 
+void testStoredFileChoiceProjection() {
+  const skin::SkinCatalogFileDeclaration file{
+      .name = "Art", .defaultValue = "red",
+      .choices = {"blue.bmp", "blue.png", "red.bmp", "Random"}};
+  skin::EntryProfileSettings settings;
+  require(skin::gameplaySkinFileSelection(file, settings).index == 2,
+          "a unique extensionless file default points to its actual filename");
+  for (const auto *raw : {"blue", "missing.bmp"}) {
+    settings.filePaths["Art"] = raw;
+    const auto selected = skin::gameplaySkinFileSelection(file, settings);
+    require(selected.index == file.choices.size() && selected.unavailable == raw,
+            "ambiguous and unavailable saved file names remain visible");
+  }
+  settings.filePaths["Art"] = "blue.png";
+  require(skin::gameplaySkinFileSelection(file, settings).index == 1,
+          "a complete file name takes precedence over stem matching");
+}
+
 void testMusicSelectChoicesExposeOnlyLuaEntries() {
   const auto trait = skin::skinTargetTraitForType(5);
   require(trait.has_value(), "music-select target exists for choice filtering");
@@ -784,6 +802,7 @@ int main() {
   testPresentationEncodingHasNoDelimiterOrOptionalAmbiguity();
   testCachedControllerPresentationKeyAvoidsReencodingStaticCatalogRows();
   testCatalogItemsFollowBeatorajaCategoryAndOtherOrder();
+  testStoredFileChoiceProjection();
   testMusicSelectChoicesExposeOnlyLuaEntries();
   testDecideChoicesAreIndependentOfSixKeyGameplay();
   testNonSelectableEntriesRemainInManagementProjection();

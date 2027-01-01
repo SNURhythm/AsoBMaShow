@@ -9,6 +9,7 @@
 #include "LuaSkinRuntime.h"
 #include "LuaSkinTableDecoder.h"
 #include "MusicSelectSkinModelResolver.h"
+#include "SkinFileChoice.h"
 #include "SkinModelValidator.h"
 #include "../GameplaySkinTraits.h"
 #include "../SkinTargetTraits.h"
@@ -277,6 +278,27 @@ DecodedGameplaySkinDocument decodeJson(GameplaySkinDocumentRequest &request,
                                 gameplaySkinBuiltinCatalog(),
                                 request.safetyPolicy, request.stop, {}, {},
                                 request.pinnedRuntimeSelection);
+  if (decoded.header && decoded.configuration && decoded.reconciledSettings &&
+      !decoded.header->files.empty() && !decoded.cancelled) {
+    BeatorajaSkinHeader fileHeader;
+    fileHeader.files = decoded.header->files;
+    auto files = reconcileSkinConfiguration(
+        fileHeader, &*decoded.reconciledSettings, request.documentFileSystem,
+        request.pinnedRuntimeSelection);
+    appendMoved(result.diagnostics, files.diagnostics);
+    if (!files.configuration) {
+      result.fatal = true;
+      return result;
+    }
+    // Only execution and the chooser need resolved filenames. The raw JSON
+    // file values remain the source of the persisted configuration digest.
+    for (auto &file : files.configuration->orderedFiles) {
+      if (const auto index = skinFileChoiceIndex(file.choices, file.selectedValue)) {
+        file.selectedValue = file.choices[*index];
+      }
+    }
+    decoded.configuration->orderedFiles = std::move(files.configuration->orderedFiles);
+  }
   if (configured && decoded.requiresLua && decoded.model &&
       decoded.configuration && decoded.reconciledSettings &&
       !decoded.cancelled && !hasErrors(decoded.diagnostics)) {
@@ -349,6 +371,9 @@ DecodedGameplaySkinDocument decodeJson(GameplaySkinDocumentRequest &request,
       return result;
     }
     loaded.value.reset();
+    if (scripted.configuration) {
+      scripted.configuration->orderedFiles = std::move(decoded.configuration->orderedFiles);
+    }
     decoded = std::move(scripted);
     result.runtime = std::move(created.runtime);
   }
