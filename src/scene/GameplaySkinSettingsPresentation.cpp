@@ -13,6 +13,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 namespace skin {
@@ -374,31 +375,24 @@ gameplaySkinSettingsCatalogItems(const SkinEntryMetadataSnapshot &metadata) {
     }
   };
 
-  const auto resolveCategoryItem = [&metadata](std::string_view category) {
-    std::optional<GameplaySkinCatalogItem> resolved;
-    // JSONSkinLoader reuses one CustomItem[] slot per category.item entry.
-    // Its option, file, and offset passes each assign that same slot, so the
-    // last matching declaration in the last pass wins.
-    for (std::size_t index = 0; index < metadata.options.size(); ++index) {
-      if (metadata.options[index].category == category) {
-        resolved = {.kind = GameplaySkinCatalogItemKind::Option,
-                    .declarationIndex = index};
+  // JSONSkinLoader assigns the same category slot in three passes. A later
+  // declaration wins within each pass, and offsets have final precedence.
+  std::unordered_map<std::string_view, GameplaySkinCatalogItem> byCategory;
+  if (!metadata.categories.empty()) {
+    byCategory.reserve(metadata.options.size() + metadata.files.size() +
+                       metadata.offsets.size());
+    const auto indexDeclarations = [&](const auto &declarations,
+                                       GameplaySkinCatalogItemKind kind) {
+      for (std::size_t index = 0; index < declarations.size(); ++index) {
+        byCategory.insert_or_assign(declarations[index].category,
+                                    GameplaySkinCatalogItem{.kind = kind,
+                                                           .declarationIndex = index});
       }
-    }
-    for (std::size_t index = 0; index < metadata.files.size(); ++index) {
-      if (metadata.files[index].category == category) {
-        resolved = {.kind = GameplaySkinCatalogItemKind::File,
-                    .declarationIndex = index};
-      }
-    }
-    for (std::size_t index = 0; index < metadata.offsets.size(); ++index) {
-      if (metadata.offsets[index].category == category) {
-        resolved = {.kind = GameplaySkinCatalogItemKind::Offset,
-                    .declarationIndex = index};
-      }
-    }
-    return resolved;
-  };
+    };
+    indexDeclarations(metadata.options, GameplaySkinCatalogItemKind::Option);
+    indexDeclarations(metadata.files, GameplaySkinCatalogItemKind::File);
+    indexDeclarations(metadata.offsets, GameplaySkinCatalogItemKind::Offset);
+  }
 
   // SkinConfigurationView emits categories in their declared order. Do not
   // infer hierarchy from labels or declaration names.
@@ -406,9 +400,9 @@ gameplaySkinSettingsCatalogItems(const SkinEntryMetadataSnapshot &metadata) {
     result.push_back({.kind = GameplaySkinCatalogItemKind::CategoryHeading,
                       .label = category.name});
     for (const auto &item : category.items) {
-      if (const auto resolved = resolveCategoryItem(item)) {
-        result.push_back(*resolved);
-        markGrouped(*resolved);
+      if (const auto found = byCategory.find(item); found != byCategory.end()) {
+        result.push_back(found->second);
+        markGrouped(found->second);
       }
     }
     result.push_back({.kind = GameplaySkinCatalogItemKind::Separator});
@@ -586,6 +580,14 @@ std::string gameplaySkinSettingsLayoutKey(
   }
 
   encoder.unsignedNumber(snapshot.entries.size());
+  if (!snapshot.cachedPresentationKey.empty()) {
+    // The controller increments this only when rebuilding projected rows.
+    // Progress and live messages do not require serializing declarations.
+    encoder.unsignedNumber(snapshot.layoutGeneration);
+    encoder.unsignedNumber(snapshot.history.size());
+    if (!snapshot.history.empty()) encoder.unsignedNumber(snapshot.history.back().recordSerial);
+    return std::move(encoder).finish();
+  }
   for (const auto &row : snapshot.entries) {
     encodeEntry(encoder, row.entry);
     encodeMetadata(encoder, row.metadata);

@@ -70,6 +70,7 @@ struct GameplaySkinSettingsSnapshot {
   // compact live UI state, so Settings does not re-encode every static skin
   // title and configuration declaration on each frame.
   std::string cachedPresentationKey;
+  std::uint64_t layoutGeneration = 0;
 };
 
 enum class EntrySettingsSection { Timing, Options, Framing };

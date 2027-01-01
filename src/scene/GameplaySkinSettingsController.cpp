@@ -294,8 +294,9 @@ struct GameplaySkinSettingsController::Impl {
       projectedProfileGeneration = profile.generation;
       projectedOrientation = profile.orientation;
       projectionInputsReady = true;
+      ++projected.layoutGeneration;
     }
-    projected.history = dependencies.history.records();
+    dependencies.history.refreshRecords(projected.history);
     if (phase == Phase::Idle) {
       projected.state = errorState ? GameplaySkinSettingsState::Error
                                    : (projected.entries.empty()

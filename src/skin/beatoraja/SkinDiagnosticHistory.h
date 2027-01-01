@@ -45,6 +45,7 @@ public:
 
   void append(SkinDiagnosticHistoryRecord record);
   std::vector<SkinDiagnosticHistoryRecord> records() const;
+  void refreshRecords(std::vector<SkinDiagnosticHistoryRecord> &cached) const;
   std::vector<SkinDiagnosticHistoryRecord>
   recordsFor(const SkinEntryId &entry) const;
   bool flush();

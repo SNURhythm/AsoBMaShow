@@ -280,10 +280,10 @@ void SettingsScene::updateGameplaySkinSettingsController() {
       lastLayoutWidth = -1;
     }
   }
-  const std::string next = skin::gameplaySkinSettingsLayoutKey(snapshot);
-  if (next != gameplaySkinSettingsLayoutKey) {
-    gameplaySkinSettingsLayoutKey = next;
-    if (activeTab == SettingsTab::GameplaySkins || previewActive) {
+  if (activeTab == SettingsTab::GameplaySkins || previewActive) {
+    auto next = skin::gameplaySkinSettingsLayoutKey(snapshot);
+    if (next != gameplaySkinSettingsLayoutKey) {
+      gameplaySkinSettingsLayoutKey = std::move(next);
       lastLayoutWidth = -1;
     }
   }

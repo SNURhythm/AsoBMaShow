@@ -596,9 +596,22 @@ void testSnapshotUsesCachedSettingsProjectionUntilTheNextPoll() {
   (void)controller->snapshot();
   expect(fixture.catalogSnapshotCalls == 1,
          "repeated Settings reads reuse the cached skin title projection");
+  const auto initial = controller->snapshot().layoutGeneration;
   controller->poll();
+  expect(initial && controller->snapshot().layoutGeneration == initial,
+         "unchanged polls reuse the projected layout generation");
   expect(fixture.catalogSnapshotCalls == 2,
          "the next controller poll checks for a newer catalog generation");
+  fixture.history.append({.phase = SkinDiagnosticPhase::Scan,
+                          .diagnostic = {.code = "scan", .message = "scan failed"}});
+  controller->poll();
+  expect(controller->snapshot().history.size() == 1 &&
+             controller->snapshot().layoutGeneration == initial,
+         "history refreshes without rebuilding catalog rows");
+  controller->profileChanged(fixture.profileA, fixture.commits.createClient(),
+                             PresentationOrientation::Portrait);
+  expect(controller->snapshot().layoutGeneration != initial,
+         "rebinding the presentation refreshes the layout");
 }
 
 void installQueuedImport(Fixture &fixture,

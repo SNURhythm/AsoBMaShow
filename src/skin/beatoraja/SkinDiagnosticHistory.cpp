@@ -140,6 +140,15 @@ std::vector<SkinDiagnosticHistoryRecord> SkinDiagnosticHistory::records() const 
   return impl_->values;
 }
 
+void SkinDiagnosticHistory::refreshRecords(
+    std::vector<SkinDiagnosticHistoryRecord> &cached) const {
+  std::scoped_lock lock(impl_->mutex);
+  if (cached.size() != impl_->values.size() ||
+      (!cached.empty() && cached.back().recordSerial != impl_->values.back().recordSerial)) {
+    cached = impl_->values;
+  }
+}
+
 std::vector<SkinDiagnosticHistoryRecord>
 SkinDiagnosticHistory::recordsFor(const SkinEntryId &entry) const {
   std::scoped_lock lock(impl_->mutex);

@@ -368,6 +368,20 @@ void testCachedControllerPresentationKeyAvoidsReencodingStaticCatalogRows() {
   require(skin::gameplaySkinSettingsPresentationKey(snapshot) ==
               snapshot.cachedPresentationKey,
           "controller-projected settings reuse their cached catalog key");
+  snapshot.entries.resize(500, snapshot.entries.front());
+  auto key = skin::gameplaySkinSettingsLayoutKey(snapshot);
+  require(key.size() < 512, "controller layout keys exclude static skin metadata");
+  snapshot.progress.completedFiles = 40;
+  snapshot.cachedPresentationKey += ";progress:40";
+  require(skin::gameplaySkinSettingsLayoutKey(snapshot) == key,
+          "progress updates do not rebuild cached layouts");
+  ++snapshot.layoutGeneration;
+  require(skin::gameplaySkinSettingsLayoutKey(snapshot) != key,
+          "a projection change refreshes the compact layout key");
+  key = skin::gameplaySkinSettingsLayoutKey(snapshot);
+  snapshot.history.push_back({.recordSerial = 22});
+  require(skin::gameplaySkinSettingsLayoutKey(snapshot) != key,
+          "history changes refresh cached layouts independently");
 }
 
 void testCatalogItemsFollowBeatorajaCategoryAndOtherOrder() {
