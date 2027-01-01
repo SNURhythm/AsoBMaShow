@@ -390,7 +390,6 @@ ApplyResult DisplaySettingsManager::shutdown() {
 
 std::optional<ApplyResult>
 DisplaySettingsManager::tick(std::chrono::steady_clock::time_point now) {
-  backend.observeRuntimeState();
   if (!pendingPreview.has_value()) {
     return std::nullopt;
   }

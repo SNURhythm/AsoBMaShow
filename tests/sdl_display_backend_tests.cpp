@@ -921,7 +921,7 @@ void testMaximizedRollbackPreservesNormalWindowGeometry() {
           "unmaximizing after rollback returns to the original normal bounds");
 }
 
-void testIdleObservationOnlyQueriesDesktopGeometry() {
+void testOnlyWindowEventsObserveDesktopGeometry() {
   for (bool mobile : {false, true}) {
     auto adapter = std::make_shared<FakeSDLAdapter>();
     RendererSpy renderer;
@@ -934,8 +934,11 @@ void testIdleObservationOnlyQueriesDesktopGeometry() {
       require(!manager.tick(std::chrono::steady_clock::time_point{}).has_value(),
               "idle observation does not publish a settings change");
     }
-    require(adapter->windowStateCalls - before == (mobile ? 0 : 120),
-            "only desktop idle ticks query restorable window geometry");
+    require(adapter->windowStateCalls == before,
+            "idle desktop and mobile ticks must not query the window");
+    backend.observeRuntimeState();
+    require(adapter->windowStateCalls - before == (mobile ? 0 : 1),
+            "window events observe desktop restore geometry only");
   }
 }
 
@@ -974,8 +977,7 @@ void testNormalResizeRefreshesFutureMaximizedRestoreGeometry() {
   adapter->state.x = 140;
   adapter->state.y = 160;
   adapter->restoredWindowState = adapter->state;
-  require(!manager.tick(std::chrono::steady_clock::time_point{}).has_value(),
-          "idle display tick only observes current normal geometry");
+  backend.observeRuntimeState();
 
   adapter->setWindowMaximized(true);
   const auto maximized = backend.capture();
@@ -983,6 +985,39 @@ void testNormalResizeRefreshesFutureMaximizedRestoreGeometry() {
               maximized.settings.height == 900 && maximized.windowX == 140 &&
               maximized.windowY == 160,
           "later normal resize becomes the maximized restore rectangle");
+}
+
+void testRendererOnlyChangesKeepTheWindowMaximized() {
+  for (const bool confirm : {false, true}) {
+    for (const bool vsync : {false, true}) {
+      auto adapter = std::make_shared<FakeSDLAdapter>();
+      RendererSpy renderer;
+      std::uint32_t flags = 0;
+      auto backend = makeBackend(adapter, renderer, flags);
+      FramePacer pacer;
+      display::DisplaySettingsManager manager(backend, pacer, {});
+      const auto normal = adapter->state;
+      adapter->setWindowMaximized(true);
+      backend.observeRuntimeState();
+      const auto maximized = adapter->state;
+      auto candidate = manager.captureEffectiveSettings();
+      if (vsync) candidate.vsync = true;
+      else candidate.msaaSamples = 4;
+      const auto preview = manager.beginPreview(candidate, std::chrono::steady_clock::now());
+      require(preview.status == display::ApplyStatus::PreviewPending && adapter->state.maximized,
+              "renderer-only preview keeps the maximized window");
+      const auto result = confirm ? manager.confirmPreview()
+                                  : manager.cancelPreview(display::RollbackReason::Cancelled);
+      require(result.status == display::ApplyStatus::Applied && adapter->state.maximized &&
+                  adapter->state.width == maximized.width && adapter->state.height == maximized.height &&
+                  adapter->maximizeCalls == 1 && adapter->positionCalls == 0 && adapter->sizeCalls == 0,
+              "confirming or cancelling VSync and MSAA leaves the window alone");
+      adapter->setWindowMaximized(false);
+      require(adapter->state.width == normal.width && adapter->state.height == normal.height &&
+                  adapter->state.x == normal.x && adapter->state.y == normal.y,
+              "later unmaximize restores the original normal bounds");
+    }
+  }
 }
 
 void testMaximizedPreviewRollbackRestoresCachedNormalGeometry() {
@@ -1061,9 +1096,10 @@ int main() {
   testOverlappingExportUiFrameUnlocksRemainReferenceSafe();
   testBorderlessPreviewConfirmsAtDesktopDimensions();
   testMaximizedRollbackPreservesNormalWindowGeometry();
-  testIdleObservationOnlyQueriesDesktopGeometry();
+  testOnlyWindowEventsObserveDesktopGeometry();
   testMobileCaptureTracksFoldAndUnfoldGeometry();
   testNormalResizeRefreshesFutureMaximizedRestoreGeometry();
+  testRendererOnlyChangesKeepTheWindowMaximized();
   testMaximizedPreviewRollbackRestoresCachedNormalGeometry();
   testConcreteTransientRollbackRetriesForCancelFocusAndTimeout();
   testMaximizedWindowStateRestoresAndVerifies();

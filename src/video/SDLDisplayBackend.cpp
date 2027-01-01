@@ -213,7 +213,7 @@ private:
 };
 
 bool sameDisplayFields(const player_settings::VideoSettings &settings,
-                       const SDLWindowState &state) {
+                       const player_settings::VideoSettings &state) {
   if (settings.mode != state.mode ||
       settings.displayIndex != state.displayIndex) {
     return false;
@@ -279,7 +279,7 @@ std::uint32_t SDLDisplayBackend::currentResetFlags() const {
 void SDLDisplayBackend::rememberWindowedGeometry(
     const SDLWindowState &state) const {
   if (state.mode != player_settings::DisplayMode::Windowed || state.maximized ||
-      state.width <= 0 || state.height <= 0) {
+      (state.windowFlags & SDL_WINDOW_MINIMIZED) || state.width <= 0 || state.height <= 0) {
     return;
   }
   lastWindowedGeometry = WindowedGeometry{
@@ -300,7 +300,7 @@ void SDLDisplayBackend::rememberRestoredWindowedGeometry(
 
 void SDLDisplayBackend::observeRuntimeState() const {
   // Mobile geometry is OS-owned, not immutable: resize events still update
-  // the renderer. Only desktop normal/maximized restore history is polled here.
+  // the renderer. Only desktop windows need normal/maximized restore history.
   if (fixedMobileDisplay) return;
   if (adapter) {
     rememberWindowedGeometry(adapter->windowState());
@@ -600,16 +600,15 @@ bool SDLDisplayBackend::apply(const player_settings::VideoSettings &settings,
     errorMessage = "Anti-aliasing setting is unavailable.";
     return false;
   }
-  const SDLWindowState current = adapter->windowState();
   if (fixedMobileDisplay &&
       (settings.mode != previous.settings.mode || settings.displayIndex != 0 ||
-       settings.width != current.width || settings.height != current.height ||
+       settings.width != previous.settings.width || settings.height != previous.settings.height ||
        (!allowMobileVsync && settings.vsync != previous.settings.vsync))) {
     errorMessage = "Display configuration is fixed on this platform.";
     return false;
   }
   const bool mutateWindow =
-      !fixedMobileDisplay && !sameDisplayFields(settings, current);
+      !fixedMobileDisplay && !sameDisplayFields(settings, previous.settings);
   std::uint32_t resetFlags =
       resetFlagsForVsync(previous.bgfxResetFlags, settings.vsync);
   if (settings.msaaSamples != appliedMsaaSamples) {
@@ -666,8 +665,13 @@ bool SDLDisplayBackend::apply(const player_settings::VideoSettings &settings,
     restoreAfterFailure();
     return false;
   }
-  if (!verifyWindowSettings(settings, expectedMode, true, false, 0, 0,
-                            errorMessage)) {
+  // Captured settings describe the normal restore rectangle. An unchanged
+  // maximized window still presents at its current desktop dimensions.
+  const bool preserveMaximized = !mutateWindow && previous.windowMaximized;
+  if (!verifyWindowSettings(settings, expectedMode, !preserveMaximized, false, 0, 0,
+                            errorMessage) ||
+      (preserveMaximized && !adapter->windowState().maximized)) {
+    if (errorMessage.empty()) errorMessage = "SDL unexpectedly restored the maximized window.";
     restoreAfterFailure();
     return false;
   }
@@ -687,14 +691,12 @@ RestoreStatus SDLDisplayBackend::restore(const RuntimeState &snapshot,
     return RestoreStatus::Failed;
   }
   const RuntimeState beforeRestore = capture();
-  const SDLWindowState current = adapter->windowState();
   const bool restorePosition =
       snapshot.settings.mode == player_settings::DisplayMode::Windowed &&
-      !snapshot.windowMaximized &&
-      (current.x != snapshot.windowX || current.y != snapshot.windowY);
-  const bool restoreMaximized = current.maximized != snapshot.windowMaximized;
+      (beforeRestore.windowX != snapshot.windowX || beforeRestore.windowY != snapshot.windowY);
+  const bool restoreMaximized = beforeRestore.windowMaximized != snapshot.windowMaximized;
   const bool mutateWindow = !fixedMobileDisplay &&
-      (!sameDisplayFields(snapshot.settings, current) ||
+      (!sameDisplayFields(snapshot.settings, beforeRestore.settings) ||
        restorePosition || restoreMaximized);
   const bool synchronize =
       mutateWindow || snapshot.bgfxResetFlags != beforeRestore.bgfxResetFlags;

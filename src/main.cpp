@@ -1543,6 +1543,11 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
         context.uiBatchRenderer.invalidateFrame();
       }
 
+      if (context.displayBackend &&
+          (isWindowGeometryEvent(event) || event.type == SDL_EVENT_WINDOW_MOVED ||
+           event.type == SDL_EVENT_WINDOW_MAXIMIZED || event.type == SDL_EVENT_WINDOW_RESTORED)) {
+        context.displayBackend->observeRuntimeState();
+      }
       // on window resize
       if (isWindowGeometryEvent(event)) {
         int logicalW = 0, logicalH = 0;
