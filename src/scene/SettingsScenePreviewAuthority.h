@@ -7,6 +7,12 @@
 
 namespace settings_scene {
 
+inline bool previewHidesEmptyScratchLane(const AppSettings &settings, int keyMode) {
+  if (keyMode == -5) return settings.presentation().hideEmptyScratchLane5K;
+  if (keyMode == -7) return settings.presentation().hideEmptyScratchLane7K;
+  return false;
+}
+
 [[nodiscard]] inline GameplayLaneCoverAuthority
 previewLaneCoverAuthority(const AppSettings &settings) noexcept {
   return gameplayLaneCoverAuthority(settings.presentation().noteStartPositionPercent,

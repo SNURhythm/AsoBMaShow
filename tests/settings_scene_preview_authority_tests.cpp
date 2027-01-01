@@ -33,6 +33,25 @@ void testPreviewLaneCoverAuthorityMirrorsConfiguredEnablement() {
          "lane preview authority keeps a disabled cover disabled");
 }
 
+void testPreviewUsesOrientationAndModeSpecificScratchSettings() {
+  AppSettings settings;
+  for (auto orientation : player_settings::kPresentationOrientations) {
+    const bool portrait = orientation == AppSettings::PresentationOrientation::Portrait;
+    auto &presentation = settings.presentation(orientation);
+    presentation.hideEmptyScratchLane5K = portrait;
+    presentation.hideEmptyScratchLane7K = !portrait;
+  }
+  for (auto orientation : player_settings::kPresentationOrientations) {
+    settings.setActivePresentationOrientation(orientation);
+    const bool portrait = orientation == AppSettings::PresentationOrientation::Portrait;
+    expect(settings_scene::previewHidesEmptyScratchLane(settings, -5) == portrait &&
+               settings_scene::previewHidesEmptyScratchLane(settings, -7) != portrait &&
+               !settings_scene::previewHidesEmptyScratchLane(settings, 5) &&
+               !settings_scene::previewHidesEmptyScratchLane(settings, 7),
+           "scratchless preview visibility follows its own orientation and mode");
+  }
+}
+
 void testPreviewPublishesActivePlayerConfiguration() {
   AppSettings settings;
   settings.audioVideo.audio.masterVolume = 0.25F;
@@ -111,6 +130,7 @@ void testPreviewWaitsForRenderedEndAnimation() {
 
 int main() {
   testPreviewLaneCoverAuthorityMirrorsConfiguredEnablement();
+  testPreviewUsesOrientationAndModeSpecificScratchSettings();
   testPreviewPublishesActivePlayerConfiguration();
   testPreviewWaitsForRenderedEndAnimation();
   if (failures != 0) {
