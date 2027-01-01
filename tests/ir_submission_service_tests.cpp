@@ -3145,6 +3145,44 @@ void testReconciliationDoesNotBlockStatusWhileApplying() {
   pause.get();
 }
 
+void testMirrorGenerationTracksContentIncludingEmptySnapshots() {
+  Harness h;
+  ir::IrRemoteSnapshotMutation mutation{.providerId = "fake", .serverOrigin = "https://example.invalid",
+      .synchronizedAtUnixMillis = h.now.load(), .scores = {remoteScore("first"), remoteScore("other")}};
+  using Status = ir::IrRemoteSnapshotApplyOutcome::Status;
+  const auto apply = [&] {
+    const auto result = h.repository.ReplaceIrRemoteScoreMirror(mutation);
+    expect(result.status == Status::Applied, "replace a complete remote mirror");
+    expect(h.repository.FinalizeIrRemoteSnapshot(mutation, result.syncGeneration).status ==
+               Status::Applied, "finalize a complete remote mirror");
+    return result.syncGeneration;
+  };
+  const auto first = apply();
+  ++mutation.synchronizedAtUnixMillis;
+  std::swap(mutation.scores.front(), mutation.scores.back());
+  expect(apply() == first, "a reordered identical snapshot preserves its generation");
+  auto &score = mutation.scores.front();
+  --score.score;
+  const auto changed = apply();
+  expect(changed > first, "an EX-only change advances mirror generation");
+  score.title += " updated";
+  const auto renamed = apply();
+  expect(renamed > changed, "display metadata changes participate in equality");
+  score.timing.earlyPGreat = 1;
+  const auto timing = apply();
+  expect(timing > renamed, "timing evidence participates in equality");
+  score.gaugeHistory = {0.0f, std::nullopt, 100.0f};
+  const auto gauge = apply();
+  expect(gauge > timing && apply() == gauge, "gauge evidence round-trips without repeated writes");
+  mutation.scores.clear();
+  const auto empty = apply();
+  expect(empty > gauge && apply() == empty, "an empty snapshot has a durable generation");
+  const auto state = h.repository.LoadIrRemoteScoreMirrorState(mutation.providerId, mutation.serverOrigin);
+  expect(state.scoreCount == 0 && state.syncGeneration == empty &&
+         h.repository.FinalizeIrRemoteSnapshot(mutation, first).status != Status::Applied,
+         "stale empty generations cannot settle outbox work");
+}
+
 void testPagedReconciliationKeepsRemoteLimitIndependent() {
   for (const int count : {50'000, 50'001}) {
     for (const bool hasRemote : {false, true}) {
@@ -4082,6 +4120,7 @@ int main() {
   testQueuedReconciliationRejectsAChangedCredentialGeneration();
   testPauseCancelsAQueuedReconciliationBeforeAnyApply();
   testReconciliationDoesNotBlockStatusWhileApplying();
+  testMirrorGenerationTracksContentIncludingEmptySnapshots();
   testPagedReconciliationKeepsRemoteLimitIndependent();
   testDuplicateAcrossPagesDiscardsTheWholeReconciliation();
   testSuccessfulReconciliationReportsAllOmittedRows();

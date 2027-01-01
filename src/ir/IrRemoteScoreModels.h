@@ -32,6 +32,7 @@ struct IrRemoteJudgements {
   std::optional<int> poor;
 
   [[nodiscard]] bool complete() const noexcept;
+  bool operator==(const IrRemoteJudgements &) const = default;
 };
 
 struct IrRemoteTimingBreakdown {
@@ -45,6 +46,7 @@ struct IrRemoteTimingBreakdown {
   std::optional<int> lateBad;
   std::optional<int> earlyPoor;
   std::optional<int> latePoor;
+  bool operator==(const IrRemoteTimingBreakdown &) const = default;
 };
 
 struct IrRemoteScore {
@@ -77,6 +79,7 @@ struct IrRemoteScore {
   std::optional<std::string> gauge;
   std::optional<std::string> inputDevice;
   std::optional<std::string> client;
+  bool operator==(const IrRemoteScore &) const = default;
 };
 
 struct IrUserScoreSnapshot {

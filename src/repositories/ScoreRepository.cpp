@@ -329,6 +329,10 @@ bool ScoreRepository::ClearImportedIrScoresSnapshot(
     return false;
   }
 
+  if (executeSqlite(database, "DROP TABLE IF EXISTS ir_score_projection")) {
+    errorMessage = "could not clear imported IR snapshot metadata";
+    return false;
+  }
   SqliteStatementHandle deletion;
   if (prepareSqliteStatement(database,
                              "DELETE FROM scores WHERE score_source=?",

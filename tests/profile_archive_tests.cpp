@@ -504,6 +504,16 @@ void seedIrOperationalState(const std::filesystem::path &path,
               "d',"
               "'Remote Song','Remote Artist',1,1,0,'Bokutachi',4000,1)"),
       std::string(label) + " account-scoped IR evidence and mirror seed");
+  expect(execute(database.get(),
+      "CREATE TABLE IF NOT EXISTS ir_outbox_batch_positions(row_id INTEGER PRIMARY KEY,"
+      "provider_id TEXT,attempt_id TEXT,batch_id TEXT,ordinal INTEGER,total INTEGER,"
+      "remote_job_id TEXT,remote_origin TEXT);"
+      "INSERT OR REPLACE INTO ir_outbox_batch_positions SELECT id,provider_id,attempt_id,"
+      "'private-batch-marker',0,1,remote_job_id,remote_origin FROM ir_outbox WHERE state=2;"
+      "CREATE TABLE IF NOT EXISTS ir_remote_mirror_state(provider_id TEXT,server_origin TEXT,"
+      "generation INTEGER,synchronized_at_ms INTEGER,PRIMARY KEY(provider_id,server_origin));"
+      "INSERT OR REPLACE INTO ir_remote_mirror_state VALUES('tachi','https://private-mirror-marker',1,1)"),
+      "seed account-only IR batch positions and generation");
 }
 
 void seedImportedIrScore(const std::filesystem::path &path,
@@ -526,6 +536,11 @@ void seedImportedIrScore(const std::filesystem::path &path,
           "1,2,1,0,0,1,0,0,0,0,0,0,0.0,0,1,'tachi',"
           "'https://boku.tachi.ac','remote-score',1)"),
       std::string(label) + " imported IR score projection seeds");
+  expect(execute(database.get(),
+      "CREATE TABLE IF NOT EXISTS ir_score_projection(provider_id TEXT,server_origin TEXT,"
+      "generation INTEGER,score_count INTEGER,goals_ready INTEGER,PRIMARY KEY(provider_id,server_origin));"
+      "INSERT OR REPLACE INTO ir_score_projection VALUES('tachi','https://private-projection-marker',1,1,1)"),
+      "seed score import metadata");
 }
 
 std::string scalarText(const std::filesystem::path &path,
@@ -1441,7 +1456,9 @@ void testIrOperationalStateIsNotProfilePortable() {
   auto members = readArchive(exported, error);
   expect(error.empty(), "IR-safe export reads: " + error);
   for (const auto marker : {deletedReplayMarker, deletedScoreMarker,
-                            liveReplayMarker, liveScoreMarker}) {
+                            liveReplayMarker, liveScoreMarker, std::string_view("private-batch-marker"),
+                            std::string_view("private-mirror-marker"),
+                            std::string_view("private-projection-marker")}) {
     expect(std::ranges::none_of(members, [&](const ArchiveMember &member) {
       return member.contents.find(marker) != std::string::npos;
     }), "portable database bytes exclude current and historical account data: " +
@@ -1523,6 +1540,11 @@ void testIrOperationalStateIsNotProfilePortable() {
                               "SELECT COUNT(*) FROM scores WHERE "
                               "score_source=1") == 0,
          "import strips deliberately crafted account-scoped IR data");
+  expect(matchingRowCount(installed.replaysDb,
+             "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('ir_outbox_batch_positions','ir_remote_mirror_state')") == 0 &&
+         matchingRowCount(installed.scoresDb,
+             "SELECT COUNT(*) FROM sqlite_master WHERE name='ir_score_projection'") == 0,
+         "import does not install private IR staging or projection state");
   expect(!std::filesystem::exists(installed.irCredentialsJson),
          "imported profile has no credential file");
   expect(!std::filesystem::exists(installed.bokutachiCacheJson),

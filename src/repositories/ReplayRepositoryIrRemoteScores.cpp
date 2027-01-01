@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -517,53 +518,105 @@ bool bindRemoteScore(sqlite3_stmt *stmt,
          sqlite3_bind_int64(stmt, column, generation) == SQLITE_OK;
 }
 
-bool loadRemoteIdentitySet(sqlite3 *db, std::string_view providerId,
-                           std::string_view serverOrigin,
-                           std::unordered_set<std::string> &identities) {
-  SqliteStatementHandle statement;
-  if (prepareSqliteStatement(
-          db,
-          "SELECT remote_score_id FROM ir_remote_scores WHERE provider_id=? "
-          "AND server_origin=?",
-          statement) != SQLITE_OK ||
-      sqlite3_bind_text(statement.get(), 1, providerId.data(),
-                        static_cast<int>(providerId.size()),
-                        SQLITE_TRANSIENT) != SQLITE_OK ||
-      sqlite3_bind_text(statement.get(), 2, serverOrigin.data(),
-                        static_cast<int>(serverOrigin.size()),
-                        SQLITE_TRANSIENT) != SQLITE_OK) {
-    return false;
-  }
-  int rc = SQLITE_OK;
-  while ((rc = sqlite3_step(statement.get())) == SQLITE_ROW) {
-    if (!columnIs(statement.get(), 0, SQLITE_TEXT) ||
-        !identities.emplace(sqliteColumnString(statement.get(), 0)).second) {
-      return false;
-    }
-  }
-  return rc == SQLITE_DONE;
+// Empty mirrors also need an identity. Older nonempty mirrors carry the
+// complete generation on each row and acquire a marker on first sync.
+std::optional<std::int64_t> mirrorGeneration(sqlite3 *db, std::string_view provider,
+                                              std::string_view origin) {
+  bool exists = false;
+  if (querySqliteTableExists(db, "ir_remote_mirror_state", exists)) return {};
+  if (!exists) return 0;
+  SqliteStatementHandle read;
+  if (prepareSqliteStatement(db, "SELECT generation FROM ir_remote_mirror_state "
+      "WHERE provider_id=? AND server_origin=?", read) != SQLITE_OK ||
+      !bindTextView(read, 1, provider) || !bindTextView(read, 2, origin)) return {};
+  const int rc = sqlite3_step(read);
+  if (rc == SQLITE_DONE) return 0;
+  if (rc != SQLITE_ROW || !columnIs(read, 0, SQLITE_INTEGER) ||
+      sqlite3_column_int64(read, 0) <= 0) return {};
+  return sqlite3_column_int64(read, 0);
 }
 
-std::optional<std::int64_t>
-nextGeneration(sqlite3 *db, const ir::IrRemoteSnapshotMutation &mutation) {
-  SqliteStatementHandle statement;
-  if (prepareSqliteStatement(
-          db,
-          "SELECT COALESCE(MAX(sync_generation),0) FROM ir_remote_scores "
-          "WHERE provider_id=? AND server_origin=?",
-          statement) != SQLITE_OK ||
-      bindSqliteText(statement.get(), 1, mutation.providerId) == false ||
-      bindSqliteText(statement.get(), 2, mutation.serverOrigin) == false ||
-      sqlite3_step(statement.get()) != SQLITE_ROW ||
-      !columnIs(statement.get(), 0, SQLITE_INTEGER)) {
-    return std::nullopt;
+bool saveMirrorState(sqlite3 *db, const ir::IrRemoteSnapshotMutation &mutation,
+                     std::int64_t generation) {
+  SqliteStatementHandle write;
+  return !executeSqlite(db,
+      "CREATE TABLE IF NOT EXISTS ir_remote_mirror_state(provider_id TEXT,server_origin TEXT,"
+      "generation INTEGER NOT NULL,synchronized_at_ms INTEGER NOT NULL,"
+      "PRIMARY KEY(provider_id,server_origin)) WITHOUT ROWID") &&
+      prepareSqliteStatement(db, "INSERT INTO ir_remote_mirror_state VALUES(?,?,?,?) "
+          "ON CONFLICT(provider_id,server_origin) DO UPDATE SET generation=excluded.generation,"
+          "synchronized_at_ms=excluded.synchronized_at_ms WHERE generation<>excluded.generation "
+          "OR synchronized_at_ms<>excluded.synchronized_at_ms", write) == SQLITE_OK &&
+      bindSqliteText(write, 1, mutation.providerId) && bindSqliteText(write, 2, mutation.serverOrigin) &&
+      sqlite3_bind_int64(write, 3, generation) == SQLITE_OK &&
+      sqlite3_bind_int64(write, 4, mutation.synchronizedAtUnixMillis) == SQLITE_OK &&
+      sqlite3_step(write) == SQLITE_DONE;
+}
+
+bool clearMirrorState(sqlite3 *db, std::string_view provider, std::string_view origin = {}) {
+  bool exists = false;
+  if (querySqliteTableExists(db, "ir_remote_mirror_state", exists)) return false;
+  if (!exists) return true;
+  SqliteStatementHandle remove;
+  return prepareSqliteStatement(db, origin.empty()
+      ? "DELETE FROM ir_remote_mirror_state WHERE provider_id=?"
+      : "DELETE FROM ir_remote_mirror_state WHERE provider_id=? AND server_origin=?", remove) == SQLITE_OK &&
+      bindTextView(remove, 1, provider) && (origin.empty() || bindTextView(remove, 2, origin)) &&
+      sqlite3_step(remove) == SQLITE_DONE;
+}
+
+struct MirrorComparison {
+  bool identical = true;
+  int added = 0;
+  int removed = 0;
+  std::int64_t generation = 0;
+};
+
+std::optional<MirrorComparison>
+compareMirror(sqlite3 *db, const ir::IrRemoteSnapshotMutation &mutation) {
+  const auto marker = mirrorGeneration(db, mutation.providerId, mutation.serverOrigin);
+  if (!marker) return {};
+  std::unordered_map<std::string_view, const ir::IrRemoteScore *> incoming;
+  incoming.reserve(mutation.scores.size());
+  for (const auto &row : mutation.scores) incoming.emplace(row.remoteScoreId, &row);
+  SqliteStatementHandle read;
+  if (prepareSqliteStatement(db, std::string("SELECT ") + kIrRemoteScoreColumns +
+          " FROM ir_remote_scores WHERE provider_id=? AND server_origin=?", read) != SQLITE_OK ||
+      !bindSqliteText(read, 1, mutation.providerId) || !bindSqliteText(read, 2, mutation.serverOrigin))
+    return {};
+  MirrorComparison result{.generation = *marker};
+  int rc;
+  while ((rc = sqlite3_step(read)) == SQLITE_ROW) {
+    if (!columnIs(read, 2, SQLITE_TEXT) || !columnIs(read, 42, SQLITE_INTEGER)) return {};
+    const auto generation = sqlite3_column_int64(read, 42);
+    if (generation <= 0 || (result.generation && generation != result.generation))
+      result.identical = false;
+    result.generation = std::max<std::int64_t>(result.generation, generation);
+    const auto found = incoming.find(sqliteColumnTextView(read, 2));
+    if (found == incoming.end()) {
+      ++result.removed;
+      result.identical = false;
+      continue;
+    }
+    if (result.identical) {
+      ir::IrRemoteScore stored;
+      std::int64_t storedGeneration = 0;
+      std::string error;
+      if (!decodeRemoteScoreRow(read, stored, storedGeneration, error)) {
+        result.identical = false;
+      } else {
+        // Preserve historical aliases without treating them as a content change.
+        if (stored.lampRank == normalizeClearLamp(found->second->lampRank))
+          stored.lampRank = found->second->lampRank;
+        result.identical = stored == *found->second;
+      }
+    }
+    incoming.erase(found);
   }
-  const std::int64_t previous = sqlite3_column_int64(statement.get(), 0);
-  if (previous < 0 || previous == std::numeric_limits<std::int64_t>::max() ||
-      sqlite3_step(statement.get()) != SQLITE_DONE) {
-    return std::nullopt;
-  }
-  return std::max(mutation.synchronizedAtUnixMillis, previous + 1);
+  if (rc != SQLITE_DONE) return {};
+  result.added = static_cast<int>(incoming.size());
+  result.identical = result.identical && !result.added && result.generation > 0;
+  return result;
 }
 
 bool insertRemoteScores(sqlite3 *db,
@@ -808,77 +861,40 @@ bool replaceRemoteScoreMirror(
     sqlite3 *database, const ir::IrRemoteSnapshotMutation &mutation,
     const ValidatedMutation &validated,
     ir::IrRemoteSnapshotApplyOutcome &outcome) {
-  std::unordered_set<std::string> previousIds;
-  if (!loadRemoteIdentitySet(database, mutation.providerId,
-                             mutation.serverOrigin, previousIds)) {
+  const auto previous = compareMirror(database, mutation);
+  if (!previous) {
     outcome.diagnostic = "could not inspect the previous IR remote mirror";
     return false;
   }
-  const auto generation = nextGeneration(database, mutation);
-  if (!generation) {
-    outcome.diagnostic = "could not select an IR remote mirror generation";
-    return false;
-  }
-
-  std::unordered_set<std::string_view> currentIds;
-  currentIds.reserve(mutation.scores.size());
-  int added = 0;
-  for (const auto &score : mutation.scores) {
-    currentIds.emplace(score.remoteScoreId);
-    if (!previousIds.contains(score.remoteScoreId)) {
-      ++added;
+  auto generation = previous->generation;
+  if (!previous->identical) {
+    if (generation == std::numeric_limits<std::int64_t>::max()) {
+      outcome.diagnostic = "could not select an IR remote mirror generation";
+      return false;
+    }
+    generation = std::max(mutation.synchronizedAtUnixMillis, generation + 1);
+    if (!insertRemoteScores(database, mutation, validated, generation) ||
+        !deleteOlderRemoteGeneration(database, mutation, generation)) {
+      outcome.diagnostic = "could not replace the IR remote score mirror";
+      return false;
     }
   }
-  const int removed = static_cast<int>(
-      std::ranges::count_if(previousIds, [&](const std::string &id) {
-        return !currentIds.contains(id);
-      }));
-
-  if (!insertRemoteScores(database, mutation, validated, *generation) ||
-      !deleteOlderRemoteGeneration(database, mutation, *generation)) {
-    outcome.diagnostic = "could not replace the IR remote score mirror";
+  if (!saveMirrorState(database, mutation, generation)) {
+    outcome.diagnostic = "could not record the remote mirror generation";
     return false;
   }
   outcome.remoteScoreCount = static_cast<int>(mutation.scores.size());
-  outcome.remoteScoresAdded = added;
-  outcome.remoteScoresRemoved = removed;
-  outcome.syncGeneration = *generation;
+  outcome.remoteScoresAdded = previous->added;
+  outcome.remoteScoresRemoved = previous->removed;
+  outcome.syncGeneration = generation;
   return true;
 }
 
 bool remoteScoreMirrorMatches(
     sqlite3 *database, const ir::IrRemoteSnapshotMutation &mutation,
     std::int64_t expectedSyncGeneration) {
-  std::unordered_set<std::string> storedIds;
-  if (!loadRemoteIdentitySet(database, mutation.providerId,
-                             mutation.serverOrigin, storedIds) ||
-      storedIds.size() != mutation.scores.size() ||
-      std::ranges::any_of(mutation.scores, [&](const auto &score) {
-        return !storedIds.contains(score.remoteScoreId);
-      })) {
-    return false;
-  }
-  if (storedIds.empty()) {
-    return true;
-  }
-
-  SqliteStatementHandle statement;
-  if (prepareSqliteStatement(
-          database,
-          "SELECT MIN(sync_generation),MAX(sync_generation) FROM "
-          "ir_remote_scores WHERE provider_id=? AND server_origin=?",
-          statement) != SQLITE_OK ||
-      !bindSqliteText(statement.get(), 1, mutation.providerId) ||
-      !bindSqliteText(statement.get(), 2, mutation.serverOrigin) ||
-      sqlite3_step(statement.get()) != SQLITE_ROW ||
-      !columnIs(statement.get(), 0, SQLITE_INTEGER) ||
-      !columnIs(statement.get(), 1, SQLITE_INTEGER) ||
-      sqlite3_column_int64(statement.get(), 0) != expectedSyncGeneration ||
-      sqlite3_column_int64(statement.get(), 1) != expectedSyncGeneration ||
-      sqlite3_step(statement.get()) != SQLITE_DONE) {
-    return false;
-  }
-  return true;
+  const auto previous = compareMirror(database, mutation);
+  return previous && previous->identical && previous->generation == expectedSyncGeneration;
 }
 
 bool applyStagedBookkeeping(sqlite3 *db, const ir::IrReconciliationStage &stage,
@@ -1234,8 +1250,11 @@ ReplayRepository::LoadIrRemoteScoreMirrorState(
             .diagnostic =
                 "IR remote score mirror has inconsistent generations"};
   }
+  const auto generation = count ? std::optional<std::int64_t>(maximum) :
+      mirrorGeneration(impl_->sessionDatabase, providerId, serverOrigin);
+  if (!generation) return {.diagnostic = "could not read IR mirror generation"};
   return {.status = ir::IrRemoteScoreMirrorStateOutcome::Status::Loaded,
-          .syncGeneration = count == 0 ? 0 : maximum,
+          .syncGeneration = *generation,
           .scoreCount = static_cast<std::size_t>(count)};
 }
 
@@ -1483,7 +1502,7 @@ ReplayRepository::ClearIrRemoteScores(std::string_view providerId,
   }
   const std::size_t affectedRows = static_cast<std::size_t>(
       std::max(0, sqlite3_changes(impl_->sessionDatabase)));
-  if (!transaction.commit(transactionError)) {
+  if (!clearMirrorState(impl_->sessionDatabase, providerId, serverOrigin) || !transaction.commit(transactionError)) {
     return {.status = ir::IrOutboxMutationStatus::StorageFailure,
             .diagnostic = "could not commit IR remote score clear"};
   }
@@ -1579,7 +1598,7 @@ ReplayRepository::ClearIrAccountEvidence(std::string_view providerId,
   affectedRows +=
       static_cast<std::size_t>(std::max(0, sqlite3_changes(database)));
 
-  if (!transaction.commit(transactionError)) {
+  if (!clearMirrorState(database, providerId, serverOrigin) || !transaction.commit(transactionError)) {
     return {.status = ir::IrOutboxMutationStatus::StorageFailure,
             .diagnostic = "could not commit IR account evidence clear"};
   }
@@ -1664,7 +1683,7 @@ ir::IrOutboxMutationOutcome ReplayRepository::ClearIrProviderAccountEvidence(
   affectedRows +=
       static_cast<std::size_t>(std::max(0, sqlite3_changes(database)));
 
-  if (!transaction.commit(transactionError)) {
+  if (!clearMirrorState(database, providerId) || !transaction.commit(transactionError)) {
     return {.status = ir::IrOutboxMutationStatus::StorageFailure,
             .diagnostic =
                 "could not commit provider IR account evidence clear"};

@@ -1678,6 +1678,13 @@ bool ReplayRepository::ClearIrAccountDataSnapshot(
     errorMessage = "could not start IR account data snapshot cleanup";
     return false;
   }
+  // These optional tables are rebuilt on demand for the destination account.
+  if (executeSqlite(snapshot.impl_->sessionDatabase,
+                    "DROP TABLE IF EXISTS ir_remote_mirror_state;"
+                    "DROP TABLE IF EXISTS ir_outbox_batch_positions")) {
+    errorMessage = "could not clear IR snapshot metadata";
+    return false;
+  }
   SqliteStatementHandle clear;
   constexpr std::array<std::string_view, 3> accountScopedTables{
       "ir_outbox", "ir_submission_receipts", "ir_remote_scores"};

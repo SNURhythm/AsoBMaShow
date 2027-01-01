@@ -214,6 +214,37 @@ void testReplacementIsScopedIdempotentAndDeletesStaleRows() {
                   "source_server_origin='https://other.example'") == 1);
 }
 
+void testFailedImportedGoalRefreshResumesWithoutReplacingScores() {
+  const auto path = testRoot("retry-goals") / "score.db";
+  ScoreRepository scores(path);
+  assert(scores.EnsureSchema());
+  const std::vector remote{remoteScore("recovered", 'd', 190, kClearTypeHardClearRank)};
+  chart_goals::Goal goal;
+  goal.chart.SHA256 = remote.front().chartSha256;
+  goal.target.lamp = 300;
+  std::string error;
+  assert(scores.SaveChartGoal(goal, error));
+  sqlite3 *db = nullptr;
+  assert(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+  assert(sqlite3_exec(db, "CREATE TRIGGER reject_goal BEFORE UPDATE ON chart_goals BEGIN "
+      "SELECT RAISE(ABORT,'goal unavailable'); END", nullptr, nullptr, nullptr) == SQLITE_OK);
+  assert(scores.ReplaceImportedIrScores(kProvider, kOrigin, 40, remote).status ==
+         ImportedIrScoreProjectionStatus::StorageFailure);
+  assert(queryInt(path, "SELECT COUNT(*) FROM scores WHERE score_source=1") == 1);
+  assert(!scores.ImportedIrScoresAreCurrent(kProvider, kOrigin, 40, remote.size()));
+  assert(sqlite3_exec(db, "DROP TRIGGER reject_goal; CREATE TRIGGER forbid_replacement BEFORE DELETE ON scores "
+      "BEGIN SELECT RAISE(ABORT,'unexpected score rewrite'); END", nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(db);
+  assert(scores.ReplaceImportedIrScores(kProvider, kOrigin, 40, remote).status ==
+         ImportedIrScoreProjectionStatus::Applied);
+  assert(scores.ImportedIrScoresAreCurrent(kProvider, kOrigin, 40, remote.size()));
+  assert(scores.LoadChartGoal(goal.chart, 0, error)->goal.achievedAtUnixMillis > 0);
+  const auto revision = scores.GetRevision();
+  assert(scores.ReplaceImportedIrScores(kProvider, kOrigin, 40, remote).status ==
+         ImportedIrScoreProjectionStatus::AlreadyCurrent);
+  assert(scores.GetRevision() == revision);
+}
+
 void testInvalidSnapshotLeavesExistingProjectionUntouched() {
   const auto root = testRoot("rollback");
   const auto path = root / "score.db";
@@ -1455,6 +1486,7 @@ int main() {
   testRemoteLampIsAuthoritative();
   testImportedScoreCannotHidePreviousLocalReplayBest();
   testReplacementIsScopedIdempotentAndDeletesStaleRows();
+  testFailedImportedGoalRefreshResumesWithoutReplacingScores();
   testInvalidSnapshotLeavesExistingProjectionUntouched();
   testProviderClearRemovesOnlyMatchingImportedScores();
   testLocalProjectedScoreKeepsLocalSourceAndFullComboInference();

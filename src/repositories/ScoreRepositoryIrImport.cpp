@@ -54,6 +54,36 @@ bool bindText(sqlite3_stmt *statement, int index, std::string_view value) {
              SQLITE_OK;
 }
 
+bool projectionCompleted(sqlite3 *db, std::string_view provider, std::string_view origin,
+                         std::int64_t generation, std::size_t count) {
+  // No synchronized snapshot exists yet, and there are no stale rows to remove.
+  if (generation == 0 && !count) return true;
+  bool exists = false;
+  if (querySqliteTableExists(db, "ir_score_projection", exists) || !exists) return false;
+  SqliteStatementHandle statement;
+  return prepareSqliteStatement(db, "SELECT 1 FROM ir_score_projection "
+      "WHERE provider_id=? AND server_origin=? AND generation=? AND score_count=? AND goals_ready=1",
+      statement) == SQLITE_OK && bindText(statement, 1, provider) && bindText(statement, 2, origin) &&
+      sqlite3_bind_int64(statement, 3, generation) == SQLITE_OK &&
+      sqlite3_bind_int64(statement, 4, static_cast<sqlite3_int64>(count)) == SQLITE_OK &&
+      sqlite3_step(statement) == SQLITE_ROW;
+}
+
+bool saveProjectionState(sqlite3 *db, std::string_view provider, std::string_view origin,
+                         std::int64_t generation, std::size_t count, bool goalsReady) {
+  SqliteStatementHandle statement;
+  return !executeSqlite(db, "CREATE TABLE IF NOT EXISTS ir_score_projection("
+      "provider_id TEXT,server_origin TEXT,generation INTEGER NOT NULL,"
+      "score_count INTEGER NOT NULL,goals_ready INTEGER NOT NULL,"
+      "PRIMARY KEY(provider_id,server_origin)) WITHOUT ROWID") &&
+      prepareSqliteStatement(db, "INSERT OR REPLACE INTO ir_score_projection VALUES(?,?,?,?,?)",
+          statement) == SQLITE_OK && bindText(statement, 1, provider) && bindText(statement, 2, origin) &&
+      sqlite3_bind_int64(statement, 3, generation) == SQLITE_OK &&
+      sqlite3_bind_int64(statement, 4, static_cast<sqlite3_int64>(count)) == SQLITE_OK &&
+      sqlite3_bind_int(statement, 5, goalsReady) == SQLITE_OK &&
+      sqlite3_step(statement) == SQLITE_DONE;
+}
+
 bool importedScoresAreCurrentOnConnection(
     sqlite3 *database, std::string_view providerId,
     std::string_view serverOrigin, std::int64_t syncGeneration,
@@ -122,6 +152,59 @@ ImportedIrScoreProjectionOutcome invalidOutcome(std::string diagnostic) {
           .diagnostic = ir::sanitizeDiagnostic(diagnostic)};
 }
 
+ImportedIrScoreProjectionOutcome replaceImportedRows(
+    sqlite3 *database, std::string_view providerId, std::string_view serverOrigin,
+    std::int64_t syncGeneration, std::span<const ir::IrRemoteScore> remoteScores,
+    const std::string &provenanceJson) {
+  SqliteStatementHandle deletion;
+  constexpr const char *deleteQuery =
+      "DELETE FROM scores WHERE score_source=? AND source_provider_id=? AND "
+      "source_server_origin=?";
+  if (prepareSqliteStatement(database, deleteQuery, deletion) != SQLITE_OK ||
+      sqlite3_bind_int(deletion.get(), 1,
+                       static_cast<int>(ScoreStorageSource::ImportedIr)) !=
+          SQLITE_OK ||
+      !bindText(deletion.get(), 2, providerId) ||
+      !bindText(deletion.get(), 3, serverOrigin) ||
+      sqlite3_step(deletion.get()) != SQLITE_DONE) {
+    return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
+            .diagnostic = "could not replace imported IR score rows"};
+  }
+
+  for (const auto &remote : remoteScores) {
+    result_persistence::ChartScoreWrite write = importedWrite(remote);
+    const auto createdAt = formatUnixMillis(
+        remote.timeAchievedUnixMillis.value_or(remote.timeAddedUnixMillis));
+    if (!createdAt.has_value()) {
+      return invalidOutcome("Imported IR score timestamp is invalid");
+    }
+    const score_repository_detail::ScoreStorageMetadata storage{
+        .source = ScoreStorageSource::ImportedIr,
+        .providerId = providerId,
+        .serverOrigin = serverOrigin,
+        .remoteScoreId = remote.remoteScoreId,
+        .syncGeneration = syncGeneration,
+        .badPoints = remote.badPoints,
+    };
+    const auto inserted = score_repository_detail::InsertScoreWriteOnConnection(
+        database, write, std::nullopt, *createdAt, provenanceJson, storage);
+    if (inserted.status != score_repository_detail::ScoreWriteStatus::Inserted) {
+      return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
+              .diagnostic = inserted.diagnostic.empty()
+                                ? "could not persist imported IR score"
+                                : inserted.diagnostic};
+    }
+  }
+
+  if (const auto error =
+          score_cache_queries::rebuildScoreSummaryTables(database)) {
+    return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
+            .diagnostic = "could not rebuild imported IR score summaries: " +
+                          *error};
+  }
+  return {.status = ImportedIrScoreProjectionStatus::Applied};
+}
+
 } // namespace
 
 bool ScoreRepository::ImportedIrScoresAreCurrent(
@@ -139,7 +222,8 @@ bool ScoreRepository::ImportedIrScoresAreCurrent(
   return EnsureSessionDatabaseLocked() &&
          importedScoresAreCurrentOnConnection(
              impl_->sessionDatabase, providerId, serverOrigin, syncGeneration,
-             scoreCount);
+             scoreCount) && projectionCompleted(impl_->sessionDatabase, providerId,
+                                                serverOrigin, syncGeneration, scoreCount);
 }
 
 ImportedIrScoreProjectionOutcome ScoreRepository::ReplaceImportedIrScores(
@@ -186,9 +270,10 @@ ImportedIrScoreProjectionOutcome ScoreRepository::ReplaceImportedIrScores(
             .diagnostic = "score storage is unavailable"};
   }
   sqlite3 *database = impl_->sessionDatabase;
-  if (importedScoresAreCurrentOnConnection(
-          database, providerId, serverOrigin, syncGeneration,
-          remoteScores.size())) {
+  const bool rowsCurrent = importedScoresAreCurrentOnConnection(
+      database, providerId, serverOrigin, syncGeneration, remoteScores.size());
+  if (rowsCurrent && projectionCompleted(database, providerId, serverOrigin,
+                                          syncGeneration, remoteScores.size())) {
     return {.status = ImportedIrScoreProjectionStatus::AlreadyCurrent,
             .projectedScores = static_cast<int>(remoteScores.size())};
   }
@@ -201,69 +286,42 @@ ImportedIrScoreProjectionOutcome ScoreRepository::ReplaceImportedIrScores(
             .diagnostic = "could not start imported IR score transaction"};
   }
 
-  SqliteStatementHandle deletion;
-  constexpr const char *deleteQuery =
-      "DELETE FROM scores WHERE score_source=? AND source_provider_id=? AND "
-      "source_server_origin=?";
-  if (prepareSqliteStatement(database, deleteQuery, deletion) != SQLITE_OK ||
-      sqlite3_bind_int(deletion.get(), 1,
-                       static_cast<int>(ScoreStorageSource::ImportedIr)) !=
-          SQLITE_OK ||
-      !bindText(deletion.get(), 2, providerId) ||
-      !bindText(deletion.get(), 3, serverOrigin) ||
-      sqlite3_step(deletion.get()) != SQLITE_DONE) {
-    return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
-            .diagnostic = "could not replace imported IR score rows"};
+  if (!rowsCurrent) {
+    const auto replacement = replaceImportedRows(database, providerId, serverOrigin,
+                                                  syncGeneration, remoteScores, *provenanceJson);
+    if (replacement.status != ImportedIrScoreProjectionStatus::Applied) return replacement;
   }
-
-  for (const auto &remote : remoteScores) {
-    result_persistence::ChartScoreWrite write = importedWrite(remote);
-    const auto createdAt = formatUnixMillis(
-        remote.timeAchievedUnixMillis.value_or(remote.timeAddedUnixMillis));
-    if (!createdAt.has_value()) {
-      return invalidOutcome("Imported IR score timestamp is invalid");
-    }
-    const score_repository_detail::ScoreStorageMetadata storage{
-        .source = ScoreStorageSource::ImportedIr,
-        .providerId = providerId,
-        .serverOrigin = serverOrigin,
-        .remoteScoreId = remote.remoteScoreId,
-        .syncGeneration = syncGeneration,
-        .badPoints = remote.badPoints,
-    };
-    const auto inserted = score_repository_detail::InsertScoreWriteOnConnection(
-        database, write, std::nullopt, *createdAt, *provenanceJson, storage);
-    if (inserted.status != score_repository_detail::ScoreWriteStatus::Inserted) {
-      return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
-              .diagnostic = inserted.diagnostic.empty()
-                                ? "could not persist imported IR score"
-                                : inserted.diagnostic};
-    }
-  }
-
-  if (const auto error =
-          score_cache_queries::rebuildScoreSummaryTables(database)) {
-    return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
-            .diagnostic = "could not rebuild imported IR score summaries: " +
-                          *error};
-  }
+  bool goalsReady = true;
+  bool changedGoals = false;
   try {
     const auto goals = chart_goals::loadIndex(database);
     if (!goals.modes.empty()) {
       std::unordered_set<std::string_view> updated;
       for (const auto &remote : remoteScores) {
-        if (goals.modes.contains(remote.chartSha256) && updated.insert(remote.chartSha256).second)
-          score_repository_detail::RecordChartGoalAchievementsOnConnection(database, remote.chartSha256);
+        if (goals.modes.contains(remote.chartSha256) && updated.insert(remote.chartSha256).second) {
+          const auto achieved = score_repository_detail::RecordChartGoalAchievementsOnConnection(
+              database, remote.chartSha256, {}, {}, true);
+          changedGoals |= !achieved.empty();
+        }
       }
     }
   } catch (const std::exception &error) {
     SDL_Log("Cannot refresh imported goal achievements: %s", error.what());
+    goalsReady = false;
   }
-  if (!transaction.commit(transactionError)) {
+  // A goal failure must be retryable without replacing already committed
+  // imported scores, rebuilding summaries or awarding gameplay credit.
+  if (!saveProjectionState(database, providerId, serverOrigin, syncGeneration,
+                           remoteScores.size(), goalsReady) ||
+      !transaction.commit(transactionError)) {
     return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
             .diagnostic = "could not commit imported IR score snapshot"};
   }
-  score_repository_detail::IncrementRevision();
+  if (!rowsCurrent || changedGoals) score_repository_detail::IncrementRevision();
+  if (!goalsReady) {
+    return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
+            .diagnostic = "could not refresh imported IR score goals"};
+  }
   return {.status = ImportedIrScoreProjectionStatus::Applied,
           .projectedScores = static_cast<int>(remoteScores.size())};
 }
@@ -303,7 +361,19 @@ ScoreRepository::ClearImportedIrScores(std::string_view providerId) {
             .diagnostic = "could not clear imported IR score rows"};
   }
   const int removedScores = sqlite3_changes(database);
+  bool hasState = false;
+  SqliteStatementHandle clear;
+  if (querySqliteTableExists(database, "ir_score_projection", hasState) ||
+      (hasState && (prepareSqliteStatement(database,
+          "DELETE FROM ir_score_projection WHERE provider_id=?", clear) != SQLITE_OK ||
+          !bindText(clear, 1, providerId) || sqlite3_step(clear) != SQLITE_DONE))) {
+    return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
+            .diagnostic = "could not clear imported IR score metadata"};
+  }
   if (removedScores == 0) {
+    if (!transaction.commit(transactionError))
+      return {.status = ImportedIrScoreProjectionStatus::StorageFailure,
+              .diagnostic = "could not clear imported IR score metadata"};
     return {.status = ImportedIrScoreProjectionStatus::AlreadyCurrent};
   }
 
