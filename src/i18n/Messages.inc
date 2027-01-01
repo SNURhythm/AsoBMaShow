@@ -725,7 +725,6 @@
 {"library.tasks.adding_folder", "Adding folder", "폴더 추가 중", "フォルダーを追加中", "正在添加文件夹", "正在新增資料夾"},
 {"library.tasks.android_unavailable", "Android import task is unavailable.", "Android 가져오기 작업을 사용할 수 없습니다.", "Androidのインポートタスクは利用できません。", "Android 导入任务不可用。", "Android 匯入工作無法使用。"},
 {"library.tasks.back.label", "Back", "뒤로", "戻る", "返回", "返回"},
-{"library.tasks.clear_cache_failed", "Failed to clear chart metadata cache", "채보 메타데이터 캐시를 지우지 못했습니다", "譜面メタデータのキャッシュを削除できませんでした", "清除谱面元数据缓存失败", "清除譜面中繼資料快取失敗"},
 {"library.tasks.clearing_caches", "Clearing library caches", "라이브러리 캐시 지우는 중", "ライブラリのキャッシュを削除中", "正在清除曲库缓存", "正在清除曲庫快取"},
 {"library.tasks.complete.label", "Complete", "완료", "完了", "完成", "完成"},
 {"library.tasks.copying", "Copying selected charts", "선택한 채보 복사 중", "選択した譜面をコピー中", "正在复制所选谱面", "正在複製所選譜面"},
