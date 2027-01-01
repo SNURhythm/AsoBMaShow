@@ -308,6 +308,19 @@ void testPinnedRoleAndMediaSelectExactBgaMaterials() {
   const auto bmsonLayer = SelectGameplayBgaMaterial(
       GameplayBgaRole::Layer, GameplayBgaMediaKind::Image, false);
   require(!bmsonLayer.blackTransparent, "bmson image layers retain authored black pixels");
+  for (const std::uint8_t alpha : {0, 128, 255}) {
+    const std::array<std::uint8_t, 8> pixels{0, 0, 0, alpha, 1, 1, 1, alpha};
+    for (const bool blackTransparent : {false, true}) {
+      const auto material = SelectGameplayBgaMaterial(
+          GameplayBgaRole::Layer, GameplayBgaMediaKind::Image, blackTransparent);
+      const auto output = material.blackTransparent
+          ? MakeGameplayBgaLayerRgba(pixels)
+          : std::vector<std::uint8_t>(pixels.begin(), pixels.end());
+      require(output.size() == pixels.size() &&
+                  output[3] == (blackTransparent ? 0 : alpha) && output[7] == alpha,
+              "fullscreen and embedded image layers preserve bmson alpha and key only BMS black");
+    }
+  }
   const auto baseVideo = SelectGameplayBgaMaterial(
       GameplayBgaRole::Base, GameplayBgaMediaKind::Video);
   const auto layerVideo = SelectGameplayBgaMaterial(

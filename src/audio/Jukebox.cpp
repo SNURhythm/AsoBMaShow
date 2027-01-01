@@ -4267,10 +4267,13 @@ void Jukebox::runVisualScheduler() {
 
 bool Jukebox::renderImage(ImageData &image, int viewId,
                            std::optional<float> directBrightness) {
-
+  const auto role = viewId == rendering::bga_layer_view
+      ? GameplayBgaRole::Layer : GameplayBgaRole::Base;
+  const auto material = SelectGameplayBgaMaterial(
+      role, GameplayBgaMediaKind::Image, gameplayBgaBlackTransparent);
   const auto program = directBrightness ? bgaFullscreenDirectProgram
-      : (viewId == rendering::bga_view ? bgaFullscreenImageProgram
-                                      : bgaFullscreenLayerProgram);
+      : (material.blackTransparent ? bgaFullscreenLayerProgram
+                                   : bgaFullscreenImageProgram);
   if (!bgfx::isValid(image.texture) || !bgfx::isValid(program) ||
       !bgfx::isValid(s_texColor) || image.width <= 0 || image.height <= 0 ||
       rendering::window_width <= 0 || rendering::window_height <= 0 ||
