@@ -87,7 +87,8 @@ bool RegisterAndroidDocumentCommit(std::uint64_t operationToken,
 void UnregisterAndroidDocumentCommit(std::uint64_t operationToken);
 std::string ImportAndroidDocument(std::uint64_t operationToken,
                                   const std::string &mimeType,
-                                  std::uint64_t maxBytes);
+                                  std::uint64_t maxBytes,
+                                  std::string *originalSourceName);
 std::string ImportAndroidDirectory(std::uint64_t operationToken,
                                    std::uint64_t maxBytes, std::uint64_t maxFiles,
                                    std::uint64_t maxDepth, std::uint64_t maxPathBytes,

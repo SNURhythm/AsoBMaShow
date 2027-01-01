@@ -121,6 +121,7 @@ class AndroidDocumentsActivityTests(unittest.TestCase):
         sources.append(str(readme_path))
         handoff = (ROOT / "tests/java/AndroidDocumentHandoffFixture.java").read_text()
         handoff_methods = "\n".join(method(activity, signature) for signature in (
+            "public String importDocument(", "private long queryDocumentSize(",
             "public String exportDocument(", "private long copyStreamBounded(",
             "private void throwIfDocumentHandoffCancelled(", "private boolean isValidMimeType(",
             "private boolean isValidSuggestedFileName(", "private static class DocumentHandoffCancelledException",
@@ -129,7 +130,7 @@ class AndroidDocumentsActivityTests(unittest.TestCase):
         handoff_path.write_text(handoff.replace("// PRODUCTION", handoff_methods))
         sources.append(str(handoff_path))
         sources += [str(JAVA / ("DocumentHandoff" + name + ".java")) for name in (
-            "ExportPolicy", "RestoreRegistry", "RollbackCoordinator", "UriKeyPolicy")]
+            "ExportPolicy", "RestoreRegistry", "RollbackCoordinator", "UriKeyPolicy", "MimePolicy")]
         sources += [str(JAVA / name) for name in (
             "DocumentsPathPolicy.java", "DocumentsLibraryChanges.java", "DocumentsMutationGuard.java",
             "AsoBMaShowDocumentsProvider.java", "ChartFolderImport.java", "ChartImportCopyControl.java",

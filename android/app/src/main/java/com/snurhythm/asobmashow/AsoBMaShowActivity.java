@@ -361,6 +361,7 @@ public class AsoBMaShowActivity extends SDLActivity {
         volatile ParcelFileDescriptor providerDescriptor;
         boolean pickerLaunched = false;
         boolean selectionCompleted = false;
+        String originalSourceName = "";
         Uri uri;
         String result = "";
 
@@ -644,6 +645,7 @@ public class AsoBMaShowActivity extends SDLActivity {
     private static native String nativeInspectArchiveImport(String token, String path, String uri);
     private static native void nativeDiscardArchiveImport(String path, String newlyGrantedUri);
     private static native String nativeArchiveImportText(String key);
+    private static native void nativeDocumentPickerReturned(String token);
     private static native void nativeSkinDirectoryImportProgress(String token, long bytes, long files);
     private static native boolean nativePrepareDocumentExport(int descriptor);
     private static native boolean nativeCommitDocumentHandoff(String operationToken);
@@ -1244,7 +1246,7 @@ public class AsoBMaShowActivity extends SDLActivity {
             deleteRecursively(new File(importedPath).getParentFile());
             return CANCELLED_RESULT;
         }
-        return importedPath;
+        return importedPath + "\n" + selection.operation.originalSourceName;
     }
 
     public String exportDocument(String operationToken, String localPath,
@@ -1314,7 +1316,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                 throw new DocumentHandoffCancelledException();
             }
             throwIfDocumentHandoffCancelled(selection.operation);
-            long existingSize = queryDocumentSize(selection.uri, cancellation);
+            long existingSize = queryDocumentSize(selection.uri, cancellation, null);
             throwIfDocumentHandoffCancelled(selection.operation);
             DocumentHandoffExportPolicy.Decision destinationDecision = DocumentHandoffExportPolicy.decide(existingSize);
             if (destinationDecision ==
@@ -2641,6 +2643,8 @@ public class AsoBMaShowActivity extends SDLActivity {
             dismissDocumentHandoffPicker(operation);
         }
 
+        // The worker can now copy while SDL renders. Only the picker owns this pause.
+        nativeDocumentPickerReturned(operationToken);
         synchronized (documentHandoffLock) {
             if (documentHandoffOperation != operation) {
                 return new DocumentSelection(
@@ -2826,7 +2830,7 @@ public class AsoBMaShowActivity extends SDLActivity {
             if (!registerDocumentHandoffIo(operation, cancellation, null)) {
                 throw new DocumentHandoffCancelledException();
             }
-            long declaredSize = queryDocumentSize(uri, cancellation);
+            long declaredSize = queryDocumentSize(uri, cancellation, operation);
             throwIfDocumentHandoffCancelled(operation);
             if (declaredSize > maxBytes) {
                 throw new IOException(
@@ -2953,19 +2957,28 @@ public class AsoBMaShowActivity extends SDLActivity {
         return candidatePath.toFile();
     }
 
-    private long queryDocumentSize(Uri uri, CancellationSignal cancellation) {
+    private long queryDocumentSize(Uri uri, CancellationSignal cancellation,
+                                   DocumentHandoffOperation receiving) {
+        String[] columns = receiving == null ? new String[] { OpenableColumns.SIZE }
+                : new String[] { OpenableColumns.SIZE, OpenableColumns.DISPLAY_NAME };
         try (Cursor cursor = getContentResolver().query(
-                uri, new String[] { OpenableColumns.SIZE }, null, null, null,
+                uri, columns, null, null, null,
                 cancellation)) {
             if (cursor != null && cursor.moveToFirst()) {
+                if (receiving != null) {
+                    int nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    String name = nameColumn < 0 ? null : cursor.getString(nameColumn);
+                    if (isValidSuggestedFileName(name)) receiving.originalSourceName = name;
+                }
                 int column = cursor.getColumnIndex(OpenableColumns.SIZE);
                 if (column >= 0 && !cursor.isNull(column)) {
                     return cursor.getLong(column);
                 }
             }
         } catch (Exception e) {
-            if (cancellation != null && cancellation.isCanceled()) {
-                return -1;
+            // Some providers accept only a size projection.
+            if (receiving != null && !cancellation.isCanceled()) {
+                return queryDocumentSize(uri, cancellation, null);
             }
         }
         return -1;

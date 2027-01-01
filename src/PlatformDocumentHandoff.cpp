@@ -1335,8 +1335,8 @@ importDocument(std::uint64_t operationToken,
   std::string bridgeResult;
   std::string originalSourceName;
 #if TARGET_OS_ANDROID
-  bridgeResult =
-      ImportAndroidDocument(operationToken, request.mimeType, request.maxBytes);
+  bridgeResult = ImportAndroidDocument(operationToken, request.mimeType,
+                                       request.maxBytes, &originalSourceName);
 #elif TARGET_OS_IOS || TARGET_OS_SIMULATOR
   bridgeResult = ImportIOSDocument(operationToken, request.mimeType,
                                    request.maxBytes, &cancellationRequested,

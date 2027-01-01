@@ -8,16 +8,33 @@ class AndroidDocumentHandoffFixture {
     static final String ERROR_PREFIX="__ERROR__:", CANCELLED_RESULT="__CANCELLED__", SUCCESS_RESULT="__OK__";
     static final DocumentHandoffRollbackCoordinator DOCUMENT_HANDOFF_ROLLBACKS =
         DocumentHandoffRollbackCoordinator.createDefault(Throwable::printStackTrace);
-    enum DocumentHandoffKind { EXPORT }
+    enum DocumentHandoffKind { IMPORT, EXPORT }
     static class Looper { static int myLooper(){return 0;} static int getMainLooper(){return 1;} }
     static class Intent {
-        static final int ACTION_CREATE_DOCUMENT=0, CATEGORY_OPENABLE=1, EXTRA_TITLE=2,
+        static final int ACTION_OPEN_DOCUMENT=1, EXTRA_MIME_TYPES=2, ACTION_CREATE_DOCUMENT=0, CATEGORY_OPENABLE=1, EXTRA_TITLE=2,
                 FLAG_GRANT_WRITE_URI_PERMISSION=4, FLAG_GRANT_READ_URI_PERMISSION=8;
         Intent(int i){} void addCategory(int i){} void setType(String s){}
-        void putExtra(int i,String s){} void addFlags(int flags){}
+        void putExtra(int i,Object s){} void addFlags(int flags){}
     }
-    static class DocumentHandoffOperation { boolean cancelled = false; }
-    static class CancellationSignal {}
+    static class DocumentHandoffOperation { boolean cancelled = false; String originalSourceName = ""; }
+    static class CancellationSignal { boolean isCanceled() { return false; } }
+    static class OpenableColumns { static final String SIZE = "size", DISPLAY_NAME = "name"; }
+    String displayName;
+    class Cursor implements AutoCloseable {
+        public boolean moveToFirst() { return true; }
+        public int getColumnIndex(String column) { return column.equals(OpenableColumns.SIZE) ? 0 : 1; }
+        public boolean isNull(int column) { return scenario.equals("unknown"); }
+        public long getLong(int column) throws IOException {
+            if (scenario.equals("short")) return 100;
+            if (scenario.equals("long")) return 1;
+            return Files.size(destination);
+        }
+        public String getString(int column) { return displayName; }
+        public void close() {}
+    }
+    Cursor query(Uri uri, String[] columns, Object a, Object b, Object c, CancellationSignal signal) {
+        return new Cursor();
+    }
     static class Uri {
         String getScheme(){return "content";}
         String getAuthority(){return "example";}
@@ -82,12 +99,6 @@ class AndroidDocumentHandoffFixture {
     }
     File createPrivateDocumentHandoffBase() { return root.toFile(); }
     AndroidDocumentHandoffFixture getContentResolver() { return this; }
-    long queryDocumentSize(Uri u, CancellationSignal signal) throws IOException {
-        if (scenario.equals("unknown")) return -1;
-        if (scenario.equals("short")) return 100;
-        if (scenario.equals("long")) return 1;
-        return Files.size(destination);
-    }
     ParcelFileDescriptor openFileDescriptor(Uri u, String mode, CancellationSignal signal) throws IOException {
         if (scenario.equals("cancel-null")) selection.operation.cancelled = true;
         if (scenario.endsWith("null")) return null;
@@ -137,6 +148,14 @@ class AndroidDocumentHandoffFixture {
                 if (valid) throw failure;
             }
             require(root.toFile().listFiles().length == 2);
+        }
+        for (String name : new String[]{"Alpha.zip", "Beta.zip", "Alpha.zip", "bad/name", "bad\nname", null}) {
+            displayName = name;
+            String staged = importDocument("1", "*/*", 1024);
+            String[] parts = staged.split("\n", -1);
+            require(parts.length == 2 && Path.of(parts[0]).getFileName().toString().equals("imported-document.zip"));
+            require(parts[1].equals(name != null && name.endsWith(".zip") ? name : ""));
+            deleteRecursively(new File(parts[0]).getParentFile());
         }
     }
     public static void main(String[] args) throws Exception {

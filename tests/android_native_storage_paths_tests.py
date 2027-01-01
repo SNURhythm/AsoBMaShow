@@ -20,6 +20,8 @@ class AndroidNativeStoragePathsTests(unittest.TestCase):
         skin = (ROOT / "src/skin/SkinStoragePaths.cpp").read_text()
         store = (ROOT / "src/skin/package/SkinPackageStore.cpp").read_text()
         methods = extract(native, "static bool prepareDocumentExport(")
+        methods += "\n" + extract(native, "struct DocumentPickerPause {") + ";"
+        methods += "\n" + extract(native, "static void splitDocumentImportName(")
         methods += "\n" + extract(native, "std::string GetAndroidExternalFilesDir()")
         methods += "\n" + extract(native, "std::string GetAndroidCacheDir()")
         methods += "\n" + extract(utils, "std::filesystem::path\nUtils::GetDocumentsPath(")
@@ -35,6 +37,9 @@ class AndroidNativeStoragePathsTests(unittest.TestCase):
 #include <fcntl.h>
 #include <iostream>
 #include <iterator>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -57,12 +62,33 @@ struct SkinStorageRoots {
   fs::path visiblePackages, privateRevisions, privateCatalog, profileOverlays;
   bool liveSources = false;
 };
+struct PlatformDirectoryImportProgress {};
+int pauses = 0;
+void RequestAndroidExternalActivityRenderPause() { ++pauses; }
+void FinishAndroidExternalActivityRenderPause() { --pauses; }
 // PRODUCTION_METHODS
 void require(bool value, const char *message) {
   if (!value) throw std::runtime_error(message);
 }
 int main(int argc, char **argv) {
   const fs::path base = fs::canonical(argv[1]);
+  {
+    DocumentPickerPause first(1);
+    DocumentPickerPause second(2);
+    DocumentPickerPause::returned("1");
+    DocumentPickerPause::returned("1");
+    require(pauses == 1, "A later picker must retain its own pause");
+    DocumentPickerPause::returned("2");
+    require(pauses == 0, "Rendering should resume before document copying finishes");
+    DocumentPickerPause cancelled(3);
+    require(pauses == 1, "A new picker pauses rendering");
+  }
+  DocumentPickerPause::returned("3");
+  require(pauses == 0, "A stale callback or cancellation released an unrelated pause");
+  std::string staged = "/private/tmp/imported-document.zip\nAlpha.zip", original;
+  splitDocumentImportName(staged, &original);
+  require(staged == "/private/tmp/imported-document.zip" && original == "Alpha.zip",
+          "Provider name must travel separately from the temporary path");
   int doc = open((base / "export").c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
   int other = open((base / "export").c_str(), O_WRONLY);
   require(doc >= 0 && other >= 0 && prepareDocumentExport(doc), "Cannot prepare an empty export");

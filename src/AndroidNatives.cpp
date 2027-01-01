@@ -180,7 +180,7 @@ std::mutex gAndroidTreeMutex;
 std::unordered_map<std::string, std::string> gTreeUrisById;
 std::mutex gExternalActivityPauseMutex;
 std::condition_variable gExternalActivityPauseCv;
-bool gExternalActivityPauseRequested = false;
+unsigned gExternalActivityPauseRequests = 0;
 bool gExternalActivityPauseAcknowledged = false;
 bool gAndroidRendererActive = false;
 bool gAndroidSurfacePauseRequested = false;
@@ -189,12 +189,44 @@ constexpr Sint32 kExternalActivityPauseWakeCode = 0x41535050;
 std::mutex gAndroidDocumentCommitMutex;
 std::unordered_map<std::string, std::function<bool()>>
     gAndroidDocumentCommitHandlers;
-struct DirectoryImportProgressBridge {
-  std::shared_ptr<PlatformDirectoryImportProgress> progress;
-  bool renderPaused = true;
+struct DocumentPickerPause {
+  std::string token;
+  struct Entry {
+    std::shared_ptr<PlatformDirectoryImportProgress> progress;
+    bool paused = true;
+  };
+  static inline std::mutex mutex;
+  static inline std::unordered_map<std::string, Entry> active;
+
+  explicit DocumentPickerPause(std::uint64_t operationToken,
+                               std::shared_ptr<PlatformDirectoryImportProgress> progress = {})
+      : token(std::to_string(operationToken)) {
+    {
+      std::lock_guard lock(mutex);
+      active.emplace(token, Entry{std::move(progress)});
+    }
+    RequestAndroidExternalActivityRenderPause();
+  }
+
+  DocumentPickerPause(const DocumentPickerPause &) = delete;
+  DocumentPickerPause &operator=(const DocumentPickerPause &) = delete;
+
+  ~DocumentPickerPause() {
+    returned(token);
+    std::lock_guard lock(mutex);
+    active.erase(token);
+  }
+
+  static void returned(const std::string &token) {
+    {
+      std::lock_guard lock(mutex);
+      const auto found = active.find(token);
+      if (found == active.end() || !found->second.paused) return;
+      found->second.paused = false;
+    }
+    FinishAndroidExternalActivityRenderPause();
+  }
 };
-std::mutex gDirectoryImportProgressMutex;
-std::unordered_map<std::string, DirectoryImportProgressBridge> gDirectoryImportProgress;
 std::mutex gAndroidImportTasksMutex;
 chart_library_tasks::ChartLibraryTaskService *gAndroidImportTasks = nullptr;
 
@@ -1552,19 +1584,28 @@ void UnregisterAndroidDocumentCommit(std::uint64_t operationToken) {
   gAndroidDocumentCommitHandlers.erase(std::to_string(operationToken));
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeDocumentPickerReturned(
+    JNIEnv *env, jclass, jstring token) {
+  DocumentPickerPause::returned(jstringToUtf8(env, token));
+}
+
+static void splitDocumentImportName(std::string &result, std::string *originalSourceName) {
+  const auto separator = result.find('\n');
+  if (!result.empty() && result.front() == '/' && separator != std::string::npos) {
+    if (originalSourceName) *originalSourceName = result.substr(separator + 1);
+    result.resize(separator);
+  }
+}
+
 std::string ImportAndroidDocument(std::uint64_t operationToken,
                                   const std::string &mimeType,
-                                  std::uint64_t maxBytes) {
-  RequestAndroidExternalActivityRenderPause();
-  struct ExternalActivityPauseReset {
-    ~ExternalActivityPauseReset() {
-      FinishAndroidExternalActivityRenderPause();
-    }
-  } externalActivityPauseReset;
-
+                                  std::uint64_t maxBytes,
+                                  std::string *originalSourceName) {
+  DocumentPickerPause pause(operationToken);
   std::string callError;
-  const auto tokenText = std::to_string(operationToken);
-  const std::string result = callActivityStringMethod2Long(
+  const auto &tokenText = pause.token;
+  std::string result = callActivityStringMethod2Long(
       "importDocument",
       "(Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;",
       tokenText.c_str(), mimeType.c_str(), static_cast<jlong>(maxBytes),
@@ -1572,6 +1613,7 @@ std::string ImportAndroidDocument(std::uint64_t operationToken,
   if (!callError.empty()) {
     return std::string(kErrorPrefix) + callError;
   }
+  splitDocumentImportName(result, originalSourceName);
   return result.empty() ? std::string(kErrorPrefix) +
                               "Android document import returned no result."
                         : result;
@@ -1708,15 +1750,10 @@ int renameAndroidSkinDirectoryWithMutationLock(int sourceParent,
 extern "C" JNIEXPORT void JNICALL
 Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeSkinDirectoryImportProgress(
     JNIEnv *env, jclass, jstring token, jlong bytes, jlong files) {
-  std::lock_guard lock(gDirectoryImportProgressMutex);
-  const auto found = gDirectoryImportProgress.find(jstringToUtf8(env, token));
-  if (found == gDirectoryImportProgress.end()) return;
+  std::lock_guard lock(DocumentPickerPause::mutex);
+  const auto found = DocumentPickerPause::active.find(jstringToUtf8(env, token));
+  if (found == DocumentPickerPause::active.end()) return;
   auto &bridge = found->second;
-  // The picker has returned. I/O continues on this worker while SDL renders.
-  if (bridge.renderPaused) {
-    bridge.renderPaused = false;
-    FinishAndroidExternalActivityRenderPause();
-  }
   if (bridge.progress) {
     bridge.progress->completedBytes.store(std::max<jlong>(0, bytes));
     bridge.progress->completedFiles.store(std::max<jlong>(0, files));
@@ -1730,23 +1767,8 @@ std::string ImportAndroidDirectory(std::uint64_t operationToken,
                                    std::uint64_t maxRegularFileBytes,
                                    std::string *originalSourceName,
                                    std::shared_ptr<PlatformDirectoryImportProgress> progress) {
-  RequestAndroidExternalActivityRenderPause();
-  const auto tokenText = std::to_string(operationToken);
-  {
-    std::lock_guard lock(gDirectoryImportProgressMutex);
-    gDirectoryImportProgress.emplace(tokenText, DirectoryImportProgressBridge{std::move(progress)});
-  }
-  struct ProgressReset {
-    const std::string &token;
-    ~ProgressReset() {
-      std::lock_guard lock(gDirectoryImportProgressMutex);
-      const auto found = gDirectoryImportProgress.find(token);
-      if (found != gDirectoryImportProgress.end()) {
-        if (found->second.renderPaused) FinishAndroidExternalActivityRenderPause();
-        gDirectoryImportProgress.erase(found);
-      }
-    }
-  } progressReset{tokenText};
+  DocumentPickerPause pause(operationToken, std::move(progress));
+  const auto &tokenText = pause.token;
   const auto limits = std::to_string(maxBytes) + "," + std::to_string(maxFiles) +
                       "," + std::to_string(maxDepth) + "," +
                       std::to_string(maxPathBytes) + "," +
@@ -1758,13 +1780,7 @@ std::string ImportAndroidDirectory(std::uint64_t operationToken,
   if (!callError.empty()) {
     return std::string(kErrorPrefix) + callError;
   }
-  const auto separator = result.find('\n');
-  if (!result.empty() && result.front() == '/' && separator != std::string::npos) {
-    if (originalSourceName) {
-      *originalSourceName = result.substr(separator + 1);
-    }
-    result.resize(separator);
-  }
+  splitDocumentImportName(result, originalSourceName);
   return result.empty() ? std::string(kErrorPrefix) +
                               "Android folder import returned no result."
                         : result;
@@ -1775,15 +1791,9 @@ std::string ExportAndroidDocument(std::uint64_t operationToken,
                                   const std::string &mimeType,
                                   const std::string &suggestedName,
                                   std::uint64_t maxBytes) {
-  RequestAndroidExternalActivityRenderPause();
-  struct ExternalActivityPauseReset {
-    ~ExternalActivityPauseReset() {
-      FinishAndroidExternalActivityRenderPause();
-    }
-  } externalActivityPauseReset;
-
+  DocumentPickerPause pause(operationToken);
   std::string callError;
-  const auto tokenText = std::to_string(operationToken);
+  const auto &tokenText = pause.token;
   const std::string pathText = pathToUtf8(localPath);
   const std::string result = callActivityStringMethod4Long(
       "exportDocument",
@@ -2469,8 +2479,7 @@ AndroidNativeMusicState GetAndroidNativeMusicState() {
 void RequestAndroidExternalActivityRenderPause() {
   {
     std::lock_guard<std::mutex> lock(gExternalActivityPauseMutex);
-    gExternalActivityPauseRequested = true;
-    gExternalActivityPauseAcknowledged = false;
+    if (gExternalActivityPauseRequests++ == 0) gExternalActivityPauseAcknowledged = false;
   }
 
   SDL_Event event{};
@@ -2489,7 +2498,7 @@ void RequestAndroidExternalActivityRenderPause() {
 void FinishAndroidExternalActivityRenderPause() {
   {
     std::lock_guard<std::mutex> lock(gExternalActivityPauseMutex);
-    gExternalActivityPauseRequested = false;
+    if (gExternalActivityPauseRequests == 0 || --gExternalActivityPauseRequests != 0) return;
   }
 
   SDL_Event event{};
@@ -2501,13 +2510,13 @@ void FinishAndroidExternalActivityRenderPause() {
 
 bool IsAndroidExternalActivityRenderPauseRequested() {
   std::lock_guard<std::mutex> lock(gExternalActivityPauseMutex);
-  return gExternalActivityPauseRequested;
+  return gExternalActivityPauseRequests != 0;
 }
 
 void NotifyAndroidExternalActivityRenderPaused() {
   {
     std::lock_guard<std::mutex> lock(gExternalActivityPauseMutex);
-    if (!gExternalActivityPauseRequested) {
+    if (gExternalActivityPauseRequests == 0) {
       return;
     }
     gExternalActivityPauseAcknowledged = true;
