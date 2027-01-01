@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -37,8 +36,6 @@ struct Runtime {
   std::chrono::steady_clock::time_point nextViewportPoll; // Main thread only.
   std::mutex viewportMutex;
   WindowSnapshot viewport;
-  std::mutex wakeMutex;
-  std::condition_variable wake;
 };
 std::mutex runtimeMutex;
 std::shared_ptr<Runtime> runtime;
@@ -136,7 +133,6 @@ int runSDLApplication(SDL_Window *window, std::function<int()> application) {
           (event.type >= SDL_EVENT_DISPLAY_FIRST && event.type <= SDL_EVENT_DISPLAY_LAST))
         updateViewport(*state, window);
       state->events.push(event, state->inputSuppressed, state->discardEvent);
-      state->wake.notify_one();
     }
     if (std::chrono::steady_clock::now() >= state->nextViewportPoll)
       updateViewport(*state, window);
@@ -241,11 +237,9 @@ bool pollApplicationEvent(SDL_Event *event) {
 bool waitApplicationEvent(SDL_Event *event, int timeoutMs) {
   const auto state = currentRuntime();
   if (!state) return SDL_WaitEventTimeout(event, timeoutMs);
-  if (pollApplicationEvent(event)) return true;
-  std::unique_lock lock(state->wakeMutex);
-  // Bound a missed notification and background shutdown latency.
-  state->wake.wait_for(lock, std::chrono::milliseconds(std::clamp(timeoutMs, 0, 16)));
-  return pollApplicationEvent(event);
+  if (!state->events.wait(currentEvent, state->work.empty() ? timeoutMs : 0)) return false;
+  if (event) *event = currentEvent.event();
+  return true;
 }
 
 bool applicationActive() {

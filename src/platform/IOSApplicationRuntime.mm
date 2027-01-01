@@ -13,7 +13,6 @@
 #import <UIKit/UIKit.h>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -32,8 +31,6 @@ struct Runtime {
   IOSWindowSnapshot viewport;
   IOSNormalizedSafeAreaInsets safeArea;
   unsigned geometryTransitions = 0; // UIKit main only; transitions may overlap.
-  std::mutex wakeMutex;
-  std::condition_variable wake;
   // Work is posted and consumed only by the application owner.
   std::deque<std::function<void()>> work;
 };
@@ -159,7 +156,6 @@ int RunIOSApplication(SDL_Window *window, std::function<int()> application) {
           state->ingressPaused.store(true, std::memory_order_release);
           SetIOSGameplayTouchInputEnabled(false);
         }
-        state->wake.notify_one();
       }
       if (std::chrono::steady_clock::now() >= state->nextViewportPoll)
         updateViewport(*state, window, false);
@@ -208,12 +204,9 @@ bool PollIOSApplicationEvent(SDL_Event *event, platform::ApplicationEventQueue::
 bool WaitIOSApplicationEvent(SDL_Event *event, int timeoutMs) {
   auto state = currentRuntime();
   if (!state) return SDL_WaitEventTimeout(event, timeoutMs);
-  if (PollIOSApplicationEvent(event)) return true;
-  std::unique_lock lock(state->wakeMutex);
-  // Main never locks wakeMutex. A missed notification can delay at most one
-  // short slice, while retaining background audio and shutdown responsiveness.
-  state->wake.wait_for(lock, std::chrono::milliseconds(std::min(timeoutMs, 16)));
-  return PollIOSApplicationEvent(event);
+  if (!state->events.wait(currentEvent, state->work.empty() ? timeoutMs : 0)) return false;
+  if (event) *event = currentEvent.event();
+  return true;
 }
 
 bool IOSApplicationActive() {

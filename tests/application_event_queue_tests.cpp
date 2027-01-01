@@ -393,6 +393,36 @@ void testDiscardCallbacksRunUnlockedForEverySuppressedOrLostEvent() {
           "discard notification lost a queued, rejected, suppressed, or oversized event");
 }
 
+void testFocusAndApplicationLifecycleRecoverIndependently() {
+  for (bool regain : {false, true}) {
+    platform::ApplicationEventQueue queue(2);
+    platform::OwnedApplicationEvent owned;
+    SDL_Event event{};
+    event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    queue.push(event);
+    require(queue.poll(owned), "initial focus event missing");
+    event.type = SDL_EVENT_KEY_UP;
+    queue.push(event);
+    queue.push(event);
+    if (regain) {
+      event.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+      queue.push(event);
+    }
+    event.type = SDL_EVENT_DID_ENTER_FOREGROUND;
+    queue.push(event);
+    event.type = SDL_EVENT_WINDOW_SHOWN;
+    queue.push(event);
+    bool gained = false, foreground = false, shown = false;
+    while (queue.poll(owned)) {
+      gained |= owned.event().type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+      foreground |= owned.event().type == SDL_EVENT_DID_ENTER_FOREGROUND;
+      shown |= owned.event().type == SDL_EVENT_WINDOW_SHOWN;
+    }
+    require(queue.takeOverflow() && gained == regain && shown && foreground,
+            "overflow lost or invented focus when application and visibility changed");
+  }
+}
+
 void testRealFocusLossRemainsDeliverableDuringRecovery() {
   platform::ApplicationEventQueue queue(1);
   platform::ApplicationEventQueue::FrameBatch frame;
@@ -532,6 +562,7 @@ int main() {
   testPayloadSurvivesSourceAndQueueMoves();
   testEdgesRemainOrderedAndOverflowPreservesLifecycleWithoutFocusLoss();
   testDiscardCallbacksRunUnlockedForEverySuppressedOrLostEvent();
+  testFocusAndApplicationLifecycleRecoverIndependently();
   testRealFocusLossRemainsDeliverableDuringRecovery();
   testExportStartDiscardsBufferedInputAndRetainsSystemState();
   testRecoveryWaitsForProducerBatchAndOwnerAcknowledgement();

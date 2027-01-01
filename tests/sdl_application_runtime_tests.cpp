@@ -62,6 +62,30 @@ void testMainDispatch() {
   }, [] { SDL_PumpEvents(); SDL_Delay(1); }, [](auto) { require(false, "unexpected worker exception"); });
   require(result == 17, "worker return value lost");
 }
+void testEventWaitHonorsDeadlineAndWakesOnQueuedInput(SDL_Window *window) {
+  using namespace std::chrono_literals;
+  require(platform::runSDLApplication(window, [] {
+    platform::onMain([] {});
+    SDL_Event event{};
+    while (platform::pollApplicationEvent(&event)) {}
+    const auto idle = std::chrono::steady_clock::now();
+    require(!platform::waitApplicationEvent(&event, 80), "idle wait returned an event");
+    require(std::chrono::steady_clock::now() - idle >= 70ms, "idle wait was capped to a gameplay slice");
+    std::thread producer([] {
+      std::this_thread::sleep_for(20ms);
+      SDL_Event foreground{};
+      foreground.type = SDL_EVENT_DID_ENTER_FOREGROUND;
+      SDL_PushEvent(&foreground);
+    });
+    const auto start = std::chrono::steady_clock::now();
+    const bool ready = platform::waitApplicationEvent(&event, 2000);
+    producer.join();
+    require(ready && event.type == SDL_EVENT_DID_ENTER_FOREGROUND &&
+            std::chrono::steady_clock::now() - start < 1s, "resume did not wake the background wait");
+    return 0;
+  }) == 0, "event wait worker failed");
+}
+
 void testRuntimeKeepsMainAliveAndOwnsPayloads(SDL_Window *window) {
   const auto main = std::this_thread::get_id();
   const auto result = platform::runSDLApplication(window, [&] {
@@ -340,6 +364,7 @@ int main() {
   testMainDispatch();
   auto *window = SDL_CreateWindow("runtime test", 320, 200, SDL_WINDOW_HIDDEN);
   require(window, SDL_GetError());
+  testEventWaitHonorsDeadlineAndWakesOnQueuedInput(window);
   testRuntimeKeepsMainAliveAndOwnsPayloads(window);
   testResizePublishesViewportBeforeEvent(window);
   testStartupInputSuppression(window);

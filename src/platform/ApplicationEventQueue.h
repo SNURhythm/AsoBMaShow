@@ -1,6 +1,7 @@
 #pragma once
 
 #include <SDL3/SDL_events.h>
+#include <condition_variable>
 #include <cstddef>
 #include <deque>
 #include <functional>
@@ -47,6 +48,8 @@ public:
     std::optional<std::size_t> remaining;
   };
   bool poll(OwnedApplicationEvent &event, FrameBatch *batch = nullptr);
+  // The single consumer sleeps until the next event, overflow or owner deadline.
+  bool wait(OwnedApplicationEvent &event, int timeoutMs);
   // The owner acknowledges after draining retained events, before processing
   // fresh input. Recovery also waits for the producer's current batch to end.
   bool takeOverflow();
@@ -64,7 +67,10 @@ private:
   void finishRecovery();
   const std::size_t capacity_;
   std::mutex mutex_;
+  std::condition_variable ready_;
   std::deque<OwnedApplicationEvent> events_;
+  std::optional<SDL_Event> focus_;
+  std::optional<SDL_Event> visibility_;
   std::optional<SDL_Event> lifecycle_;
   std::optional<SDL_Event> lowMemory_;
   std::optional<SDL_Event> quit_;

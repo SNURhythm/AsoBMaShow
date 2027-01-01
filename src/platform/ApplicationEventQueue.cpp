@@ -1,6 +1,7 @@
 #include "ApplicationEventQueue.h"
 
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
 #include <utility>
 
@@ -153,10 +154,14 @@ void ApplicationEventQueue::preserveLifecycle(const SDL_Event &event) {
     break;
   case SDL_EVENT_WINDOW_MINIMIZED:
   case SDL_EVENT_WINDOW_HIDDEN:
-  case SDL_EVENT_WINDOW_FOCUS_LOST:
   case SDL_EVENT_WINDOW_RESTORED:
   case SDL_EVENT_WINDOW_SHOWN:
+    visibility_ = event;
+    break;
+  case SDL_EVENT_WINDOW_FOCUS_LOST:
   case SDL_EVENT_WINDOW_FOCUS_GAINED:
+    focus_ = event;
+    break;
   case SDL_EVENT_WILL_ENTER_BACKGROUND:
   case SDL_EVENT_DID_ENTER_BACKGROUND:
   case SDL_EVENT_WILL_ENTER_FOREGROUND:
@@ -208,10 +213,13 @@ bool ApplicationEventQueue::push(const SDL_Event &event, bool stateOnly,
     } else if (events_.size() == capacity_) {
       recover(event, discarded);
     } else {
+      const bool wasEmpty = events_.empty();
       events_.push_back(std::move(*owned));
+      if (wasEmpty) ready_.notify_one();
       return true;
     }
   }
+  ready_.notify_one();
   if (onDiscard) {
     if (discarded) {
       for (const auto &queued : *discarded) onDiscard(queued.event());
@@ -229,6 +237,10 @@ bool ApplicationEventQueue::poll(OwnedApplicationEvent &event, FrameBatch *batch
       SDL_Event recovery{};
       if (lowMemory_) {
         recovery = *std::exchange(lowMemory_, std::nullopt);
+      } else if (focus_) {
+        recovery = *std::exchange(focus_, std::nullopt);
+      } else if (visibility_) {
+        recovery = *std::exchange(visibility_, std::nullopt);
       } else if (lifecycle_) {
         recovery = *std::exchange(lifecycle_, std::nullopt);
       } else if (quit_) {
@@ -256,6 +268,16 @@ bool ApplicationEventQueue::poll(OwnedApplicationEvent &event, FrameBatch *batch
   return true;
 }
 
+bool ApplicationEventQueue::wait(OwnedApplicationEvent &event, int timeoutMs) {
+  {
+    std::unique_lock lock(mutex_);
+    if (!ready_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this] {
+          return !events_.empty() || overflow_ || lowMemory_ || focus_ || visibility_ || lifecycle_ || quit_;
+        })) return false;
+  }
+  return poll(event);
+}
+
 bool ApplicationEventQueue::takeOverflow() {
   const std::lock_guard lock(mutex_);
   const bool overflow = std::exchange(overflow_, false);
@@ -267,7 +289,7 @@ void ApplicationEventQueue::finishRecovery() {
   // Both sides must cross the invalidated batch. Owner polling alone cannot
   // reopen admission while main is still forwarding its stale SDL backlog.
   if (recoveryDrained_ && !producerBatchActive_ && !overflow_ &&
-      !lowMemory_ && !lifecycle_ && !quit_) recovering_ = false;
+      !lowMemory_ && !focus_ && !visibility_ && !lifecycle_ && !quit_) recovering_ = false;
 }
 
 void ApplicationEventQueue::beginProducerBatch() {
