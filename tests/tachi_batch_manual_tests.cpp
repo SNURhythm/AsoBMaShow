@@ -201,6 +201,15 @@ void testOutboxCompositionGroupsAndBoundsRows() {
     many.push_back(std::move(entry));
   }
   many.back().rulesetProof.validationFingerprint = "invalid-out-of-batch-proof";
+  for (const std::size_t count : {1, 32, 64}) {
+    const auto rows = std::span(many).first(count);
+    const auto batch = ir::tachi::buildBatchManualOutboxDocument(rows);
+    auto expected = nlohmann::json::parse(prototype.payloadJson);
+    const auto single = expected.at("scores").front();
+    for (std::size_t index = 1; index < count; ++index) expected.at("scores").push_back(single);
+    expect(batch.document && batch.document->payloadJson == expected.dump(),
+           "composed JSON matches one serialization of the complete score list");
+  }
   const auto capped = ir::tachi::buildBatchManualOutboxDocument(many);
   expect(capped.document && capped.document->rowIds.size() == 64 &&
              nlohmann::json::parse(capped.document->payloadJson)
@@ -250,6 +259,25 @@ void testOutboxCompositionRejectsInvalidRowsAndSplitsByBytes() {
                  ir::tachi::BuildTachiOutboxBatchStatus::Invalid &&
              rejectedLater.rejectedRowId == 2,
          "composer identifies the malformed row once it becomes first");
+
+  auto boundary = nlohmann::json::parse(validAfterMalformed.payloadJson);
+  auto &padding = boundary.at("scores").front()["description"];
+  const std::string unicode = "한글\\\"";
+  padding = unicode;
+  auto expected = nlohmann::json::parse(validFirst.payloadJson);
+  expected.at("scores").push_back(boundary.at("scores").front());
+  const auto room = ir::tachi::kMaximumPayloadBytes - expected.dump().size();
+  for (auto bytes : {room - 1, room, room + 1}) {
+    padding = unicode + std::string(bytes, 'x');
+    validAfterMalformed.payloadJson = boundary.dump();
+    refreshProof(validAfterMalformed);
+    const std::array rows{validFirst, validAfterMalformed};
+    const auto batch = ir::tachi::buildBatchManualOutboxDocument(rows);
+    expected.at("scores").back() = boundary.at("scores").front();
+    expect(batch.document && batch.document->payloadJson ==
+               (bytes <= room ? expected.dump() : validFirst.payloadJson),
+           "the exact escaped UTF-8 byte limit includes delimiters and brackets");
+  }
 
   auto heavy = outboxEntry(validSubmission(), 1);
   auto heavyJson = nlohmann::json::parse(heavy.payloadJson);

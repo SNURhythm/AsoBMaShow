@@ -385,8 +385,7 @@ BuildTachiOutboxBatchOutcome buildBatchManualOutboxDocument(
       return invalidOutboxBatch("Tachi outbox batch is empty");
     }
 
-    nlohmann::json batchMeta;
-    nlohmann::json batchScores = nlohmann::json::array();
+    constexpr std::string_view suffix = "]}";
     std::string selectedPlaytype;
     std::vector<std::int64_t> rowIds;
     rowIds.reserve(std::min<std::size_t>(entries.size(), 64));
@@ -447,16 +446,13 @@ BuildTachiOutboxBatchOutcome buildBatchManualOutboxDocument(
 
         if (selectedPlaytype.empty()) {
           selectedPlaytype = playtypeText;
-          batchMeta = *meta;
+          payloadJson = R"({"meta":)" + meta->dump() + R"(,"scores":[)";
         } else if (playtypeText != selectedPlaytype) {
           continue;
         }
-        nlohmann::json candidateScores = batchScores;
-        candidateScores.push_back(scores->front());
-        const std::string candidatePayload = nlohmann::json{
-            {"meta", batchMeta},
-            {"scores", std::move(candidateScores)}}.dump();
-        if (candidatePayload.size() > kMaximumPayloadBytes) {
+        const auto score = scores->front().dump();
+        const std::size_t separator = rowIds.empty() ? 0 : 1;
+        if (payloadJson.size() + separator + score.size() + suffix.size() > kMaximumPayloadBytes) {
           if (rowIds.empty()) {
             return invalidOutboxBatch(
                 "Tachi outbox score exceeds the provider size limit",
@@ -464,9 +460,9 @@ BuildTachiOutboxBatchOutcome buildBatchManualOutboxDocument(
           }
           break;
         }
-        batchScores.push_back(scores->front());
+        if (separator) payloadJson.push_back(',');
+        payloadJson += score;
         rowIds.push_back(entry.id);
-        payloadJson = candidatePayload;
       } catch (...) {
         if (rowIds.empty()) {
           return invalidOutboxBatch(
@@ -479,6 +475,7 @@ BuildTachiOutboxBatchOutcome buildBatchManualOutboxDocument(
     if (rowIds.empty()) {
       return invalidOutboxBatch("Tachi outbox batch has no compatible rows");
     }
+    payloadJson += suffix;
     return {
         .status = BuildTachiOutboxBatchStatus::Built,
         .document =
