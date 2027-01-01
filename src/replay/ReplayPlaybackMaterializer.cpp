@@ -439,7 +439,9 @@ ReplayPlaybackMaterializer::materializeForConsumers(
                std::tuple{right.lane, static_cast<int>(right.control.kind), right.sequence};
       });
     }
-    if (timedLr2 && edges.empty()) return true; // Commands do not advance judgment.
+    // Commands and ownership-only changes do not advance the worker's judge.
+    // Keep the original raw-clock behavior for recordings without timing.
+    if (timeline && edges.empty()) return true;
     if (timeline && timeline->activationSongTimeMicros &&
         transitions.front().songTimeMicros < *timeline->activationSongTimeMicros) {
       for (const auto &edge : edges) {

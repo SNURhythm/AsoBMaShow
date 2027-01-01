@@ -1306,6 +1306,17 @@ void testRecordedJudgementUpdates() {
                    played.replayData->events.front().songTimeMicros == shift &&
                    played.replayData->events[1].songTimeMicros == 10'000,
                "Beatoraja activates at raw time and judges delayed inputs before a miss");
+        delayed.playback.judgementTimeline->activationSongTimeMicros = 0;
+        const LogicalControl start{.kind = LogicalControlKind::Start, .lane = -1};
+        delayed.playback.input.insert(delayed.playback.input.begin(), {
+            {.songTimeMicros = 220'000, .control = start, .pressed = true},
+            {.songTimeMicros = 240'000, .control = start}});
+        const auto withCommand = ReplayPlaybackMaterializer::materializeForConsumers(
+            delayed, *saved, chart);
+        expect(withCommand.judgedResult && withCommand.judgedResult->score.score == 2 &&
+                   withCommand.replayData && !withCommand.replayData->events.empty() &&
+                   withCommand.replayData->events.front().songTimeMicros == shift,
+               "a recorded START command cannot advance judgment before a compensated hit");
       }
     }
     if (test == Case::Guide) {
