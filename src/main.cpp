@@ -316,6 +316,34 @@ void getIOSMetalDrawableSize(SDL_Window *window, int logicalW, int logicalH,
 }
 #endif
 
+bool publishWindowGeometry(int &renderWidth, int &renderHeight) {
+  int logicalWidth = 0, logicalHeight = 0;
+  platform::windowSize(s_window, &logicalWidth, &logicalHeight);
+  if (logicalWidth <= 0 || logicalHeight <= 0) return false;
+#if TARGET_OS_IPHONE
+  getIOSMetalDrawableSize(s_window, logicalWidth, logicalHeight, renderWidth, renderHeight);
+#else
+  getWindowDrawableSize(s_window, logicalWidth, logicalHeight, renderWidth, renderHeight);
+#endif
+  if (renderWidth <= 0 || renderHeight <= 0) return false;
+  rendering::widthScale = static_cast<float>(renderWidth) / static_cast<float>(logicalWidth);
+  rendering::heightScale = static_cast<float>(renderHeight) / static_cast<float>(logicalHeight);
+  rendering::updateUIScale(renderWidth, renderHeight);
+  return true;
+}
+
+#if TARGET_OS_IPHONE
+bool refreshIOSStartupDrawable() {
+  if (!IOSApplicationActive()) return false;
+  const int previousWidth = rendering::render_width, previousHeight = rendering::render_height;
+  int width = 0, height = 0;
+  if (!publishWindowGeometry(width, height)) return false;
+  if (previousWidth != width || previousHeight != height)
+    bgfx::reset(width, height, s_bgfxResetFlags);
+  return true;
+}
+#endif
+
 } // namespace
 
 // static rendering::PosColorVertex cubeVertices[] = {
@@ -864,6 +892,9 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
   });
 #endif
 #if TARGET_OS_IPHONE
+  // Recovery may have consumed the last rotation event before any scene
+  // existed. Reconcile once now or on the first active owner turn.
+  const bool startupViewportPending = !refreshIOSStartupDrawable();
   platform::IOSSceneMetalPolicy iosSceneMetal;
   context.requestImprovedFramePacing = [&] {
     const auto state = GetIOSPresentationState();
@@ -1023,23 +1054,11 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
             std::move(lifetime),
             [&context, &activeBgfxResetFlags, &presentationOrientation](
                 std::uint32_t resetFlags, std::string &syncError) {
-              int logicalWidth = 0;
-              int logicalHeight = 0;
-              int renderWidth = 0;
-              int renderHeight = 0;
-              platform::windowSize(s_window, &logicalWidth, &logicalHeight);
-              getWindowDrawableSize(s_window, logicalWidth, logicalHeight,
-                                    renderWidth, renderHeight);
-              if (logicalWidth <= 0 || logicalHeight <= 0 || renderWidth <= 0 ||
-                  renderHeight <= 0) {
+              int renderWidth = 0, renderHeight = 0;
+              if (!publishWindowGeometry(renderWidth, renderHeight)) {
                 syncError = "The display produced an invalid drawable size.";
                 return false;
               }
-              rendering::widthScale = static_cast<float>(renderWidth) /
-                                      static_cast<float>(logicalWidth);
-              rendering::heightScale = static_cast<float>(renderHeight) /
-                                       static_cast<float>(logicalHeight);
-              rendering::updateUIScale(renderWidth, renderHeight);
               // Startup VSync may observe the OS rotation before its resize
               // event. Publish the matching profile while skins can prepare
               // in the menu, before gameplay locks the current orientation.
@@ -1090,7 +1109,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
   }, [&iosSceneMetal] { iosSceneMetal.displayStalled(); });
   platform::IOSPreparedFrame iosPreparedFrame;
   std::uint64_t lastUiPresentationGeneration = 0;
-  bool iosViewportRestorePending = false;
+  bool iosViewportRestorePending = startupViewportPending;
   const auto submitIOSFrame = [](bool discard) {
     if (discard) video::MetalDisplayLink::pauseCurrent();
     bgfx::frame(discard ? BGFX_FRAME_DISCARD : BGFX_FRAME_NONE);

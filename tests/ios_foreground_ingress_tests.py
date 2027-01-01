@@ -163,3 +163,85 @@ if has_generation:
     assert runtime_source.index("state->events.push(event") < pump_end
     assert "completedPumpLifecycleGeneration.load(std::memory_order_acquire)" in runtime_source
 print("iOS input rejects lifecycle generations not consumed by the rendered owner pass")
+
+# The last size event can be consumed by storage recovery. Both the initial
+# scene and later AA resets must sample the same fullscreen Metal geometry.
+start = source.index("std::uint32_t resetFlags, std::string &syncError) {")
+display = source[source.index("int renderWidth", start):source.index("// Startup VSync", start)]
+geometry = r'''
+#include "platform/IOSDrawableSize.h"
+#include "settings/PresentationOrientationState.h"
+#include <cassert>
+#include <string>
+#define TARGET_OS_IPHONE 1
+#define APP_DEBUG_LOG(...)
+struct SDL_Window {} window;
+SDL_Window *s_window = &window;
+void *s_iosMetalLayer = s_window;
+int s_bgfxResetFlags = 7;
+bool active = true, fullscreen = true;
+bool IOSApplicationActive() { return active; }
+int logicalW = 970, logicalH = 1408, layerW, layerH;
+namespace platform {
+void windowSize(SDL_Window *, int *w, int *h) { *w = logicalW; *h = logicalH; }
+void windowSizeInPixels(SDL_Window *, int *w, int *h) { *w = logicalW * 2; *h = logicalH * 2; }
+}
+namespace rendering {
+int render_width = 1668, render_height = 2420;
+float widthScale, heightScale;
+void updateUIScale(int w, int h) { render_width = w; render_height = h; }
+}
+namespace bgfx {
+int resets = 0;
+void reset(int w, int h, int flags) {
+  assert(w == layerW && h == layerH && flags == s_bgfxResetFlags);
+  ++resets;
+}
+}
+void getWindowDrawableSize(SDL_Window *, int, int, int &, int &) { assert(false); }
+bool GetIOSPreferredFullscreenDrawableSize(int w, int h, int lw, int lh, int &outW, int &outH) {
+  auto size = ios_drawable::fullscreenNativeSize({w,h}, {lw,lh}, {logicalW,logicalH}, {1668,2420}, fullscreen);
+  outW = size.width;
+  outH = size.height;
+  return true;
+}
+bool SetIOSMetalLayerDrawableSize(void *, int w, int h) { layerW = w; layerH = h; return true; }
+METHODS
+bool changeAntialiasing() {
+  std::string syncError;
+  DISPLAY
+  return true;
+}
+int main() {
+  using namespace rendering;
+  for (int i = 0; i < 2; ++i) {
+    assert(changeAntialiasing());
+    assert(render_width == 1668 && render_height == 2420 && layerW == 1668 && layerH == 2420);
+  }
+  logicalW = 1408;
+  logicalH = 970;
+  active = false;
+  assert(!refreshIOSStartupDrawable() && bgfx::resets == 0);
+  active = true;
+  assert(refreshIOSStartupDrawable() && bgfx::resets == 1);
+  player_settings::PresentationOrientationState orientation;
+  orientation.updateViewport(render_width, render_height);
+  assert(orientation.orientation() == player_settings::PresentationOrientation::Landscape);
+  assert(render_width == 2420 && render_height == 1668);
+  assert(widthScale == 2420.f / 1408 && heightScale == 1668.f / 970);
+  fullscreen = false;
+  logicalW = 500;
+  logicalH = 800;
+  assert(changeAntialiasing() && layerW == 1000 && layerH == 1600);
+}
+'''
+methods = [extract(source, signature) for signature in
+           ("void getIOSMetalDrawableSize(", "bool publishWindowGeometry(", "bool refreshIOSStartupDrawable(")]
+with tempfile.TemporaryDirectory(prefix="ios-startup-drawable-") as directory:
+    cpp = Path(directory) / "geometry.cpp"
+    binary = Path(directory) / ("geometry" + compiler.executable_suffix)
+    cpp.write_text(geometry.replace("METHODS", "\n".join(methods)).replace("DISPLAY", display))
+    compiler.build([cpp], binary, directory, includes=[root / "src"])
+    subprocess.run([str(binary)], check=True)
+assert source.index("!refreshIOSStartupDrawable()") < source.index("presentationOrientation.updateViewport(")
+print("iOS startup rotation and display resets retain Metal drawable size")
