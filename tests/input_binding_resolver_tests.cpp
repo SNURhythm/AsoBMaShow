@@ -1,5 +1,6 @@
 #include "input/InputBindingResolver.h"
 
+#include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_scancode.h>
 
 #include <cmath>
@@ -352,6 +353,50 @@ void testHatDirections() {
                     "centered hat right release");
 }
 
+void testCompleteHatSamplesResolveInOneBatch() {
+  using Direction = input::ControlDirection;
+  for (bool reverse : {false, true}) {
+    for (bool scratch : {false, true}) {
+      const auto up = scratch ? scratchClockwise() : lane(4);
+      const auto down = scratch ? scratchCounterClockwise() : lane(4);
+      InputProfile profile{.bindings = {
+          binding("up", {1, 7}, up, hatControl("hat", 0, Direction::Up)),
+          binding("down", {1, 7}, down, hatControl("hat", 0, Direction::Down)),
+          binding("any", {1, 7}, lane(5), hatControl("hat", 0, Direction::Any))}};
+      Recorder recorder;
+      InputBindingResolver resolver(profile, {{1, 7}}, recorder.callbacks());
+      const auto sample = [&](int mask, Direction direction, bool pressed) {
+        auto value = hatEvent("hat", 0, direction, pressed);
+        value.hatState = mask;
+        resolver.consume(value);
+      };
+      const int from = reverse ? SDL_HAT_DOWN : SDL_HAT_UP;
+      const int to = reverse ? SDL_HAT_UP : SDL_HAT_DOWN;
+      const auto first = reverse ? Direction::Down : Direction::Up;
+      const auto second = reverse ? Direction::Up : Direction::Down;
+      sample(from, first, true);
+      sample(from | SDL_HAT_RIGHT, Direction::Right, true);
+      sample(from, Direction::Right, false);
+      sample(to, Direction::Up, reverse);
+      sample(to, Direction::Down, !reverse);
+      require(recorder.batches.size() == (scratch ? 2U : 1U),
+              "hat reversal never retriggers a shared lane or an Any binding");
+      if (scratch) {
+        const auto &batch = recorder.batches.back();
+        require(batch.size() == 2 && !batch[0].pressed && batch[1].pressed &&
+                    batch[0].action == (reverse ? down : up) &&
+                    batch[1].action == (reverse ? up : down),
+                "scratch reversal is one release/press batch in either direction");
+      }
+      sample(SDL_HAT_CENTERED, second, false);
+      sample(from, first, true);
+      require(recorder.batches.size() == (scratch ? 4U : 3U) &&
+                  recorder.batches.back().size() == 2,
+              "a real neutral position releases every owner and allows a new press");
+    }
+  }
+}
+
 void testAnyHatBindingTracksEveryHeldDirection() {
   InputProfile profile{
       .bindings = {
@@ -536,6 +581,7 @@ int main() {
     testAxisInversion();
     testAxisDirectionsReverseInOneBatch();
     testHatDirections();
+    testCompleteHatSamplesResolveInOneBatch();
     testAnyHatBindingTracksEveryHeldDirection();
     testNegativeAxisDeadZoneAndHysteresis();
     testMidiControlThresholdAndHysteresis();

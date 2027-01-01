@@ -1432,6 +1432,9 @@ void testRealtimeSdlTranslationDoesNotWaitForRegistryDispatch() {
                  input::ControlDirection::Right &&
              translatedHat[0].normalizedValue == 1.0F &&
              translatedHat[1].normalizedValue == 1.0F &&
+             translatedHat[0].hatState == (SDL_HAT_UP | SDL_HAT_RIGHT) &&
+             translatedHat[1].hatState == translatedHat[0].hatState &&
+             translatedHatRelease[0].hatState == SDL_HAT_RIGHT &&
              translatedHat[0].timestampDomain ==
                  input::InputTimestampDomain::SdlTicks &&
              translatedHatReleaseCount == 1 &&
@@ -1487,6 +1490,10 @@ void testSdlRawJoystickButtonsAxesAndHatEdges() {
          "raw joystick button and positive axis endpoint are preserved");
   expect(
       inputEvents.size() == 6 &&
+          inputEvents[2].hatState == diagonal.jhat.value &&
+          inputEvents[3].hatState == diagonal.jhat.value &&
+          inputEvents[4].hatState == SDL_HAT_CENTERED &&
+          inputEvents[5].hatState == SDL_HAT_CENTERED &&
           inputEvents[2].control.direction == input::ControlDirection::Up &&
           inputEvents[2].normalizedValue == 1.0F &&
           inputEvents[3].control.direction == input::ControlDirection::Right &&

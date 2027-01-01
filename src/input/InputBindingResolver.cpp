@@ -1,5 +1,6 @@
 #include "InputBindingResolver.h"
 
+#include <SDL3/SDL_joystick.h>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -7,7 +8,8 @@
 namespace {
 
 bool controlsShareEventSource(const input::PhysicalControl &binding,
-                              const input::PhysicalControl &event) {
+                              const input::PhysicalInputEvent &sample) {
+  const auto &event = sample.control;
   if (binding.deviceId != event.deviceId ||
       binding.deviceClass != event.deviceClass || binding.kind != event.kind ||
       binding.index != event.index) {
@@ -17,11 +19,23 @@ bool controlsShareEventSource(const input::PhysicalControl &binding,
     return true;
   }
   if (binding.kind == input::ControlKind::Hat &&
-      event.direction == input::ControlDirection::Any) {
+      (sample.hatState || event.direction == input::ControlDirection::Any)) {
     return true;
   }
   return binding.direction == input::ControlDirection::Any ||
          binding.direction == event.direction;
+}
+
+bool hatDirectionHeld(std::uint8_t state, input::ControlDirection direction) {
+  using Direction = input::ControlDirection;
+  switch (direction) {
+  case Direction::Any: return state != SDL_HAT_CENTERED;
+  case Direction::Up: return (state & SDL_HAT_UP) != 0;
+  case Direction::Right: return (state & SDL_HAT_RIGHT) != 0;
+  case Direction::Down: return (state & SDL_HAT_DOWN) != 0;
+  case Direction::Left: return (state & SDL_HAT_LEFT) != 0;
+  default: return false;
+  }
 }
 
 float removeDeadZone(float value, float deadZone) {
@@ -37,6 +51,9 @@ float removeDeadZone(float value, float deadZone) {
 
 float bindingValue(const input::InputBinding &binding,
                    const input::PhysicalInputEvent &event) {
+  if (binding.control.kind == input::ControlKind::Hat && event.hatState) {
+    return hatDirectionHeld(*event.hatState, binding.control.direction) ? 1.0f : 0.0f;
+  }
   float value = std::clamp(event.normalizedValue, -1.0f, 1.0f);
   if (binding.inverted) {
     value = -value;
@@ -103,7 +120,7 @@ void InputBindingResolver::consume(const input::PhysicalInputEvent &event) {
   for (std::size_t index = 0; index < profile_.bindings.size(); ++index) {
     const auto &binding = profile_.bindings[index];
     if (!scopeIsActive(binding.scope) ||
-        !controlsShareEventSource(binding.control, event.control)) {
+        !controlsShareEventSource(binding.control, event)) {
       continue;
     }
 
@@ -113,7 +130,18 @@ void InputBindingResolver::consume(const input::PhysicalInputEvent &event) {
                                        : value >= binding.activationThreshold;
     if (binding.control.kind == input::ControlKind::Hat &&
         binding.control.direction == input::ControlDirection::Any) {
-      if (event.control.direction == input::ControlDirection::Any) {
+      if (event.hatState) {
+        using Direction = input::ControlDirection;
+        physicalState.activeHatDirections.erase(Direction::Any);
+        for (const auto direction : {Direction::Up, Direction::Right,
+                                     Direction::Down, Direction::Left}) {
+          if (hatDirectionHeld(*event.hatState, direction)) {
+            physicalState.activeHatDirections.insert(direction);
+          } else {
+            physicalState.activeHatDirections.erase(direction);
+          }
+        }
+      } else if (event.control.direction == input::ControlDirection::Any) {
         if (active) {
           physicalState.activeHatDirections.insert(
               input::ControlDirection::Any);

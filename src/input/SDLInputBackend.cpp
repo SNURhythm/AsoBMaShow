@@ -809,7 +809,8 @@ std::size_t SDLInputBackend::translateRealtimeInputsUnclaimed(
         .rawValue = pressed ? 1.0 : 0.0,
         .normalizedValue = pressed ? 1.0F : 0.0F,
         .timestampMicros = toMicros(event.jhat.timestamp),
-        .timestampDomain = input::InputTimestampDomain::SdlTicks};
+        .timestampDomain = input::InputTimestampDomain::SdlTicks,
+        .hatState = event.jhat.value};
   }
   return count;
 }
@@ -1083,7 +1084,7 @@ void SDLInputBackend::publishHat(DeviceRecord &device, int hat, Uint8 value,
                   .rawValue = pressed ? 1.0 : 0.0,
                   .normalizedValue = pressed ? 1.0F : 0.0F,
                   .timestampMicros = toMicros(timestamp),
-                  .timestampDomain =
-                      input::InputTimestampDomain::SdlTicks});
+                  .timestampDomain = input::InputTimestampDomain::SdlTicks,
+                  .hatState = value});
   }
 }

@@ -6,6 +6,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -132,6 +133,10 @@ struct PhysicalInputEvent {
   float normalizedValue = 0.0f;
   std::uint64_t timestampMicros = 0;
   InputTimestampDomain timestampDomain = InputTimestampDomain::SteadyClock;
+  // SDL emits a complete hat position. Keep it alongside each direction
+  // edge so capture can identify the edge and gameplay can resolve the
+  // complete change atomically, even for a diagonal or a reversal.
+  std::optional<std::uint8_t> hatState;
 };
 
 struct LogicalInputTransition {
