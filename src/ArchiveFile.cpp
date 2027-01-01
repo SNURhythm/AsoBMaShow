@@ -5,6 +5,7 @@
 #include "archive/CacheFile.h"
 #include "archive/TemporaryCache.h"
 #include "archive/UnzipOutput.h"
+#include "archive/UnzipRecoveryIndex.h"
 #include "archive/IndexBuildCoordinator.h"
 #include "archive/MediaLookup.h"
 #include "ArchiveSourceIdentity.h"
@@ -8625,6 +8626,27 @@ std::filesystem::path archiveCacheRoot() {
 }
 
 } // namespace
+
+UnzipEntryCheck makeUnzipEntryCheck(const std::filesystem::path &archivePath,
+                                     const std::function<bool()> &checkpoint) {
+  const auto index = cachedIndexForArchive(archivePath, nullptr, checkpoint);
+  if (!index) return {};
+  // Reuse the exact lookup. Implicit parents need a separate directory
+  // check because many ZIPs include only file records.
+  std::unordered_set<std::filesystem::path> directories;
+  std::size_t visited = 0;
+  for (const auto &entry : index->entries) {
+    if ((visited++ % 64) == 0 && checkpoint && !checkpoint()) return {};
+    auto parent = entry.directory && entry.path.has_filename() ? entry.path : entry.path.parent_path();
+    while (!parent.empty() && directories.insert(parent).second) parent = parent.parent_path();
+  }
+  return [index, directories = std::move(directories)](
+      const std::filesystem::path &relative, std::optional<std::uintmax_t> size) {
+    if (!size) return directories.contains(relative);
+    const auto *entry = findIndexedEntry(*index, relative);
+    return entry && entry->path == relative && *size <= entry->size;
+  };
+}
 
 bool unzipFolderHasMatchingIncompleteMarker(
     const std::filesystem::path &outputFolder,

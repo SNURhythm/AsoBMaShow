@@ -529,7 +529,9 @@ void cancelledRetryKeepsItsCompletedFolder() {
   const auto retry = ArchiveUnzipOperation::Run(record, fixture.repository, {});
   assert(retry.success && retry.outputFolder != partial && session->CountAllChartMeta() == 16);
   const auto marker = partial / ".asobmashow_unzip_incomplete";
-  for (int i = 0; i < 32; ++i) std::ofstream(partial / ("part-" + std::to_string(i))) << "data";
+  // Empty reservations are valid after an interrupted extraction.
+  for (int i = 0; i < 16; ++i)
+    std::ofstream(partial / "song" / ("chart" + std::to_string(i) + ".bms"), std::ios::app);
   const auto count = [&] {
     return std::distance(fs::recursive_directory_iterator(partial), fs::recursive_directory_iterator{});
   };
@@ -548,6 +550,26 @@ void cancelledRetryKeepsItsCompletedFolder() {
   });
   assert(final.success && final.reusedCompletedFolder && final.outputFolder == retry.outputFolder && fraction == 1);
   assert(session->CountAllChartMeta() == 16 && fs::exists(record.meta.BmsPath));
+}
+
+void foreignFilesPreserveIncompleteOutput() {
+  namespace fs = std::filesystem;
+  Fixture fixture;
+  const auto original = fixture.indexedArchive("a.zip", 4);
+  runCrashingChild(fixture.root, "partial");
+  auto session = fixture.repository.OpenSession();
+  const auto record = session->LoadUnzipRecovery()->front();
+  const auto chart = record.outputFolder / "song/chart0.bms";
+  const auto external = record.outputFolder / "song/user-added.txt";
+  std::ofstream(external) << "retain me";
+  const auto chartBytes = fs::file_size(chart);
+  assert(!archive_unzip_recovery::recover(*session).completed);
+  assert(fs::file_size(external) == 9 && fs::file_size(chart) == chartBytes);
+  fs::remove(external);
+  std::ofstream(chart, std::ios::app) << std::string(4096, 'x');
+  assert(!archive_unzip_recovery::recover(*session).completed);
+  assert(fs::file_size(chart) == chartBytes + 4096 && session->LoadUnzipRecovery()->size() == 1);
+  assert(fs::exists(original.meta.BmsPath));
 }
 
 void replacementArchivePreservesIncompleteOutput() {
@@ -2237,6 +2259,7 @@ int main(int argc, char **argv) {
   reusingOutputsReconcilesOnlyChangedCharts();
   cancelledRetryKeepsItsCompletedFolder();
   replacementArchivePreservesIncompleteOutput();
+  foreignFilesPreserveIncompleteOutput();
   singleSuccessfulIndexAcknowledgesRecovery(false);
   singleSuccessfulIndexAcknowledgesRecovery(true);
   singleJournalFailurePreventsOutputCreation();

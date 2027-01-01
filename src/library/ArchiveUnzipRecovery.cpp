@@ -1,5 +1,6 @@
 #include "ArchiveUnzipRecovery.h"
 #include "../ArchiveFile.h"
+#include "../archive/UnzipRecoveryIndex.h"
 #include "../ArchiveSourceIdentity.h"
 
 #include <chrono>
@@ -50,6 +51,40 @@ Cleanup removeIncompleteOutput(const ArchiveUnzipRecoveryRecord &record,
     error.clear();
     return Cleanup::Complete;
   };
+  // An ownership marker does not cover files a user added later. Validate
+  // the whole remaining tree against the borrowed metadata before removing
+  // anything. Recheck each entry in the removal pass as well.
+  bool interrupted = false;
+  const auto proceed = [&] {
+    if (stop.stop_requested() || (checkpoint && !checkpoint())) interrupted = true;
+    return !interrupted;
+  };
+  archive_file::UnzipEntryCheck matches;
+  const auto belongs = [&](const fs::path &path, const fs::file_status &status) {
+    if (path == marker) return true;
+    if (path == root / ".asobmashow_unzip_complete") {
+      const auto checked = verify();
+      interrupted |= checked == Cleanup::Interrupted;
+      return checked == Cleanup::Complete;
+    }
+    if (!matches) matches = archive_file::makeUnzipEntryCheck(record.archivePath, proceed);
+    if (!matches) return false;
+    const auto relative = path.lexically_relative(root);
+    if (fs::is_directory(status)) return matches(relative, std::nullopt);
+    if (!fs::is_regular_file(status)) return false;
+    const auto size = fs::file_size(path, error);
+    return !error && matches(relative, size);
+  };
+  auto checked = verify();
+  if (checked != Cleanup::Complete) return checked;
+  std::size_t inspected = 0;
+  for (fs::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
+    if ((inspected++ % 8) == 0 && !proceed()) return Cleanup::Interrupted;
+    const auto status = it->symlink_status(error);
+    if (error || !belongs(it->path(), status))
+      return interrupted ? Cleanup::Interrupted : Cleanup::Pending;
+  }
+  if (error) return Cleanup::Pending;
   // Iterate in post-order with one cursor per level. Never follow a link or
   // remove the ownership marker while there are still payloads to clean up.
   struct Level { fs::path directory; fs::directory_iterator cursor; };
@@ -72,7 +107,8 @@ Cleanup removeIncompleteOutput(const ArchiveUnzipRecoveryRecord &record,
     level.cursor.increment(error);
     if (error || path == marker) continue;
     const auto status = fs::symlink_status(path, error);
-    if (error) break;
+    if (error || !belongs(path, status))
+      return interrupted ? Cleanup::Interrupted : Cleanup::Pending;
     if (fs::is_directory(status)) stack.push_back({path, fs::directory_iterator(path, error)});
     else fs::remove(path, error);
   }
