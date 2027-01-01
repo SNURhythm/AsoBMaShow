@@ -1786,6 +1786,10 @@ void testRawExactFolderKeepsNonpreferredDuplicate() {
   session->QueryChartMeta(query, records);
   assert(records.size() == 1);
   assert(records.front().meta.BmsPath == preferred.BmsPath);
+  assert(session->CountChartMeta({}) == 1);
+  assert(session->CountAllChartMeta() == 2);
+  const auto totals = session->LoadFolderClearDataByLongNoteMode({}, {});
+  assert(totals.clearMarkCounts[1].at("all").at(-1) == 1);
 
   records.clear();
   query.exactFolder = duplicate.Folder;

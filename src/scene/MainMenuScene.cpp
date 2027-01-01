@@ -3159,7 +3159,7 @@ void MainMenuScene::reloadFolderItems(bool preserveViewState) {
       folderMetadataCache.libraryRevision != currentLibraryRevision) {
     folderMetadataCache = LibraryFolderMetadataCache{};
     folderMetadataCache.libraryRevision = currentLibraryRevision;
-    folderMetadataCache.allSongCount = chartSession->CountAllChartMeta();
+    folderMetadataCache.allSongCount = chartSession->CountChartMeta({});
     folderMetadataCache.favoriteCount = chartSession->CountFavoriteCharts();
     folderMetadataCache.solidArchiveCount = chartSession->CountSolidArchives();
     folderMetadataCache.tables = chartSession->SelectDifficultyTables();
@@ -4233,6 +4233,11 @@ void MainMenuScene::reloadChartList(bool preserveViewState) {
     restoredSelectedIndex = 0;
   } else if (randomSelectedIndex < 0) {
     restoredSelectedIndex = findPathNear(previousSelectedPath, previousSelectedIndex);
+    if (selectedChartRecord && pathMatches(restoredSelectedIndex, previousSelectedPath)) {
+      // A file may have been replaced in place. Keep an off-list selection,
+      // but refresh a restored row without triggering the preview callback.
+      selectedChartRecord = recyclerView->get(restoredSelectedIndex);
+    }
   }
 
   // A manual move, even away and back, revokes automatic scroll and preview.

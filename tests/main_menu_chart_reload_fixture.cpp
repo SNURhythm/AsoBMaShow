@@ -217,8 +217,10 @@ struct MainMenuScene {
   void openChartGoals(std::optional<ChartMetaRecord>, std::optional<int>, bool recommended) { openedRecommendations = recommended; }
   void defer(std::function<bool()> callback, int, bool) { callback(); }
   struct Details { std::filesystem::path path;
+    std::string sha256;
     void setChart(const ChartMetaRecord *record, const auto &, int, const std::string &, std::optional<int>) {
       path=record ? record->meta.BmsPath : std::filesystem::path{};
+      sha256=record ? record->meta.SHA256 : "";
     }
   } details;
   Details *chartDetailsView_=&details;
@@ -391,6 +393,27 @@ void checkDownloadReload() {
 }
 int main() {
   checkDownloadReload();
+  {
+    MainMenuScene scene;
+    ChartMetaRecord selected;
+    selected.meta.BmsPath = "same.bms";
+    selected.meta.Title = "Old";
+    selected.meta.SHA256 = std::string(64, 'a');
+    scene.chartSession->rows = {selected};
+    scene.reloadChartList();
+    scene.list.selectedIndex = 0;
+    scene.selectedChartRecord = selected;
+    auto &replacement = scene.chartSession->rows[0];
+    replacement.meta.Title = "New";
+    replacement.meta.SHA256 = std::string(64, 'b');
+    scene.requestLibraryReload(true);
+    scene.applyPendingUiUpdates();
+    assert(scene.list.selectedIndex == 0 && scene.list.scrollOffset == 0);
+    assert(scene.list.get(0).meta.Title == "New");
+    assert(scene.selectedRecordSnapshot()->meta.SHA256 == replacement.meta.SHA256);
+    assert(scene.details.sha256 == replacement.meta.SHA256);
+    assert(scene.previewPath.empty());
+  }
   {
     MainMenuScene scene;
     scene.activeFolder.type = MainMenuScene::LibraryFolderItem::Type::Goals;
