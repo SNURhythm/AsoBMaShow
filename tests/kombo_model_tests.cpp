@@ -393,6 +393,20 @@ int main() {
   CHECK(bank.days.at(21003).config.dailyGoal == 500);
   advance(bank, 21000); // A clock rollback cannot reroll today's assignments.
   CHECK(bank.days.rbegin()->first == 21003);
+  CHECK(summary(bank).day == 21000 && summary(bank).weeklyPoints == 10);
+  auto adjustedToday = bank.days.at(21000).assignments[0].requirement;
+  adjustedToday.name = "Adjusted after rollback";
+  adjustAssignment(bank, adjustedToday, 21000);
+  CHECK(bank.days.at(21000).points == 10 && bank.days.at(21003).config.dailyGoal == 500);
+  advance(bank, 21003);
+  CHECK(bank.freezes == 2 && summary(bank).day == 21003);
+  auto stepped = bank;
+  for (int i = 1; i <= 730; ++i) advance(stepped, 21003 + i);
+  advance(bank, 21003 + 730);
+  CHECK(bank.currentKombo == stepped.currentKombo && bank.bestKombo == stepped.bestKombo &&
+        bank.savings == stepped.savings && bank.freezes == stepped.freezes &&
+        bank.freezePurchases == stepped.freezePurchases && bank.milestones == stepped.milestones);
+  for (const auto &[id, day] : bank.days) CHECK(day.frozen == stepped.days.at(id).frozen);
 
   State recovered;
   configure(recovered, config(10, 200), 21500);

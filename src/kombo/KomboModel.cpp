@@ -257,27 +257,33 @@ bool matches(const Assignment &a, const Play &p) {
   return eligible(a, p) && meetsTargets(a, p.lamp, p.score, p.maxScore);
 }
 void advance(State &s, DayId day) {
+  s.displayDay = day;
   if (s.configurations.empty()) return;
   if (!s.days.empty() && day <= s.days.rbegin()->first) return;
   const DayId first = s.days.empty() ? s.configurations.begin()->first : s.days.rbegin()->first + 1;
   if (day < first) return;
-  if (day - first > 36600) throw std::invalid_argument("System date is too far from the last kombo day.");
-  for (DayId id = first; id <= day; ++id) {
+  if (static_cast<std::int64_t>(day) - first > 36600)
+    throw std::invalid_argument("System date is too far from the last kombo day.");
+  for (DayId id = first;; ++id) {
     if (!s.days.empty()) {
       auto &previous = s.days.rbegin()->second;
-      if (!previous.played && !previous.frozen && s.currentKombo > 0 && s.freezes > 0) {
-        --s.freezes;
-        previous.frozen = true;
+      if (!previous.played && !previous.frozen && s.currentKombo > 0) {
+        if (s.freezes > 0) {
+          --s.freezes;
+          previous.frozen = true;
+        } else {
+          // A late save cannot undo purchases after an earlier break.
+          s.currentKombo = 0;
+          s.freezePurchases = 0;
+        }
       }
     }
     s.days.emplace(id, newDay(configurationFor(s, id)));
-    // Only closing a new day can break the current kombo and reset prices.
-    // Late saves may move an old gap during recompute, but cannot break a new
-    // kombo or undo purchases made after the original break.
-    const int before = s.currentKombo;
-    recompute(s);
-    if (before > 0 && s.currentKombo == 0) s.freezePurchases = 0;
+    if (id == day) break;
   }
+  // Only freeze use and prices depend on each closing day. Rebuild the
+  // weekly, monthly and lifetime totals once after the gap has been filled.
+  recompute(s);
 }
 DayId configure(State &s, const Config &config, DayId day) {
   auto routine = config;
@@ -295,7 +301,7 @@ void adjustAssignment(State &s, const Assignment &replacement, DayId dayId) {
   if (isGoalsAssignment(replacement))
     throw std::invalid_argument("Change the Goals quota in tomorrow's routine.");
   advance(s, dayId);
-  if (s.days.empty() || s.days.rbegin()->first != dayId)
+  if (!s.days.contains(dayId))
     throw std::invalid_argument("Only today's assignments can be adjusted.");
   auto &day = s.days.at(dayId);
   auto found = std::find_if(day.assignments.begin(), day.assignments.end(),
@@ -323,7 +329,7 @@ bool canResetExtraChallenge(const Progress &progress) {
            static_cast<std::int64_t>(b.scoreNumerator) * a.scoreDenominator || a.levels != b.levels);
 }
 void resetExtraChallenge(State &s, const std::string &assignmentId, DayId dayId) {
-  if (s.days.empty() || s.days.rbegin()->first != dayId)
+  if (!s.days.contains(dayId))
     throw std::invalid_argument("Only today's extra challenges can be reset.");
   auto &day = s.days.at(dayId);
   if (day.points < day.config.dailyGoal || bonusPoints(day) >= bonusLimit(day))
@@ -483,8 +489,9 @@ bool buyFreeze(State &s, DayId day) {
 Summary summary(const State &s) {
   Summary result;
   if (s.days.empty()) return result;
-  result.day = s.days.rbegin()->first;
+  result.day = s.displayDay.value_or(s.days.rbegin()->first);
   for (const auto &[id, day] : s.days) {
+    if (id > result.day) break;
     if (weekStart(id) == weekStart(result.day)) result.weeklyPoints += day.points;
     if (monthKey(id) == monthKey(result.day)) result.monthlyPoints += day.points;
   }

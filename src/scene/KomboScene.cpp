@@ -382,7 +382,7 @@ void KomboScene::dashboard(View *body) {
     action(body, i18n::tr("kombo.reminders.settings"), [this] {
       later([this] { reminders::refreshPermission(); page_ = Page::Reminders; });
     }, app_theme::ActionCategory::Neutral, ui_icons::kClock);
-  if (state_.days.empty()) {
+  if (!state_.days.contains(checkedDay_)) {
     body = card(body);
     body->addView(new KomboFlameView());
     label(body, i18n::tr("kombo.ui.welcome"), 26);
@@ -390,7 +390,7 @@ void KomboScene::dashboard(View *body) {
     action(body, i18n::tr("kombo.ui.create"), [this] { later([this] { page_ = Page::Routine; }); }, app_theme::ActionCategory::Primary, ui_icons::kPlus);
     return;
   }
-  const auto &day = state_.days.rbegin()->second;
+  const auto &day = state_.days.at(checkedDay_);
   const auto totals = kombo::summary(state_);
   const bool complete = day.points >= day.config.dailyGoal;
   const int bonus = kombo::bonusPoints(day);

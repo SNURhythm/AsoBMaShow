@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -77,6 +78,8 @@ struct State {
   int currentKombo = 0;
   int bestKombo = 0;
   std::set<std::string> milestones;
+  // Transient local date. The latest materialized day still owns rollover.
+  std::optional<DayId> displayDay;
 };
 struct AssignmentProgressChange {
   std::string id;
