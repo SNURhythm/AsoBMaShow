@@ -1,8 +1,10 @@
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 # get shaderc from env "SHADERC"
 root_path = f"{os.path.dirname(os.path.realpath(__file__))}/.."
@@ -27,10 +29,33 @@ if shaderc is None:
     print(f"Using shaderc: {shaderc}")
 
 
+def varying_definition(src):
+    if src == "vs_artwork_glow.sc":
+        return Path("artwork_glow_varying.def.sc")
+    return Path(src).with_name("varying.def.sc")
+
+
+def shader_inputs(src):
+    # Build options and the ESSL compatibility patch live in this script.
+    yield Path(__file__)
+    pending = [Path(src), varying_definition(src)]
+    visited = set()
+    while pending:
+        path = pending.pop().resolve()
+        if path in visited:
+            continue
+        visited.add(path)
+        yield path
+        for name in re.findall(r'^\s*#\s*include\s*["<]([^">]+)[">]', path.read_text(encoding="utf-8"), re.M):
+            local = path.parent / name
+            pending.append(local if local.exists() else Path(name))  # shaderc -i .
+
+
 def should_recompile_shader(src, dst):
     if not os.path.exists(dst):
         return True
-    return os.path.getmtime(src) > os.path.getmtime(dst)
+    timestamp = os.stat(dst).st_mtime_ns
+    return any(not path.is_file() or path.stat().st_mtime_ns > timestamp for path in shader_inputs(src))
 
 
 def essl_shader_needs_recompile(src, dst):
@@ -57,7 +82,7 @@ def patch_essl_shader(dst):
 
 def compile_shader(src, dst, type, platform, profile):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    varying = (["--varyingdef", "artwork_glow_varying.def.sc"]
+    varying = (["--varyingdef", str(varying_definition(src))]
                if src == "vs_artwork_glow.sc" else [])
     result = subprocess.run(
         [shaderc, "-f", src, "-o", dst, "--platform", platform, "--type", type, "--profile", profile, "-O 3", "-i", "."] + varying

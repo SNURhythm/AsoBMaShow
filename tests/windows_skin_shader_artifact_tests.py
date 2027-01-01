@@ -1,10 +1,12 @@
 import os
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +14,55 @@ VERIFY_SHADER_OUTPUTS = ROOT / "scripts/verify_skin_shader_outputs.py"
 
 
 class WindowsSkinShaderArtifactTests(unittest.TestCase):
+    def test_incremental_compilation_tracks_varying_nested_includes_and_options(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source = root / "shader_src"
+            source.mkdir()
+            script = source / "make.py"
+            shutil.copy(ROOT / "shader_src/make.py", script)
+            (source / "vs_artwork_glow.sc").write_text('#include <bgfx_shader.sh>\n')
+            (source / "fs_simple.sc").write_text('#include "bgfx_shader.sh"\n')
+            (source / "bgfx_shader.sh").write_text('#include "nested.sh"\n')
+            for name in ("artwork_glow_varying.def.sc", "varying.def.sc", "nested.sh"):
+                (source / name).touch()
+            for item in source.iterdir():
+                os.utime(item, (1000, 1000))
+            calls = []
+
+            def compile_shader(args):
+                output = Path(args[args.index("-o") + 1])
+                calls.append(output.stem)
+                output.write_bytes(b"#version 310 es")
+                return subprocess.CompletedProcess(args, 0)
+
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(source)
+                with mock.patch.dict(os.environ, {"SHADERC": "fixture"}), \
+                        mock.patch("subprocess.run", side_effect=compile_shader):
+                    build = runpy.run_path(str(script))["compile_all_shaders"]
+                    build()
+                    self.assertEqual({"fs_simple", "vs_artwork_glow"}, set(calls))
+                    calls.clear()
+                    build()
+                    self.assertFalse(calls)
+                    for changed, expected in (
+                        ("artwork_glow_varying.def.sc", {"vs_artwork_glow"}),
+                        ("varying.def.sc", {"fs_simple"}),
+                        ("nested.sh", {"fs_simple", "vs_artwork_glow"}),
+                        ("make.py", {"fs_simple", "vs_artwork_glow"}),
+                    ):
+                        for binary in (root / "shaders").rglob("*.bin"):
+                            os.utime(binary, (1001, 1001))
+                        os.utime(changed, (1002, 1002))
+                        build()
+                        self.assertEqual(expected, set(calls), changed)
+                        os.utime(changed, (1000, 1000))
+                        calls.clear()
+            finally:
+                os.chdir(old_cwd)
+
     def test_dx11_gameplay_skin_shaders_are_packaged(self):
         for shader in ("skin_quad", "skin_yuvrgb"):
             with self.subTest(shader=shader):
