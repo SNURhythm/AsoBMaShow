@@ -200,6 +200,7 @@ float EffectiveGain(Bus bus, const Volumes &volumes) {
   case Bus::Keysound: busVolume = ClampVolume(volumes.keysound); break;
   case Bus::MenuSfx: busVolume = ClampVolume(volumes.menuSfx); break;
   case Bus::GameplaySfx: busVolume = ClampVolume(volumes.gameplaySfx); break;
+  case Bus::Preview:
   case Bus::System: break;
   }
   return ClampVolume(volumes.master) * busVolume;
@@ -1204,6 +1205,7 @@ static void MixActiveSpan(AudioCallbackState &state, std::span<float> mixBuffer,
     case Bus::Keysound: busGain = keysoundGain; break;
     case Bus::MenuSfx: busGain = menuSfxGain; break;
     case Bus::GameplaySfx: busGain = gameplaySfxGain; break;
+    case Bus::Preview: busGain = state.previewGain.load(std::memory_order_acquire); break;
     case Bus::System: break; // Legacy callers supply their own complete gain.
     }
     const float gain = kMixHeadroom * busGain * playingSound.gain;

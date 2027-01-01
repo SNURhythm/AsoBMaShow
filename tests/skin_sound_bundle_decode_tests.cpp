@@ -1,4 +1,6 @@
 #include "audio/decoder.h"
+#include "audio/PreviewAudioRead.h"
+#include <SDL3/SDL_log.h>
 #include "audio/AudioDecodeProfiling.h"
 #include "audio/SoundFileIO.h"
 #include "support/AllocationFailure.h"
@@ -720,6 +722,39 @@ void testBundleAwareDecodeRejectsOversizedEncodedFile() {
   expect(pcm.empty(), "the rejected encoded file leaves no partial PCM behind");
 }
 
+void testCancelledPreviewReadsAndCorruptInput() {
+  for (const std::int64_t reported : {-1, 8 * 1024 * 1024}) {
+    std::atomic_bool cancelled = false;
+    int calls = 0;
+    const auto bytes = audio::readPreviewBytes(reported, 8U * 1024U * 1024U, cancelled, {},
+        [&](unsigned char *, std::size_t bytes) {
+          ++calls;
+          expect(bytes <= 64U * 1024U, "selection read must remain bounded");
+          cancelled = true;
+          return bytes;
+        });
+    expect(!bytes && calls == 1, "stop at the first read after a selection change");
+  }
+  SoundSandbox sandbox;
+  const auto path = sandbox.root() / "invalid.wav";
+  std::ofstream(path, std::ios::binary) << "not a sound";
+  SDL_LogOutputFunction previous = nullptr;
+  void *previousData = nullptr;
+  SDL_GetLogOutputFunction(&previous, &previousData);
+  int failuresLogged = 0;
+  SDL_SetLogOutputFunction([](void *user, int, SDL_LogPriority, const char *message) {
+    if (std::string_view(message).contains("Failed to open audio file"))
+      ++*static_cast<int *>(user);
+  }, &failuresLogged);
+  ScopeExit restore([&] { SDL_SetLogOutputFunction(previous, previousData); });
+  std::atomic_bool cancelled = false;
+  std::vector<short> pcm;
+  SF_INFO info{};
+  expect(!decodeSkinSoundBundleAware(fspath_to_path_t(path), pcm, info, cancelled, {}) &&
+             pcm.empty() && failuresLogged == 1,
+         "corrupt preview bytes are not decoded repeatedly through filesystem fallbacks");
+}
+
 void testBundleAwareDecodeMissingFileFallsBackToRecordedFailure() {
   std::vector<short> pcm;
   SF_INFO info;
@@ -875,6 +910,7 @@ int main(int argc, char **argv) {
       testPreviewExtensionFallback(archived, bundleAware);
     }
   }
+  testCancelledPreviewReadsAndCorruptInput();
   testBundleAwareDecodeHonorsPcmBudget();
   testBundleAwareDecodeRejectsOversizedEncodedFile();
   testBundleAwareDecodeMissingFileFallsBackToRecordedFailure();

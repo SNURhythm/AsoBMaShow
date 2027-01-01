@@ -2,7 +2,6 @@
 #include "AudioWrapper.h"
 #include "../path.h"
 #include <SDL3/SDL.h>
-#include <limits>
 #include <optional>
 #include <stop_token>
 
@@ -29,7 +28,7 @@ public:
   bool play(const std::filesystem::path &path, bool loop,
             std::atomic_bool &cancellation,
             std::stop_token stop = {}, float gain = 1.0F) {
-    if (!audio_) return false;
+    if (!audio_ || cancellation || stop.stop_requested()) return false;
     stopCurrent();
     const auto key = fspath_to_path_t(path);
     const bool isDefault = (key == defaultKey_);
@@ -38,8 +37,8 @@ public:
       handle = *defaultHandle_;
     } else {
       const auto loaded = audio_->loadSkinSound(
-          key, cancellation, std::numeric_limits<std::size_t>::max(),
-          std::numeric_limits<std::size_t>::max(), stop);
+          key, cancellation, audio::DecodedAssetCache::kMaximumPcmAssetBytes,
+          audio::DecodedAssetCache::kMaximumPcmAssetBytes, stop);
       if (!loaded.handle) {
         // A superseded request is cancelled mid-load and expected to fail; only
         // warn on a genuine load failure (e.g. the bundled default BGM missing)
@@ -52,6 +51,10 @@ public:
         return false;
       }
       handle = *loaded.handle;
+      if (loaded.decodedBytes == 0) {
+        (void)audio_->disposeSkinSound(handle);
+        return false;
+      }
       if (isDefault) defaultHandle_ = handle;
     }
     if (cancellation.load(std::memory_order_acquire) ||
@@ -61,7 +64,10 @@ public:
       return false;
     }
     if (analyzeOutput_) audio_->setOutputAnalysisEnabled(true);
-    if (!audio_->playSkinSound(handle, gain, loop)) {
+    // SELECT BGM retains its explicit gain. Dedicated previews follow the
+    // live master bus, including changes after the file has started.
+    const auto bus = isDefault ? audio::Bus::System : audio::Bus::Preview;
+    if (!audio_->playSkinSound(handle, gain, loop, bus)) {
       if (analyzeOutput_) audio_->setOutputAnalysisEnabled(false);
       (void)audio_->disposeSkinSound(handle);
       if (isDefault) defaultHandle_.reset();

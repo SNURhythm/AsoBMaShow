@@ -1,4 +1,5 @@
 #include "decoder.h"
+#include "PreviewAudioRead.h"
 #include "AudioPreparationBudget.h"
 #include "AudioDecodeProfiling.h"
 #include "../ArchiveFile.h"
@@ -228,13 +229,15 @@ bool decodeAudioFile(SNDFILE *file, const path_t &displayPath,
 // Returns std::nullopt when the lookup misses or
 // the encoded file exceeds maximumEncodedBytes.
 std::optional<std::vector<unsigned char>>
-readBundleAwareAudioBytes(const path_t &path, std::size_t maximumEncodedBytes) {
+readBundleAwareAudioBytes(const path_t &path, std::size_t maximumEncodedBytes,
+                          const std::atomic_bool &cancelled, std::stop_token stop) {
   struct RwCloser {
     void operator()(SDL_IOStream *ops) const { SDL_CloseIO(ops); }
   };
   auto owned = file_extension_resolver::find(
       std::filesystem::path(path), asobmshow::chart_assets::kAudioExtensions,
-      [](const std::filesystem::path &candidate) {
+      [&](const std::filesystem::path &candidate) {
+        if (cancelled || stop.stop_requested()) return std::unique_ptr<SDL_IOStream, RwCloser>{};
         const auto utf8Path = fspath_to_utf8(candidate);
         std::unique_ptr<SDL_IOStream, RwCloser> stream(SDL_IOFromFile(utf8Path.c_str(), "rb"));
 #ifdef __APPLE__
@@ -250,35 +253,12 @@ readBundleAwareAudioBytes(const path_t &path, std::size_t maximumEncodedBytes) {
   if (!owned) {
     return std::nullopt;
   }
-  const Sint64 reportedSize = SDL_GetIOSize(owned.get());
-  if (reportedSize >= 0) {
-    const auto size = static_cast<std::uint64_t>(reportedSize);
-    if (size > maximumEncodedBytes) {
-      return std::nullopt;
-    }
-    std::vector<unsigned char> result(static_cast<std::size_t>(size));
-    if (!result.empty() &&
-        SDL_ReadIO(owned.get(), result.data(), result.size()) !=
-            result.size()) {
-      return std::nullopt;
-    }
-    return result;
-  }
-
-  std::vector<unsigned char> result;
-  std::array<unsigned char, 64U * 1024U> buffer{};
-  for (;;) {
-    const std::size_t read =
-        SDL_ReadIO(owned.get(), buffer.data(), buffer.size());
-    if (read >
-        maximumEncodedBytes - std::min(result.size(), maximumEncodedBytes)) {
-      return std::nullopt;
-    }
-    result.insert(result.end(), buffer.begin(), buffer.begin() + read);
-    if (read < buffer.size()) {
-      return result;
-    }
-  }
+  return audio::readPreviewBytes(SDL_GetIOSize(owned.get()), maximumEncodedBytes,
+                                 cancelled, stop, [&](auto *data, std::size_t bytes) {
+    const auto read = SDL_ReadIO(owned.get(), data, bytes);
+    return !read && SDL_GetIOStatus(owned.get()) == SDL_IO_STATUS_ERROR
+               ? std::numeric_limits<std::size_t>::max() : read;
+  });
 }
 } // namespace
 
@@ -372,50 +352,36 @@ bool decodeSkinSoundBundleAware(const path_t &displayPath,
                                 std::vector<short> &buffer, SF_INFO &fileInfo,
                                 std::atomic<bool> &isCancelled,
                                 AudioDecodeLimits limits, std::stop_token stop) {
-  if (stop.stop_requested()) {
-    return false;
-  }
+  buffer.clear();
+  fileInfo = {};
+  const auto active = [&] { return !stop.stop_requested() && !isCancelled; };
+  if (!active()) return false;
   const std::filesystem::path fsPath(displayPath);
-  // Bundle-aware read first: the explicit fallback resolves relative assets
-  // against the app bundle on iOS/macOS, and reads Files-app storage files that
-  // plain fopen cannot (the same SDL read images use). Archive (virtual) paths
-  // are excluded because their synthetic form must stay with the archive reader.
   if (!archive_file::isVirtualPath(fsPath)) {
-    if (auto bytes =
-            readBundleAwareAudioBytes(displayPath, limits.maximumEncodedBytes)) {
-      if (decodeAudioBytesWithLimits(displayPath, *bytes, buffer, fileInfo,
-                                       isCancelled,
-                                       limits) &&
-          !stop.stop_requested() && !isCancelled) {
-        return true;
-      }
+    // Once a reader has supplied the selected bytes, a decoder rejection is
+    // final for this source. Do not read and decode the same file three times.
+    const auto decode = [&](const std::vector<unsigned char> &bytes) {
+      if (active() && !bytes.empty() &&
+          decodeAudioBytesWithLimits(displayPath, bytes, buffer, fileInfo, isCancelled,
+                                     limits, stop) && active()) return true;
       buffer.clear();
       fileInfo = {};
+      return false;
+    };
+    if (auto bytes = readBundleAwareAudioBytes(displayPath, limits.maximumEncodedBytes,
+                                                isCancelled, stop)) {
+      return decode(*bytes);
     }
-    // The SDL read missed (e.g. a path the bundle/filesystem layer cannot open
-    // with SDL_IOFromFile). Fall back to readFileBounded, which on iOS reads
-    // through the same SDL-backed path and on other platforms through ifstream;
-    // decode the bytes from memory so we never rely on sf_open's plain fopen
-    // (which cannot open iOS Files-app storage).
-    std::vector<unsigned char> bytes;
+    if (!active()) return false;
     const auto resolvedPath = resolveAudioFilePath(fsPath);
-    if (archive_file::readFileBounded(resolvedPath, bytes,
-                                      limits.maximumEncodedBytes,
-                                      nullptr, stop) &&
-        !bytes.empty() &&
-        decodeAudioBytesWithLimits(displayPath, bytes, buffer, fileInfo,
-                                     isCancelled,
-                                     limits) &&
-        !stop.stop_requested() && !isCancelled) {
-      return true;
+    std::vector<unsigned char> bytes;
+    if (active() && archive_file::readFileBoundedWithCheckpoint(
+                        resolvedPath, bytes, limits.maximumEncodedBytes, nullptr, stop, active)) {
+      return decode(bytes);
     }
-    buffer.clear();
-    fileInfo = {};
   }
-  // Fallback: archives, user files with absolute paths, and relative paths the
-  // bundle lookup genuinely cannot see keep using the existing bounded decode.
-  return decodeAudioToPCMBounded(displayPath, buffer, fileInfo, isCancelled,
-                                 limits, std::move(stop));
+  return active() && decodeAudioToPCMBounded(displayPath, buffer, fileInfo,
+                                             isCancelled, limits, stop);
 }
 
 // Function to decode audio file to PCM
@@ -442,9 +408,9 @@ bool decodeAudioToPCMBounded(const path_t &filePath,
     if (!archive_file::resolveArchiveEntriesWithExtensions(archive, {inner}, extensions, resolved, &errorMessage,
             [&] { return !stop.stop_requested() && !isCancelled; }) || !resolved.front()) return false;
     const auto source = archive_file::makeVirtualPath(archive, *resolved.front());
-    if (!ASOBM_AUDIO_MEASURE(input, archive_file::readFileBounded(source, bytes,
-                                       limits.maximumEncodedBytes,
-                                       &errorMessage, stop))) {
+    if (!ASOBM_AUDIO_MEASURE(input, archive_file::readFileBoundedWithCheckpoint(
+            source, bytes, limits.maximumEncodedBytes, &errorMessage, stop,
+            [&] { return !isCancelled.load(std::memory_order_relaxed); }))) {
       SDL_Log("Failed to read archived audio file %s: %s",
               path_t_to_utf8(filePath).c_str(), errorMessage.c_str());
       return false;

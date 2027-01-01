@@ -32,6 +32,7 @@
 #include <vector>
 
 namespace resampling_test {
+thread_local std::size_t previewOutputLimit = 0;
 
 struct AllocationGate {
   std::mutex mutex;
@@ -151,8 +152,16 @@ bool decodeAudioBytesToPCMBounded(const path_t &,
 }
 
 bool decodeSkinSoundBundleAware(const path_t &path, std::vector<short> &pcm, SF_INFO &info,
-                                std::atomic<bool> &cancelled, AudioDecodeLimits,
+                                std::atomic<bool> &cancelled, AudioDecodeLimits limits,
                                 std::stop_token) {
+  if (path == PATH("empty-preview.wav") || path == PATH("silent-preview.wav")) {
+    resampling_test::previewOutputLimit = limits.maximumOutputSamples;
+    pcm.assign(path == PATH("empty-preview.wav") ? 0 : 64, 0);
+    info.channels = 1;
+    info.samplerate = 44100;
+    info.frames = pcm.size();
+    return true;
+  }
   return decodeAudioBytesToPCM(path, {}, pcm, info, cancelled);
 }
 
@@ -2585,6 +2594,41 @@ void testConvertedCacheHandoffPreservesOriginalDuration() {
           "cross-rate cache handoff must not add a rounded tail frame");
 }
 
+void testPreviewFileLimitsAndLiveMaster() {
+  Stopwatch stopwatch;
+  auto control = std::make_shared<FactoryControl>();
+  AudioWrapper wrapper(&stopwatch, std::make_unique<FakeConfigurableFactory>(control));
+  std::atomic_bool cancelled = false;
+  const auto preview = PATH("dedicated-preview.wav");
+  const auto bgm = PATH("select.wav");
+  for (const auto &path : {preview, bgm})
+    require(wrapper.loadGeneratedSound(path, std::vector<short>(64, 16000), 1, 44100),
+            "prepare deterministic preview samples");
+  MusicSelectPreviewFilePlayer player(&wrapper, bgm);
+  require(!player.play(PATH("empty-preview.wav"), true, cancelled), "zero frames trigger fallback");
+  require(resampling_test::previewOutputLimit == audio::DecodedAssetCache::kMaximumPcmAssetBytes / sizeof(short),
+          "the preview caps output PCM before resampling");
+  require(player.play(PATH("silent-preview.wav"), true, cancelled), "digital silence is playable");
+  const auto master = [&](float value) {
+    wrapper.setVolumes(audio::Volumes{.master = value, .bgm = 0, .keysound = 0});
+  };
+  const auto sample = [&] {
+    std::array<short, 128> output{};
+    control->renderCallback(output.data(), 64, 2, control->renderUserData);
+    return output.front();
+  };
+  master(0.0F);
+  require(player.play(preview, true, cancelled) && sample() == 0, "dedicated file starts muted");
+  master(0.5F);
+  require(std::abs(sample() - 7200) <= 2, "live master applies once at half volume");
+  master(1.0F);
+  require(std::abs(sample() - 14400) <= 2, "master follows changes while file playback continues");
+  master(0.0F);
+  require(sample() == 0, "already playing file mutes");
+  require(player.play(bgm, true, cancelled) && std::abs(sample() - 14400) <= 2,
+          "default SELECT BGM retains its existing explicit gain policy");
+}
+
 void testPreviewFileMetersAudibleOutputAndRetiresOldSelection() {
   Stopwatch stopwatch;
   auto control = std::make_shared<FactoryControl>();
@@ -4104,6 +4148,7 @@ int main(int argc, char **argv) {
     testRealtimeKeysoundHandleCommitsWithoutLookupOrLifecycleWork();
     testRealtimeReservationExcludesLifecycleResetUntilCommit();
     testRealtimeReservationDoesNotContendOnUnrelatedLifecycleWork();
+    testPreviewFileLimitsAndLiveMaster();
     testPreviewFileMetersAudibleOutputAndRetiresOldSelection();
     testLuaSkinProductionAdapterPreservesUnrelatedAudioOwnership();
     testReplayLuaAudioBackendIsExplicitlyNoOutputAndCancellable();

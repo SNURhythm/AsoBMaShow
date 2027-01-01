@@ -2395,6 +2395,8 @@ void AudioWrapper::setMonoAudio(bool enabled) {
 }
 
 void AudioWrapper::setVolumes(const audio::Volumes &volumes) {
+  callbackState.previewGain.store(audio::EffectiveGain(audio::Bus::Preview, volumes),
+                                  std::memory_order_release);
   bgmGain.store(audio::EffectiveGain(audio::Bus::Bgm, volumes),
                 std::memory_order_release);
   keysoundGain.store(audio::EffectiveGain(audio::Bus::Keysound, volumes),

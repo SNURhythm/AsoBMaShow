@@ -1849,9 +1849,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
           if (!willStart.load() &&
               this->context.settings.chartPreviewMode == audio::ChartPreviewMode::PreviewFile &&
               !previewPath.empty() &&
-              previewFilePlayer_->play(previewPath,
-                                       true, cancelled, {},
-                                       this->context.settings.audioVideo.audio.masterVolume)) {
+              previewFilePlayer_->play(previewPath, true, cancelled)) {
             setSelectedChart(chart, false);
             const auto loaded = this->context.jukebox.loadChart(*chart, true, cancelled);
             previewVisualsLoaded_ = true;

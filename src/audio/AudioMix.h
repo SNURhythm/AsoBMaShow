@@ -21,11 +21,12 @@ namespace audio {
 
 namespace time_stretch { class Cursor; }
 
-enum class Bus : std::uint8_t { Bgm, Keysound, System, MenuSfx, GameplaySfx };
+enum class Bus : std::uint8_t { Bgm, Keysound, System, MenuSfx, GameplaySfx, Preview };
 
 // These voices outlive the chart clock and remain audible while it is stopped.
 constexpr bool IsSystemBus(Bus bus) noexcept {
-  return bus == Bus::System || bus == Bus::MenuSfx || bus == Bus::GameplaySfx;
+  return bus == Bus::System || bus == Bus::MenuSfx || bus == Bus::GameplaySfx ||
+         bus == Bus::Preview;
 }
 
 struct Volumes {
@@ -224,6 +225,7 @@ struct AudioCallbackState {
   std::atomic<std::uint32_t> ownerControlCommandCount{0};
   std::atomic<std::uint32_t> ownerRetirementCommandCount{0};
   std::atomic<std::uint64_t> nextCommandSubmissionSequence{1};
+  std::atomic<float> previewGain{1.0F};
   std::atomic<std::uint32_t> activeNonSystemVoices{0};
   std::atomic<std::uint32_t> scheduledNonSystemSounds{0};
   std::unique_ptr<AudioCommand[]> realtimeCommandQueue;
