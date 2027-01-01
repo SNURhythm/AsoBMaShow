@@ -735,7 +735,7 @@ void testNullableLegacyScoreRepairSurvivesRebuild(
   }
 }
 
-void testLegacyScoreUpgradeReusesChartAttachment(
+void testLegacyScoreUpgradeKeepsChartLookupOffCallerConnection(
     const std::filesystem::path &root) {
   for (const int version : {0, 1, -1}) {
     const auto directory = root / ("legacy-score-attach-" +
@@ -806,7 +806,7 @@ void testLegacyScoreUpgradeReusesChartAttachment(
                ScoreRepository::kCurrentSchemaVersion);
         assert(queryInt(scores.get(),
                         "SELECT COUNT(*) FROM pragma_database_list "
-                        "WHERE name='score_migration_chart'") == (version >= 0 ? 1 : 0));
+                        "WHERE name='score_migration_chart'") == 0);
         execOrAbort(scores.get(), "ROLLBACK");
         assert(queryInt(scores.get(), "PRAGMA user_version") ==
                (version == 1 ? 1 : 0));
@@ -1828,8 +1828,9 @@ void testIndexedDurationBackfill(const std::filesystem::path &root) {
   check("documents/bms/a.bms", "", "", 0);
   check("a.bms", meta.MD5, "", 3);
   check("a.bms", meta.MD5, meta.SHA256, 4);
+  check("a.bms", meta.MD5, std::string(64, 'f'), 0);
   sqlite3_trace_v2(scores.get(), 0, nullptr, nullptr);
-  assert(work.updates == 5 && work.scans < 512);
+  assert(work.updates == 6 && work.scans < 512);
 }
 
 void testUpgradeFromVersion11BackfillsLocalPlayDuration(
@@ -1854,6 +1855,27 @@ void testUpgradeFromVersion11BackfillsLocalPlayDuration(
          ScoreRepository::kCurrentSchemaVersion);
   assert(queryInt(scores.get(), "SELECT play_duration_seconds FROM scores") ==
          12);
+  // The runtime connection must not participate in chart transactions.
+  auto charts = openDatabase(chartPath);
+  execOrAbort(charts.get(), "BEGIN IMMEDIATE");
+  assert(migrated.SaveScore(meta, sampleState(21, 4), durationProvenance(meta)));
+  execOrAbort(charts.get(), "ROLLBACK");
+
+  // A caller-owned attachment, on the other hand, must outlive the migration.
+  execOrAbort(scores.get(), "ATTACH DATABASE '" + chartPath.string() +
+                                "' AS score_migration_chart; BEGIN IMMEDIATE; "
+                                "PRAGMA user_version=12");
+  assert(score_repository_detail::EnsureSchemaOnConnection(scores.get(), chartPath));
+  execOrAbort(scores.get(), "ROLLBACK");
+  assert(queryInt(scores.get(), "SELECT COUNT(*) FROM pragma_database_list "
+                                "WHERE name='score_migration_chart'") == 1);
+}
+
+int deferredSessionOpens = 0;
+
+int countDeferredSessionOpen(sqlite3 *, char **, const sqlite3_api_routines *) {
+  ++deferredSessionOpens;
+  return SQLITE_OK;
 }
 
 void testVersion13RetriesDurationBackfillAfterChartMetadataRebuild(
@@ -1879,9 +1901,26 @@ void testVersion13RetriesDurationBackfillAfterChartMetadataRebuild(
   assert(migrated.EnsureSchema());
   auto scores = openDatabase(scorePath);
   assert(queryInt(scores.get(), "PRAGMA user_version") == 12);
+  assert(score_migration::durationBackfillPending(scorePath));
+  for (const auto *marker : {"score_v14_migration_state", "score_v15_migration_state",
+                             "score_v15_perfect_migration_state", "score_data_repair_state"}) {
+    execOrAbort(scores.get(), std::string("BEGIN; DELETE FROM ") + marker);
+    assert(!score_migration::durationBackfillPending(scores.get()));
+    execOrAbort(scores.get(), "ROLLBACK");
+  }
   assert(queryInt(scores.get(), "SELECT play_duration_seconds FROM scores") ==
          0);
   scores.reset();
+
+  deferredSessionOpens = 0;
+  assert(sqlite3_auto_extension(reinterpret_cast<void (*)()>(
+             countDeferredSessionOpen)) == SQLITE_OK);
+  for (int repeat = 0; repeat < 3; ++repeat) {
+    assert(migrated.LoadPlayerScoreHistory().playDurationSeconds == 0);
+  }
+  sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(
+      countDeferredSessionOpen));
+  assert(deferredSessionOpens == 0);
 
   // A new play while version 12 is pending has an authoritative duration.
   auto played = meta;
@@ -1894,6 +1933,8 @@ void testVersion13RetriesDurationBackfillAfterChartMetadataRebuild(
     execOrAbort(charts.get(),
                 "UPDATE chart_meta_rebuild_state SET required = 0");
   }
+  ++score_migration::completedScans;
+  assert(migrated.LoadPlayerScoreHistory().playDurationSeconds == 45);
   assert(migrated.EnsureSchema());
   scores = openDatabase(scorePath);
   assert(queryInt(scores.get(), "PRAGMA user_version") ==
@@ -4297,7 +4338,7 @@ int main() {
   testExistingScoreRepairsCommitOnceAndRollbackTogether(root);
   testCurrentScoreReopenSkipsCompletedRepairs(root);
   testFreshScoreInitializationSkipsHistoricalRewrites(root);
-  testLegacyScoreUpgradeReusesChartAttachment(root);
+  testLegacyScoreUpgradeKeepsChartLookupOffCallerConnection(root);
   testVersion8MigrationAddsCurrentScoreIdentity(root);
   testStaleVersionRecognizesAppliedAttemptIdentity(root);
   testStaleVersionRejectsPartialAttemptIdentity(root);

@@ -878,14 +878,14 @@ bool inspectScoreVersion14Completion(sqlite3 *db,
   return true;
 }
 
-bool currentScoreSchemaIsValid(sqlite3 *db) {
+bool validScoreSchemaAtVersion(sqlite3 *db, int expectedVersion) {
   std::string versionError;
   const auto version = readSqliteUserVersion(db, versionError);
   if (!version.has_value()) {
     logSqlErrorText("reading current score schema version", versionError);
     return false;
   }
-  if (*version != kScoreDatabaseSchemaVersion) {
+  if (*version != expectedVersion) {
     return false;
   }
   SqliteStatementHandle lampRevision;
@@ -897,11 +897,17 @@ bool currentScoreSchemaIsValid(sqlite3 *db) {
   }
   ScoreVersion14Completion completion{};
   return inspectScoreVersion14Completion(db, completion) &&
+         (expectedVersion != kScorePlayDurationSchemaVersion ||
+          completion == ScoreVersion14Completion::Complete) &&
          scoreAttemptIdentitySchemaIsExact(db) &&
          scoreImportedIrSchemaIsExact(db) &&
          courseScoreProjectionSchemaIsExact(db) &&
          courseBadPointsSchemaIsExact(db) &&
          chart_goals::gaugeSummaryInstalled(db);
+}
+
+bool currentScoreSchemaIsValid(sqlite3 *db) {
+  return validScoreSchemaAtVersion(db, kScoreDatabaseSchemaVersion);
 }
 
 bool migrateScoreDatabaseToVersion9(sqlite3 *db) {
@@ -1609,28 +1615,6 @@ int selectScalarInt(sqlite3 *db, const std::string &query, int fallback = 0) {
   return sqlite3_column_int(stmt.get(), 0);
 }
 
-bool attachChartDatabaseForScoreMigration(
-    sqlite3 *db, const std::filesystem::path &chartPath) {
-  if (const auto error =
-          attachSqliteDatabase(db, chartPath, kScoreMigrationChartSchema)) {
-    logSqlErrorText("attaching chart database for score migration", *error);
-    return false;
-  }
-  return true;
-}
-
-void detachChartDatabaseForScoreMigration(sqlite3 *db) {
-  // SQLite cannot detach a database while the caller's schema transaction is
-  // active. The attachment is connection-local and is released with the
-  // migration connection, so avoid reporting a false migration failure.
-  if (sqlite3_get_autocommit(db) == 0) {
-    return;
-  }
-  const std::string query =
-      std::string("DETACH DATABASE ") + kScoreMigrationChartSchema;
-  execSql(db, query.c_str(), "detaching chart database after score migration");
-}
-
 bool chartDatabaseHasRowsForScoreMigration(sqlite3 *db) {
   const std::string query = std::string("SELECT EXISTS(SELECT 1 FROM ") +
                             kScoreMigrationChartSchema + ".chart_meta)";
@@ -1653,21 +1637,6 @@ int chartDatabaseRebuildStateForScoreMigration(sqlite3 *db) {
   return selectScalarInt(db, requiredQuery, -1);
 }
 
-bool scoreMigrationChartDatabaseIsAttached(sqlite3 *db) {
-  SqliteStatementHandle statement;
-  if (!prepareSqliteStatementLogged(db, "PRAGMA database_list", statement,
-                                    "inspecting score migration attachments",
-                                    logSqlErrorText)) {
-    return false;
-  }
-  while (sqlite3_step(statement.get()) == SQLITE_ROW) {
-    if (sqliteColumnString(statement.get(), 1) == kScoreMigrationChartSchema) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // Both legacy migrations use the same chart identity and source preference.
 // Rank the candidates directly so duplicate charts need only one lookup per
 // score. Hashes can still contain whitespace or uppercase letters before v3.
@@ -1685,12 +1654,100 @@ std::string scoreMigrationChartValue(sqlite3 *db, std::string_view expression) {
   const auto md5 = hashMatch("scores.chart_md5", "cm.md5");
   const auto path =
       storedOrLegacyBmsPathMatchCondition("scores.chart_path", "cm.path");
+  // A file at a reused path may have been replaced since the recorded
+  // attempt. Never let a weaker match override a conflicting stored hash.
+  const auto hasSha = asobmshow::chart_sql::sqlTextHasValue("scores.chart_sha256");
+  const auto hasMd5 = asobmshow::chart_sql::sqlTextHasValue("scores.chart_md5");
   return "(SELECT " + std::string(expression) + " FROM " +
          kScoreMigrationChartSchema + ".chart_meta cm WHERE (" + sha +
-         ") OR (" + md5 + ") OR (" + path + ") ORDER BY CASE WHEN " +
-         sha + " THEN 0 WHEN " + md5 + " THEN 1 ELSE 2 END, " +
-         chartSourceOrderBy("cm") + " LIMIT 1)";
+         ") OR (NOT (" + hasSha + ") AND " + md5 + ") OR (NOT (" +
+         hasSha + ") AND NOT (" + hasMd5 + ") AND " + path +
+         ") ORDER BY CASE WHEN " + sha + " THEN 0 WHEN " + md5 +
+         " THEN 1 ELSE 2 END, " + chartSourceOrderBy("cm") + " LIMIT 1)";
 }
+
+// DETACH fails while a chart read transaction is active, including inside
+// a caller-owned savepoint. Keep our own attachment on a short-lived lookup
+// connection, reusing an existing attachment only when the caller owns it.
+class MigrationCharts {
+public:
+  MigrationCharts(sqlite3 *scores, const std::filesystem::path &path)
+      : scores_(scores) {
+    if (sqlite3_db_readonly(scores_, kScoreMigrationChartSchema) != -1) {
+      charts_ = scores_;
+      return;
+    }
+    sqlite3 *raw = nullptr;
+    const int rc = sqlite3_open(":memory:", &raw);
+    lookup_->database.reset(raw);
+    if (rc != SQLITE_OK ||
+        attachSqliteDatabase(raw, path, kScoreMigrationChartSchema) ||
+        executeSqlite(raw, "BEGIN")) {
+      return;
+    }
+    charts_ = raw;
+  }
+
+  ~MigrationCharts() {
+    if (registered_) {
+      sqlite3_create_function_v2(scores_, kName, 3, SQLITE_UTF8,
+                                 nullptr, nullptr, nullptr, nullptr, nullptr);
+    }
+  }
+
+  sqlite3 *database() const { return charts_; }
+
+  std::optional<std::string> value(std::string_view expression) {
+    const auto select = scoreMigrationChartValue(charts_, expression);
+    if (charts_ == scores_) return select;
+    const auto sql = "SELECT " + select +
+        " FROM (SELECT ?1 AS chart_sha256, ?2 AS chart_md5, ?3 AS chart_path) scores";
+    if (prepareSqliteStatement(charts_, sql, lookup_->statement) != SQLITE_OK) {
+      logSqlError("preparing chart migration lookup", charts_);
+      return std::nullopt;
+    }
+    // SQLite owns both the statement and its connection until unregistration.
+    // This is safe even when another statement delays function removal.
+    if (sqlite3_create_function_v2(
+            scores_, kName, 3, SQLITE_UTF8 | SQLITE_DIRECTONLY, lookup_.release(),
+            &readValue, nullptr, nullptr,
+            [](void *data) { delete static_cast<Lookup *>(data); }) != SQLITE_OK) {
+      return std::nullopt;
+    }
+    registered_ = true;
+    return std::string(kName) +
+        "(scores.chart_sha256, scores.chart_md5, scores.chart_path)";
+  }
+
+private:
+  struct Lookup {
+    SqliteConnectionHandle database;
+    SqliteStatementHandle statement;
+  };
+  static constexpr const char *kName = "asobmashow_migration_chart_value";
+
+  static void readValue(sqlite3_context *context, int count, sqlite3_value **args) {
+    auto *lookup = static_cast<Lookup *>(sqlite3_user_data(context));
+    auto *statement = lookup->statement.get();
+    for (int i = 0; i < count; ++i) {
+      if (sqlite3_bind_value(statement, i + 1, args[i]) != SQLITE_OK) {
+        sqlite3_result_error(context, "unable to bind migration chart identity", -1);
+        return;
+      }
+    }
+    if (sqlite3_step(statement) == SQLITE_ROW) {
+      sqlite3_result_value(context, sqlite3_column_value(statement, 0));
+    } else {
+      sqlite3_result_error(context, "unable to read migration chart metadata", -1);
+    }
+    sqlite3_reset(statement);
+  }
+
+  sqlite3 *scores_;
+  sqlite3 *charts_ = nullptr;
+  std::unique_ptr<Lookup> lookup_ = std::make_unique<Lookup>();
+  bool registered_ = false;
+};
 
 bool migrateScoreDatabaseToVersion13(
     sqlite3 *db, const std::filesystem::path &chartDatabasePath) {
@@ -1714,26 +1771,22 @@ bool migrateScoreDatabaseToVersion13(
   }
 
   bool updated = false;
-  const bool attachedHere = !scoreMigrationChartDatabaseIsAttached(db);
-  if (attachedHere &&
-      !attachChartDatabaseForScoreMigration(db, chartDatabasePath)) {
+  MigrationCharts charts(db, chartDatabasePath);
+  if (!charts.database()) {
     SDL_Log("Deferring score play-duration retry until chart metadata can be "
             "attached");
     return true;
   }
   {
     const int chartDatabaseRebuildState =
-        chartDatabaseRebuildStateForScoreMigration(db);
+        chartDatabaseRebuildStateForScoreMigration(charts.database());
     if (chartDatabaseRebuildState > 0) {
-      if (attachedHere) {
-        detachChartDatabaseForScoreMigration(db);
-      }
       SDL_Log("Deferring score play-duration retry until chart metadata rebuild "
               "completes");
       return true;
     }
     const bool chartDatabaseHasRows =
-        chartDatabaseHasRowsForScoreMigration(db);
+        chartDatabaseHasRowsForScoreMigration(charts.database());
     if (!chartDatabaseHasRows) {
       const std::string pendingDurationQuery =
           "SELECT EXISTS(SELECT 1 FROM scores WHERE score_source = " +
@@ -1741,9 +1794,6 @@ bool migrateScoreDatabaseToVersion13(
           " AND play_duration_seconds = 0)";
       if (chartDatabaseRebuildState != 0 &&
           selectScalarInt(db, pendingDurationQuery, 0) > 0) {
-        if (attachedHere) {
-          detachChartDatabaseForScoreMigration(db);
-        }
         SDL_Log("Deferring score play-duration retry until chart metadata is "
                 "available");
         return true;
@@ -1754,22 +1804,18 @@ bool migrateScoreDatabaseToVersion13(
           "MIN(" +
           std::to_string(ScoreStageProvenance::kMaximumPlayDurationSeconds) +
           ", MAX(0, CAST(cm.length / 1000000 AS INTEGER)))";
+      const auto value = charts.value(duration);
+      if (!value) return false;
       const std::string updateQuery =
           "UPDATE scores SET play_duration_seconds = COALESCE(" +
-          scoreMigrationChartValue(db, duration) + ", 0) WHERE score_source = " +
+          *value + ", 0) WHERE score_source = " +
           std::to_string(static_cast<int>(ScoreStorageSource::LocalGameplay)) +
           " AND play_duration_seconds = 0";
       if (!execSql(db, updateQuery.c_str(),
                    "retrying score play-duration backfill from chart metadata")) {
-        if (attachedHere) {
-          detachChartDatabaseForScoreMigration(db);
-        }
         return false;
       }
       updated = sqlite3_changes(db) > 0;
-    }
-    if (attachedHere) {
-      detachChartDatabaseForScoreMigration(db);
     }
   }
   if (!setDatabaseUserVersion(db, kScorePlayDurationRetrySchemaVersion)) {
@@ -1962,27 +2008,20 @@ bool migrateLegacyScoreLongNoteModes(
     sqlite3 *db, const std::filesystem::path &chartDatabasePath,
     bool &completed) {
   completed = false;
-  const bool attachedHere = !scoreMigrationChartDatabaseIsAttached(db);
-  if (attachedHere &&
-      !attachChartDatabaseForScoreMigration(db, chartDatabasePath)) {
+  MigrationCharts charts(db, chartDatabasePath);
+  if (!charts.database()) {
     return false;
   }
 
   const bool hasScores =
       selectScalarInt(db, "SELECT EXISTS(SELECT 1 FROM scores)") != 0;
-  if (hasScores && chartDatabaseRebuildStateForScoreMigration(db) > 0) {
-    if (attachedHere) {
-      detachChartDatabaseForScoreMigration(db);
-    }
+  if (hasScores && chartDatabaseRebuildStateForScoreMigration(charts.database()) > 0) {
     SDL_Log("Preserving unclassified legacy score ln_mode values because "
             "chart metadata is scheduled for rebuild");
     completed = true;
     return true;
   }
-  if (hasScores && !chartDatabaseHasRowsForScoreMigration(db)) {
-    if (attachedHere) {
-      detachChartDatabaseForScoreMigration(db);
-    }
+  if (hasScores && !chartDatabaseHasRowsForScoreMigration(charts.database())) {
     SDL_Log("Preserving unclassified legacy score ln_mode values because "
             "chart metadata is empty");
     completed = true;
@@ -1993,9 +2032,10 @@ bool migrateLegacyScoreLongNoteModes(
       "CASE WHEN COALESCE(cm.total_long_notes, 0) + "
       "COALESCE(cm.total_backspin_notes, 0) <= 0 THEN 0 ELSE " +
       std::to_string(long_note_mode::kLnValue) + " END";
+  const auto value = charts.value(effectiveModeExpr);
+  if (!value) return false;
   const std::string updateQuery =
-      "UPDATE scores SET ln_mode = COALESCE(" +
-      scoreMigrationChartValue(db, effectiveModeExpr) +
+      "UPDATE scores SET ln_mode = COALESCE(" + *value +
       ", ln_mode) WHERE ln_mode = 0";
 
   bool ok = execSql(db, "SAVEPOINT score_lnmode_migration",
@@ -2017,9 +2057,6 @@ bool migrateLegacyScoreLongNoteModes(
             "releasing score ln_mode migration");
   }
 
-  if (attachedHere) {
-    detachChartDatabaseForScoreMigration(db);
-  }
   if (ok && changedRows > 0) {
     score_repository_detail::IncrementRevision();
   }
@@ -2465,4 +2502,38 @@ bool score_repository_detail::EquivalentDatabasePaths(
 
 bool score_repository_detail::CurrentSchemaIsValid(sqlite3 *database) {
   return currentScoreSchemaIsValid(database);
+}
+
+bool score_migration::durationBackfillPending(sqlite3 *database) {
+  bool repaired = false;
+  if (!validScoreSchemaAtVersion(database, kScorePlayDurationSchemaVersion) ||
+      !scoreDataRepairsComplete(database, repaired) || !repaired) {
+    return false;
+  }
+  // A bare user_version=12 also describes older databases which have never
+  // run the v14/v15 migrations. Require the independent completion markers
+  // and the columns used by runtime writers before accepting a deferred DB.
+  SqliteStatementHandle columns, state;
+  return prepareSqliteStatement(
+             database, "SELECT play_duration_seconds,bad_points,average_judge_micros "
+                       "FROM scores LIMIT 0", columns) == SQLITE_OK &&
+         prepareSqliteStatement(
+             database, "SELECT a.completed,b.completed FROM score_v15_migration_state a "
+                       "CROSS JOIN score_v15_perfect_migration_state b", state) == SQLITE_OK &&
+         sqlite3_step(state) == SQLITE_ROW &&
+         sqlite3_column_type(state, 0) == SQLITE_INTEGER &&
+         sqlite3_column_int64(state, 0) == 1 &&
+         sqlite3_column_type(state, 1) == SQLITE_INTEGER &&
+         sqlite3_column_int64(state, 1) == 1 &&
+         sqlite3_step(state) == SQLITE_DONE;
+}
+
+bool score_migration::durationBackfillPending(const std::filesystem::path &path) {
+  sqlite3 *raw = nullptr;
+  const int opened = sqlite3_open_v2(fspath_to_utf8(path).c_str(), &raw,
+                                     SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE,
+                                     nullptr);
+  SqliteConnectionHandle database(raw);
+  return opened == SQLITE_OK && !executeSqlite(raw, "BEGIN") &&
+         durationBackfillPending(raw);
 }

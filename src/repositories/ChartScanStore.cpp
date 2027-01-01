@@ -6,6 +6,7 @@
 #include "../BmsMetadataText.h"
 #include "../path.h"
 #include "ChartStorageIdentity.h"
+#include "ScoreMigrationStatus.h"
 #include "SqliteRAII.h"
 
 #include <SDL3/SDL.h>
@@ -1471,5 +1472,7 @@ bool ChartRepository::Session::ClearScanCheckpoint() {
 }
 
 bool ChartRepository::Session::ClearChartMetadataRebuildRequired() {
-  return clearMetadataRebuildRequired(impl_->database());
+  if (!clearMetadataRebuildRequired(impl_->database())) return false;
+  ++score_migration::completedScans;
+  return true;
 }

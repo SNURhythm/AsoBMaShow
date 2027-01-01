@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ScoreRepository.h"
+#include "ScoreMigrationStatus.h"
 #include "../goals/FolderGoalStore.h"
 #include "SqliteRAII.h"
 #include "../ResultPersistenceModel.h"
@@ -23,6 +24,7 @@ struct ScoreRepository::Impl {
   std::vector<folder_goals::Goal> folderGoalAchievements;
   SqliteConnectionHandle folderGoalCharts;
   std::unique_ptr<folder_goals::Projector> folderGoalProjector;
+  std::uint64_t lastMigrationScan = 0;
   folder_goals::Projector &folderProjector();
   std::vector<folder_goals::GoalProgress> folderGoalsBeforePlay(std::string_view hash);
   std::vector<folder_goals::Goal> folderGoalsAfterPlay(const std::vector<folder_goals::GoalProgress> &before, std::string_view createdAt);

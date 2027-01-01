@@ -118,8 +118,8 @@ bool ScoreRepository::BindDatabasePath(std::filesystem::path databasePath,
   if (impl_->sessionDatabase != nullptr &&
       score_repository_detail::EquivalentDatabasePaths(impl_->databasePath,
                                                        databasePath)) {
-    if (!score_repository_detail::CurrentSchemaIsValid(
-            impl_->sessionDatabase)) {
+    if (!score_repository_detail::CurrentSchemaIsValid(impl_->sessionDatabase) &&
+        !score_migration::durationBackfillPending(impl_->sessionDatabase)) {
       errorMessage = "score database validation failed";
       return false;
     }
@@ -137,6 +137,7 @@ bool ScoreRepository::BindDatabasePath(std::filesystem::path databasePath,
     errorMessage = "score database validation failed";
     return false;
   }
+  const auto scan = score_migration::completedScans.load();
   if (!score_repository_detail::EnsureSchemaOnConnection(
           candidate.get(), impl_->chartDatabasePath)) {
     errorMessage = "score database validation failed";
@@ -153,6 +154,7 @@ bool ScoreRepository::BindDatabasePath(std::filesystem::path databasePath,
   impl_->folderGoalProjector.reset();
   impl_->folderGoalCharts.reset();
   impl_->sessionDatabase = candidate.release();
+  impl_->lastMigrationScan = scan;
   closeSqliteDatabase(previous);
   score_repository_detail::IncrementRevision();
   errorMessage.clear();
@@ -192,9 +194,16 @@ bool ScoreRepository::EnsureSessionDatabaseLocked() {
               impl_->sessionDatabase)) {
         return true;
       }
-      // A deferred migration can intentionally leave the database below the
-      // current version while chart metadata is rebuilding. Reopen it so the
-      // next EnsureSchema call can retry once that authority is available.
+      if (score_migration::durationBackfillPending(impl_->sessionDatabase)) {
+        const auto scan = score_migration::completedScans.load();
+        if (impl_->lastMigrationScan == scan) return true;
+        impl_->lastMigrationScan = scan;
+        // Failure rolls back the backfill alone. The committed schema is
+        // still usable and an explicit retry remains possible.
+        return score_repository_detail::EnsureSchemaOnConnection(
+                   impl_->sessionDatabase, impl_->chartDatabasePath) ||
+               score_migration::durationBackfillPending(impl_->sessionDatabase);
+      }
       CloseSessionDatabaseLocked();
     } else {
       SDL_Log("Discarding score database with an unfinished transaction");
@@ -203,6 +212,7 @@ bool ScoreRepository::EnsureSessionDatabaseLocked() {
   }
 
   const std::filesystem::path path = GetResolvedDatabasePathLocked();
+  const auto scan = score_migration::completedScans.load();
   std::string openError;
   SqliteConnectionHandle candidate(
       score_repository_detail::OpenDatabase(path, openError));
@@ -216,12 +226,19 @@ bool ScoreRepository::EnsureSessionDatabaseLocked() {
   }
 
   impl_->sessionDatabase = candidate.release();
+  impl_->lastMigrationScan = scan;
   return true;
 }
 
 bool ScoreRepository::EnsureSchema() {
   profile_database_activity::WriteGuard operation;
   std::lock_guard lock(impl_->sessionMutex);
+  if (impl_->sessionDatabase && sqlite3_get_autocommit(impl_->sessionDatabase) &&
+      score_migration::durationBackfillPending(impl_->sessionDatabase)) {
+    impl_->lastMigrationScan = score_migration::completedScans.load();
+    return score_repository_detail::EnsureSchemaOnConnection(
+        impl_->sessionDatabase, impl_->chartDatabasePath);
+  }
   return EnsureSessionDatabaseLocked();
 }
 
