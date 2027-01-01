@@ -13,6 +13,9 @@ int main() {
   assert(routeGraphBluetooth(nodes, {{1,4}, {4,3}}) == true); // Filter in path.
   assert(!routeGraphBluetooth(nodes, {{1,5}})); // Unknown virtual sink.
   assert(!routeGraphBluetooth(nodes, {{1,2}, {1,5}}));
+  assert(!routeGraphBluetooth(nodes, {{1,3}, {1,5}, {5,4}})); // Monitor only.
+  assert(!routeGraphBluetooth(nodes, {{1,3}, {1,5}, {5,4}, {4,5}})); // Monitor cycle.
+  assert(routeGraphBluetooth(nodes, {{1,5}, {5,4}, {4,3}}) == true);
   assert(routeGraphBluetooth(nodes, {{1,5}, {5,3}}) == true);
   assert(!routeGraphBluetooth(nodes, {{1,4}, {4,1}})); // Cycle terminates.
   assert(!routeGraphBluetooth(nodes, {{1,999}})); // Removed target.
