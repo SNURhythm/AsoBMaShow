@@ -28,6 +28,7 @@ public:
     TextView *highlightLabel = nullptr;
     auto *highlight = modal_view::makeModalButton(
         i18n::message("chart_viewer.source.highlight"), 18, &highlightLabel);
+    highlight_ = highlight;
     highlight->setName("chartSourceHighlight");
     highlight->setFlex(1)->setMinWidth(0);
     modal_view::styleThemedActionButton(highlight, highlightLabel, true,
@@ -49,7 +50,7 @@ public:
     actions->addView(close);
     addView(actions);
     status_ = new TextView(app_theme::font, 18);
-    status_->setLocalizedText(i18n::message("chart_viewer.source.no_match"));
+    status_->setName("chartSourceStatus");
     status_->setThemedColor(app_theme::textSecondary);
     status_->setHeight(28)->setFlexShrink(0);
     status_->setOverflow(TextView::TextOverflow::Hidden);
@@ -76,11 +77,15 @@ public:
   }
 
   void show(std::string text, std::vector<text_range::Range> ranges,
-            const std::string &title) {
+            const std::string &title, bool canHighlight = true) {
     cancelPointerInput();
     ranges_ = std::move(ranges);
     title_->setText(title);
-    status_->setVisible(false);
+    highlight_->setEnabled(canHighlight);
+    status_->setLocalizedText(canHighlight
+        ? i18n::message("chart_viewer.source.no_match")
+        : i18n::message("chart_viewer.source.unsupported"));
+    status_->setVisible(!canHighlight);
     setVisible(true);
     resize();
     reader_->open(std::move(text));
@@ -166,6 +171,7 @@ private:
   SelectableDocumentView *reader_ = nullptr;
   TextView *title_ = nullptr;
   TextView *status_ = nullptr;
+  Button *highlight_ = nullptr;
   std::vector<text_range::Range> ranges_;
   bool closingEscape_ = false;
   Uint64 nativeDismissalTime_ = 0;

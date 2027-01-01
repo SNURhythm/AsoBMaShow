@@ -2835,12 +2835,14 @@ void ChartViewerScene::showSource() {
       statusText->setText(i18n::tr("chart_viewer.chart_unavailable.label"));
     return;
   }
-  auto text = chart_source::decode(chartSourceBytes);
+  const bool bmson = chart_source::isBmson(chart->Meta);
+  auto text = chart_source::decode(chartSourceBytes, bmson);
   auto ranges = chart_source::highlights(text, *chart,
       practiceConfiguration.startMicros, practiceConfiguration.endMicros);
   rootLayout->cancelPointerInput();
   sourceOverlay->show(std::move(text), std::move(ranges),
-      std::string(i18n::tr("chart_viewer.source.view")) + " — " + fspath_to_utf8(record.meta.BmsPath.filename()));
+      std::string(i18n::tr("chart_viewer.source.view")) + " — " +
+          fspath_to_utf8(record.meta.BmsPath.filename()), !bmson);
   rootLayout->applyYogaLayout();
 }
 
@@ -4793,7 +4795,7 @@ std::vector<ChartViewerScene::RandomOption>
 ChartViewerScene::scanActiveRandomOptions(
     const std::vector<unsigned char> *sourceBytes) const {
   std::vector<RandomOption> options;
-  if (record.meta.BmsPath.empty()) {
+  if ((chart && chart_source::isBmson(chart->Meta)) || record.meta.BmsPath.empty()) {
     return options;
   }
 

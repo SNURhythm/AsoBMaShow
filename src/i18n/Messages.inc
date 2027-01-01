@@ -76,6 +76,7 @@
 {"chart_viewer.showing.prefix", "Showing ", "표시 중: ", "表示中: ", "正在显示 ", "正在顯示 "},
 {"chart_viewer.source.highlight", "Highlight selection", "선택 범위 강조", "選択範囲を強調", "高亮选区", "醒目顯示選取範圍"},
 {"chart_viewer.source.no_match", "No source data in the selected practice range.", "선택한 연습 범위에 해당하는 소스 데이터가 없습니다.", "選択した練習範囲に対応するソースデータはありません。", "所选练习范围内没有源数据。", "所選練習範圍內沒有原始資料。"},
+{"chart_viewer.source.unsupported", "Range highlighting is unavailable for bmson.", "bmson은 구간 강조를 지원하지 않습니다.", "bmsonでは範囲の強調表示はできません。", "bmson 不支持高亮选区。", "bmson 不支援醒目顯示選取範圍。"},
 {"chart_viewer.source.view", "View source", "소스 보기", "ソースを表示", "查看源文件", "檢視原始檔"},
 {"chart_viewer.stop.label", "Stop", "정지", "停止", "停止", "停止"},
 {"chart_viewer.tap_chart_set_cursor.message", "Tap chart to set cursor.", "채보를 눌러 커서 위치를 설정하세요.", "譜面をタップしてカーソル位置を設定してください。", "点击谱面设置光标。", "點選譜面以設定游標。"},

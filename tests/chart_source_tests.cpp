@@ -3,7 +3,30 @@
 #include <cassert>
 #include <memory>
 
+void testBmsonSourceUsesParsedFormat() {
+  for (const std::string title : {"한글", "風"}) {
+    for (const bool bom : {false, true}) {
+      for (const bool compact : {false, true}) {
+        const std::string document = std::string("{") + (compact ? "" : "\n") +
+            R"("version":"1.0.0","info":{"title":")" + title +
+            R"(","init_bpm":120},"sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":0}]}]})";
+        const auto source = (bom ? "\xef\xbb\xbf" : "") + document;
+        const std::vector<unsigned char> bytes(source.begin(), source.end());
+        std::atomic_bool cancelled = false;
+        bms_parser::Parser parser;
+        bms_parser::Chart *raw = nullptr;
+        parser.Parse(bytes, &raw, false, false, cancelled, "title.bmson");
+        std::unique_ptr<bms_parser::Chart> chart(raw);
+        assert(chart && chart_source::isBmson(chart->Meta) && chart->Meta.Title == title);
+        const auto text = chart_source::decode(bytes, chart_source::isBmson(chart->Meta));
+        assert(text == document && chart_source::highlights(text, *chart, 0, 2'000'000).empty());
+      }
+    }
+  }
+}
+
 int main() {
+  testBmsonSourceUsesParsedFormat();
   const std::string source =
       "#CHARSET UTF-8\r\n#TITLE 한글\r\n#BPM 120\r\n#STOP01 48\r\n"
       "#00011:01020304\r\n#00009:00010000\r\n"

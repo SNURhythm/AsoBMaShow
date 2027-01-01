@@ -6,11 +6,19 @@
 #include <string_view>
 
 namespace chart_source {
-inline std::string decode(const std::vector<unsigned char> &bytes) {
-  const auto decoded = bms_parser::Parser::DecodeText(bytes);
+inline bool isBmson(const bms_parser::ChartMeta &meta) {
+  return meta.Values.contains("bmson.version");
+}
+
+inline std::string decode(const std::vector<unsigned char> &bytes,
+                          bool bmson = false) {
+  // JSON is UTF-8 even when it has no line breaks or BMS header markers.
+  const auto decoded = bmson ? std::string(bytes.begin(), bytes.end())
+                             : bms_parser::Parser::DecodeText(bytes);
   std::string text;
   text.reserve(decoded.size());
-  for (size_t i = 0; i < decoded.size(); ++i) {
+  const size_t begin = bmson && decoded.starts_with("\xef\xbb\xbf") ? 3 : 0;
+  for (size_t i = begin; i < decoded.size(); ++i) {
     if (decoded[i] == '\r') {
       text += '\n';
       if (i + 1 < decoded.size() && decoded[i + 1] == '\n') ++i;
@@ -25,7 +33,7 @@ inline std::vector<text_range::Range> highlights(
     std::string_view text, const bms_parser::Chart &chart,
     long long startMicros, long long endMicros) {
   std::vector<text_range::Range> result;
-  if (endMicros <= startMicros) return result;
+  if (isBmson(chart.Meta) || endMicros <= startMicros) return result;
   std::vector<double> measurePositions;
   double position = 0;
   std::vector<const bms_parser::TimeLine *> timelines;

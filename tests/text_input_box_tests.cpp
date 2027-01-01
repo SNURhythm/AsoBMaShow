@@ -1340,6 +1340,16 @@ void testChartSourceOverlayNavigation() {
   View root(0, 0, 400, 300);
   auto *overlay = new ChartSourceOverlay();
   root.addView(overlay);
+  overlay->show(R"({"title":"風"})", {}, "bmson", false);
+  auto *sourceAction = dynamic_cast<Button *>(root.findViewByName("chartSourceHighlight"));
+  auto *sourceStatus = root.findViewByName("chartSourceStatus");
+  expect(sourceAction && !sourceAction->isEnabled() && sourceStatus &&
+             sourceStatus->getVisible(), "bmson explains why highlighting is unavailable");
+  overlay->hide();
+  overlay->show("#BPM 120", {}, "BMS");
+  expect(sourceAction->isEnabled() && !sourceStatus->getVisible(),
+         "an empty BMS range still supports the highlight action");
+  overlay->hide();
   const std::string prefix(40, '\n');
   overlay->show(prefix + "#00111:01020304\n" + std::string(40, '\n'),
       {{prefix.size() + 7, prefix.size() + 11}}, "Chart source");
