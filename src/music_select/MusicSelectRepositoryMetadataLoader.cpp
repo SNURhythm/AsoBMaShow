@@ -147,27 +147,44 @@ MusicSelectRepositoryMetadata MusicSelectRepositoryProjection::loadMetadata(
   return metadata;
 }
 
+std::shared_ptr<const MusicSelectRepositoryMetadata>
+MusicSelectRepositoryProjection::metadataForRevision(
+    ChartRepository::Session &session, int selectedLongNoteMode,
+    std::uint64_t revision,
+    const std::shared_ptr<const MusicSelectRepositoryMetadata> &previous) {
+  // The root snapshot contains no scores or LN-mode-dependent chart rows.
+  if (previous && previous->libraryRevision == revision) return previous;
+  auto metadata = loadMetadata(session, selectedLongNoteMode);
+  metadata.libraryRevision = revision;
+  return std::make_shared<const MusicSelectRepositoryMetadata>(std::move(metadata));
+}
+
 std::optional<MusicSelectDifficultyTableSource>
 MusicSelectRepositoryProjection::loadTableMetadata(
-    ChartRepository::Session &session, int tableId, int selectedLongNoteMode) {
-  const auto tables = session.SelectDifficultyTables();
-  const auto table = std::ranges::find(tables, tableId,
-                                       &DifficultyTableInfo::id);
-  if (table == tables.end()) return std::nullopt;
+    ChartRepository::Session &session, int tableId, int selectedLongNoteMode,
+    const MusicSelectRepositoryMetadata *root) {
+  std::optional<DifficultyTableInfo> table;
+  if (root) {
+    const auto found = std::ranges::find_if(root->tables, [&](const auto &entry) {
+      return entry.info.id == tableId;
+    });
+    if (found != root->tables.end()) table = found->info;
+  }
+  if (!table) table = session.SelectDifficultyTable(tableId);
+  if (!table) return std::nullopt;
 
   MusicSelectDifficultyTableSource source{.info = *table};
   for (const auto &level : session.SelectDifficultyLevels(tableId)) {
     source.levels.push_back({.info = level});
   }
-  for (const auto &group : session.SelectDifficultyCourseGroups(tableId)) {
-    for (const auto &course :
-         session.SelectDifficultyCourses(tableId, group.groupName)) {
-      ChartMetaQuery query;
-      query.courseId = course.id;
-      query.selectedLongNoteMode = selectedLongNoteMode;
-      MusicSelectCourseSource courseSource{.info = course};
-      session.QueryChartMeta(query, courseSource.stages);
-      source.courses.push_back(std::move(courseSource));
+  auto courses = session.SelectDifficultyCourses(tableId);
+  if (!courses.empty()) {
+    auto stages = session.SelectDifficultyCourseStages(tableId, selectedLongNoteMode);
+    source.courses.reserve(courses.size());
+    for (auto &course : courses) {
+      const int id = course.id;
+      source.courses.push_back({.info = std::move(course),
+                                .stages = std::move(stages[id])});
     }
   }
   return source;

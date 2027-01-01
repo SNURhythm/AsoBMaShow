@@ -714,10 +714,9 @@ void MusicSelectScene::reloadLibrary(bool preserveDirectory) {
   recentScoreImprovementsLoaded_ = false;
   libraryRevision_ = loadedRevision;
   scoreRevision_ = loadedScoreRevision;
-  repositoryMetadata_ = std::make_shared<const MusicSelectRepositoryMetadata>(
-      MusicSelectRepositoryProjection::loadMetadata(
-          *chartSession_,
-          long_note_mode::valueFromId(context.settings.selectedLnMode)));
+  repositoryMetadata_ = MusicSelectRepositoryProjection::metadataForRevision(
+      *chartSession_, long_note_mode::valueFromId(context.settings.selectedLnMode),
+      loadedRevision, repositoryMetadata_);
   auto projection = MusicSelectRepositoryProjection{}.projectRoot(
       *repositoryMetadata_, searchHistory_.entries(), libraryRevision_);
   assignmentDayId_ = kombo::today();
@@ -1820,11 +1819,14 @@ bool MusicSelectScene::loadDirectoryChildren(
   }
   case skin::MusicSelectBarKind::Table: {
     if (directory.tableId == 0) break;
-    const auto table = MusicSelectRepositoryProjection::loadTableMetadata(
-        *chartSession_, directory.tableId, selectedLongNoteMode);
+    auto table = MusicSelectRepositoryProjection::loadTableMetadata(
+        *chartSession_, directory.tableId, selectedLongNoteMode,
+        libraryRevision_ == context.chartRepository.GetLibraryRevision()
+            ? repositoryMetadata_.get()
+            : nullptr);
     if (!table) return false;
     MusicSelectRepositoryMetadata metadata;
-    metadata.tables.push_back(*table);
+    metadata.tables.push_back(std::move(*table));
     const auto projection = MusicSelectRepositoryProjection{}.project(
         inputFor({}, &metadata));
     children = musicSelectProjectionChildren(projection, directory.id);

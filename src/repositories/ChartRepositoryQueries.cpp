@@ -2766,6 +2766,74 @@ int countSolidArchives(sqlite3 *db) {
   return count;
 }
 
+template <typename Visit>
+bool visitCourseStages(sqlite3 *db, const ChartMetaQuery &chartQuery,
+                       std::stop_token stop, Visit visit) {
+  std::string query = "SELECT ";
+  query += kDifficultyCourseEntrySelectColumns;
+  query += ", ";
+  query += chartFavoriteColumnExpr("cm");
+  query += ", ";
+  query += songReviewFavoriteColumnExpr("cm");
+  query += ", COALESCE(dce.url, ''), COALESCE(dce.url_diff, ''), "
+           "dce.org_md5, dce.course_id";
+  query += " FROM difficulty_course_entries dce "
+           "JOIN difficulty_courses dc ON dc.id = dce.course_id "
+           "JOIN difficulty_tables dt ON dt.id = dc.table_id "
+           "LEFT JOIN difficulty_table_entries dte ON dte.id = ";
+  query += matchedDifficultyEntryIdSubquery();
+  query += " LEFT JOIN chart_meta cm ON cm.path = ";
+  query += matchedChartPathSubquery("dce", true);
+  query += " ";
+  appendDifficultyCourseEntryFilters(query, chartQuery);
+
+  appendDifficultyCourseEntryOrderBy(query, chartQuery);
+  if (chartQuery.limit > 0) {
+    query += " LIMIT @limit OFFSET @offset";
+  }
+
+  SqliteStatementHandle stmt;
+  if (!prepareSqliteStatementLogged(db, query, stmt,
+                                    "querying course entries",
+                                    logSqlErrorText)) {
+    return false;
+  }
+
+  int bindIndex = 1;
+  bindDifficultyCourseEntryFilterParameters(stmt, bindIndex, chartQuery);
+  if (chartQuery.limit > 0) {
+    sqlite3_bind_int(stmt, bindIndex++, chartQuery.limit);
+    sqlite3_bind_int(stmt, bindIndex++, std::max(0, chartQuery.offset));
+  }
+
+  const int courseColumn = sqlite3_column_count(stmt.get()) - 1;
+  int result = SQLITE_OK;
+  while ((result = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    checkReadCancelled(stop);
+    visit(sqlite3_column_int(stmt.get(), courseColumn), readChartMetaRecord(stmt));
+  }
+  checkReadCancelled(stop);
+  return result == SQLITE_DONE;
+}
+} // namespace
+
+std::map<int, std::vector<ChartMetaRecord>>
+ChartRepository::Session::SelectDifficultyCourseStages(
+    int tableId, int selectedLongNoteMode) {
+  std::map<int, std::vector<ChartMetaRecord>> stages;
+  ChartMetaQuery query{.courseTableId = tableId,
+                       .selectedLongNoteMode = selectedLongNoteMode};
+  if (tableId <= 0 || !visitCourseStages(
+          impl_->database(), query, {}, [&](int id, ChartMetaRecord stage) {
+            stages[id].push_back(std::move(stage));
+          })) {
+    // A partial course must not become playable after a failed read.
+    return {};
+  }
+  return stages;
+}
+
+namespace {
 void queryChartMeta(
     sqlite3 *db, const ChartMetaQuery &chartQuery,
     std::vector<ChartMetaRecord> &chartMetas, std::stop_token stop) {
@@ -2865,45 +2933,11 @@ void queryChartMeta(
   }
 
   if (chartMetaQueryUsesCourseEntries(chartQuery)) {
-    std::string query = "SELECT ";
-    query += kDifficultyCourseEntrySelectColumns;
-    query += ", ";
-    query += chartFavoriteColumnExpr("cm");
-    query += ", ";
-    query += songReviewFavoriteColumnExpr("cm");
-    query += ", COALESCE(dce.url, ''), COALESCE(dce.url_diff, ''), "
-             "dce.org_md5";
-    query += " FROM difficulty_course_entries dce "
-             "JOIN difficulty_courses dc ON dc.id = dce.course_id "
-             "JOIN difficulty_tables dt ON dt.id = dc.table_id "
-             "LEFT JOIN difficulty_table_entries dte ON dte.id = ";
-    query += matchedDifficultyEntryIdSubquery();
-    query += " LEFT JOIN chart_meta cm ON cm.path = ";
-    query += matchedChartPathSubquery("dce", true);
-    query += " ";
-    appendDifficultyCourseEntryFilters(query, chartQuery);
-
-    appendDifficultyCourseEntryOrderBy(query, chartQuery);
-    if (chartQuery.limit > 0) {
-      query += " LIMIT @limit OFFSET @offset";
-    }
-
-    SqliteStatementHandle stmt;
-    if (!prepareSqliteStatementLogged(db, query, stmt,
-                                      "querying course entries",
-                                      logSqlErrorText)) {
-      return;
-    }
-
-    int bindIndex = 1;
-    bindDifficultyCourseEntryFilterParameters(stmt, bindIndex, chartQuery);
-    if (chartQuery.limit > 0) {
-      sqlite3_bind_int(stmt, bindIndex++, chartQuery.limit);
-      sqlite3_bind_int(stmt, bindIndex++, std::max(0, chartQuery.offset));
-    }
-
-    while (stepReadRow(db, stmt, stop)) {
-      chartMetas.push_back(std::move(readChartMetaRecord(stmt)));
+    const auto first = chartMetas.size();
+    if (!visitCourseStages(db, chartQuery, stop, [&](int, ChartMetaRecord stage) {
+          chartMetas.push_back(std::move(stage));
+        })) {
+      chartMetas.resize(first);
     }
     return;
   }

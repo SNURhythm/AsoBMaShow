@@ -502,7 +502,8 @@ bool saveLocalSource(sqlite3 *db, const std::string &source, int tableId,
          sqlite3_step(stmt.get()) == SQLITE_DONE;
 }
 bool deleteDifficultyTable(sqlite3 *database, int tableId);
-std::vector<DifficultyTableInfo> selectDifficultyTables(sqlite3 *database);
+std::vector<DifficultyTableInfo> selectDifficultyTables(sqlite3 *database,
+                                                        int tableId = 0);
 std::vector<DifficultyLevelInfo> selectDifficultyLevels(sqlite3 *database,
                                                         int tableId);
 std::vector<DifficultyCourseTableInfo>
@@ -511,7 +512,7 @@ std::vector<DifficultyCourseGroupInfo>
 selectDifficultyCourseGroups(sqlite3 *database, int tableId);
 std::vector<DifficultyCourseInfo>
 selectDifficultyCourses(sqlite3 *database, int tableId,
-                        const std::string &groupName);
+                        const std::string *groupName);
 std::vector<course_identity::Definition>
 selectDifficultyCourseDefinitions(sqlite3 *database);
 } // namespace
@@ -540,6 +541,14 @@ bool ChartRepository::Session::DeleteDifficultyTable(int tableId) {
 std::vector<DifficultyTableInfo>
 ChartRepository::Session::SelectDifficultyTables() {
   return selectDifficultyTables(impl_->database());
+}
+
+std::optional<DifficultyTableInfo>
+ChartRepository::Session::SelectDifficultyTable(int tableId) {
+  if (tableId <= 0) return std::nullopt;
+  auto tables = selectDifficultyTables(impl_->database(), tableId);
+  if (tables.empty()) return std::nullopt;
+  return std::move(tables.front());
 }
 
 std::vector<std::string> ChartRepository::Session::DifficultyTableSourcesForChart(
@@ -589,7 +598,12 @@ ChartRepository::Session::SelectDifficultyCourseGroups(int tableId) {
 std::vector<DifficultyCourseInfo>
 ChartRepository::Session::SelectDifficultyCourses(
     int tableId, const std::string &groupName) {
-  return selectDifficultyCourses(impl_->database(), tableId, groupName);
+  return selectDifficultyCourses(impl_->database(), tableId, &groupName);
+}
+
+std::vector<DifficultyCourseInfo>
+ChartRepository::Session::SelectDifficultyCourses(int tableId) {
+  return selectDifficultyCourses(impl_->database(), tableId, nullptr);
 }
 
 std::vector<course_identity::Definition>
@@ -1016,13 +1030,13 @@ bool deleteDifficultyTable(sqlite3 *db, int tableId) {
 // OpenSession requires a ready schema. Keep reads independent of migrations
 // and course-key repair while a background library writer holds the database.
 std::vector<DifficultyTableInfo>
-selectDifficultyTables(sqlite3 *db) {
-  auto query = "SELECT dt.id, dt.name, dt.symbol, dt.source_url, "
-               "COUNT(dte.id) "
-               "FROM difficulty_tables dt "
-               "LEFT JOIN difficulty_table_entries dte ON dte.table_id = dt.id "
-               "GROUP BY dt.id "
-               "ORDER BY dt.name COLLATE NOCASE";
+selectDifficultyTables(sqlite3 *db, int tableId) {
+  std::string query =
+      "SELECT dt.id, dt.name, dt.symbol, dt.source_url, COUNT(dte.id) "
+      "FROM difficulty_tables dt "
+      "LEFT JOIN difficulty_table_entries dte ON dte.table_id = dt.id ";
+  if (tableId > 0) query += "WHERE dt.id = ? ";
+  query += "GROUP BY dt.id ORDER BY dt.name COLLATE NOCASE";
 
   SqliteStatementHandle stmt;
   if (!prepareSqliteStatementLogged(db, query, stmt,
@@ -1031,6 +1045,7 @@ selectDifficultyTables(sqlite3 *db) {
     return {};
   }
 
+  if (tableId > 0) sqlite3_bind_int(stmt.get(), 1, tableId);
   std::vector<DifficultyTableInfo> tables;
   while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
     DifficultyTableInfo table;
@@ -1145,14 +1160,20 @@ selectDifficultyCourseGroups(sqlite3 *db, int tableId) {
 
 std::vector<DifficultyCourseInfo>
 selectDifficultyCourses(sqlite3 *db, int tableId,
-                        const std::string &groupName) {
+                        const std::string *groupName) {
   std::string query =
       "SELECT dc.id, dc.course_key, dc.table_id, dt.name, dc.group_name, "
       "dc.level, dc.name, dc.constraint_json, dc.trophy_json "
       "FROM difficulty_courses dc "
       "JOIN difficulty_tables dt ON dt.id = dc.table_id "
-      "WHERE dc.table_id = @table_id AND dc.group_name = @group_name "
-      "ORDER BY dc.sort_order, dc.id";
+      "WHERE dc.table_id = @table_id ";
+  if (groupName) {
+    query += "AND dc.group_name = @group_name ORDER BY dc.sort_order, dc.id";
+  } else {
+    // Preserve the original group order, including the ungrouped courses.
+    query += "ORDER BY MIN(dc.sort_order) OVER (PARTITION BY dc.group_name), "
+             "dc.group_name COLLATE NOCASE, dc.sort_order, dc.id";
+  }
 
   SqliteStatementHandle stmt;
   if (!prepareSqliteStatementLogged(db, query, stmt,
@@ -1161,7 +1182,7 @@ selectDifficultyCourses(sqlite3 *db, int tableId,
     return {};
   }
   sqlite3_bind_int(stmt.get(), 1, tableId);
-  bindSqliteText(stmt.get(), 2, groupName);
+  if (groupName) bindSqliteText(stmt.get(), 2, *groupName);
 
   std::vector<DifficultyCourseInfo> courses;
   while (sqlite3_step(stmt.get()) == SQLITE_ROW) {

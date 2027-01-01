@@ -465,6 +465,7 @@ public:
                                      bool automatic);
     bool DeleteDifficultyTable(int tableId);
     std::vector<DifficultyTableInfo> SelectDifficultyTables();
+    std::optional<DifficultyTableInfo> SelectDifficultyTable(int tableId);
     std::vector<std::string>
     DifficultyTableSourcesForChart(const bms_parser::ChartMeta &meta);
     std::vector<DifficultyLevelInfo> SelectDifficultyLevels(int tableId);
@@ -473,6 +474,9 @@ public:
     SelectDifficultyCourseGroups(int tableId);
     std::vector<DifficultyCourseInfo>
     SelectDifficultyCourses(int tableId, const std::string &groupName);
+    std::vector<DifficultyCourseInfo> SelectDifficultyCourses(int tableId);
+    std::map<int, std::vector<ChartMetaRecord>>
+    SelectDifficultyCourseStages(int tableId, int selectedLongNoteMode);
     std::vector<course_identity::Definition>
     SelectDifficultyCourseDefinitions();
     std::string

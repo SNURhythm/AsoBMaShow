@@ -1428,6 +1428,64 @@ void testEmptyCourseGroupAndLevelRemainDistinctFromWholeTable() {
          empty->title == empty->presentation.title);
 }
 
+void testTableStageQueryCountAndRootMetadataReuse() {
+  std::atomic<int> connections{0};
+  ScopedConnectionObserver observer(connections);
+  TempDirectory temporary;
+  ChartRepository charts(temporary.path() / "chart.db");
+  assert(charts.EnsureReady());
+  auto session = charts.OpenSession();
+  assert(session);
+  const difficulty_table::Chart a{.md5 = std::string(32, 'a'), .title = "A"};
+  const difficulty_table::Chart b{.md5 = std::string(32, 'b'), .title = "B"};
+  difficulty_table::Document table{
+      .name = "Table", .symbol = "*", .sourceUrl = "fixture", .charts = {a, b}};
+  for (int i = 0; i < 100; ++i) {
+    table.courses.push_back({.name = std::to_string(i),
+                             .groupName = i % 2 ? "" : "First",
+                             .charts = {a, b, a}});
+  }
+  assert(session->ReplaceDifficultyTable(table));
+  const auto revision = charts.GetLibraryRevision();
+  const auto root = MusicSelectRepositoryProjection::metadataForRevision(
+      *session, 0, revision, {});
+  assert(root && root->tables.size() == 1);
+  {
+    std::lock_guard lock(traceMutex);
+    tracedStatements.clear();
+  }
+  const auto same = MusicSelectRepositoryProjection::metadataForRevision(
+      *session, 1, revision, root);
+  assert(root == same && tracedStatements.empty());
+  const auto &info = root->tables.front().info;
+  const auto content = MusicSelectRepositoryProjection::loadTableMetadata(
+      *session, info.id, 1);
+  assert(content && content->courses.size() == 100);
+  assert(content->courses[0].info.name == "0");
+  assert(content->courses[49].info.name == "98");
+  assert(content->courses[50].info.name == "1");
+  assert(content->courses.back().info.name == "99");
+  for (const auto &course : content->courses) {
+    assert(course.stages.size() == 3 && course.stages[0].meta.MD5 == a.md5 &&
+           course.stages[1].meta.MD5 == b.md5 && course.stages[2].meta.MD5 == a.md5);
+    assert(course.stages[0].unavailable);
+  }
+  {
+    std::lock_guard lock(traceMutex);
+    assert(std::ranges::count_if(tracedStatements, [](const auto &sql) {
+      return sql.starts_with("SELECT") || sql.starts_with("WITH");
+    }) <= 4);
+    tracedStatements.clear();
+  }
+  assert(MusicSelectRepositoryProjection::loadTableMetadata(
+      *session, info.id, 1, root.get()));
+  assert(!traced("FROM difficulty_tables dt LEFT JOIN difficulty_table_entries"));
+  assert(session->DeleteDifficultyTable(info.id));
+  const auto fresh = MusicSelectRepositoryProjection::metadataForRevision(
+      *session, 1, charts.GetLibraryRevision(), root);
+  assert(fresh != root && fresh->tables.empty());
+}
+
 void testCourseFallbackLookupUsesHashIndexes() {
   TempDirectory temporary;
   ChartRepository charts(temporary.path() / "chart.db");
@@ -5114,6 +5172,7 @@ int main(int argc, char **argv) {
   testAssignmentCandidateQueries();
   testCourseFallbackLookupUsesHashIndexes();
   testEmptyCourseGroupAndLevelRemainDistinctFromWholeTable();
+  testTableStageQueryCountAndRootMetadataReuse();
   testPhysicalDirectoryScoreFilteredRandomSelection();
   testPhysicalDirectoryFirstPageDoesNotVisitWholeFolder();
   testSearchProviderBoundsAndSnapshotRecovery();

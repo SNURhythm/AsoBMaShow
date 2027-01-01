@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -30,6 +31,7 @@ struct MusicSelectRepositoryMetadata {
   std::vector<ChartFolderRecord> folders;
   std::vector<MusicSelectDifficultyTableSource> tables;
   int solidArchiveCount = 0;
+  std::optional<std::uint64_t> libraryRevision;
 };
 
 struct MusicSelectSearchSource {
@@ -77,9 +79,14 @@ class MusicSelectRepositoryProjection final {
 public:
   [[nodiscard]] static MusicSelectRepositoryMetadata
   loadMetadata(ChartRepository::Session &, int selectedLongNoteMode);
+  [[nodiscard]] static std::shared_ptr<const MusicSelectRepositoryMetadata>
+  metadataForRevision(ChartRepository::Session &, int selectedLongNoteMode,
+                      std::uint64_t revision,
+                      const std::shared_ptr<const MusicSelectRepositoryMetadata> &previous);
   [[nodiscard]] static std::optional<MusicSelectDifficultyTableSource>
   loadTableMetadata(ChartRepository::Session &, int tableId,
-                    int selectedLongNoteMode);
+                    int selectedLongNoteMode,
+                    const MusicSelectRepositoryMetadata *root = nullptr);
   [[nodiscard]] static std::vector<ChartMetaRecord>
   loadDirectoryRecords(ChartRepository::Session &, const MusicSelectBar &,
                        int selectedLongNoteMode,
