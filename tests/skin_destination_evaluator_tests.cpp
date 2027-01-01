@@ -147,6 +147,43 @@ void testOmittedLoopUsesPinnedZeroDefaultAndWrapsExactEnd() {
          "to the first frame");
 }
 
+void testPreparedFrameSearchAndDuplicateTimes() {
+  auto body = animated();
+  body.frames.insert(body.frames.begin() + 1,
+                     {{.timeMillis = 500, .x = 21.0},
+                      {.timeMillis = 500, .x = 28.0}});
+  body.frames.push_back({.timeMillis = 1100, .x = 42.0});
+  body.conditions = {1};
+  const std::array enabled{true};
+  const PreparedSkinDestination prepared(body);
+  for (const auto [millis, expected] :
+       std::array<std::pair<int, double>, 5>{{{100, 10}, {300, 15.5},
+                                               {500, 28}, {800, 29}, {1100, 42}}}) {
+    const auto sample = prepared.evaluateVisible(inputs(millis * 1000, 0));
+    const auto direct = evaluateSkinDestinationAuthored(body, inputs(millis * 1000, 0, enabled));
+    expect(sample.geometry && direct.geometry &&
+               near(sample.geometry->rect.x, expected) && near(direct.geometry->rect.x, expected),
+           "the last duplicate wins exactly at its timestamp and interpolation honors both edges");
+  }
+  expect(!prepared.evaluateVisible(inputs(1'101'000, 0)).geometry,
+         "one-shot prepared destinations stop after the final duplicate");
+  auto looping = body;
+  looping.loop = 500;
+  const auto atLoop = PreparedSkinDestination(looping).evaluateVisible(inputs(1'100'000, 0));
+  expect(atLoop.geometry && near(atLoop.geometry->rect.x, 28),
+         "the exact loop boundary jumps to the last equal-time frame");
+  auto invalid = body;
+  invalid.frames[1].timeMillis = 99;
+  expect(!PreparedSkinDestination(invalid).evaluateVisible(inputs(500'000, 0)).diagnostics.empty(),
+         "unsorted frames are rejected even on the prepared path");
+  invalid.frames[1].timeMillis = 500;
+  invalid.frames.back().width = std::numeric_limits<double>::infinity();
+  const std::array hidden{false};
+  expect(!PreparedSkinDestination(invalid).evaluateVisible(inputs(500'000, 0)).diagnostics.empty() &&
+             evaluateSkinDestinationAuthored(invalid, inputs(500'000, 0, hidden)).diagnostics.empty(),
+         "non-finite frames are rejected only after the condition check");
+}
+
 void testConditionsAndOrderedOffsets() {
   auto body = animated();
   body.conditions = {1, SkinBooleanPropertyId{2}};
@@ -517,6 +554,7 @@ void testCompatibilityFilterComparesLogicalDestinationSize() {
 } // namespace
 
 int main() {
+  testPreparedFrameSearchAndDuplicateTimes();
   testBilinearFilterUsesStretchedAuthoredSize();
   testCompatibilityUsesDestinationResolutionBeforeStretchAndRotation();
   testCompatibilityFilterComparesLogicalDestinationSize();

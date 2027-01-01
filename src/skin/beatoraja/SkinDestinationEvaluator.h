@@ -87,6 +87,23 @@ struct SkinDestinationEvaluationResult {
   std::vector<SkinDiagnostic> diagnostics;
 };
 
+// Borrows the immutable destination for the lifetime of its model index.
+// Callers of evaluateVisible have already resolved every condition in order.
+class PreparedSkinDestination {
+public:
+  explicit PreparedSkinDestination(const SkinDestinationBody &destination) noexcept;
+  PreparedSkinDestination(SkinDestinationBody &&) = delete;
+  [[nodiscard]] const SkinDestinationBody *source() const noexcept { return destination_; }
+  [[nodiscard]] SkinDestinationEvaluationResult
+  evaluateVisible(const SkinDestinationEvaluationInputs &inputs) const;
+
+private:
+  const SkinDestinationBody *destination_;
+  int acceleration_;
+  bool fixedColor_ = true;
+  bool valid_ = true;
+};
+
 struct UiDestinationGeometry {
   // Vertices and UVs are BL, BR, TR, TL in corresponding order.
   std::array<std::array<double, 2>, 4> vertices{};

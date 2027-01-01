@@ -1288,6 +1288,39 @@ void testBuiltinImageStateAndOutOfRangeFallback() {
          "out-of-range nonnegative image state falls back to state zero");
 }
 
+void testDestinationConditionsStopAtFirstFalse() {
+  RuntimeHarness runtime;
+  Skin2DRenderer renderer;
+  FakeResources resources;
+  resources.addImage(1, {.x = 0, .y = 0, .w = 10, .h = 10});
+  ValidatedBeatorajaSkinModel model;
+  model.model.objects.push_back(imageObject(1, 1, true));
+  auto presented = destination(1, 10, 10.0);
+  for (unsigned id = 1; id <= 3; ++id) {
+    model.model.booleanProperties.push_back({
+        .id = SkinBooleanPropertyId{id},
+        .source = SkinBuiltinPropertySelector{.value = int(id)},
+        .authoredOrdinal = id,
+    });
+  }
+  presented.presentation.conditions = {SkinBooleanPropertyId{1}, SkinBooleanPropertyId{2}};
+  presented.presentation.drawCondition = SkinBooleanPropertyId{3};
+  model.model.destinations.push_back(std::move(presented));
+  std::uint64_t serial = 0;
+  for (int reject : {1, 2, 3, 0}) {
+    FakeState state;
+    state.booleanResult = {.value = true, .supported = true};
+    state.booleanResults[reject] = {.value = false, .supported = true};
+    const auto result = evaluate(renderer, runtime, model, resources, state, ++serial);
+    std::vector<int> expected{1001, 1002, 1003};
+    if (reject) expected.resize(reject);
+    expect(result.submitReady && result.diagnostics.empty() &&
+               result.submitReady->commands.size() == (reject ? 0U : 1U) &&
+               state.accessOrder == expected,
+           "conditions and final draw callback run once in order until the first rejection");
+  }
+}
+
 void testHiddenImageStillSelectsSourceAfterRuntimeSuppression() {
   RuntimeHarness runtime;
   Skin2DRenderer renderer;
@@ -8064,6 +8097,7 @@ int main(int argc, char **argv) {
   testCriticalLuaCallbackFailureIsAlsoAtomic();
   testOptionalFailureSuppressesOnlyItsObject();
   testBuiltinImageStateAndOutOfRangeFallback();
+  testDestinationConditionsStopAtFirstFalse();
   testHiddenImageStillSelectsSourceAfterRuntimeSuppression();
   testEmptyDestinationIsDroppedBeforeObjectStateResolution();
   testTimingDistributionGraphSkipsGameplayDestinationCallbacks();

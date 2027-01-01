@@ -27,6 +27,7 @@
 #include <set>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 #include <utf8proc.h>
@@ -41,6 +42,8 @@ struct SkinRendererModelIndex {
   std::vector<const SkinTimerPropertyBinding *> timers;
   std::vector<SkinObjectId> disabledOptionalObjects;
   std::vector<const SkinObjectDefinition *> objects;
+  std::vector<PreparedSkinDestination> destinations;
+  std::unordered_map<const SkinDestinationBody *, PreparedSkinDestination> nested;
   bool uniqueBindingIds = true;
   bool uniqueObjectIds = true;
   bool hasPracticeObject = false;
@@ -376,6 +379,14 @@ findObject(std::span<const SkinObjectDefinition *const> objects,
 struct FrameLookupIndex {
   const SkinRendererModelIndex &model;
   SkinTextDecodeCache &textDecodeCache;
+  const PreparedSkinDestination *outer = nullptr;
+
+  PreparedSkinDestination prepared(const SkinDestinationBody &body) const {
+    if (outer && outer->source() == &body) return *outer;
+    const auto it = model.nested.find(&body);
+    // Practice fallback can synthesize a one-frame destination by value.
+    return it != model.nested.end() ? it->second : PreparedSkinDestination(body);
+  }
 };
 
 template <typename Binding>
@@ -418,9 +429,33 @@ buildModelIndex(const ValidatedBeatorajaSkinModel &model) {
       std::unique(index.disabledOptionalObjects.begin(),
                   index.disabledOptionalObjects.end()),
       index.disabledOptionalObjects.end());
+  index.destinations.reserve(model.model.destinations.size());
+  for (const auto &destination : model.model.destinations) {
+    index.destinations.emplace_back(destination.presentation);
+  }
+  const auto addNested = [&](const SkinDestinationBody &body) {
+    index.nested.try_emplace(&body, body);
+  };
   index.objects.reserve(model.model.objects.size());
   for (const auto &object : model.model.objects) {
     index.objects.push_back(&object);
+    if (const auto *note = std::get_if<SkinNoteObject>(&object.payload)) {
+      for (const auto &line : note->lines) {
+        if (line.destination) addNested(*line.destination);
+      }
+    } else if (const auto *judge = std::get_if<SkinJudgeObject>(&object.payload)) {
+      for (const auto &grade : judge->grades) {
+        if (grade.image) addNested(grade.image->destination);
+        if (grade.detailNumber) addNested(grade.detailNumber->destination);
+      }
+    } else if (const auto *song = std::get_if<SkinSongListObject>(&object.payload)) {
+      for (const auto *rows : {&song->listOff, &song->listOn, &song->text, &song->level,
+                               &song->lamp, &song->playerLamp, &song->rivalLamp,
+                               &song->trophy, &song->label}) {
+        for (const auto &row : *rows) addNested(row.destination);
+      }
+      if (song->graph) addNested(song->graph->destination);
+    }
   }
   std::ranges::sort(index.objects, {}, &SkinObjectDefinition::id);
   index.hasPracticeObject = std::ranges::any_of(
@@ -2170,13 +2205,6 @@ resolveDestination(const SkinFrameInputs &inputs, const FrameLookupIndex &index,
   if (presentation.frames.empty()) {
     return result;
   }
-  const std::size_t conditionCount =
-      presentation.conditions.size() + (presentation.drawCondition ? 1U : 0U);
-  std::unique_ptr<bool[]> conditions;
-  if (conditionCount != 0) {
-    conditions = std::make_unique<bool[]>(conditionCount);
-  }
-  std::size_t conditionIndex = 0;
   for (const auto &condition : presentation.conditions) {
     if (const auto *configured = std::get_if<int>(&condition)) {
       bool value = false;
@@ -2186,7 +2214,6 @@ resolveDestination(const SkinFrameInputs &inputs, const FrameLookupIndex &index,
             "Configured destination condition is outside its safe domain."));
         return result;
       }
-      conditions[conditionIndex++] = value;
       if (!value) {
         return result;
       }
@@ -2198,7 +2225,6 @@ resolveDestination(const SkinFrameInputs &inputs, const FrameLookupIndex &index,
       result.failures.push_back(*resolved.failure);
       return result;
     }
-    conditions[conditionIndex++] = *resolved.value;
     if (!*resolved.value) {
       return result;
     }
@@ -2210,7 +2236,6 @@ resolveDestination(const SkinFrameInputs &inputs, const FrameLookupIndex &index,
       result.failures.push_back(*resolved.failure);
       return result;
     }
-    conditions[conditionIndex++] = *resolved.value;
     if (!*resolved.value) {
       return result;
     }
@@ -2227,13 +2252,11 @@ resolveDestination(const SkinFrameInputs &inputs, const FrameLookupIndex &index,
     timerStartMicros = timer.value;
     timerOff = timer.off;
   }
-  auto temporal = evaluateSkinDestinationAuthored(
-      presentation, {.nowMicros = inputs.visualTimeMicros,
-                     .timerStartMicros = timerStartMicros,
-                     .timerOff = timerOff,
-                     .optionConditions = std::span<const bool>(conditions.get(),
-                                                               conditionCount),
-                     .orderedOffsets = {}});
+  const auto prepared = index.prepared(presentation);
+  auto temporal = prepared.evaluateVisible(
+      {.nowMicros = inputs.visualTimeMicros,
+       .timerStartMicros = timerStartMicros,
+       .timerOff = timerOff});
   if (!temporal.diagnostics.empty()) {
     result.failures = std::move(temporal.diagnostics);
     return result;
@@ -2277,13 +2300,11 @@ resolveDestination(const SkinFrameInputs &inputs, const FrameLookupIndex &index,
     }
   }
 
-  auto evaluated = evaluateSkinDestinationAuthored(
-      presentation, {.nowMicros = inputs.visualTimeMicros,
-                     .timerStartMicros = timerStartMicros,
-                     .timerOff = timerOff,
-                     .optionConditions = std::span<const bool>(conditions.get(),
-                                                               conditionCount),
-                     .orderedOffsets = offsets});
+  auto evaluated = offsets.empty() ? std::move(temporal) : prepared.evaluateVisible(
+      {.nowMicros = inputs.visualTimeMicros,
+       .timerStartMicros = timerStartMicros,
+       .timerOff = timerOff,
+       .orderedOffsets = offsets});
   result.geometry = std::move(evaluated.geometry);
   result.failures = std::move(evaluated.diagnostics);
   if (result.geometry && usesLuaJCompatibilityCoercion(inputs)) {
@@ -4415,7 +4436,7 @@ SkinFrameEvaluationResult Skin2DRenderer::evaluateFrameImpl(
       transientIndex.emplace(buildModelIndex(inputs.model));
       modelIndex = &*transientIndex;
     }
-    const FrameLookupIndex lookupIndex{*modelIndex, textDecodeCache_};
+    FrameLookupIndex lookupIndex{*modelIndex, textDecodeCache_};
     if (!modelIndex->uniqueBindingIds) {
       result.diagnostics.push_back(diagnostic(
           "skin.renderer.model.binding_id",
@@ -4508,7 +4529,10 @@ SkinFrameEvaluationResult Skin2DRenderer::evaluateFrameImpl(
                               ? playSkinAuthoredPlayArea(inputs.model)
                               : std::nullopt;
     std::set<std::uint32_t> fixedHudOrdinals;
+    std::size_t destinationIndex = 0;
     for (const auto &destination : inputs.model.model.destinations) {
+      const auto &preparedDestination = modelIndex->destinations[destinationIndex++];
+      lookupIndex.outer = &preparedDestination;
       const auto *object = findObject(objects, destination.object);
       if (!object) {
         result.diagnostics.push_back(
@@ -4827,16 +4851,6 @@ SkinFrameEvaluationResult Skin2DRenderer::evaluateFrameImpl(
         }
       }
 
-      const std::size_t conditionCount =
-          judgeUsesConstructorDestinationWithoutFrame
-              ? 0U
-              : destination.presentation.conditions.size() +
-                    (destination.presentation.drawCondition ? 1U : 0U);
-      std::unique_ptr<bool[]> conditions;
-      if (conditionCount != 0) {
-        conditions = std::make_unique<bool[]>(conditionCount);
-      }
-      std::size_t conditionIndex = 0;
       bool conditionFailure = false;
       bool destinationVisible = true;
       if (!judgeUsesConstructorDestinationWithoutFrame) {
@@ -4847,7 +4861,6 @@ SkinFrameEvaluationResult Skin2DRenderer::evaluateFrameImpl(
               conditionFailure = true;
               break;
             }
-            conditions[conditionIndex++] = value;
             if (!value) {
               destinationVisible = false;
               break;
@@ -4862,7 +4875,6 @@ SkinFrameEvaluationResult Skin2DRenderer::evaluateFrameImpl(
               conditionFailure = true;
               break;
             }
-            conditions[conditionIndex++] = *resolved.value;
             if (!*resolved.value) {
               destinationVisible = false;
               break;
@@ -4883,7 +4895,6 @@ SkinFrameEvaluationResult Skin2DRenderer::evaluateFrameImpl(
           }
           continue;
         }
-        conditions[conditionIndex++] = *resolved.value;
         destinationVisible = *resolved.value;
       }
 
@@ -4911,14 +4922,10 @@ SkinFrameEvaluationResult Skin2DRenderer::evaluateFrameImpl(
       SkinDestinationEvaluationResult evaluated;
       if (!judgeUsesConstructorDestinationWithoutFrame && destinationVisible &&
           !noteUsesLaneGeometryWithoutFrame) {
-        evaluated = evaluateSkinDestinationAuthored(
-            destination.presentation,
+        evaluated = preparedDestination.evaluateVisible(
             {.nowMicros = inputs.visualTimeMicros,
              .timerStartMicros = timerStartMicros,
-             .timerOff = timerOff,
-             .optionConditions =
-                 std::span<const bool>(conditions.get(), conditionCount),
-             .orderedOffsets = {}});
+             .timerOff = timerOff});
         if (!evaluated.diagnostics.empty()) {
           bool critical = false;
           for (auto &item : evaluated.diagnostics) {
@@ -4986,15 +4993,12 @@ SkinFrameEvaluationResult Skin2DRenderer::evaluateFrameImpl(
         continue;
       }
 
-      if (!judgeUsesConstructorDestinationWithoutFrame && destinationVisible &&
-          !noteUsesLaneGeometryWithoutFrame) {
-        evaluated = evaluateSkinDestinationAuthored(
-            destination.presentation,
+      if (!offsets.empty() && !judgeUsesConstructorDestinationWithoutFrame &&
+          destinationVisible && !noteUsesLaneGeometryWithoutFrame) {
+        evaluated = preparedDestination.evaluateVisible(
             {.nowMicros = inputs.visualTimeMicros,
              .timerStartMicros = timerStartMicros,
              .timerOff = timerOff,
-             .optionConditions =
-                 std::span<const bool>(conditions.get(), conditionCount),
              .orderedOffsets = offsets});
       }
       if (!evaluated.diagnostics.empty()) {

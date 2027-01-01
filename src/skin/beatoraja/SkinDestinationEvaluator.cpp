@@ -39,27 +39,6 @@ float easedRate(float rate, int acceleration) {
   }
 }
 
-int objectAcceleration(const SkinDestinationBody &destination) {
-  if (destination.authoredAcceleration != 0) {
-    return destination.authoredAcceleration;
-  }
-  int acceleration = 0;
-  for (const auto &frame : destination.frames) {
-    if (acceleration == 0) {
-      acceleration = frame.acceleration;
-    }
-  }
-  return acceleration;
-}
-
-bool hasFixedColor(const SkinDestinationBody &destination) {
-  const auto &first = destination.frames.front().rgba;
-  return std::all_of(destination.frames.begin() + 1, destination.frames.end(),
-                     [&first](const SkinDestinationFrame &frame) {
-                       return frame.rgba == first;
-                     });
-}
-
 double interpolate(double lower, double upper, double rate) {
   return lower + (upper - lower) * rate;
 }
@@ -256,15 +235,32 @@ evaluateSkinDestinationAuthored(const SkinDestinationBody &destination,
                   [](bool value) { return !value; })) {
     return result;
   }
-  for (std::size_t index = 0; index < destination.frames.size(); ++index) {
-    if (!finite(destination.frames[index]) ||
-        (index > 0 && destination.frames[index - 1].timeMillis >
-                          destination.frames[index].timeMillis)) {
-      result.diagnostics.push_back(
-          diagnostic("skin.destination.frames.invalid",
-                     "Destination frames must be finite and sorted by time."));
-      return result;
+  return PreparedSkinDestination(destination).evaluateVisible(inputs);
+}
+
+PreparedSkinDestination::PreparedSkinDestination(const SkinDestinationBody &destination) noexcept
+    : destination_(&destination), acceleration_(destination.authoredAcceleration) {
+  for (std::size_t i = 0; i < destination.frames.size(); ++i) {
+    const auto &frame = destination.frames[i];
+    if (!finite(frame) || (i && destination.frames[i - 1].timeMillis > frame.timeMillis)) {
+      valid_ = false;
+      return;
     }
+    if (acceleration_ == 0) acceleration_ = frame.acceleration;
+    if (frame.rgba != destination.frames.front().rgba) fixedColor_ = false;
+  }
+}
+
+SkinDestinationEvaluationResult PreparedSkinDestination::evaluateVisible(
+    const SkinDestinationEvaluationInputs &inputs) const {
+  SkinDestinationEvaluationResult result;
+  const auto &destination = *destination_;
+  if (destination.frames.empty()) return result;
+  if (!valid_) {
+    result.diagnostics.push_back(
+        diagnostic("skin.destination.frames.invalid",
+                   "Destination frames must be finite and sorted by time."));
+    return result;
   }
   if (destination.timer && inputs.timerOff) {
     return result;
@@ -297,23 +293,22 @@ evaluateSkinDestinationAuthored(const SkinDestinationBody &destination,
   if (timeMillis == end) {
     lowerIndex = destination.frames.size() - 1;
   } else {
-    std::int64_t upperTime = end;
-    for (std::size_t reverse = destination.frames.size() - 1; reverse > 0;
-         --reverse) {
-      const std::size_t index = reverse - 1;
-      const auto lowerTime =
-          static_cast<std::int64_t>(destination.frames[index].timeMillis);
-      if (lowerTime <= timeMillis && upperTime > timeMillis) {
-        lowerIndex = index;
-        rate = static_cast<float>(timeMillis - lowerTime) /
-               static_cast<float>(upperTime - lowerTime);
-        break;
-      }
-      upperTime = lowerTime;
+    // Select the last key at this time. The first key at the next time
+    // remains the upper endpoint, even when there are equal-time keys.
+    const auto upper = std::upper_bound(
+        destination.frames.begin(), destination.frames.end(), timeMillis,
+        [](std::int64_t time, const SkinDestinationFrame &frame) {
+          return time < frame.timeMillis;
+        });
+    if (upper != destination.frames.end()) {
+      lowerIndex = static_cast<std::size_t>(upper - destination.frames.begin()) - 1;
+      const std::int64_t lowerTime = destination.frames[lowerIndex].timeMillis;
+      rate = static_cast<float>(timeMillis - lowerTime) /
+             static_cast<float>(upper->timeMillis - lowerTime);
     }
   }
-  const int acceleration = objectAcceleration(destination);
-  const bool fixedColor = hasFixedColor(destination);
+  const int acceleration = acceleration_;
+  const bool fixedColor = fixedColor_;
   rate = easedRate(rate, acceleration);
   const bool interpolated =
       lowerIndex + 1 < destination.frames.size() && rate != 0.0F;
