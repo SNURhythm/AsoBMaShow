@@ -137,16 +137,7 @@ void appendChartMeta(CanonicalEncoder &encoder,
 
 void appendProvenance(CanonicalEncoder &encoder,
                       const ScoreProvenance &provenance) {
-  // Keep the version-one durable payload for an entirely legacy provenance
-  // stable. It has no stage proof and therefore cannot carry the v6 duration
-  // field; upgraded provenance with one or more stages encodes its true
-  // schema version and the added source fact below.
-  const int fingerprintSchemaVersion =
-      provenance.stages.empty() && provenance.ruleset.version == 0
-          ? ScoreProvenance::kDoublePlayFlipSchemaVersion
-          : (provenance.fingerprintSchemaVersion > 0
-                 ? provenance.fingerprintSchemaVersion
-                 : provenance.schemaVersion);
+  const int fingerprintSchemaVersion = provenance.wireSchemaVersion();
   encoder.integer(static_cast<std::int32_t>(fingerprintSchemaVersion));
   encoder.string(provenance.ruleset.id);
   encoder.integer(static_cast<std::int32_t>(provenance.ruleset.version));
@@ -164,6 +155,9 @@ void appendProvenance(CanonicalEncoder &encoder,
     encoder.vector(stage.chartRandomValues, [&](int value) {
       encoder.integer(static_cast<std::int32_t>(value));
     });
+    if (fingerprintSchemaVersion >= ScoreProvenance::kBmsHeaderSchemaVersion) {
+      encoder.boolean(stage.revisedBmsHeaders);
+    }
     encoder.enumeration(stage.judgeRankSource);
     encoder.optional(stage.sourceJudgeRank, [&](int value) {
       encoder.integer(static_cast<std::int32_t>(value));

@@ -295,6 +295,8 @@ public:
   std::optional<unsigned int> RandomSeed;
   std::optional<std::string> RandomPrng;
   std::vector<int> RandomValues;
+  // Set only when a revised text-header rule applies to this parsed branch.
+  bool UsesRevisedBmsHeaders = false;
 
   [[nodiscard]] bool IsPopnFiveKey() const {
     const auto hint = Values.find("bmson.mode_hint");
@@ -491,6 +493,8 @@ public:
   static constexpr const char *RandomPrngId = "std::mt19937_64";
 
   Parser();
+  // Select the original text header interpretation for unmarked saved plays.
+  void SetLegacyBmsHeaders(bool enabled) { LegacyBmsHeaders = enabled; }
   // Decode source with the same charset detection as Parse, preserving line endings.
   [[nodiscard]] static std::string DecodeText(const std::vector<unsigned char> &bytes);
   static bool IsSupportedRandomPrng(const std::string &RandomPrng);
@@ -545,6 +549,7 @@ private:
   std::unordered_map<int, double> ScrollTable;
   std::unordered_map<int, double> SpeedTable;
 
+  bool LegacyBmsHeaders = false;
   bool UseBase62 = false;
   int Lnobj = -1;
   unsigned int Seed;
@@ -581,6 +586,135 @@ std::unique_ptr<Chart> Parse(const std::vector<unsigned char> &bytes,
                              std::atomic_bool &cancelled,
                              ChartScanResult *scan = nullptr);
 }
+
+
+#include <map>
+#include <vector>
+
+namespace bms_parser::detail {
+// Shared by the text and bmson readers. Each observation describes a completed bar.
+class PrepMeter {
+public:
+  void observe(int measureIdx, double scale, long long measureDuration,
+               bool explicitSectionRate, int timelineCount, bool measureHasAudibleContent);
+  int beats();
+  double beatBpm(int beats) const;
+
+private:
+  static int tripleTimelineCandidate(int timelineCount) {
+    if (timelineCount >= 6) {
+      return 6;
+    }
+    if (timelineCount == 3) {
+      return 3;
+    }
+    return 0;
+  }
+
+  struct OpeningTripleCandidateTracker {
+    enum class State {
+      Searching,
+      CountingRun,
+      Finalized,
+    };
+
+    static constexpr int MinTimelineSignalMeasures = 4;
+
+    State state = State::Searching;
+    int threeTimelineMeasures = 0;
+    int sixTimelineMeasures = 0;
+    int signalMeasures = 0;
+    int candidate = 0;
+    bool pairedTripleLeadIn = false;
+    bool previousExplicitSix = false;
+    bool secondPreviousExplicitSix = false;
+
+    void observe(int measureIdx, int beats, bool explicitSectionRate,
+                 bool hasPrepTimingContent, int prepTimingTimelineCount) {
+      const bool explicitSix = explicitSectionRate && beats == 6;
+      if (state == State::CountingRun &&
+          !(explicitSectionRate && hasPrepTimingContent && beats == 3)) {
+        finalizeRun();
+      }
+
+      if (state == State::Searching && measureIdx > 0) {
+        if (!explicitSectionRate && !hasPrepTimingContent) {
+          rememberExplicitSix(explicitSix);
+          return;
+        }
+        if (!hasPrepTimingContent) {
+          rememberExplicitSix(explicitSix);
+          return;
+        }
+        if (!explicitSectionRate || beats != 3) {
+          if (explicitSix && previousExplicitSix) {
+            rememberExplicitSix(explicitSix);
+            return;
+          }
+          state = State::Finalized;
+          rememberExplicitSix(explicitSix);
+          return;
+        }
+
+        state = State::CountingRun;
+        pairedTripleLeadIn = previousExplicitSix && secondPreviousExplicitSix;
+      }
+
+      if (state == State::CountingRun) {
+        addTimelineSignal(prepTimingTimelineCount);
+      }
+
+      rememberExplicitSix(explicitSix);
+    }
+
+    void finalize() {
+      if (state == State::CountingRun) {
+        finalizeRun();
+      }
+    }
+
+  private:
+    void addTimelineSignal(int timelineCount) {
+      const int timelineCandidate = tripleTimelineCandidate(timelineCount);
+      if (timelineCandidate == 3) {
+        ++threeTimelineMeasures;
+        ++signalMeasures;
+      } else if (timelineCandidate == 6) {
+        ++sixTimelineMeasures;
+        ++signalMeasures;
+      }
+    }
+
+    void finalizeRun() {
+      if (signalMeasures < MinTimelineSignalMeasures) {
+        candidate = 0;
+      } else if (pairedTripleLeadIn) {
+        candidate = 3;
+      } else if (sixTimelineMeasures > threeTimelineMeasures) {
+        candidate = 6;
+      } else if (threeTimelineMeasures > sixTimelineMeasures) {
+        candidate = 3;
+      } else {
+        candidate = 0;
+      }
+      state = State::Finalized;
+    }
+
+    void rememberExplicitSix(bool explicitSix) {
+      secondPreviousExplicitSix = previousExplicitSix;
+      previousExplicitSix = explicitSix;
+    }
+  };
+
+  std::map<int, long long> weightedBeatDurations;
+  std::vector<int> weightedBeatOrder;
+  std::map<int, std::map<double, long long>> prepBeatBpmDurations;
+  std::map<int, std::vector<double>> prepBeatBpmOrder;
+  int saneSignalMeasures = 0;
+  int earlyAudibleMeasures = 0;
+  OpeningTripleCandidateTracker openingTripleCandidate;
+};
+} // namespace bms_parser::detail
 
 /*
  * Copyright (C) 2024 VioletXF, khoeun03

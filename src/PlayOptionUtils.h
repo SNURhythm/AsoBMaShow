@@ -592,7 +592,7 @@ parseChart(const std::filesystem::path &path,
            const std::optional<std::string> &randomPrng,
            const std::optional<std::vector<int>> &randomValues,
            std::atomic_bool &cancelled, std::string_view logContext = "chart",
-           std::string *diagnostic = nullptr) {
+           std::string *diagnostic = nullptr, bool legacyBmsHeaders = false) {
   if (diagnostic != nullptr) diagnostic->clear();
   if (path.empty()) {
     SDL_Log("Cannot parse %.*s: chart path is empty",
@@ -612,6 +612,7 @@ parseChart(const std::filesystem::path &path,
   const std::string pathText = fspath_to_utf8(path);
   archive_file::appendDebugLogLine("Parse " + std::string(logContext) + ": " +
                                    pathText);
+  parser.SetLegacyBmsHeaders(legacyBmsHeaders);
   archive_file::parseChart(parser, path, &parsedChart, false, false,
                            cancelled);
   if (parsedChart != nullptr) {
@@ -670,22 +671,30 @@ inline bool usesBufferedPmsMapping(const std::filesystem::path &path,
 }
 
 inline std::unique_ptr<bms_parser::Chart> parseChartForSavedPlay(
-    const std::filesystem::path &path, const RulesetDescriptor &ruleset,
-    const result_contract::ChartIdentity &identity,
+    const std::filesystem::path &path, const ScoreProvenance &provenance,
+    const bms_parser::ChartMeta &savedMeta,
     const std::optional<unsigned int> &randomSeed,
     const std::optional<std::string> &randomPrng,
     const std::optional<std::vector<int>> &randomValues,
     std::atomic_bool &cancelled, std::string_view context,
     std::string *diagnostic = nullptr) {
-  if (!usesBufferedPmsMapping(path, ruleset, identity.keyMode)) {
+  // A live practice retry can have only its in-memory parsed metadata.
+  // For saved plays the stage proof takes precedence over catalogue metadata.
+  const auto *stage = score_provenance::uniqueStageForChart(provenance, savedMeta);
+  const bool legacyBmsHeaders = stage ? !stage->revisedBmsHeaders
+                                      : !savedMeta.UsesRevisedBmsHeaders;
+  if (!usesBufferedPmsMapping(path, provenance.ruleset, savedMeta.KeyMode)) {
     return parseChart(path, randomSeed, randomPrng, randomValues, cancelled,
-                      context, diagnostic);
+                      context, diagnostic, legacyBmsHeaders);
   }
 
   // The v4 buffered reader had no source filename. The same bytes loaded
   // through a .pms path describe a different, nine-key lane assignment.
   if (diagnostic) diagnostic->clear();
+  const result_contract::ChartIdentity identity{
+      .md5 = savedMeta.MD5, .sha256 = savedMeta.SHA256, .keyMode = savedMeta.KeyMode};
   bms_parser::Parser parser;
+  parser.SetLegacyBmsHeaders(legacyBmsHeaders);
   if (cancelled || !result_contract::canonicalChartIdentity(identity, false) ||
       !configureParserRandom(parser, randomSeed, randomPrng, randomValues,
                              context)) {
@@ -713,9 +722,7 @@ parseChartForReplay(const std::filesystem::path &path, const ReplayData &replay,
                     std::atomic_bool &cancelled,
                     std::string *diagnostic = nullptr) {
   return parseChartForSavedPlay(
-      path, replay.provenance.ruleset,
-      {.md5 = replay.chartMeta.MD5, .sha256 = replay.chartMeta.SHA256,
-       .keyMode = replay.chartMeta.KeyMode},
+      path, replay.provenance, replay.chartMeta,
       replay.randomSeed, replay.randomPrng, randomValuesOrNull(replay.randomValues),
       cancelled, "replay", diagnostic);
 }
@@ -899,9 +906,7 @@ parseChartForRetry(const ReplayData &retrySource,
       chartMeta, fallbackMeta.BmsPath, cancelled, lookup, [&](const auto &path) {
         if (!samePattern) return parseChart(path, cancelled, "retry");
         auto prepared = parseChartForSavedPlay(
-            path, retrySource.provenance.ruleset,
-            {.md5 = chartMeta.MD5, .sha256 = chartMeta.SHA256,
-             .keyMode = chartMeta.KeyMode},
+            path, retrySource.provenance, chartMeta,
             randomSeed, randomPrng, randomValues, cancelled, "retry");
         if (prepared && prepared->Meta.KeyMode != chartMeta.KeyMode)
           prepared.reset();

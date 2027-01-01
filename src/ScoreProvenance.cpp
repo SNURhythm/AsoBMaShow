@@ -692,6 +692,11 @@ Json stageToJson(ScoreStageProvenance stage, int wireSchemaVersion,
   writeOptional(value, "chartRandomSeed", stage.chartRandomSeed);
   writeOptional(value, "chartRandomPrng", stage.chartRandomPrng);
   value["chartRandomValues"] = stage.chartRandomValues;
+  if (wireSchemaVersion >= ScoreProvenance::kBmsHeaderSchemaVersion) {
+    value["revisedBmsHeaders"] = stage.revisedBmsHeaders;
+  } else if (stage.revisedBmsHeaders) {
+    throw std::runtime_error("Cannot omit a saved chart header revision.");
+  }
   value["judgeRankSource"] = judgeRankSourceName(stage.judgeRankSource);
   writeOptional(value, "sourceJudgeRank", stage.sourceJudgeRank);
   if (stage.effectiveJudgeRankPercent.has_value()) {
@@ -734,6 +739,11 @@ ScoreStageProvenance stageFromJson(const Json &value, int schemaVersion,
   result.chartRandomPrng = readOptional<std::string>(value, "chartRandomPrng");
   result.chartRandomValues =
       value.value("chartRandomValues", result.chartRandomValues);
+  if (schemaVersion >= ScoreProvenance::kBmsHeaderSchemaVersion) {
+    result.revisedBmsHeaders = value.at("revisedBmsHeaders").get<bool>();
+  } else if (value.contains("revisedBmsHeaders")) {
+    throw std::runtime_error("Unexpected chart header revision for score schema.");
+  }
   result.judgeRankSource = enumOrThrow(
       judgeRankSourceFromName(value.value("judgeRankSource", "unknown")),
       "Unknown judge-rank source in score provenance.");
@@ -901,18 +911,23 @@ ScoreProvenance ScoreProvenance::Legacy() {
   return result;
 }
 
+int ScoreProvenance::wireSchemaVersion() const noexcept {
+  // Preserve existing IR snapshots and result fingerprints. Only plays
+  // affected by the header changes need the per-stage v7 extension.
+  if (stages.empty() && ruleset.version == 0) return kDoublePlayFlipSchemaVersion;
+  if (fingerprintSchemaVersion > 0) return fingerprintSchemaVersion;
+  if (schemaVersion == kBmsHeaderSchemaVersion &&
+      std::none_of(stages.begin(), stages.end(),
+                   [](const auto &stage) { return stage.revisedBmsHeaders; })) {
+    return kPlayDurationSchemaVersion;
+  }
+  return schemaVersion;
+}
+
 std::string serializeScoreProvenance(const ScoreProvenance &provenance) {
   ScoreProvenance canonical = provenance;
   canonicalizeDevices(canonical.inputDevices);
-  if (canonical.fingerprintSchemaVersion > 0) {
-    canonical.schemaVersion = canonical.fingerprintSchemaVersion;
-  }
-  // Schema v6 adds playDurationSeconds solely to a stage proof. Preserve the
-  // established v5 wire payload for an unverified no-stage provenance so
-  // durable IR snapshots and their fingerprints remain byte-for-byte stable.
-  if (canonical.stages.empty() && canonical.ruleset.version == 0) {
-    canonical.schemaVersion = ScoreProvenance::kDoublePlayFlipSchemaVersion;
-  }
+  canonical.schemaVersion = provenance.wireSchemaVersion();
 
   Json root = Json::object();
   root["schemaVersion"] = canonical.schemaVersion;
@@ -986,6 +1001,11 @@ deserializeScoreProvenance(std::string_view serialized, std::string &error) {
         result.stages.push_back(
             stageFromJson(stage, schemaVersion, result.ruleset));
       }
+    }
+
+    if (schemaVersion == ScoreProvenance::kBmsHeaderSchemaVersion &&
+        result.wireSchemaVersion() != schemaVersion) {
+      throw std::runtime_error("Score provenance v7 has no revised chart headers.");
     }
 
     result.gaugeType =
@@ -1096,6 +1116,7 @@ ScoreProvenance makeScoreProvenance(const ScoreProvenanceBuildInput &input) {
   }
   stage.chartRandomPrng = input.chartMeta.RandomPrng;
   stage.chartRandomValues = input.chartMeta.RandomValues;
+  stage.revisedBmsHeaders = input.chartMeta.UsesRevisedBmsHeaders;
   stage.judgeRankSource = input.judgeRankSource;
   stage.sourceJudgeRank = input.sourceJudgeRank;
   stage.effectiveJudgeRankPercent = input.effectiveJudgeRankPercent;

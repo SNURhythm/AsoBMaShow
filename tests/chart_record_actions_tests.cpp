@@ -192,6 +192,53 @@ void testRetryRejectsReplacedSourceAndRecoversAnIndexedMove() {
           "a cancelled retry cannot start the recovered chart");
 }
 
+void testBmsHeaderRevisionFollowsTheSavedStage() {
+  Fixture fixture;
+  const auto path = fixture.record.meta.BmsPath;
+  {
+    std::ofstream output(path, std::ios::binary);
+    output << "\xef\xbb\xbf#00012:01\n#BPM 120\n#RANK 2\n#TOTAL 200\n"
+              "#WAV01 test.wav\n#00111:01010101\n#00119:01\n";
+  }
+  std::atomic_bool cancelled{false};
+  const auto live = play_options::parseChart(path, cancelled);
+  require(live && live->Meta.TotalNotes == 6 && live->Meta.UsesRevisedBmsHeaders,
+          "new play includes the first note after a UTF-8 BOM");
+  auto &score = fixture.result.score;
+  auto &stage = score.provenance.stages.front();
+  stage.chartMd5 = score.chartMd5 = live->Meta.MD5;
+  stage.chartSha256 = score.chartSha256 = live->Meta.SHA256;
+  fixture.result.resultFingerprint = result_persistence::modernResultFingerprint(fixture.result);
+  const auto recalled = result_recall::BuildChartResult(fixture.result, cancelled, path);
+  require(recalled.value && recalled.value->chart->Meta.TotalNotes == 5 &&
+              recalled.value->result.score.maxScore == 10 &&
+              recalled.value->result.resultFingerprint == fixture.result.resultFingerprint,
+          "unmarked saved result retains the historical denominator and fingerprint");
+
+  ReplayData replay;
+  replay.chartMeta = live->Meta;
+  replay.provenance = score.provenance;
+  const auto old = play_options::parseChartForReplay(path, replay, cancelled);
+  const auto same = play_options::parseChartForRetry(replay, {}, cancelled, true);
+  const auto fresh = play_options::parseChartForRetry(replay, {}, cancelled, false);
+  require(old && same && fresh && old->Meta.TotalNotes == 5 && same->Meta.TotalNotes == 5 &&
+              fresh->Meta.TotalNotes == 6 && old->Meta.SHA256 == fresh->Meta.SHA256,
+          "watch and same-pattern retry retain saved headers, new patterns use current ones");
+  stage.revisedBmsHeaders = true;
+  require(result_persistence::modernResultFingerprint(fixture.result) !=
+              fixture.result.resultFingerprint,
+          "header revision participates in the result fingerprint");
+  stage.totalNotes = 6;
+  std::string error;
+  const auto decoded = deserializeScoreProvenance(serializeScoreProvenance(score.provenance), error);
+  require(decoded.has_value(), "revised chart proof round trips");
+  replay.provenance = *decoded;
+  replay.chartMeta.UsesRevisedBmsHeaders = false;
+  const auto revised = play_options::parseChartForReplay(path, replay, cancelled);
+  require(revised && revised->Meta.TotalNotes == 6 && revised->Meta.UsesRevisedBmsHeaders,
+          "a new saved attempt restores its own headers even with old catalogue metadata");
+}
+
 void testHistoricalPmsMappingUsesVerifiedSavedKeyMode() {
   const auto path = std::filesystem::path(__FILE__).parent_path() /
                     "fixtures/historical_replays/charts/mapping.pms";
@@ -376,6 +423,7 @@ void testFailuresAndCancellation() {
 int main() {
   try {
 #if HAS_CHART_RECORD_ACTIONS
+    testBmsHeaderRevisionFollowsTheSavedStage();
     testHistoricalPmsMappingUsesVerifiedSavedKeyMode();
     testRetryRejectsReplacedSourceAndRecoversAnIndexedMove();
     testResultOnlyFallbackAndLifetime();

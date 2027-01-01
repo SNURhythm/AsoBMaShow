@@ -171,7 +171,7 @@ void testRulesetContract() {
 }
 
 void testSchemaAndInputDeviceVocabularyContract() {
-  assert(ScoreProvenance::kSchemaVersion == 6);
+  assert(ScoreProvenance::kSchemaVersion == 7);
   assert(static_cast<int>(InputDeviceCategory::Keyboard) == 0);
   assert(static_cast<int>(InputDeviceCategory::GameController) == 1);
   assert(static_cast<int>(InputDeviceCategory::Joystick) == 2);
@@ -444,7 +444,9 @@ void testSignedWindowsAndCanonicalDevices() {
 }
 
 void testFutureSchemaIsRejected() {
-  std::string json = serializeScoreProvenance(sampleVerifiedProvenance());
+  auto input = sampleInput();
+  input.chartMeta.UsesRevisedBmsHeaders = true;
+  std::string json = serializeScoreProvenance(makeScoreProvenance(input));
   const std::string current =
       "\"schemaVersion\":" +
       std::to_string(ScoreProvenance::kSchemaVersion);
@@ -464,7 +466,7 @@ void testVersionOneMigratesToCurrentSchema() {
   std::string json = serializeScoreProvenance(currentValue);
   const std::string current =
       "\"schemaVersion\":" +
-      std::to_string(ScoreProvenance::kSchemaVersion);
+      std::to_string(currentValue.wireSchemaVersion());
   const auto position = json.find(current);
   assert(position != std::string::npos);
   json.replace(position, current.size(), "\"schemaVersion\":1");
@@ -482,6 +484,35 @@ void testVersionOneMigratesToCurrentSchema() {
   assert(!deserializeScoreProvenance(json, error).has_value());
   assert(error.find("unsupported") != std::string::npos ||
          error.find("Unsupported") != std::string::npos);
+}
+
+void testBmsHeaderProvenanceIsStageSpecific() {
+  auto input = sampleInput();
+  const auto old = makeScoreProvenance(input);
+  const auto original = serializeScoreProvenance(old);
+  std::string error;
+  const auto before = deserializeScoreProvenance(original, error);
+  assert(before && before->wireSchemaVersion() == 6);
+  assert(original.find("revisedBmsHeaders") == std::string::npos);
+  assert(serializeScoreProvenance(*before) == original);
+
+  input.chartMeta.UsesRevisedBmsHeaders = true;
+  const auto revised = makeScoreProvenance(input);
+  assert(revised.stages.front().revisedBmsHeaders && revised.wireSchemaVersion() == 7);
+  assert(revised != old && revised.eligibility == old.eligibility);
+  const auto course = mergeCourseProvenance(std::array{old, revised});
+  const auto wire = serializeScoreProvenance(course);
+  const auto reloaded = deserializeScoreProvenance(wire, error);
+  assert(reloaded == course && reloaded->wireSchemaVersion() == 7);
+  assert(!reloaded->stages[0].revisedBmsHeaders && reloaded->stages[1].revisedBmsHeaders);
+  assert(serializeScoreProvenance(*reloaded) == wire);
+  auto malformed = nlohmann::json::parse(wire);
+  malformed["stages"][1]["revisedBmsHeaders"] = 1;
+  assert(!deserializeScoreProvenance(malformed.dump(), error));
+  malformed["stages"][1].erase("revisedBmsHeaders");
+  assert(!deserializeScoreProvenance(malformed.dump(), error));
+  malformed["schemaVersion"] = 6;
+  assert(!deserializeScoreProvenance(malformed.dump(), error));
 }
 
 void testPreDurationSchemaWirePayloadSurvivesRoundTrip() {
@@ -1184,6 +1215,7 @@ int main() {
   testFutureSchemaIsRejected();
   testVersionOneMigratesToCurrentSchema();
   testPreDurationSchemaWirePayloadSurvivesRoundTrip();
+  testBmsHeaderProvenanceIsStageSpecific();
   testVersionZeroDescriptorRemainsLegacy();
   testSchemaFourPolicyProofRoundTrip();
   testSchemaFourMalformedPolicyProofIsRejected();

@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 
 namespace bms_parser::bmson {
@@ -96,6 +97,31 @@ std::size_t textStart(const std::vector<unsigned char> &bytes) {
                              bytes[i] == '\r' || bytes[i] == '\n')) ++i;
   return i;
 }
+// Some text charts start with a one-line {artist memo}. A JSON object starts
+// with a quoted key or is empty, so a valid JSON chart cannot match this form.
+bool hasTextChartPreamble(std::string_view source) {
+  const auto end = source.find_first_of("\r\n");
+  if (end == source.npos) return false;
+  const auto line = source.substr(0, end);
+  const auto close = line.find_last_not_of(" \t");
+  if (close < 2 || line[close] != '}') return false;
+  const auto memo = line.substr(1, close - 1);
+  if (memo.find_first_not_of(" \t") == memo.npos ||
+      memo.find_first_of("\"{}:\\") != memo.npos) return false;
+  const auto start = source.find_first_not_of(" \t\r\n", end);
+  if (start == source.npos || source[start] != '#') return false;
+  const auto directive = source.substr(start + 1);
+  const auto nameEnd = directive.find_first_not_of(
+      "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+  if (nameEnd == 0 || nameEnd == directive.npos) return false;
+  if (directive[0] >= '0' && directive[0] <= '9') {
+    return nameEnd == 5 && directive[5] == ':' && directive.size() > 6 &&
+           directive[1] >= '0' && directive[1] <= '9' &&
+           directive[2] >= '0' && directive[2] <= '9';
+  }
+  return directive[nameEnd] == ' ' || directive[nameEnd] == '\t';
+}
+
 // Limit recursive JSON nesting before entering the vendored reader, including
 // unknown extension fields. Work is linear in source bytes, independent of y.
 bool safeJson(const std::vector<unsigned char> &bytes, std::atomic_bool &cancelled) {
@@ -119,7 +145,7 @@ struct Position {
   double stop = 0;
   double scroll = 1;
   bool scrollChange = false;
-  bool bar = false;
+  bool bar = false, audible = false;
   int bga = -1, layer = -1;
   std::optional<BgaEvent> bgaEvent;
   long long time = 0, stopMicros = 0;
@@ -265,8 +291,8 @@ std::unique_ptr<Chart> decode(const std::vector<unsigned char> &bytes,
       n.up = boolean(field(value, "up"));
       n.type = signedInt(field(value, "t"));
       if (n.type < 0 || n.type > 3) n.type = 0;
-      positions[n.y];
-      if (n.length > 0 && n.lane >= 0) positions[n.y + n.length];
+      positions[n.y].audible = true;
+      if (n.length > 0 && n.lane >= 0) positions[n.y + n.length].audible = true;
       channel.notes.push_back(n);
     }
     std::stable_sort(channel.notes.begin(), channel.notes.end(), [](const auto &a, const auto &b) { return a.y < b.y; });
@@ -284,7 +310,7 @@ std::unique_ptr<Chart> decode(const std::vector<unsigned char> &bytes,
         check();
         const auto y = tick(field(value, "y"));
         const auto lane = laneFor(field(value, "x"));
-        positions[y];
+        positions[y].audible = true;
         if (lane < 0) continue;
         const double damage = isMine ? number(field(value, "damage")) : 0;
         if (std::abs(damage) > std::numeric_limits<float>::max()) return {};
@@ -414,6 +440,12 @@ std::unique_ptr<Chart> decode(const std::vector<unsigned char> &bytes,
   long double elapsed = ready ? 240000000.0L / bpm : 0;
   (void)micros(elapsed);
   Tick previous = 0;
+  detail::PrepMeter prepMeter;
+  const bool authoredBars = !lines.is<json::null>();
+  Tick barStart = 0;
+  long long barTime = micros(elapsed);
+  int barIndex = 0, signalCount = 0;
+  bool audible = false;
   std::map<double, long double> bpmDurations;
   for (auto &[y, pos] : positions) {
     check();
@@ -421,6 +453,19 @@ std::unique_ptr<Chart> decode(const std::vector<unsigned char> &bytes,
     elapsed += delta;
     bpmDurations[bpm] += delta;
     pos.time = micros(elapsed);
+    if (authoredBars) {
+      // The generated end position is not evidence of a complete final bar.
+      if (pos.bar && y > barStart) {
+        prepMeter.observe(barIndex++, double(y - barStart) / measureTicks, pos.time - barTime,
+                          true, signalCount, audible);
+        barStart = y;
+        barTime = pos.time;
+        signalCount = 0;
+        audible = false;
+      }
+      if (pos.audible || pos.bpm > 0 || pos.stop > 0 || pos.scrollChange) ++signalCount;
+      audible = audible || pos.audible;
+    }
     if (pos.bpm > 0) bpm = pos.bpm;
     if (pos.scrollChange) scroll = pos.scroll;
     pos.effectiveBpm = bpm;
@@ -442,6 +487,7 @@ std::unique_ptr<Chart> decode(const std::vector<unsigned char> &bytes,
   for (const auto &[tempo, duration] : bpmDurations) {
     if (duration > longest) { longest = duration; meta.MostPrevalentBpm = tempo; }
   }
+  if (authoredBars) meta.GuessedBeatsPerMeasure = prepMeter.beats();
   meta.GuessedBeatBpm = meta.MostPrevalentBpm;
   if (scan) scan->HasBga = !chart->BmpTable.empty();
   const bool materialize = !metaOnly && !scan;
@@ -703,7 +749,12 @@ bool IsSource(const std::vector<unsigned char> &bytes, const std::filesystem::pa
   auto extension = sourcePath.extension().string();
   std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; });
   const auto first = textStart(bytes);
-  return extension == ".bmson" || (first < bytes.size() && bytes[first] == '{');
+  if (extension == ".bmson") return true;
+  if (first == bytes.size() || bytes[first] != '{') return false;
+  if (extension != ".bms" && extension != ".bme" &&
+      extension != ".bml" && extension != ".pms") return true;
+  return !hasTextChartPreamble(std::string_view(
+      reinterpret_cast<const char *>(bytes.data() + first), bytes.size() - first));
 }
 std::unique_ptr<Chart> Parse(const std::vector<unsigned char> &bytes, bool ready,
                             bool metaOnly, std::atomic_bool &cancelled,
@@ -1818,22 +1869,22 @@ int ThresholdMillisFromBpm(int thresholdBpm) {
   return 100;
 }
 
-bool IsScratchLane(const ChartMeta &meta, int lane) {
-  const auto scratchLanes = meta.GetScratchLaneIndices();
-  return std::find(scratchLanes.begin(), scratchLanes.end(), lane) !=
-         scratchLanes.end();
+template <typename Visit>
+void ForEachTimeLine(const Chart &chart, Visit visit) {
+  for (const auto *measure : chart.Measures) {
+    if (!measure) continue;
+    for (auto *timeline : measure->TimeLines) {
+      if (timeline) visit(timeline);
+    }
+  }
 }
 
-std::vector<TimeLine *> GetAllTimeLines(Chart &chart) {
-  std::vector<TimeLine *> timelines;
-  for (auto *measure : chart.Measures) {
-    if (measure == nullptr) {
-      continue;
-    }
-    timelines.insert(timelines.end(), measure->TimeLines.begin(),
-                     measure->TimeLines.end());
-  }
-  return timelines;
+size_t MaximumLaneCount(const Chart &chart) {
+  size_t count = 0;
+  ForEachTimeLine(chart, [&](const TimeLine *timeline) {
+    count = std::max(count, timeline->Notes.size());
+  });
+  return count;
 }
 
 void AssignNote(TimeLine &timeline, int lane, Note *note) {
@@ -1858,6 +1909,26 @@ void AssignLandmineNote(TimeLine &timeline, int lane, LandmineNote *note) {
     note->Lane = lane;
     note->Timeline = &timeline;
   }
+}
+
+// A permutation must read all lanes from the same pre-modification state.
+// Reuse the three buffers across timelines, including their hidden notes.
+void ApplyLaneMap(Chart &chart, const std::vector<int> &laneMap) {
+  std::vector<Note *> notes;
+  std::vector<Note *> hidden;
+  std::vector<LandmineNote *> mines;
+  ForEachTimeLine(chart, [&](TimeLine *timeline) {
+    notes = timeline->Notes;
+    hidden = timeline->InvisibleNotes;
+    mines = timeline->LandmineNotes;
+    for (size_t lane = 0; lane < laneMap.size() && lane < notes.size(); ++lane) {
+      const int source = laneMap[lane];
+      if (source < 0 || source >= static_cast<int>(notes.size())) continue;
+      AssignNote(*timeline, static_cast<int>(lane), notes[source]);
+      AssignHiddenNote(*timeline, static_cast<int>(lane), hidden[source]);
+      AssignLandmineNote(*timeline, static_cast<int>(lane), mines[source]);
+    }
+  });
 }
 
 bool HasAnyLaneNote(const TimeLine &timeline) {
@@ -2388,8 +2459,12 @@ void BaseModifier::RecalculateNoteCounts(Chart &chart) {
   int totalBackSpinNotes = 0;
   int totalLandmineNotes = 0;
 
-  for (const auto *timeline : GetAllTimeLines(chart)) {
-    if (!IsCountedNoteTime(timeline->Timing)) continue;
+  const auto scratches = chart.Meta.GetScratchLaneIndices();
+  const auto isScratch = [&](int lane) {
+    return std::find(scratches.begin(), scratches.end(), lane) != scratches.end();
+  };
+  ForEachTimeLine(chart, [&](const TimeLine *timeline) {
+    if (!IsCountedNoteTime(timeline->Timing)) return;
     for (size_t lane = 0; lane < timeline->Notes.size(); ++lane) {
       const Note *note = timeline->Notes[lane];
       if (note == nullptr) continue;
@@ -2404,12 +2479,12 @@ void BaseModifier::RecalculateNoteCounts(Chart &chart) {
         continue;
       ++totalNotes;
       if (ln) {
-        if (IsScratchLane(chart.Meta, static_cast<int>(lane))) {
+        if (isScratch(static_cast<int>(lane))) {
           ++totalBackSpinNotes;
         } else {
           ++totalLongNotes;
         }
-      } else if (IsScratchLane(chart.Meta, static_cast<int>(lane))) {
+      } else if (isScratch(static_cast<int>(lane))) {
         ++totalScratchNotes;
       }
     }
@@ -2418,7 +2493,7 @@ void BaseModifier::RecalculateNoteCounts(Chart &chart) {
         ++totalLandmineNotes;
       }
     }
-  }
+  });
 
   chart.Meta.TotalNotes = totalNotes;
   chart.Meta.TotalLongNotes = totalLongNotes;
@@ -2558,35 +2633,14 @@ void LaneShuffleModifier::Modify(Chart &chart) {
     return;
   }
 
-  size_t laneCount = 0;
-  for (const auto *timeline : GetAllTimeLines(chart)) {
-    laneCount = std::max(laneCount, timeline->Notes.size());
-  }
-  const auto laneMap = MakeLaneMap(chart, keys, laneCount);
+  const auto laneCount = MaximumLaneCount(chart);
+  auto laneMap = MakeLaneMap(chart, keys, laneCount);
   if (laneMap.empty()) {
     ClearLaneMap();
     return;
   }
-  SetLaneMap(laneMap);
-
-  for (auto *timeline : GetAllTimeLines(chart)) {
-    std::vector<Note *> notes = timeline->Notes;
-    std::vector<Note *> hiddenNotes = timeline->InvisibleNotes;
-    std::vector<LandmineNote *> landmineNotes = timeline->LandmineNotes;
-
-    for (size_t lane = 0; lane < laneMap.size() && lane < notes.size();
-         ++lane) {
-      const int sourceLane = laneMap[lane];
-      if (sourceLane < 0 || sourceLane >= static_cast<int>(notes.size())) {
-        continue;
-      }
-      AssignNote(*timeline, static_cast<int>(lane), notes[sourceLane]);
-      AssignHiddenNote(*timeline, static_cast<int>(lane),
-                       hiddenNotes[sourceLane]);
-      AssignLandmineNote(*timeline, static_cast<int>(lane),
-                         landmineNotes[sourceLane]);
-    }
-  }
+  ApplyLaneMap(chart, laneMap);
+  SetLaneMap(std::move(laneMap));
   RecalculateNoteCounts(chart);
 }
 
@@ -2680,10 +2734,7 @@ void LaneAssignModifier::Modify(Chart &chart) {
     return;
   }
 
-  size_t laneCount = 0;
-  for (const auto *timeline : GetAllTimeLines(chart)) {
-    laneCount = std::max(laneCount, timeline->Notes.size());
-  }
+  const auto laneCount = MaximumLaneCount(chart);
   std::vector<int> laneMap(laneCount);
   for (size_t lane = 0; lane < laneMap.size(); ++lane) {
     laneMap[lane] = static_cast<int>(lane);
@@ -2695,27 +2746,8 @@ void LaneAssignModifier::Modify(Chart &chart) {
       laneMap[static_cast<size_t>(destinationLane)] = sourceLanes[i];
     }
   }
+  ApplyLaneMap(chart, laneMap);
   SetLaneMap(std::move(laneMap));
-
-  for (auto *timeline : GetAllTimeLines(chart)) {
-    std::vector<Note *> notes = timeline->Notes;
-    std::vector<Note *> hiddenNotes = timeline->InvisibleNotes;
-    std::vector<LandmineNote *> landmineNotes = timeline->LandmineNotes;
-
-    for (size_t i = 0; i < destinationLanes.size(); ++i) {
-      const int destinationLane = destinationLanes[i];
-      const int sourceLane = sourceLanes[i];
-      if (destinationLane < 0 || sourceLane < 0 ||
-          destinationLane >= static_cast<int>(notes.size()) ||
-          sourceLane >= static_cast<int>(notes.size())) {
-        continue;
-      }
-      AssignNote(*timeline, destinationLane, notes[sourceLane]);
-      AssignHiddenNote(*timeline, destinationLane, hiddenNotes[sourceLane]);
-      AssignLandmineNote(*timeline, destinationLane,
-                         landmineNotes[sourceLane]);
-    }
-  }
   RecalculateNoteCounts(chart);
 }
 
@@ -2741,11 +2773,11 @@ void NoteShuffleModifier::Modify(Chart &chart) {
   TimelineNoteRandomizer randomizer(lanes, GetSeed(), KeyRepeatThresholdMillis,
                                     AllScratch, Spiral, scratchLanes,
                                     GetPlayer(), chart.Meta.IsDP);
-  for (auto *timeline : GetAllTimeLines(chart)) {
+  ForEachTimeLine(chart, [&](TimeLine *timeline) {
     if (HasAnyLaneNote(*timeline)) {
       randomizer.Permutate(*timeline);
     }
-  }
+  });
   RecalculateNoteCounts(chart);
 }
 
@@ -3482,111 +3514,6 @@ int startingMeasureWeight(int saneSignalMeasureIndex) {
   return std::max(1, StartingMeasureWeight >> shift);
 }
 
-int tripleTimelineCandidate(int timelineCount) {
-  if (timelineCount >= 6) {
-    return 6;
-  }
-  if (timelineCount == 3) {
-    return 3;
-  }
-  return 0;
-}
-
-struct OpeningTripleCandidateTracker {
-  enum class State {
-    Searching,
-    CountingRun,
-    Finalized,
-  };
-
-  static constexpr int MinTimelineSignalMeasures = 4;
-
-  State state = State::Searching;
-  int threeTimelineMeasures = 0;
-  int sixTimelineMeasures = 0;
-  int signalMeasures = 0;
-  int candidate = 0;
-  bool pairedTripleLeadIn = false;
-  bool previousExplicitSix = false;
-  bool secondPreviousExplicitSix = false;
-
-  void observe(int measureIdx, int beats, bool explicitSectionRate,
-               bool hasPrepTimingContent, int prepTimingTimelineCount) {
-    const bool explicitSix = explicitSectionRate && beats == 6;
-    if (state == State::CountingRun &&
-        !(explicitSectionRate && hasPrepTimingContent && beats == 3)) {
-      finalizeRun();
-    }
-
-    if (state == State::Searching && measureIdx > 0) {
-      if (!explicitSectionRate && !hasPrepTimingContent) {
-        rememberExplicitSix(explicitSix);
-        return;
-      }
-      if (!hasPrepTimingContent) {
-        rememberExplicitSix(explicitSix);
-        return;
-      }
-      if (!explicitSectionRate || beats != 3) {
-        if (explicitSix && previousExplicitSix) {
-          rememberExplicitSix(explicitSix);
-          return;
-        }
-        state = State::Finalized;
-        rememberExplicitSix(explicitSix);
-        return;
-      }
-
-      state = State::CountingRun;
-      pairedTripleLeadIn = previousExplicitSix && secondPreviousExplicitSix;
-    }
-
-    if (state == State::CountingRun) {
-      addTimelineSignal(prepTimingTimelineCount);
-    }
-
-    rememberExplicitSix(explicitSix);
-  }
-
-  void finalize() {
-    if (state == State::CountingRun) {
-      finalizeRun();
-    }
-  }
-
-private:
-  void addTimelineSignal(int timelineCount) {
-    const int timelineCandidate = tripleTimelineCandidate(timelineCount);
-    if (timelineCandidate == 3) {
-      ++threeTimelineMeasures;
-      ++signalMeasures;
-    } else if (timelineCandidate == 6) {
-      ++sixTimelineMeasures;
-      ++signalMeasures;
-    }
-  }
-
-  void finalizeRun() {
-    if (signalMeasures < MinTimelineSignalMeasures) {
-      candidate = 0;
-    } else if (pairedTripleLeadIn) {
-      candidate = 3;
-    } else if (sixTimelineMeasures > threeTimelineMeasures) {
-      candidate = 6;
-    } else if (threeTimelineMeasures > sixTimelineMeasures) {
-      candidate = 3;
-    } else {
-      candidate = 0;
-    }
-    state = State::Finalized;
-  }
-
-  void rememberExplicitSix(bool explicitSix) {
-    secondPreviousExplicitSix = previousExplicitSix;
-    previousExplicitSix = explicitSix;
-  }
-};
-
 template <typename T>
 void addDuration(std::map<T, long long> &durations, std::vector<T> &order,
                  T key, long long durationMicros) {
@@ -3655,6 +3582,70 @@ int guessedBeatsPerMeasure(const std::map<int, long long> &durations,
 } // namespace
 
 namespace bms_parser {
+void detail::PrepMeter::observe(int measureIdx, double scale, long long measureDuration,
+                                bool explicitSectionRate, int timelineCount,
+                                bool measureHasAudibleContent) {
+  const int measureBeats = guessedBeatsForScale(scale);
+  const bool measureHasPrepTimingContent = timelineCount != 0;
+  if (isSanePrepMeasureTiming(measureBeats, measureDuration)) {
+    const bool measureHasBeatGuessSignal =
+        explicitSectionRate || measureHasPrepTimingContent;
+    const bool measureCanUseStartingWeight =
+        measureIdx > 0 && measureHasBeatGuessSignal;
+    const int measureWeight = measureCanUseStartingWeight
+                                  ? startingMeasureWeight(saneSignalMeasures++)
+                                  : 1;
+    const long long weightedMeasureDuration =
+        measureDuration * static_cast<long long>(measureWeight);
+    addDuration(weightedBeatDurations, weightedBeatOrder, measureBeats,
+                weightedMeasureDuration);
+    addPrepBeatBpmDuration(prepBeatBpmDurations, prepBeatBpmOrder,
+                           measureBeats, measureDuration,
+                           weightedMeasureDuration);
+    const int timelineBeatCandidate =
+        explicitSectionRate && measureBeats == 3
+            ? tripleTimelineCandidate(timelineCount)
+            : 0;
+    if (timelineBeatCandidate != 0 &&
+        timelineBeatCandidate != measureBeats) {
+      addPrepBeatBpmDuration(prepBeatBpmDurations, prepBeatBpmOrder,
+                             timelineBeatCandidate, measureDuration,
+                             weightedMeasureDuration);
+    }
+    if (measureHasAudibleContent &&
+        earlyAudibleMeasures < EarlyAudibleMeasureLimit) {
+      const long long earlyAudibleDuration =
+          measureDuration * (EarlyAudibleWeight - 1);
+      addDuration(weightedBeatDurations, weightedBeatOrder, measureBeats,
+                  earlyAudibleDuration);
+      addPrepBeatBpmDuration(prepBeatBpmDurations, prepBeatBpmOrder,
+                             measureBeats, measureDuration,
+                             earlyAudibleDuration);
+      if (timelineBeatCandidate != 0 &&
+          timelineBeatCandidate != measureBeats) {
+        addPrepBeatBpmDuration(prepBeatBpmDurations, prepBeatBpmOrder,
+                               timelineBeatCandidate, measureDuration,
+                               earlyAudibleDuration);
+      }
+      ++earlyAudibleMeasures;
+    }
+  }
+  openingTripleCandidate.observe(
+      measureIdx, measureBeats, explicitSectionRate,
+      measureHasPrepTimingContent,
+      timelineCount);
+}
+
+int detail::PrepMeter::beats() {
+  openingTripleCandidate.finalize();
+  return guessedBeatsPerMeasure(weightedBeatDurations, weightedBeatOrder,
+                                openingTripleCandidate.candidate);
+}
+
+double detail::PrepMeter::beatBpm(int beats) const {
+  return mostPrevalentPrepBeatBpm(prepBeatBpmDurations, prepBeatBpmOrder, beats);
+}
+
 enum Channel {
   LaneAutoplay = 1,
   SectionRate = 2,
@@ -4054,7 +4045,12 @@ void Parser::ParseInternal(const std::vector<unsigned char> &bytes, Chart **char
   std::mt19937_64 Prng(Seed);
 
   // Views remain valid until all measures are consumed: content is immutable.
-  const std::string_view text(content);
+  std::string_view text(content);
+  if (!LegacyBmsHeaders && hasUtf8Bom(bytes) && text.substr(0, 3) == "\xef\xbb\xbf") {
+    text.remove_prefix(3);
+    new_chart->Meta.UsesRevisedBmsHeaders =
+        !text.empty() && (text.front() == '#' || text.front() == '%' || text.front() == '@');
+  }
   // BASE applies to the entire file, including definitions preceding it.
   // Channel numbers themselves always use base 36.
   for (size_t start = 0; start < text.size();) {
@@ -4313,6 +4309,12 @@ void Parser::ParseInternal(const std::vector<unsigned char> &bytes, Chart **char
       }
     }
   }
+  if (!LegacyBmsHeaders && !(new_chart->Meta.Bpm > 0) && initialBpm > 0) {
+    // Seed the ready measure and the displayed tempo range from the same
+    // effective pulse-zero tempo. Old saves used zero for the range minimum.
+    new_chart->Meta.Bpm = initialBpm;
+    new_chart->Meta.UsesRevisedBmsHeaders = true;
+  }
   // Explicit metadata-only inspection remains available without timing.
   if (addReadyMeasure && !(initialBpm > 0)) return;
   if (!metaOnly) lastMeasure = std::max(lastMeasure, 0);
@@ -4353,13 +4355,7 @@ void Parser::ParseInternal(const std::vector<unsigned char> &bytes, Chart **char
   double measureBeatPosition = 0;
   std::map<double, long long> bpmDurations;
   std::vector<double> bpmOrder;
-  std::map<int, long long> weightedBeatDurations;
-  std::vector<int> weightedBeatOrder;
-  std::map<int, std::map<double, long long>> prepBeatBpmDurations;
-  std::map<int, std::vector<double>> prepBeatBpmOrder;
-  int saneSignalMeasures = 0;
-  int earlyAudibleMeasures = 0;
-  OpeningTripleCandidateTracker openingTripleCandidate;
+  detail::PrepMeter prepMeter;
   // Only the unique count is used. Reuse contiguous scratch storage instead
   // of allocating a tree node for every distinct position in every measure.
   auto &prepTimingPositions = buffers.prepTimingPositions;
@@ -4379,7 +4375,6 @@ void Parser::ParseInternal(const std::vector<unsigned char> &bytes, Chart **char
     auto ownedMeasure = materialize ? std::make_unique<Measure>() : nullptr;
     auto measure = materialize ? ownedMeasure.get() : &scratchMeasure;
     bool explicitSectionRate = false;
-    bool measureHasPrepTimingContent = false;
     bool measureHasAudibleContent = false;
     prepTimingPositions.clear();
     // The previous measure's map is already destroyed. Non-retained timelines
@@ -4574,7 +4569,6 @@ void Parser::ParseInternal(const std::vector<unsigned char> &bytes, Chart **char
             static_cast<double>(positionDenominator);
 
         if (channelCanAnchorPrepTiming) {
-          measureHasPrepTimingContent = true;
           prepTimingPositions.emplace_back(positionNumerator, positionDenominator);
         }
         if (channelHasAudibleContent) {
@@ -4857,61 +4851,14 @@ void Parser::ParseInternal(const std::vector<unsigned char> &bytes, Chart **char
     addDuration(bpmDurations, bpmOrder, currentBpm,
                 javaLong(std::round(finalInterval)));
     timePassed += finalInterval;
-    const int measureBeats = guessedBeatsForScale(measure->Scale);
     const long long measureDuration =
         javaLong(timePassed) - measure->Timing;
     std::sort(prepTimingPositions.begin(), prepTimingPositions.end());
     prepTimingPositions.erase(
         std::unique(prepTimingPositions.begin(), prepTimingPositions.end()),
         prepTimingPositions.end());
-    if (isSanePrepMeasureTiming(measureBeats, measureDuration)) {
-      const bool measureHasBeatGuessSignal =
-          explicitSectionRate || measureHasPrepTimingContent;
-      const bool measureCanUseStartingWeight =
-          measureIdx > 0 && measureHasBeatGuessSignal;
-      const int measureWeight = measureCanUseStartingWeight
-                                    ? startingMeasureWeight(saneSignalMeasures++)
-                                    : 1;
-      const long long weightedMeasureDuration =
-          measureDuration * static_cast<long long>(measureWeight);
-      addDuration(weightedBeatDurations, weightedBeatOrder, measureBeats,
-                  weightedMeasureDuration);
-      addPrepBeatBpmDuration(prepBeatBpmDurations, prepBeatBpmOrder,
-                             measureBeats, measureDuration,
-                             weightedMeasureDuration);
-      const int timelineBeatCandidate =
-          explicitSectionRate && measureBeats == 3
-              ? tripleTimelineCandidate(
-                    static_cast<int>(prepTimingPositions.size()))
-              : 0;
-      if (timelineBeatCandidate != 0 &&
-          timelineBeatCandidate != measureBeats) {
-        addPrepBeatBpmDuration(prepBeatBpmDurations, prepBeatBpmOrder,
-                               timelineBeatCandidate, measureDuration,
-                               weightedMeasureDuration);
-      }
-      if (measureHasAudibleContent &&
-          earlyAudibleMeasures < EarlyAudibleMeasureLimit) {
-        const long long earlyAudibleDuration =
-            measureDuration * (EarlyAudibleWeight - 1);
-        addDuration(weightedBeatDurations, weightedBeatOrder, measureBeats,
-                    earlyAudibleDuration);
-        addPrepBeatBpmDuration(prepBeatBpmDurations, prepBeatBpmOrder,
-                               measureBeats, measureDuration,
-                               earlyAudibleDuration);
-        if (timelineBeatCandidate != 0 &&
-            timelineBeatCandidate != measureBeats) {
-          addPrepBeatBpmDuration(prepBeatBpmDurations, prepBeatBpmOrder,
-                                 timelineBeatCandidate, measureDuration,
-                                 earlyAudibleDuration);
-        }
-        ++earlyAudibleMeasures;
-      }
-    }
-    openingTripleCandidate.observe(
-        measureIdx, measureBeats, explicitSectionRate,
-        measureHasPrepTimingContent,
-        static_cast<int>(prepTimingPositions.size()));
+    prepMeter.observe(measureIdx, measure->Scale, measureDuration, explicitSectionRate,
+                      static_cast<int>(prepTimingPositions.size()), measureHasAudibleContent);
     measureBeatPosition += measure->Scale;
     if (!parsedNotes.advance(*new_chart, materialize, measureBeatPosition)) return;
 
@@ -4964,13 +4911,8 @@ void Parser::ParseInternal(const std::vector<unsigned char> &bytes, Chart **char
   new_chart->Meta.MaxBpm = maxBpm;
   new_chart->Meta.MostPrevalentBpm =
       mostPrevalentValue(bpmDurations, bpmOrder, new_chart->Meta.Bpm);
-  openingTripleCandidate.finalize();
-  const int guessedBeats =
-      guessedBeatsPerMeasure(weightedBeatDurations, weightedBeatOrder,
-                             openingTripleCandidate.candidate);
-  new_chart->Meta.GuessedBeatsPerMeasure = guessedBeats;
-  new_chart->Meta.GuessedBeatBpm = mostPrevalentPrepBeatBpm(
-      prepBeatBpmDurations, prepBeatBpmOrder, guessedBeats);
+  new_chart->Meta.GuessedBeatsPerMeasure = prepMeter.beats();
+  new_chart->Meta.GuessedBeatBpm = prepMeter.beatBpm(new_chart->Meta.GuessedBeatsPerMeasure);
   if (bCancelled) return;
   *chart = ownedChart.release();
 
@@ -5052,7 +4994,13 @@ void Parser::ParseHeader(Chart *Chart, std::string_view cmd,
   } else if (commandIs("PLAYLEVEL")) {
     Chart->Meta.PlayLevelText = javaTrimmedHeaderValue(Value);
     double level;
-    if (parseJavaDouble(Value, level)) Chart->Meta.PlayLevel = level;
+    if (parseJavaDouble(Value, level)) {
+      Chart->Meta.PlayLevel = level;
+    } else {
+      // Match the integer header path for Unicode decimal digits, keeping the authored label.
+      int integer;
+      if (parseInteger(Value, integer)) Chart->Meta.PlayLevel = integer;
+    }
   } else if (commandIs("RANK") || commandIs("DEFEXRANK")) {
     const bool extended = commandIs("DEFEXRANK");
     int rank;

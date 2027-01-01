@@ -80,9 +80,12 @@ loadSavedChart(const std::filesystem::path &path,
       setup.provenanceBacked && !setup.randomValues.empty()
           ? std::optional(setup.randomValues)
           : std::nullopt;
+  bms_parser::ChartMeta savedMeta;
+  savedMeta.MD5 = score.chartMd5;
+  savedMeta.SHA256 = score.chartSha256;
+  savedMeta.KeyMode = keyMode;
   return play_options::parseChartForSavedPlay(
-      absolutePath, score.provenance.ruleset,
-      {.md5 = score.chartMd5, .sha256 = score.chartSha256, .keyMode = keyMode},
+      absolutePath, score.provenance, savedMeta,
       setup.randomSeed, setup.randomPrng, randomValues, cancelled, "result recall");
 }
 

@@ -82,13 +82,17 @@ struct ScoreStageProvenance {
       gameplay::CandidateSelectionMode::Lowest;
   std::vector<JudgeWindowProvenance> effectiveJudgeWindows;
 
+  // Unmarked plays used the original first-line and pulse-zero BPM rules.
+  bool revisedBmsHeaders = false;
+
   bool operator==(const ScoreStageProvenance &) const = default;
 };
 
 struct ScoreProvenance {
   static constexpr int kDoublePlayFlipSchemaVersion = 5;
   static constexpr int kPlayDurationSchemaVersion = 6;
-  static constexpr int kSchemaVersion = kPlayDurationSchemaVersion;
+  static constexpr int kBmsHeaderSchemaVersion = 7;
+  static constexpr int kSchemaVersion = kBmsHeaderSchemaVersion;
 
   int schemaVersion = kSchemaVersion;
   // Kept only while reading an existing result. Schema upgrades normalize the
@@ -130,6 +134,8 @@ struct ScoreProvenance {
                     other.startingGaugePercent, other.eligibility);
   }
 
+  // Use the same wire shape for durable JSON and canonical result fingerprints.
+  [[nodiscard]] int wireSchemaVersion() const noexcept;
   static ScoreProvenance Legacy();
 };
 
