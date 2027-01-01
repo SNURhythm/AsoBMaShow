@@ -141,6 +141,14 @@ void testRepeatedTourPreservesLanguagePreference() {
     NewcomerTutorialView tour({
         .saveLanguage = [&](const std::string &requested) { ++writes; saved = requested; return true; },
         .complete = [&] { ++completions; return true; }}, {.languagePreference = original});
+    if (original == "system") {
+      i18n::setLanguage(i18n::Language::Japanese);
+      tour.propagateLanguageChange();
+      auto *japanese = dynamic_cast<Button *>(tour.findViewByName("tutorialLanguage:ja"));
+      require(japanese && japanese->isSelected() && writes == 0 &&
+                  caption(tour, "tutorialBody") == i18n::tr("tutorial.language.body"),
+              "an external language change refreshes controls without saving a preference");
+    }
     tour.skip();
     require(saved == original && writes == 1 && completions == 1,
             "Skip preserves System separately from an explicit language");

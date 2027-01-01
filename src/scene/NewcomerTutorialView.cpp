@@ -285,7 +285,8 @@ void NewcomerTutorialView::refresh() {
       : last ? "tutorial.controls.finish" : "tutorial.controls.next"));
   view_visibility::setLayoutVisible(status_, saveFailed_);
   status_->setLocalizedText(i18n::message("tutorial.save.error"));
-  propagateLanguageChange();
+  // Refresh the controls without re-entering our own language callback.
+  panel_->propagateLanguageChange();
   // Tips can switch sides and change width. Measure the new copy at the
   // new width even when it matched the previous tip's bounds at the old one.
   YGNodeMarkDirty(title_->getNode());
