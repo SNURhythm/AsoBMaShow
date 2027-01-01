@@ -37,6 +37,15 @@ struct View {
 struct ResultRecordSummary {};
 struct ReplayRecordsModal {
   View root;
+  std::optional<int> layout_ = 1;
+  struct List {
+    int count = 1, selected = 0;
+    void clear() { count = 0; }
+    void restoreSelection(int index) { selected = index; }
+  } list;
+  List *list_ = &list;
+  std::vector<std::size_t> visibleIndices_{0};
+  std::vector<ResultRecordSummary> records_{ResultRecordSummary{}};
   View *root_ = &root, *deleteConfirmationContent_ = nullptr;
   View *watchButtonText_ = nullptr, *gbattleButtonText_ = nullptr;
   View *resultButtonText_ = nullptr, *exportButtonText_ = nullptr;
@@ -65,7 +74,7 @@ struct ReplayRecordsModal {
 MODAL_METHODS
 
 namespace bms_parser {
-struct ChartMeta { std::filesystem::path BmsPath = "chart.bms"; bool IsDP = true; };
+struct ChartMeta { std::filesystem::path BmsPath = "chart.bms"; bool IsDP = true; int TotalNotes = 2; };
 struct Chart {
   inline static int alive = 0;
   ChartMeta Meta;
@@ -127,10 +136,16 @@ struct ProfileSelections {
   GameplayRuleset ruleset = 6;
 };
 struct ReplayData {};
-struct SkinGameplayGraphState {};
+struct SkinGameplayGraphState { bool populated = false; };
 namespace replay_result {
-SkinGameplayGraphState BuildSkinGameplayGraphState(const auto &, const auto &, const auto &) { return {}; }
-SkinGameplayGraphState BuildSkinGameplayChartGraphState(const auto &, const auto &) { return {}; }
+SkinGameplayGraphState BuildSkinGameplayGraphState(const auto &, const auto &, const auto &) { return {true}; }
+SkinGameplayGraphState BuildSkinGameplayChartGraphState(const auto &, const auto &) { return {true}; }
+}
+namespace result_persistence {
+struct ChartScoreWrite { ScoreProvenance provenance; int maxScore = 4; };
+}
+namespace result_recall {
+DISPLAY_META
 }
 struct ChartCompletion {
   struct Result {
@@ -138,11 +153,12 @@ struct ChartCompletion {
     int state = 0;
     struct {
       std::string attemptId = "attempt";
-      struct { ScoreProvenance provenance; } score;
+      result_persistence::ChartScoreWrite score;
       int playedAtUnixMillis = 123;
     } result;
   } view;
   std::shared_ptr<ReplayData> retryData = std::make_shared<ReplayData>();
+  SkinGameplayGraphState gameplayGraph() const GAMEPLAY_GRAPH
 };
 struct CoursePlaySession {
   struct Result { bms_parser::ChartMeta meta; int state; SkinGameplayGraphState gameplayGraph; };
@@ -163,12 +179,24 @@ struct ResultCourseOptions {
 };
 struct ResultTableContext {};
 struct ResultRemoteOptions { void *returnScene = nullptr; };
-struct ResultScene { template<class... Arguments> ResultScene(Arguments &&...) {} };
+struct ResultScene {
+  int displayedNotes = -1, parsedNotes = -1;
+  std::optional<bool> graphPopulated;
+  void capture(const bms_parser::ChartMeta &meta) { displayedNotes = meta.TotalNotes; }
+  void capture(const std::unique_ptr<bms_parser::Chart> &chart) {
+    if (chart) parsedNotes = chart->Meta.TotalNotes;
+  }
+  void capture(const SkinGameplayGraphState &graph) { graphPopulated = graph.populated; }
+  void capture(const auto &) {}
+  template<class... Arguments> ResultScene(Arguments &&...args) { (capture(args), ...); }
+};
 struct SceneManager {
   int transitions = 0;
   std::function<void()> pause, resume;
-  void changeScene(std::unique_ptr<ResultScene>, bool retained) {
+  std::unique_ptr<ResultScene> result;
+  void changeScene(std::unique_ptr<ResultScene> next, bool retained) {
     assert(retained);
+    result = std::move(next);
     pause();
     ++transitions;
   }
@@ -273,6 +301,7 @@ struct MainMenuScene {
   int randomAvailabilityCache = 0;
   std::atomic_bool preparationEntered = false, releasePreparation = false;
   bool preparationFails = false, selectFails = false;
+  bool historicalChart = false;
   std::unique_ptr<bms_parser::Chart> selectedChart;
   std::optional<StartOptions> startOptions;
   std::vector<std::function<bool()>> deferred;
@@ -459,6 +488,9 @@ void testRecall() {
       expect(scene.replayResultRecallInProgress && scene.modal.operationInProgress(), "recall entry must lock owner/modal");
       scene.modal.hide();
       expect(scene.modal.root.visible, "recall must block dismissal until completion");
+      expect(scene.modal.layout_ && scene.modal.list.count == 1 && scene.modal.list.selected == 0 &&
+                 scene.modal.records_.size() == 1 && scene.modal.visibleIndices_.size() == 1,
+             "blocked dismissal must preserve the records and selection");
       if (path < 2) {
         while (!scene.preparationEntered) std::this_thread::yield();
         if (outcome == 2) scene.stopReplayLoadWorker();
@@ -474,12 +506,31 @@ void testRecall() {
       }
       expect(!scene.replayResultRecallInProgress && !scene.modal.operationInProgress(), "recall success/failure/cancel must release both flags");
       expect(scene.manager.transitions == (outcome == 0), "recall must transition only on success");
+      if (path == 0 && outcome == 0) {
+        const auto &result = scene.manager.result;
+        expect(result && result->displayedNotes == 2 && result->parsedNotes == 2 &&
+                   result->graphPopulated == true, "matching chart must retain the gameplay graph");
+      }
       if (outcome == 0) scene.manager.returnToRetainedOwner();
       expect(scene.modal.root.visible && scene.modal.canHide(), "result return or rejection must leave dismissible Records");
       scene.modal.hide();
       expect(!scene.modal.root.visible, "Records must dismiss after result return or rejection");
+      expect(!scene.modal.layout_ && scene.modal.list.count == 0 && scene.modal.list.selected == -1 &&
+                 scene.modal.records_.capacity() == 0 && scene.modal.visibleIndices_.capacity() == 0,
+             "dismissal must release record storage, selection and cached layout");
     }
   }
+}
+void testHistoricalRecall() {
+  MainMenuScene scene;
+  scene.historicalChart = true;
+  scene.releasePreparation = true;
+  scene.callbacks().recallModernChart({}, {});
+  while (scene.replayLoadTask_.active()) { scene.applyReplayLoadCompletion(); std::this_thread::yield(); }
+  const auto &result = scene.manager.result;
+  expect(result && result->displayedNotes == 1 && result->parsedNotes == 2 &&
+             result->graphPopulated == false,
+         "historical recall must display the saved denominator without a mismatched graph");
 }
 void testExport() {
   for (const auto &result : {ReplayVideoExportResult{true, "output", "Exported"},
@@ -589,6 +640,7 @@ int main() {
   testReplayDecide();
   testAutoPlay();
   testRecall();
+  testHistoricalRecall();
   testExport();
   testDestructionStopsPreparationBeforePreviewDependencies();
   return failures == 0 ? 0 : 1;

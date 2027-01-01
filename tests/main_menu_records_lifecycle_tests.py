@@ -16,6 +16,8 @@ def method(source, signature):
 def records_fixture():
     source = (ROOT / "src/scene/MainMenuScene.cpp").read_text()
     modal = (ROOT / "src/scene/ReplayRecordsModal.cpp").read_text()
+    recall = (ROOT / "src/ModernResultRecallBuilder.cpp").read_text()
+    actions = (ROOT / "src/scene/ChartRecordActions.cpp").read_text()
     methods = [method(source, signature) for signature in (
         "void MainMenuScene::startAutoPlayPlayback(",
         "void MainMenuScene::resetReplayWatchLoadingUi()",
@@ -44,7 +46,11 @@ def records_fixture():
     for signature, success, prepared in (
         ("void MainMenuScene::startModernReplayResultRecall(",
          "queueReplayLoadCompletion([this, completion]() mutable",
-         "auto completion = std::make_shared<ChartCompletion>();"),
+         """auto completion = std::make_shared<ChartCompletion>();
+    if (historicalChart) {
+      completion->view.result.score.maxScore = 2;
+      completion->retryData.reset();
+    }"""),
         ("void MainMenuScene::startModernCourseReplayResultRecall(",
          "queueReplayLoadCompletion([this, session = std::move(session)]()",
          "auto session = std::make_shared<CoursePlaySession>();"),
@@ -83,6 +89,9 @@ def records_fixture():
                          fixture_tools.function_body(source, f"callbacks.{name} =") + ";")
     fixture = (ROOT / "tests/main_menu_records_lifecycle_fixture.cpp").read_text()
     return (fixture.replace("REPOSITORY_ROOT", ROOT.as_posix()).replace("OWNER_METHODS", "\n".join(methods))
+            .replace("DISPLAY_META", method(recall, "bms_parser::ChartMeta displayMetaForSavedResult("))
+            .replace("GAMEPLAY_GRAPH", fixture_tools.function_body(
+                actions, "SkinGameplayGraphState ChartResultCompletion::gameplayGraph() const"))
             .replace("MODAL_METHODS", "\n".join(modal_methods))
             .replace("OWNER_CALLBACKS", "\n".join(callbacks)))
 
