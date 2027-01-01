@@ -315,6 +315,9 @@ public:
   void init() override;
   void onPresentationOrientationChanged() override;
   bool presentationSkinRefreshPending = false;
+  bool resultSkinRuntimeFailed_ = false;
+  void queueResultSkinFallback();
+  void refreshResultViewIfNeeded();
   void buildResultView();
   void update(float dt) override;
   EventHandleResult handleEvents(SDL_Event &event) override;

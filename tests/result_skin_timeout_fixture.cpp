@@ -62,6 +62,8 @@ struct RenderContext {
   };
 };
 struct View {
+  std::vector<std::unique_ptr<View>> children;
+  void addView(View *child) { children.emplace_back(child); }
   bool cancelled = false;
   void cancelPointerInput() { cancelled = true; }
   bool visible = false;
@@ -73,15 +75,23 @@ struct View {
   void render(RenderContext &) { if (renderCount) ++*renderCount; }
   bool getVisible() const { return visible; }
   void setSize(int, int) {}
+  void setMinHeight(int) {}
   View *findViewByName(const char *) { return nullptr; }
   static void dispatchTemporaryEventListeners(SDL_Event &) {}
   static void dispatchDeferredEventCallbacks() {}
+};
+struct ScrollView : View {
+  View *setFlex(float) { return this; }
+  void setContentView(View *view) { addView(view); }
 };
 class SceneManager;
 namespace player_settings { enum class PresentationOrientation { Landscape, Portrait }; }
 namespace skin {
 std::optional<int> makeSkinProfileId(int id) { return id; }
-struct Lifecycle { void profileChanged(int, player_settings::PresentationOrientation) {} };
+struct Lifecycle {
+  void profileChanged(int, player_settings::PresentationOrientation) {}
+  bool presentationReady() const { return false; }
+};
 }
 struct BackgroundTasks { void setGameplayPaused(bool) {} };
 struct InputDeviceRegistry {
@@ -127,6 +137,14 @@ struct Observations {
   int destinationInitializations = 0;
   int skinRenders = 0;
   int overlayRenders = 0;
+  int initializations = 0;
+  int viewBuilds = 0;
+  int skinStarts = 0;
+  int nativeLayouts = 0;
+  int notices = 0;
+  bool activationFails = false;
+  bool refreshFails = false;
+  bool renderFails = false;
 };
 struct DestinationScene final : Scene {
   DestinationScene(ApplicationContext &context, Observations &observations)
@@ -138,16 +156,25 @@ struct DestinationScene final : Scene {
   void cleanupScene() override {}
 };
 struct ResultSkinData {};
+struct NativeSkin {
+  Observations &observations;
+  void buildLayout(const std::string &name, View *root, ResultSkinData *data) {
+    require(name == "Result" && root && data, "native result layout receives result data");
+    ++observations.nativeLayouts;
+  }
+};
 struct FakeResultSkin {
   Observations &observations;
   int sceneMillis() const { return 100; }
   int fadeoutMillis() const { return 20; }
   void setPointerPosition(UiLogicalPoint) {}
-  bool requiresRuntimeStringRefresh(const ResultSkinData &) const { return false; }
-  bool refreshRuntimeStrings(const ResultSkinData &) { return true; }
+  bool requiresRuntimeStringRefresh(const ResultSkinData &) const {
+    return observations.refreshFails;
+  }
+  bool refreshRuntimeStrings(const ResultSkinData &) { return !observations.refreshFails; }
   bool render(RenderContext &, const ResultSkinData &, std::uint64_t, long long) {
     ++observations.skinRenders;
-    return true;
+    return !observations.renderFails;
   }
 };
 struct CourseSession { bool courseReplayPlayback = false; };
@@ -186,8 +213,25 @@ struct ResultScene final : Scene {
   View *viewportLayout = nullptr;
   std::optional<int> resultSkinMouseCapture;
   std::vector<int> resultSkinTouchCaptures;
+  bool resultSkinRuntimeFailed_ = false;
+  bool resultSkinActivationFailed = false;
+  bool presentationSkinRefreshPending = false;
 
   void init() override {
+    ++observations.initializations;
+    buildResultView();
+  }
+  void buildResultView() {
+    ++observations.viewBuilds;
+    viewportLayout = new View;
+    addView(viewportLayout);
+    auto pendingRoot = std::make_unique<View>();
+    auto *rootLayout = pendingRoot.get();
+    ScrollView *resultScroll = nullptr;
+    NativeSkin native{observations};
+    auto *skin = &native;
+    auto data = makeResultSkinData();
+PRODUCTION_RESULT_LAYOUT
     courseDetailsModalRoot = new View;
     courseDetailsModalRoot->renderCount = &observations.overlayRenders;
     addView(courseDetailsModalRoot);
@@ -195,10 +239,29 @@ struct ResultScene final : Scene {
     addView(courseExitConfirmation);
     rankingOverlayPortal = new View;
     addView(rankingOverlayPortal);
-    viewportLayout = new View;
-    addView(viewportLayout);
   }
-  void update(float) override {}
+  bool startSelectedResultSkin() {
+    ++observations.skinStarts;
+    resultSkinActivationFailed = observations.activationFails;
+    if (resultSkinActivationFailed) resultSkinSession.reset();
+    return resultSkinSession != nullptr;
+  }
+  void handleResultSkinRenderFailure() {
+    require(!observations.rendering && observations.nativeLayouts == 1,
+            "failure notice is shown after restoring the native layout");
+    ++observations.notices;
+  }
+  void update(float) override { refreshResultViewIfNeeded(); }
+  void refreshResultViewIfNeeded();
+  void queueResultSkinFallback();
+  void showCourseExitConfirmation() {
+    courseExitConfirmation->visible = true;
+    beginResultModal();
+  }
+  void openRankings() {
+    rankingsModal->visible = true;
+    beginResultModal();
+  }
   void renderScene() override;
   std::optional<long long> resultModalOpenedMicros_;
   long long resultPausedMicros_ = 0;
@@ -221,13 +284,13 @@ struct ResultScene final : Scene {
             "result timeout must wait for every render batch scope to unwind");
     ++observations.cleanups;
     resultSkinSession.reset();
+    rankingsModal->close();
   }
   LocalResult *localSource() { return &local; }
   bool isCourseStageResult() const { return course; }
   bool persistenceDecisionRequired() const { return persistenceBlocked; }
   ResultSkinData makeResultSkinData() { return {}; }
   void appendResultSkinRenderDiagnostics() {}
-  void handleResultSkinRenderFailure() { require(false, "unexpected skin failure"); }
   void consumeResultSkinBuiltinEvents() {}
   void exitResult() {
     ++observations.exits;
@@ -248,7 +311,8 @@ struct Fixture {
   ResultScene *result;
   long long started = clockMicros;
 
-  explicit Fixture(bool course = false) {
+  explicit Fixture(bool course = false, bool activationFails = false) {
+    observations.activationFails = activationFails;
     manager.registerScene("destination",
         std::make_unique<DestinationScene>(context, observations));
     auto scene = std::make_unique<ResultScene>(context, observations, course);
@@ -424,7 +488,45 @@ void testCourseReplayOwnsTransition() {
           "course replay guard must keep rendering the result skin");
 }
 
+void testSkinFailsAfterFirstFrame(bool refresh) {
+  Fixture fixture(true);
+  skin::Lifecycle unavailable;
+  fixture.context.gameplaySkinLifecycle = &unavailable;
+  auto *scene = fixture.result;
+  fixture.renderAt(20);
+  if (refresh) scene->showCourseExitConfirmation();
+  else scene->openRankings();
+  fixture.observations.refreshFails = refresh;
+  fixture.observations.renderFails = !refresh;
+  fixture.renderAt(30);
+  fixture.renderAt(31);
+  fixture.requireStillResult();
+  require(scene->resultSkinSession && scene->resultSkinRuntimeFailed_ &&
+              fixture.observations.skinRenders == (refresh ? 1 : 2),
+          "failed skins stop drawing but keep their resources until the frame ends");
+  fixture.manager.update(0);
+  fixture.manager.update(0);
+  fixture.renderAt(500);
+  fixture.nextFrame();
+  require(!scene->resultSkinSession && scene->resultModalOpen() &&
+              fixture.manager.currentScene == scene && fixture.observations.cleanups == 1 &&
+              fixture.observations.nativeLayouts == 1 && fixture.observations.skinStarts == 1 &&
+              fixture.observations.notices == 1 &&
+              fixture.observations.viewBuilds == 2 && fixture.observations.initializations == 1,
+          "one fallback rebuild preserves the modal and never repeats scene initialization");
+}
+
 int main() {
+  {
+    Fixture fixture(false, true);
+    fixture.renderAt(10);
+    fixture.manager.update(0);
+    require(fixture.observations.skinStarts == 1 && fixture.observations.notices == 1 &&
+                fixture.observations.nativeLayouts == 1 && !fixture.observations.cleanups,
+            "activation failure uses the native layout immediately");
+  }
+  testSkinFailsAfterFirstFrame(true);
+  testSkinFailsAfterFirstFrame(false);
   {
     Fixture fixture;
     fixture.result->goalPresentation_.arm(true);

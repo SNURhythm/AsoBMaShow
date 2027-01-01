@@ -2456,7 +2456,7 @@ void ResultScene::handleResultSkinRenderFailure() {
   if (rootLayout == nullptr) {
     return;
   }
-  const bool renderFailed = resultSkinSession != nullptr;
+  const bool renderFailed = resultSkinRuntimeFailed_;
   SDL_Log(renderFailed ? "Result skin rendering failed; restoring application controls."
                        : "Result skin could not start; showing application controls.");
   resultSkinSession.reset();
@@ -4325,6 +4325,31 @@ void ResultScene::onPresentationOrientationChanged() {
   if (rootLayout) presentationSkinRefreshPending = true;
 }
 
+void ResultScene::queueResultSkinFallback() {
+  // The skin and overlay views are still in use by the current render pass.
+  resultSkinRuntimeFailed_ = true;
+  presentationSkinRefreshPending = true;
+  ui::invalidate();
+}
+
+void ResultScene::refreshResultViewIfNeeded() {
+  if (!presentationSkinRefreshPending) return;
+#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
+  if (!resultSkinRuntimeFailed_ && context.gameplaySkinLifecycle &&
+      !context.gameplaySkinLifecycle->presentationReady()) return;
+#endif
+  presentationSkinRefreshPending = false;
+  const bool confirmingExit = courseExitConfirmation && courseExitConfirmation->getVisible();
+  const bool showingRankings = rankingsModal && rankingsModal->isOpen();
+  cleanupScene();
+  for (auto *view : views) delete view;
+  views.clear();
+  buildResultView();
+  if (confirmingExit) showCourseExitConfirmation();
+  if (showingRankings) openRankings();
+  resultTimerMicros();
+}
+
 void ResultScene::buildResultView() {
   auto *local = localSource();
   const auto *remote = remoteSource();
@@ -4338,10 +4363,13 @@ void ResultScene::buildResultView() {
   std::optional<practice::ResultModel> analyticsModel;
   std::vector<ResultGaugeSeries> series;
   if (local != nullptr) {
-    analyticsModel = makeTimingAnalyticsModel();
-    rebuildLocalPresentation(analyticsModel);
-    const RhythmState &resultState = local->resultState;
-    series = result_gauge_history::seriesFor(resultState);
+    if (resultSkinRuntimeFailed_) {
+      analyticsModel = local->presentation.timingAnalytics;
+    } else {
+      analyticsModel = makeTimingAnalyticsModel();
+      rebuildLocalPresentation(analyticsModel);
+    }
+    series = local->presentation.gaugeSeries;
   } else if (remote != nullptr) {
     series = remote->presentation.gaugeSeries;
   }
@@ -4350,7 +4378,7 @@ void ResultScene::buildResultView() {
   data.showResultGraph = !series.empty();
   rootLayout->setHeight(YGUndefined);
   rootLayout->setMinHeight(rendering::window_height);
-  const bool selectedResultSkin = startSelectedResultSkin();
+  const bool selectedResultSkin = !resultSkinRuntimeFailed_ && startSelectedResultSkin();
   if (selectedResultSkin) {
     rootLayout->setSize(rendering::window_width, rendering::window_height);
     viewportLayout->addView(pendingRoot.release());
@@ -4360,7 +4388,7 @@ void ResultScene::buildResultView() {
     viewportLayout->addView(resultScroll);
     resultScroll->setContentView(pendingRoot.release());
     skin->buildLayout("Result", rootLayout, &data);
-    if (resultSkinActivationFailed) {
+    if (resultSkinActivationFailed || resultSkinRuntimeFailed_) {
       handleResultSkinRenderFailure();
     }
   }
@@ -4463,8 +4491,10 @@ void ResultScene::buildResultView() {
   }
 
   rootLayout->applyYogaLayout();
-  prepareKomboProgress();
-  prepareGoalAchievement();
+  if (!resultSkinRuntimeFailed_) {
+    prepareKomboProgress();
+    prepareGoalAchievement();
+  }
   if (komboPresentation_.visible()) buildKomboProgress(false);
   if (goalPresentation_.visible()) buildGoalAchievement();
 }
@@ -4480,17 +4510,7 @@ bool ResultScene::needsContinuousPresentation() const {
 
 void ResultScene::update(float dt) {
   context.refreshAudioTimingProfile();
-  if (presentationSkinRefreshPending
-#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
-      && (!context.gameplaySkinLifecycle || context.gameplaySkinLifecycle->presentationReady())
-#endif
-      ) {
-    presentationSkinRefreshPending = false;
-    cleanupScene();
-    for (auto *view : views) delete view;
-    views.clear();
-    buildResultView();
-  }
+  refreshResultViewIfNeeded();
   (void)dt;
   resizeResultLayout();
   updateKomboProgress();
@@ -4771,7 +4791,7 @@ bool ResultScene::renderViewBeforeScene(const View *view) const {
 
 void ResultScene::renderScene() {
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
-  if (resultSkinSession) {
+  if (resultSkinSession && !resultSkinRuntimeFailed_) {
     if (const auto pointer = context.inputDeviceRegistry.pointerPosition()) {
       UiLogicalPoint point;
       if (pointer->normalized) {
@@ -4791,7 +4811,7 @@ void ResultScene::renderScene() {
     if (resultSkinSession->requiresRuntimeStringRefresh(skinData)) {
       if (!resultSkinSession->refreshRuntimeStrings(skinData)) {
         appendResultSkinRenderDiagnostics();
-        handleResultSkinRenderFailure();
+        queueResultSkinFallback();
         return;
       }
     }
@@ -4817,7 +4837,8 @@ void ResultScene::renderScene() {
         resultTransitionQueued_ = true;
         defer([this]() {
           resultTransitionQueued_ = false;
-          if (!resultSkinSession || !resultSkinFadeoutStartedMillis || resultModalOpen() ||
+          if (resultSkinRuntimeFailed_ || !resultSkinSession ||
+              !resultSkinFadeoutStartedMillis || resultModalOpen() ||
               goalPresentation_.active() || komboPresentation_.active() ||
               persistenceDecisionRequired() ||
               (courseDetailsModalRoot && courseDetailsModalRoot->getVisible())) return true;
@@ -4835,7 +4856,7 @@ void ResultScene::renderScene() {
         renderContext, skinData, ++resultSkinFrameSerial, elapsedMillis);
     appendResultSkinRenderDiagnostics();
     if (!rendered) {
-      handleResultSkinRenderFailure();
+      queueResultSkinFallback();
     }
     if (rendered) {
       consumeResultSkinBuiltinEvents();

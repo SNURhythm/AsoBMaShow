@@ -29,8 +29,14 @@ def main():
         fixture = fixture.replace(
             marker, without_includes((args.root / filename).read_text()))
     source = (args.root / "src/scene/ResultScene.cpp").read_text()
+    layout = source.index("void ResultScene::buildResultView()")
+    begin = source.index("  const bool selectedResultSkin =", layout)
+    end = source.index("  if (local != nullptr) {", begin)
+    fixture = fixture.replace("PRODUCTION_RESULT_LAYOUT", source[begin:end])
     fixture = fixture.replace("PRODUCTION_RESULT_RENDER", "\n".join(
         extract(source, signature) for signature in (
+            "void ResultScene::queueResultSkinFallback()",
+            "void ResultScene::refreshResultViewIfNeeded()",
             "bool ResultScene::resultModalOpen() const",
             "void ResultScene::beginResultModal()",
             "bool ResultScene::routeResultModalEvent(SDL_Event &event)",

@@ -1565,6 +1565,16 @@ void testResultSkinFailureRestoresAUsableApplicationState() {
   const auto failure = makeResultSkinFailurePresentation(true);
   expect(failure.showNotice && failure.restoreTouchControls,
          "a result skin render failure visibly restores application controls");
+  const auto model = makeLocalResultPresentation(localMeta(), localState(), localOptions());
+  const auto root = buildPresentationLayout(model, 1280, 720, failure.restoreTouchControls);
+  const auto *score = textView(root.get(), "resultSummaryValueText:score:current");
+  const auto *pgreat = textView(root.get(), "pgreat");
+  const auto graph = result_gauge_history::graphFor(model.gaugeSeries, 0);
+  expect(score && score->getText() == "1700" && pgreat && pgreat->getText() == "800" &&
+             root->findViewByName("graph") && root->findViewByName("backButton") &&
+             graph && graph->geometry.points.size() == 3 &&
+             graph->geometry.points.back().value == 82.5F,
+         "fallback uses the original score, judgements, gauge samples and controls");
   const auto noFailure = makeResultSkinFailurePresentation(false);
   expect(!noFailure.showNotice && !noFailure.restoreTouchControls,
          "a healthy result skin has no failure presentation");
