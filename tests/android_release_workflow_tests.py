@@ -329,98 +329,42 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
             self.activity,
         )
 
-    def test_android_deploy_accepts_standalone_ndk_directory_name(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            android_home = root / "sdk"
-            android_home.mkdir()
-            vcpkg_root = root / "vcpkg"
-            vcpkg_root.mkdir()
-            ndk_root = root / "android-ndk-r28c"
-            (ndk_root / "build/cmake").mkdir(parents=True)
-            (ndk_root / "build/cmake/android.toolchain.cmake").touch()
-            (ndk_root / "source.properties").write_text(
-                "Pkg.Desc = Android NDK\nPkg.Revision = 28.2.13676358\n",
-                encoding="utf-8",
-            )
-
-            environment = os.environ.copy()
-            environment.update(
-                {
-                    "ANDROID_HOME": str(android_home),
-                    "ANDROID_SDK_ROOT": str(android_home),
-                    "ANDROID_NDK_HOME": str(ndk_root),
-                    "VCPKG_ROOT": str(vcpkg_root),
-                }
-            )
-            result = subprocess.run(
-                [
-                    str(ROOT / "scripts/android_firebase_deploy.sh"),
-                    "--build-only",
-                    "--skip-build",
-                    "--variant",
-                    "restricted_file_accessDebug",
-                ],
-                cwd=ROOT,
-                env=environment,
-                text=True,
-                capture_output=True,
-            )
-
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
     def test_android_artifact_upload_does_not_require_build_toolchains(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            apk = root / "app-restricted_file_access-debug.apk"
+            (root / "scripts").mkdir()
+            (root / "android").mkdir()
+            script = root / "scripts/android_firebase_deploy.sh"
+            shutil.copy(ROOT / script.relative_to(root), script)
+            apk = root / "fixture.apk"
             apk.write_bytes(b"fixture")
-            firebase = root / "firebase"
-            firebase.write_text(
-                "#!/bin/sh\nexit 0\n",
-                encoding="utf-8",
-            )
+            firebase = root / "firebase-fixture"
+            firebase.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > firebase-args\n')
             firebase.chmod(0o755)
-
-            environment = os.environ.copy()
-            for name in (
-                "ANDROID_HOME",
-                "ANDROID_SDK_ROOT",
-                "ANDROID_NDK_HOME",
-                "ANDROID_NDK_ROOT",
-                "VCPKG_ROOT",
-                "JAVA_HOME",
-            ):
-                environment.pop(name, None)
-            environment.update(
-                {
-                    "ANDROID_HOME": str(root / "missing-sdk"),
-                    "ANDROID_SDK_ROOT": str(root / "missing-sdk"),
-                    "ANDROID_NDK_HOME": str(root / "missing-ndk"),
-                    "ANDROID_NDK_ROOT": str(root / "missing-ndk"),
-                    "VCPKG_ROOT": str(root / "missing-vcpkg"),
-                    "JAVA_HOME": str(root / "missing-java"),
-                    "FIREBASE_ANDROID_APP_ID": "1:1234567890:android:fixture",
-                    "FIREBASE_TOKEN": "fixture-token",
-                }
+            (root / "firebase").write_text("#!/bin/sh\nexit 99\n")
+            (root / "firebase").chmod(0o755)
+            (root / ".env").write_text(
+                "FIREBASE_CLI_BIN=firebase\nFIREBASE_APP_DISTRIBUTION_GROUPS=internal\n"
+                "FIREBASE_APP_DISTRIBUTION_TESTERS=''\nFIREBASE_PROJECT=old\n"
+                "FIREBASE_ANDROID_APP_ID=old\nFIREBASE_APP_DISTRIBUTION_RELEASE_NOTES=old\n"
             )
             result = subprocess.run(
-                [
-                    str(ROOT / "scripts/android_firebase_deploy.sh"),
-                    "--skip-build",
-                    "--apk",
-                    str(apk),
-                    "--variant",
-                    "restricted_file_accessDebug",
-                    "--firebase-cli",
-                    str(firebase),
-                ],
-                cwd=ROOT,
-                env=environment,
-                text=True,
-                capture_output=True,
+                [str(script), "--skip-build", "--apk", str(apk),
+                 "--variant", "restricted_file_accessDebug", "--firebase-cli", str(firebase),
+                 "--groups", "qa", "--testers", "qa@example.invalid", "--app-id", "fixture",
+                 "--release-notes", "Testing 1=2", "--project", "project"],
+                cwd=root, env={"HOME": temporary, "PATH": f"{root}:/usr/bin:/bin",
+                               "GITHUB_SHA": "test", "GITHUB_HEAD_REF": "branch",
+                               "FIREBASE_TOKEN": "fixture-token"},
+                text=True, capture_output=True,
             )
-
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((root / "firebase-args").read_text().splitlines(), [
+                "appdistribution:distribute", str(apk), "--app", "fixture",
+                "--release-notes", "Testing 1=2", "--groups", "qa", "--testers",
+                "qa@example.invalid", "--project", "project", "--token", "fixture-token",
+            ])
+            self.assertNotIn("fixture-token", result.stdout + result.stderr)
 
     def test_android_lint_is_fatal_and_runs_before_firebase_deploy(self):
         self.assertIn("abortOnError true", self.gradle)

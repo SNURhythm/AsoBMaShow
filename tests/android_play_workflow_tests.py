@@ -187,6 +187,39 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
                           'exit "${FIXTURE_GRADLE_EXIT:-0}"\n')
         gradle.chmod(0o755)
 
+    def test_android_deploy_checks_standalone_ndk_before_build(self):
+        self.prepare_build_fixture()
+        ndk = Path(self.env["ANDROID_NDK_HOME"]).rename(self.root / "standalone-ndk")
+        self.env["ANDROID_NDK_HOME"] = str(ndk)
+        self.env.update(HOME=str(self.root), PATH="/usr/bin:/bin")
+        script = self.root / "scripts/android_firebase_deploy.sh"
+        config = self.root / "fixture.env"
+        config.write_text("ANDROID_HOME=/missing\nVCPKG_ROOT=/missing\n")
+        calls = self.root / "gradle-calls.txt"
+        for args in (["--env-file", "--build-only"], ["--build-only", "--env-file"],
+                     ["--env-file", "missing", "--build-only"], ["--groups", "--build-only"],
+                     ["--build-only", "--skip-build"], ["--skip-build", "--build-only"]):
+            with self.subTest(args=args):
+                result = subprocess.run([str(script), *args], cwd=self.root, env=self.env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertFalse(calls.exists())
+        command = [str(script), "--env-file", config.name, "--build-only", "--android-home",
+                   str(self.root / "sdk"), "--vcpkg-root", str(self.root)]
+        result = subprocess.run(command, cwd=self.root, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls.read_text(), "call\n")
+        for file, error in (("source.properties", "28.2.13676358 is required"),
+                            ("build/cmake/android.toolchain.cmake", "does not contain")):
+            if file == "source.properties":
+                (ndk / file).write_text("Pkg.Revision = 28.1\n")
+            else:
+                (ndk / file).unlink()
+            result = subprocess.run(command, cwd=self.root, env=self.env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+            self.assertEqual(calls.read_text(), "call\n")
+
     def test_combined_build_requests_both_artifacts_in_one_gradle_invocation(self):
         self.prepare_build_fixture()
         command = [str(self.root / "scripts/android_firebase_deploy.sh"),

@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IOS_DIR="${ROOT_DIR}/ios/Xcode/AsoBMaShow"
 SKIP_INIT=0
 BUILD_ONLY=0
+CLI_OVERRIDES=()
 ENV_FILES=(
   "${ROOT_DIR}/.env"
   "${ROOT_DIR}/.env.local"
@@ -45,11 +46,27 @@ Firebase auth for deployment must be available through one of:
 USAGE
 }
 
+require_option_value() {
+  if [ "$#" -lt 2 ] || [[ "$2" == --* || "$2" == -h ]]; then
+    echo "Missing value for $1" >&2
+    exit 2
+  fi
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --env-file)
-      [ "$#" -ge 2 ] || { echo "Missing value for --env-file" >&2; exit 2; }
-      ENV_FILES+=("$2")
+      require_option_value "$@"
+      if [ ! -f "$2" ] || [ ! -r "$2" ]; then
+        echo "Unreadable --env-file: $2" >&2
+        exit 2
+      fi
+      # A bare name passed to source would otherwise be searched on PATH.
+      if [[ "$2" = /* ]]; then
+        ENV_FILES+=("$2")
+      else
+        ENV_FILES+=("${PWD}/$2")
+      fi
       shift 2
       ;;
     --skip-init)
@@ -61,23 +78,23 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --build-number)
-      [ "$#" -ge 2 ] || { echo "Missing value for --build-number" >&2; exit 2; }
-      export GITHUB_RUN_NUMBER="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("GITHUB_RUN_NUMBER=$2")
       shift 2
       ;;
     --groups)
-      [ "$#" -ge 2 ] || { echo "Missing value for --groups" >&2; exit 2; }
-      export FIREBASE_APP_DISTRIBUTION_GROUPS="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("FIREBASE_APP_DISTRIBUTION_GROUPS=$2")
       shift 2
       ;;
     --testers)
-      [ "$#" -ge 2 ] || { echo "Missing value for --testers" >&2; exit 2; }
-      export FIREBASE_APP_DISTRIBUTION_TESTERS="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("FIREBASE_APP_DISTRIBUTION_TESTERS=$2")
       shift 2
       ;;
     --release-notes)
-      [ "$#" -ge 2 ] || { echo "Missing value for --release-notes" >&2; exit 2; }
-      export FIREBASE_APP_DISTRIBUTION_RELEASE_NOTES="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("FIREBASE_APP_DISTRIBUTION_RELEASE_NOTES=$2")
       shift 2
       ;;
     -h|--help)
@@ -91,6 +108,21 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+readonly BUILD_ONLY SKIP_INIT
+
+apply_cli_overrides() {
+  local entry name
+  if [ "${#CLI_OVERRIDES[@]}" -gt 0 ]; then
+    for entry in "${CLI_OVERRIDES[@]}"; do
+      name="${entry%%=*}"
+      if [ -n "${!name+x}" ] && [ "${!name}" != "${entry#*=}" ]; then
+        echo "Using command-line override for ${name}" >&2
+      fi
+      export "${entry}"
+    done
+  fi
+}
 
 load_env_file() {
   local env_file="$1"
@@ -208,6 +240,7 @@ for env_file in "${ENV_FILES[@]}"; do
   load_env_file "${env_file}"
 done
 
+apply_cli_overrides
 setup_project_ruby
 
 export GITHUB_ACTIONS=true

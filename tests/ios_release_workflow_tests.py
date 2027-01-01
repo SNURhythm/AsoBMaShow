@@ -93,6 +93,49 @@ class IOSReleaseWorkflowTests(unittest.TestCase):
         cls.verify_script = VERIFY_SCRIPT.read_text(encoding="utf-8")
         cls.gemfile_lock = GEMFILE_LOCK.read_text(encoding="utf-8")
 
+    def test_firebase_options_are_validated_before_loading_and_override_env(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            (root / "ios/Xcode/AsoBMaShow").mkdir(parents=True)
+            script = root / "scripts" / DEPLOY_SCRIPT.name
+            shutil.copy(DEPLOY_SCRIPT, script)
+            for name, action in {
+                "bundle": 'echo "bundle $GITHUB_RUN_NUMBER $FIREBASE_APP_DISTRIBUTION_GROUPS '
+                          '$FIREBASE_APP_DISTRIBUTION_TESTERS $FIREBASE_APP_DISTRIBUTION_RELEASE_NOTES" >> "$HOME/calls"',
+                "xcodebuild": 'echo build >> "$HOME/calls"',
+                "scripts/ios_init.sh": 'echo init >> "$HOME/calls"',
+                "scripts/ios_derived_data_path.sh": 'echo "$HOME/DerivedData"',
+            }.items():
+                (root / name).write_text("#!/bin/sh\n" + action + "\n")
+                (root / name).chmod(0o755)
+            env = {"HOME": temporary, "PATH": f"{root}:/usr/bin:/bin",
+                   "GITHUB_SHA": "test", "GITHUB_HEAD_REF": "branch",
+                   "APP_STORE_KEY": "fake", "KEYCHAIN_PASSWORD": "fake",
+                   "MATCH_PASSWORD": "fake", "GIT_BASIC_AUTHORIZATION": "fake", "FIREBASE_TOKEN": "fake"}
+            calls = root / "calls"
+            for args in (["--env-file", "--build-only"], ["--build-only", "--env-file"],
+                         ["--env-file", "missing", "--build-only"], ["--groups", "--build-only"]):
+                with self.subTest(args=args):
+                    result = subprocess.run([str(script), *args], cwd=root, env=env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertFalse(calls.exists())
+            (root / "test.env").write_text(
+                "FIREBASE_APP_DISTRIBUTION_GROUPS=internal\nFIREBASE_APP_DISTRIBUTION_TESTERS=''\n"
+                "GITHUB_RUN_NUMBER=12\nFIREBASE_APP_DISTRIBUTION_RELEASE_NOTES=old\n"
+            )
+            for args, expected in (
+                (["--build-only"], ["init", "build"]),
+                ([], ["init", "bundle 12 internal  old"]),
+                (["--groups", "qa", "--testers", "qa@example.invalid", "--release-notes", "Test 1=2",
+                  "--build-number", "42"], ["init", "bundle 42 qa qa@example.invalid Test 1=2"]),
+            ):
+                result = subprocess.run([str(script), *args, "--env-file", "test.env"], cwd=root, env=env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(calls.read_text().splitlines(), expected)
+                calls.unlink()
+
     def test_release_tool_dependencies_include_known_security_fixes(self):
         minimum_versions = {
             "activesupport": (7, 2, 3, 1),

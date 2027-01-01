@@ -15,10 +15,8 @@ VARIANT="restricted_file_accessRelease"
 APK_PATH=""
 FIREBASE_CLI_BIN="${FIREBASE_CLI_BIN:-firebase}"
 SERVICE_CREDENTIALS_FILE=""
-CLI_ANDROID_VERSION_CODE=""
-CLI_ANDROID_VERSION_NAME=""
-CLI_GITHUB_RUN_NUMBER=""
 ANDROID_VERSION_NAME_FIXED=0
+CLI_OVERRIDES=()
 ENV_FILES=(
   "${ROOT_DIR}/.env"
   "${ROOT_DIR}/.env.local"
@@ -73,11 +71,27 @@ Firebase auth for deployment must be available through one of:
 USAGE
 }
 
+require_option_value() {
+  if [ "$#" -lt 2 ] || [[ "$2" == --* || "$2" == -h ]]; then
+    echo "Missing value for $1" >&2
+    exit 2
+  fi
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --env-file)
-      [ "$#" -ge 2 ] || { echo "Missing value for --env-file" >&2; exit 2; }
-      ENV_FILES+=("$2")
+      require_option_value "$@"
+      if [ ! -f "$2" ] || [ ! -r "$2" ]; then
+        echo "Unreadable --env-file: $2" >&2
+        exit 2
+      fi
+      # A bare name passed to source would otherwise be searched on PATH.
+      if [[ "$2" = /* ]]; then
+        ENV_FILES+=("$2")
+      else
+        ENV_FILES+=("${PWD}/$2")
+      fi
       shift 2
       ;;
     --build-only)
@@ -98,70 +112,70 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --variant)
-      [ "$#" -ge 2 ] || { echo "Missing value for --variant" >&2; exit 2; }
-      VARIANT="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("VARIANT=$2")
       shift 2
       ;;
     --apk)
-      [ "$#" -ge 2 ] || { echo "Missing value for --apk" >&2; exit 2; }
-      APK_PATH="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("APK_PATH=$2")
       shift 2
       ;;
     --build-number)
-      [ "$#" -ge 2 ] || { echo "Missing value for --build-number" >&2; exit 2; }
-      CLI_GITHUB_RUN_NUMBER="$2"
-      CLI_ANDROID_VERSION_CODE="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("GITHUB_RUN_NUMBER=$2")
+      CLI_OVERRIDES+=("ANDROID_VERSION_CODE=$2")
       shift 2
       ;;
     --version-code)
-      [ "$#" -ge 2 ] || { echo "Missing value for --version-code" >&2; exit 2; }
-      CLI_ANDROID_VERSION_CODE="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("ANDROID_VERSION_CODE=$2")
       shift 2
       ;;
     --version-name)
-      [ "$#" -ge 2 ] || { echo "Missing value for --version-name" >&2; exit 2; }
-      CLI_ANDROID_VERSION_NAME="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("ANDROID_VERSION_NAME=$2")
       shift 2
       ;;
     --groups)
-      [ "$#" -ge 2 ] || { echo "Missing value for --groups" >&2; exit 2; }
-      export FIREBASE_APP_DISTRIBUTION_GROUPS="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("FIREBASE_APP_DISTRIBUTION_GROUPS=$2")
       shift 2
       ;;
     --testers)
-      [ "$#" -ge 2 ] || { echo "Missing value for --testers" >&2; exit 2; }
-      export FIREBASE_APP_DISTRIBUTION_TESTERS="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("FIREBASE_APP_DISTRIBUTION_TESTERS=$2")
       shift 2
       ;;
     --release-notes)
-      [ "$#" -ge 2 ] || { echo "Missing value for --release-notes" >&2; exit 2; }
-      export FIREBASE_APP_DISTRIBUTION_RELEASE_NOTES="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("FIREBASE_APP_DISTRIBUTION_RELEASE_NOTES=$2")
       shift 2
       ;;
     --app-id)
-      [ "$#" -ge 2 ] || { echo "Missing value for --app-id" >&2; exit 2; }
-      export FIREBASE_ANDROID_APP_ID="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("FIREBASE_ANDROID_APP_ID=$2")
       shift 2
       ;;
     --project)
-      [ "$#" -ge 2 ] || { echo "Missing value for --project" >&2; exit 2; }
-      export FIREBASE_PROJECT="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("FIREBASE_PROJECT=$2")
       shift 2
       ;;
     --android-home)
-      [ "$#" -ge 2 ] || { echo "Missing value for --android-home" >&2; exit 2; }
-      export ANDROID_HOME="$2"
-      export ANDROID_SDK_ROOT="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("ANDROID_HOME=$2")
+      CLI_OVERRIDES+=("ANDROID_SDK_ROOT=$2")
       shift 2
       ;;
     --vcpkg-root)
-      [ "$#" -ge 2 ] || { echo "Missing value for --vcpkg-root" >&2; exit 2; }
-      export VCPKG_ROOT="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("VCPKG_ROOT=$2")
       shift 2
       ;;
     --firebase-cli)
-      [ "$#" -ge 2 ] || { echo "Missing value for --firebase-cli" >&2; exit 2; }
-      FIREBASE_CLI_BIN="$2"
+      require_option_value "$@"
+      CLI_OVERRIDES+=("FIREBASE_CLI_BIN=$2")
       shift 2
       ;;
     -h|--help)
@@ -180,6 +194,12 @@ if [ "${BUILD_BUNDLE}" -eq 1 ] && { [ "${BUILD_ONLY}" -ne 1 ] || [ "${SKIP_BUILD
   echo "--bundle requires --build-only and cannot be combined with --skip-build. The same applies to --apk-and-bundle." >&2
   exit 2
 fi
+
+if [ "${BUILD_ONLY}" -eq 1 ] && [ "${SKIP_BUILD}" -eq 1 ]; then
+  echo "--build-only and --skip-build cannot be combined." >&2
+  exit 2
+fi
+readonly BUILD_ONLY SKIP_BUILD BUILD_BUNDLE BUILD_APK_AND_BUNDLE
 
 cleanup() {
   if [ -n "${SERVICE_CREDENTIALS_FILE}" ] && [ -f "${SERVICE_CREDENTIALS_FILE}" ]; then
@@ -307,14 +327,15 @@ android_default_version_code() {
 }
 
 apply_cli_overrides() {
-  if [ -n "${CLI_GITHUB_RUN_NUMBER}" ]; then
-    export GITHUB_RUN_NUMBER="${CLI_GITHUB_RUN_NUMBER}"
-  fi
-  if [ -n "${CLI_ANDROID_VERSION_CODE}" ]; then
-    export ANDROID_VERSION_CODE="${CLI_ANDROID_VERSION_CODE}"
-  fi
-  if [ -n "${CLI_ANDROID_VERSION_NAME}" ]; then
-    export ANDROID_VERSION_NAME="${CLI_ANDROID_VERSION_NAME}"
+  local entry name
+  if [ "${#CLI_OVERRIDES[@]}" -gt 0 ]; then
+    for entry in "${CLI_OVERRIDES[@]}"; do
+      name="${entry%%=*}"
+      if [ -n "${!name+x}" ] && [ "${!name}" != "${entry#*=}" ]; then
+        echo "Using command-line override for ${name}" >&2
+      fi
+      export "${entry}"
+    done
   fi
 }
 
