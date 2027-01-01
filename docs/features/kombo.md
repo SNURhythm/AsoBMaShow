@@ -329,13 +329,23 @@ future alarms after reboot, app update, or clock/time-zone changes and drops
 expired reminders. The OS may delay or suppress delivery. Only Kombo-owned
 notifications are cancelled; music playback notifications are independent.
 
+On iOS the delegate is installed before UIKit launches. After launch and on
+foreground entry, the adapter asks for pending and delivered notifications
+asynchronously and clears only the occupied slots from `kombo.0` to `kombo.55`.
+It waits for cleanup and any in-flight add before scheduling the latest plan.
+Provisional authorization allows quiet reminders when Notification Center is
+enabled. The app still requests alerts and sound only when the user opts in.
+
 The optional iOS adapter smoke test runs against an already booted simulator:
 
 ```sh
 python3 tests/ios_local_notifications_smoke.py --simulator <UDID>
 ```
 
-It uses a temporary UIKit host and the production adapter to check startup,
-replacement while an add is in flight, and foreground cancellation against the
-real notification center. It removes its test app afterward. Permission-dialog
-interaction and delivered-notification cold taps still require a manual check.
+A temporary app checks that the simulator can answer a notification settings
+query without requesting permission. This can take several minutes on a new
+simulator. The runner then installs a separate test app once. It requests
+provisional permission and checks replacement, foreground cancellation and
+cleanup after process restart. An unrelated request must survive each step.
+The runner removes both apps. Permission dialogs and taps on delivered
+notifications still require a manual check.
