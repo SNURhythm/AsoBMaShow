@@ -253,21 +253,8 @@ void SettingsScene::update(float dt) {
 #endif
   if (audioVideoSession != nullptr) {
     refreshAudioDiagnostics();
-    const bool hadPreview = audioVideoSession->hasDisplayPreview();
-    const auto previewResult =
-        audioVideoSession->tick(std::chrono::steady_clock::now());
-    if (previewResult.has_value() && !previewResult->message.empty()) {
-      setDisplayStatus(previewResult->message,
-                       previewResult->status == display::ApplyStatus::Applied
-                           ? app_theme::sdl(app_theme::lime())
-                           : app_theme::sdl(app_theme::coral()));
-    } else if (hadPreview && !audioVideoSession->hasDisplayPreview()) {
-      setDisplayStatus(i18n::tr("settings.display_preview_ended_previous_settings_restored.message"),
-                       {255, 209, 128, 255});
-    }
-    if (hadPreview && !audioVideoSession->hasDisplayPreview()) {
-      resetDisplayDraft();
-      refreshAudioVideoControls();
+    if (const auto result = audioVideoSession->tick(std::chrono::steady_clock::now())) {
+      settleDisplayPreview(*result);
     }
     refreshConnectedDisplays();
     updateDisplayPreviewUi();
@@ -348,12 +335,9 @@ EventHandleResult SettingsScene::handleEvents(SDL_Event &event) {
   }
   if (losesFocus && audioVideoSession != nullptr &&
       audioVideoSession->hasDisplayPreview()) {
-    const auto result = audioVideoSession->onFocusLost();
-    resetDisplayDraft();
-    setDisplayStatus(result.has_value() && !result->message.empty()
-                         ? result->message
-                         : i18n::tr("settings.display_preview_restored_after_focus_loss.message"),
-                     {255, 209, 128, 255});
+    if (const auto result = audioVideoSession->onFocusLost()) {
+      settleDisplayPreview(*result);
+    }
     updateDisplayPreviewUi();
   }
   if (appearanceColorPopup) {

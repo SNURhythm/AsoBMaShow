@@ -1803,8 +1803,6 @@
 {"settings.display.try_again_shortly.message", "Try again shortly.", "잠시 후 다시 시도하세요.", "しばらくしてから再試行してください。", "请稍后重试。", "請稍後重試。"},
 {"settings.display.vertical_sync.label", "Vertical sync", "수직 동기화", "垂直同期", "垂直同步", "垂直同步"},
 {"settings.display.window_mode.label", "Window mode", "창 모드", "ウィンドウモード", "窗口模式", "視窗模式"},
-{"settings.display_preview_ended_previous_settings_restored.message", "The display preview ended and the previous settings were restored.", "디스플레이 미리 보기가 끝나 이전 설정으로 돌아갔습니다.", "ディスプレイのプレビューが終了し、以前の設定に戻しました。", "显示预览已结束，已恢复之前的设置。", "顯示預覽已結束，已還原先前的設定。"},
-{"settings.display_preview_restored_after_focus_loss.message", "Display preview was restored after focus loss.", "앱이 비활성화되어 이전 디스플레이 설정으로 돌아갔습니다.", "アプリが非アクティブになったため、以前のディスプレイ設定に戻しました。", "失去焦点后已恢复显示预览前的设置。", "失去焦點後已還原顯示預覽前的設定。"},
 {"settings.feedback.combo_y.label", "Combo Text Y", "콤보 문구 세로 위치", "コンボ文字の縦位置", "连击文字 Y 坐标", "連擊文字 Y 座標"},
 {"settings.feedback.pacemaker_y.label", "Pacemaker Diff Y", "페이스메이커 점수 차이 세로 위치", "ペースメーカー差分の縦位置", "目标分差 Y 坐标", "目標分差 Y 座標"},
 {"settings.feedback.timing_y.label", "FAST/SLOW Text Y", "FAST/SLOW 문구 세로 위치", "FAST/SLOW文字の縦位置", "FAST/SLOW 文字 Y 坐标", "FAST/SLOW 文字 Y 座標"},

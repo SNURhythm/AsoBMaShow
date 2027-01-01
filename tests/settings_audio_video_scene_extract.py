@@ -15,11 +15,12 @@ def main():
     header = (args.root / "src/scene/SettingsScene.h").read_text()
     fields = [re.search(r"^  [^\n]+ " + name + r";", header, re.M).group(0)
               for name in ["audioStatusMessage", "displayStatusMessage"]]
-    method_names = ["setAudioStatus", "setDisplayStatus", "commitVolumeInput", "applyAudioStreamDraft"]
+    method_names = ["setAudioStatus", "setDisplayStatus", "commitVolumeInput", "applyAudioStreamDraft",
+                    "settleDisplayPreview"]
     declarations = [re.search(r"  void " + name + r"\([^;]+;", header).group(0)
                     for name in method_names]
     helpers = []
-    for name in ["audioApplyMessage", "displayApplyMessage", "audioApplyColor", "volumePercent"]:
+    for name in ["audioApplyMessage", "displayApplyMessage", "audioApplyColor", "displayApplyColor", "volumePercent"]:
         signature = re.search(r"^\S+ " + name + r"\(", source, re.M).group(0)
         helpers.append(extract(source, signature))
     methods = [extract(source, "void SettingsScene::" + name + "(")

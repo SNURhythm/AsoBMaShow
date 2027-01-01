@@ -23,6 +23,8 @@ struct StatusView {
 };
 struct TestSoundSession {
   bool played = true;
+  bool rollbackPending = false;
+  bool hasDisplayPreview() const { return rollbackPending; }
   audio::ApplyResult streamResult;
   audio::ApplyResult applyStreamIntent(const player_settings::AudioSettings &) { return streamResult; }
   bool playTestSound() { return played; }
@@ -45,7 +47,10 @@ public:
   } context;
   player_settings::AudioSettings audioDraft;
   void syncVolumeInputText(bool) {}
-  void refreshAudioVideoControls() {}
+  player_settings::VideoSettings displayDraft;
+  player_settings::VideoSettings visibleDisplay;
+  void resetDisplayDraft() { displayDraft = context.settings.audioVideo.video; }
+  void refreshAudioVideoControls() { visibleDisplay = displayDraft; }
   // STATUS_FIELDS
   StatusView audio, display, preview;
   StatusView *audioStatusText = &audio;
@@ -64,6 +69,32 @@ public:
 
 void require(bool condition, const char *message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+void testDisplayRecoveryRefreshesWithoutResize() {
+  SettingsScene scene;
+  const auto saved = scene.context.settings.audioVideo.video;
+  auto candidate = saved;
+  candidate.msaaSamples = 4;
+  candidate.vsync = !saved.vsync;
+  scene.displayDraft = candidate;
+  scene.refreshAudioVideoControls();
+  scene.session.rollbackPending = true;
+  scene.settleDisplayPreview({.status = display::ApplyStatus::RollbackPending,
+                              .effective = candidate, .message = "retrying"});
+  require(scene.visibleDisplay == candidate && scene.preview.text.resolve() == "retrying",
+          "an unfinished rollback keeps the overlay and the working selections");
+  scene.session.rollbackPending = false;
+  scene.settleDisplayPreview({.status = display::ApplyStatus::Applied,
+                              .effective = saved, .message = "restored"});
+  require(scene.displayDraft == saved && scene.visibleDisplay == saved &&
+              scene.display.text.resolve() == "restored",
+          "restoration refreshes both unchanged-size controls and the next apply draft");
+  scene.settleDisplayPreview({.status = display::ApplyStatus::FailedUnrecoverable,
+                              .effective = candidate, .message = "failed"});
+  require(scene.displayDraft == candidate && scene.visibleDisplay == candidate &&
+              scene.display.text.resolve() == "failed" && scene.context.settings.audioVideo.video == saved,
+          "restore failure shows the authoritative settings and preserves the saved intent");
 }
 
 void testOnlyAWorkingStreamClearsStartupWarning() {
@@ -152,6 +183,7 @@ void testApplyStatusesAndRawDiagnosticsKeepTheirIdentity() {
 }
 } // namespace
 int main() {
+  testDisplayRecoveryRefreshesWithoutResize();
   testOnlyAWorkingStreamClearsStartupWarning();
   testVolumeEditsKeepStreamDraft();
   testTestSoundSurvivesLanguageSwitchAndTabRebuild();

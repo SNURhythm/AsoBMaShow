@@ -717,6 +717,7 @@ private:
   void updateDisplayPreviewUi();
   void applyAudioStreamDraft();
   void applyDisplayDraft();
+  void settleDisplayPreview(const display::ApplyResult &result);
   void keepDisplayPreview();
   void revertDisplayPreview();
   void cancelDisplayPreviewForTabExit();

@@ -917,42 +917,34 @@ void SettingsScene::applyDisplayDraft() {
   refreshAudioVideoControls();
 }
 
-void SettingsScene::keepDisplayPreview() {
-  if (audioVideoSession == nullptr) {
-    return;
+void SettingsScene::settleDisplayPreview(const display::ApplyResult &result) {
+  setDisplayStatus(displayApplyMessage(result), displayApplyColor(result.status));
+  if (audioVideoSession->hasDisplayPreview()) return;
+  resetDisplayDraft();
+  if (result.status == display::ApplyStatus::FailedUnrecoverable) {
+    // The old intent stays on disk even when the backend could not restore it.
+    displayDraft = result.effective;
   }
-  const auto result = audioVideoSession->keepDisplayPreview();
-  setDisplayStatus(displayApplyMessage(result),
-                   displayApplyColor(result.status));
-  if (result.status == display::ApplyStatus::Applied) {
-    resetDisplayDraft();
-  }
-  updateDisplayPreviewUi();
   refreshAudioVideoControls();
 }
 
-void SettingsScene::revertDisplayPreview() {
-  if (audioVideoSession == nullptr) {
-    return;
-  }
-  const auto result = audioVideoSession->revertDisplayPreview();
-  setDisplayStatus(displayApplyMessage(result),
-                   displayApplyColor(result.status));
-  if (!audioVideoSession->hasDisplayPreview()) {
-    resetDisplayDraft();
-  }
+void SettingsScene::keepDisplayPreview() {
+  if (audioVideoSession == nullptr) return;
+  settleDisplayPreview(audioVideoSession->keepDisplayPreview());
   updateDisplayPreviewUi();
-  refreshAudioVideoControls();
+}
+
+void SettingsScene::revertDisplayPreview() {
+  if (audioVideoSession == nullptr) return;
+  settleDisplayPreview(audioVideoSession->revertDisplayPreview());
+  updateDisplayPreviewUi();
 }
 
 void SettingsScene::cancelDisplayPreviewForTabExit() {
   if (audioVideoSession == nullptr || !audioVideoSession->hasDisplayPreview()) {
     return;
   }
-  const auto result = audioVideoSession->leaveDisplayTab();
-  setDisplayStatus(displayApplyMessage(result),
-                   displayApplyColor(result.status));
-  resetDisplayDraft();
+  settleDisplayPreview(audioVideoSession->leaveDisplayTab());
   updateDisplayPreviewUi();
 }
 
