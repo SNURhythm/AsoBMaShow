@@ -87,6 +87,76 @@ class MusicSelectSceneBehaviorTests(unittest.TestCase):
         del cls.fixture_executables
         del cls.fixture_objects
 
+    def test_both_selectors_retry_the_same_session_before_initializing(self):
+        for name in ("MainMenuScene", "MusicSelectScene"):
+            source = (ROOT / f"src/scene/{name}.cpp").read_text()
+            body = function_body(source, f"void {name}::init()")
+            self.assertRegex(body, r"^\{\s*chartSession_? = openSelectorChartSession\(\*this, context\);\s*if \(!chartSession_?\) return;")
+        source = (ROOT / "src/scene/SelectorChartSession.h").read_text()
+        self.compile_and_run(r'''
+#include <cassert>
+#include <optional>
+#include <functional>
+#include <string>
+enum { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,
+       SDL_MESSAGEBOX_ERROR, SDL_ShowMessageBox };
+struct SDL_MessageBoxButtonData { int flag, buttonID; const char *text; };
+struct SDL_MessageBoxData {
+  int flags, numbuttons;
+  const SDL_MessageBoxButtonData *buttons;
+  const char *title, *message;
+};
+struct Scene {
+  std::function<bool()> pending;
+  void defer(std::function<bool()> action, int delay) { assert(!delay); pending = action; }
+};
+struct ApplicationContext {
+  struct Charts {
+    int attempts = 0;
+    int locked = 1;
+    int *scores = nullptr;
+    std::optional<int> OpenSession(int *owner) {
+      assert(owner == scores);
+      if (++attempts <= locked) return {};
+      return *owner;
+    }
+  } chartRepository;
+  int scoreRepository = 42;
+  struct Manager {
+    std::string target;
+    void changeScene(std::string name) { target = name; }
+  } manager, *sceneManager = &manager;
+};
+namespace platform {
+int answer = -1, prompts = 0;
+template <auto Method> bool sdlMain(const SDL_MessageBoxData *box, int *result) {
+  ++prompts;
+  assert(box->numbuttons == 2 && box->buttons[0].buttonID == 0 && box->buttons[1].buttonID == 1);
+  *result = answer;
+  return answer != -1;
+}
+}
+std::optional<int> openSelectorChartSession(Scene &scene, ApplicationContext &context) BODY
+int main() {
+  for (int answer : {-1, 0, 1}) {
+    ApplicationContext context;
+    auto &charts = context.chartRepository;
+    charts.scores = &context.scoreRepository;
+    Scene scene;
+    platform::answer = answer;
+    platform::prompts = 0;
+    const auto result = openSelectorChartSession(scene, context);
+    assert(platform::prompts == 1 && context.manager.target.empty());
+    if (answer == 1) {
+      assert(result == 42 && charts.attempts == 2 && !scene.pending);
+    } else {
+      assert(!result && charts.attempts == 1 && scene.pending);
+      assert(!scene.pending() && context.manager.target == "Intro");
+    }
+  }
+}
+'''.replace("BODY", function_body(source, "openSelectorChartSession(")))
+
     def test_download_reuses_shared_dialog_and_disables_unavailable_actions(self):
         source = read_music_select_scene()
         signatures = [

@@ -4,6 +4,7 @@
 #include "../platform/SDLMainThread.h"
 #include "../i18n/Localization.h"
 #include "MainMenuScene.h"
+#include "SelectorChartSession.h"
 #include "../downloads/DownloadService.h"
 #include "play/QuickRetrySummary.h"
 #include "../view/PlayStartButton.h"
@@ -1016,12 +1017,8 @@ void MainMenuScene::stopReplayAndPreviewWork() {
 }
 
 void MainMenuScene::init() {
-  chartSession =
-      context.chartRepository.OpenSession(&context.scoreRepository);
-  if (!chartSession.has_value()) {
-    SDL_Log("Chart repository session is unavailable");
-    return;
-  }
+  chartSession = openSelectorChartSession(*this, context);
+  if (!chartSession) return;
   auto profileOperationBlocker = [this]() -> std::optional<std::string> {
     if (pendingTab_) return i18n::tr("menu.loading.progress");
     if (irTab_) {

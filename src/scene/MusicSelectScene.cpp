@@ -7,6 +7,7 @@
 #include "../platform/SDLApplicationRuntime.h"
 #include "../i18n/Localization.h"
 #include "MusicSelectScene.h"
+#include "SelectorChartSession.h"
 #include "../downloads/DownloadService.h"
 #include "KomboScene.h"
 #include "ChartGoalsScene.h"
@@ -393,6 +394,8 @@ void MusicSelectScene::configureSoundServices() {
 }
 
 void MusicSelectScene::init() {
+  chartSession_ = openSelectorChartSession(*this, context);
+  if (!chartSession_) return;
   sceneActive_ = true;
   started_ = std::chrono::steady_clock::now();
   configureSoundServices();
@@ -406,7 +409,6 @@ void MusicSelectScene::init() {
            context.settings.skinMusicSelectScrollDurationHigh,
        .analogTicksPerScroll =
            context.settings.skinMusicSelectAnalogTicksPerScroll});
-  chartSession_ = context.chartRepository.OpenSession(&context.scoreRepository);
   reloadLibrary();
   selectedBarMoved();
 
