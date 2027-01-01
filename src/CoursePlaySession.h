@@ -205,6 +205,7 @@ inline void recalculateEffectiveLongNoteCounts(bms_parser::Chart &chart,
   int totalScratchNotes = 0;
   int totalBackSpinNotes = 0;
   int totalLandmineNotes = 0;
+  const auto scratchLanes = chart.Meta.GetScratchLaneIndices();
   std::unordered_set<const bms_parser::Note *> countedMines;
   const auto countMine = [&](bms_parser::Note *note) {
     if (note != nullptr && note->IsLandmineNote() &&
@@ -231,7 +232,7 @@ inline void recalculateEffectiveLongNoteCounts(bms_parser::Chart &chart,
               static_cast<bms_parser::LongNote *>(note), &chart, longNoteModeOverride);
           note = timeline->DemoteUnusableLongNote(note->Lane, type);
         }
-        const bool scratch = chartLaneIsScratch(chart.Meta, note->Lane);
+        const bool scratch = std::ranges::find(scratchLanes, note->Lane) != scratchLanes.end();
         if (note->IsLongNote()) {
           auto *longNote = static_cast<bms_parser::LongNote *>(note);
           if (!effectiveLongNoteIsCounted(longNote, chart,

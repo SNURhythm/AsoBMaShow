@@ -96,8 +96,9 @@ GameplayDefinition::hellChargeHeads() const noexcept {
   return hellChargeHeadIds_;
 }
 
-GameplayDefinition buildGameplayDefinition(const bms_parser::Chart &chart,
-                                           int longNoteModeOverride) {
+GameplayDefinition buildGameplayDefinition(
+    const bms_parser::Chart &chart, int longNoteModeOverride,
+    std::vector<bms_parser::Note *> *sceneNotes) {
   GameplayDefinition result;
   result.metadata_ = {
       .totalNotes = chart.Meta.TotalNotes,
@@ -109,16 +110,17 @@ GameplayDefinition buildGameplayDefinition(const bms_parser::Chart &chart,
   std::unordered_map<const bms_parser::Note *, NoteId> ids;
 
   const auto validLanes = chart.Meta.GetTotalLaneIndices();
+  const auto scratchLanes = chart.Meta.GetScratchLaneIndices();
   result.lanes_.reserve(validLanes.size());
   for (const int lane : validLanes) {
     result.lanes_.push_back({.lane = lane});
   }
   std::ranges::sort(result.lanes_, {}, &LaneDefinition::lane);
 
-  const auto append = [&](const bms_parser::Note *note) {
-    if (note == nullptr || ids.contains(note)) {
-      return;
-    }
+  auto identities = chart_playability::noteIdentities(chart);
+  ids.reserve(identities.notes.size());
+  result.notes_.reserve(identities.notes.size());
+  for (const auto *note : identities.notes) {
     if (note->Timeline == nullptr) {
       throw std::invalid_argument("Cannot read note timing: timeline is absent.");
     }
@@ -139,35 +141,10 @@ GameplayDefinition buildGameplayDefinition(const bms_parser::Chart &chart,
                             : resolveLongNoteRule(longNote, chart,
                                                   longNoteModeOverride),
         .pairId = kInvalidNoteId,
-        .scratchLane = chartLaneIsScratch(chart.Meta, note->Lane),
+        .scratchLane = std::ranges::find(scratchLanes, note->Lane) != scratchLanes.end(),
         .mineDamage = landmine == nullptr ? 0.0F : landmine->Damage,
+        .inActiveSlot = id < identities.activeCount,
     });
-  };
-
-  for (const auto *measure : chart.Measures) {
-    if (measure == nullptr) {
-      continue;
-    }
-    for (const auto *timeline : measure->TimeLines) {
-      if (timeline == nullptr) {
-        continue;
-      }
-      result.metadata_.finalTimelineTimeMicros =
-          std::max(result.metadata_.finalTimelineTimeMicros,
-                   static_cast<std::int64_t>(timeline->Timing));
-      for (const auto *note : timeline->Notes) {
-        append(note);
-      }
-      for (const auto *note : timeline->LandmineNotes) {
-        append(note);
-      }
-    }
-  }
-
-  const auto identities = chart_playability::noteIdentities(chart);
-  for (std::size_t index = identities.activeCount; index < identities.notes.size(); ++index) {
-    append(identities.notes[index]);
-    result.notes_.back().inActiveSlot = false;
   }
 
   for (const auto &[source, id] : ids) {
@@ -200,6 +177,9 @@ GameplayDefinition buildGameplayDefinition(const bms_parser::Chart &chart,
       if (timeline == nullptr) {
         continue;
       }
+      result.metadata_.finalTimelineTimeMicros =
+          std::max(result.metadata_.finalTimelineTimeMicros,
+                   static_cast<std::int64_t>(timeline->Timing));
       for (const auto *note : timeline->InvisibleNotes) {
         if (note == nullptr) {
           continue;
@@ -280,6 +260,7 @@ GameplayDefinition buildGameplayDefinition(const bms_parser::Chart &chart,
     std::ranges::sort(lane.noteIds, noteTimingLess);
     std::ranges::sort(lane.keysoundNoteIds, keysoundTimingLess);
   }
+  if (sceneNotes != nullptr) *sceneNotes = std::move(identities.notes);
   return result;
 }
 

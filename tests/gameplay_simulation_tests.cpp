@@ -456,6 +456,36 @@ void testReferenceEarlyCandidateCutoffIsExclusive() {
   }
 }
 
+void testDefinitionSceneLookupAndScratchRoles() {
+  for (int keys : {7, 9, 14, 24, 48}) {
+    bms_parser::Chart chart;
+    chart.Meta.KeyMode = keys;
+    chart.Meta.IsDP = keys == 14 || keys == 48;
+    auto *measure = new bms_parser::Measure();
+    chart.Measures.push_back(measure);
+    auto *row = new bms_parser::TimeLine(52, false);
+    measure->TimeLines.push_back(row);
+    for (int lane : chart.Meta.GetTotalLaneIndices())
+      row->SetNote(lane, new bms_parser::Note(1));
+    auto *mine = new bms_parser::LandmineNote(5.0F);
+    addTimeline(*measure, 500'000)->SetLandmineNote(1, mine);
+    recalculateEffectiveLongNoteCounts(chart);
+    std::vector<bms_parser::Note *> lookup;
+    const auto definition = gameplay::buildGameplayDefinition(chart, 0, &lookup);
+    const auto scratches = chart.Meta.GetScratchLaneIndices();
+    require(lookup.size() == definition.noteCount() && lookup.back() == mine &&
+                definition.note(lookup.size() - 1).kind == gameplay::NoteKind::Landmine &&
+                chart.Meta.TotalScratchNotes == static_cast<int>(scratches.size()),
+            "scene and definition retain mine IDs and scratch counts");
+    for (gameplay::NoteId id = 0; id < lookup.size(); ++id) {
+      const auto &note = definition.note(id);
+      require(note.lane == lookup[id]->Lane &&
+                  note.scratchLane == (std::ranges::find(scratches, note.lane) != scratches.end()),
+              "scene lookup and scratch role follow the prepared chart layout");
+    }
+  }
+}
+
 void testDefinitionUsesStableIdsAndLaneIndices() {
   bms_parser::Chart chart;
   auto *measure = new bms_parser::Measure();
@@ -3873,7 +3903,11 @@ void testDetachedLongNotePartnersFollowReferenceTraversal() {
       const bool classic = type == bms_parser::LongNoteType::LongNote;
       require(chart.Meta.TotalNotes == (classic && detachHead ? 0 : 1),
               "detached pair identity does not add an active score note");
-      const auto definition = gameplay::buildGameplayDefinition(chart, 0);
+      std::vector<bms_parser::Note *> lookup;
+      const auto definition = gameplay::buildGameplayDefinition(chart, 0, &lookup);
+      require(lookup.size() == 2 && lookup[0] == (detachHead ? tail : head) &&
+                  lookup[1] == detached,
+              "scene and definition share the active prefix and detached pair IDs");
       require(definition.noteCount() == 2 && definition.chronologicalNotes().size() == 1 &&
                   definition.laneNotes(1).size() == 1 &&
                   definition.note(0).pairId == 1 && definition.note(1).pairId == 0 &&
@@ -3989,6 +4023,7 @@ int main(int argc, char **argv) {
   testGameplayGraphGaugeHistorySamplesEveryTypeEveryHalfSecond();
   testManualKeysoundSelectionUsesFutureThenLastWithMainTies();
   testDefinitionKeysoundIndexExcludesTailsAndLandmines();
+  testDefinitionSceneLookupAndScratchRoles();
   testDefinitionUsesStableIdsAndLaneIndices();
   testEmptyValidLaneCommitsPressAndReleaseIntents();
   testCandidateSelectionIsLaneIndexed();

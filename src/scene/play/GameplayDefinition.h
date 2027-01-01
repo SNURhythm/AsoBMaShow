@@ -8,6 +8,7 @@
 
 namespace bms_parser {
 class Chart;
+class Note;
 }
 
 namespace gameplay {
@@ -73,7 +74,7 @@ public:
 
 private:
   friend GameplayDefinition buildGameplayDefinition(
-      const bms_parser::Chart &, int);
+      const bms_parser::Chart &, int, std::vector<bms_parser::Note *> *);
   GameplayChartMetadata metadata_;
   std::vector<NoteDefinition> notes_;
   std::vector<KeysoundSourceDefinition> keysoundSources_;
@@ -82,7 +83,10 @@ private:
   std::vector<NoteId> hellChargeHeadIds_;
 };
 
-GameplayDefinition buildGameplayDefinition(const bms_parser::Chart &chart,
-                                           int longNoteModeOverride);
+// The optional scene lookup follows the same IDs without storing parser
+// pointers in the worker's immutable definition.
+GameplayDefinition buildGameplayDefinition(
+    const bms_parser::Chart &chart, int longNoteModeOverride,
+    std::vector<bms_parser::Note *> *sceneNotes = nullptr);
 
 } // namespace gameplay

@@ -2492,9 +2492,9 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
   }
 #endif
 
-  auto definition =
-      gameplay::buildGameplayDefinition(*chart, options.longNoteMode);
   auto session = std::make_unique<RealtimeGameplaySession>();
+  auto definition = gameplay::buildGameplayDefinition(
+      *chart, options.longNoteMode, &session->notes);
 #if TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR
   session->touchCallbackLifetime =
       std::make_unique<NativeCallbackLifetime>(session.get());
@@ -2510,7 +2510,6 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
   session->inputRegistry = &context.inputDeviceRegistry;
   session->audioOffsetMicros = getAudioOffsetMicros();
   session->epoch = ++realtimeGameplayEpoch;
-  session->notes = buildRealtimeGameplayNoteLookup(*chart);
   if (session->notes.size() != definition.noteCount()) {
     SDL_Log("Realtime gameplay input unavailable: note identity mismatch");
     return false;
