@@ -54,6 +54,24 @@ void testDecodeCacheRetainsFontPagesAndEncodedByteCharges() {
          "dropAll clears cached font pages and their byte charges");
 }
 
+void testIdenticalImageAndPageKeysEvictIndependently() {
+  skin::SkinDecodeCache cache(16);
+  const std::string revision(64, 'r');
+  const std::string path(128, 'p');
+  cache.storeSkinImage(revision, path, decodedImage());
+  cache.storeFontPage(revision, path, decodedImage(), 42);
+  cache.storeFontPage(revision, path, decodedImage(), std::nullopt);
+  expect(!cache.findFontPageEncodedBytes(revision, path),
+         "replacing a font page clears its stale charge");
+  for (int n = 0; n < 1000; ++n) {
+    expect(cache.findSkinImage(revision, path).has_value(), "repeat image hit succeeds");
+  }
+  cache.storeSkinImage(revision, "new", decodedImage());
+  expect(cache.findSkinImage(revision, path) && !cache.findFontPage(revision, path) &&
+             cache.decodedBytes() == 16,
+         "only the untouched font page is evicted when names collide");
+}
+
 void testConcurrentHitsPreserveEvictionOrder() {
   skin::SkinDecodeCache cache(24);
   cache.storeSkinImage("revision", "image", decodedImage());
@@ -141,6 +159,7 @@ void testDecodeCacheConcurrentReadsWritesAndDrops() {
 int main() {
   testDecodeCacheKeepsEntriesByRevisionAndEvictsOnChange();
   testDecodeCacheRetainsFontPagesAndEncodedByteCharges();
+  testIdenticalImageAndPageKeysEvictIndependently();
   testConcurrentHitsPreserveEvictionOrder();
   testDecodeCacheConcurrentReadsWritesAndDrops();
   if (failures) return 1;

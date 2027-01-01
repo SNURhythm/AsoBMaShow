@@ -3,24 +3,15 @@
 #include "../../view/DecodedImageCache.h"
 
 #include <cstddef>
-#include <deque>
+#include <list>
 #include <map>
 #include <optional>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace skin {
-
-// Value-owned decoded bitmap-font pages and skin images produced for one skin
-// revision. A later chart attempt with an unchanged revision can reuse these
-// pixels instead of re-decoding them on every start.
-struct SkinDecodeCacheEntry {
-  std::map<std::string, image_decode::DecodedImageData, std::less<>> fontPages;
-  std::map<std::string, std::size_t, std::less<>> pageEncodedBytes;
-  std::map<std::string, image_decode::DecodedImageData, std::less<>> skinImages;
-  std::size_t decodedBytes = 0;
-};
 
 // Revision-keyed decode cache shared across threads: the render thread clears
 // it (dropAll) while asynchronous planning threads read and populate it
@@ -31,9 +22,7 @@ struct SkinDecodeCacheEntry {
 //
 // The cache is bounded: decoded RGBA retained here lives in CPU memory even
 // after the GPU texture exists, so entries beyond the budget are evicted
-// (oldest-stored first per revision) to mirror Beatoraja's ResourcePool
-// generation disposal rather than retaining the whole skin's decoded corpus
-// until the next skin change.
+// in least-recently-used order across revisions.
 class SkinDecodeCache {
 public:
   using Key = std::string; // lowercased revision sha256
@@ -63,16 +52,27 @@ public:
   }
 
 private:
-  void evictIfOverBudgetLocked();
-  void touchLocked(std::string_view revisionKey,
-                   std::string_view entryKey) const;
+  enum class Kind { Image, FontPage };
+  using Lookup = std::tuple<std::string_view, std::string_view, Kind>;
+  struct Entry {
+    std::string revision;
+    std::string path;
+    Kind kind;
+    image_decode::DecodedImageData pixels;
+    std::optional<std::size_t> encodedBytes;
+    [[nodiscard]] Lookup key() const noexcept { return {revision, path, kind}; }
+  };
+  std::optional<image_decode::DecodedImageData> find(Lookup key) const;
+  void store(Entry entry);
 
   static constexpr std::size_t kDefaultByteBudget = 128U * 1024U * 1024U;
   std::size_t byteBudget_;
   mutable std::shared_mutex mutex_;
-  std::map<Key, SkinDecodeCacheEntry, std::less<>> entries_;
-  // Per (revision, entry) storage order for oldest-first eviction.
-  mutable std::deque<std::pair<Key, std::string>> order_;
+  std::size_t decodedBytes_ = 0;
+  // The index borrows the stable list nodes' strings. Splicing keeps both
+  // their addresses and their iterators valid. Erase the index first.
+  mutable std::list<Entry> order_;
+  std::map<Lookup, std::list<Entry>::iterator> entries_;
 };
 
 } // namespace skin
