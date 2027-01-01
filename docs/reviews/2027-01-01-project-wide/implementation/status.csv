@@ -12,7 +12,7 @@ A10,P2,낮음,보관 파일과 저장 공간,재생 표지의 임시 파일이 �
 A11,P2,낮음,보관 파일과 저장 공간,이미 취소한 검토에서도 곡마다 전체 등록 폴더 인덱스를 두 번씩 다시 만든다,f13775f9,tests/storage_archive_tests.cpp,../archive.md#a11
 A12,P2,낮음,보관 파일과 저장 공간,ZIP에서 사라진 곡 폴더가 검토에서는 0바이트 정상 폴더가 된다,74b48f81,tests/storage_archive_tests.cpp,../archive.md#a12
 A13,P2,낮음,보관 파일과 저장 공간,"일반 폴더에서 100개 파일 삭제에 디렉터리 항목 15,350개를 확인한다",f4fcf494 862f0501,tests/storage_file_transaction_tests.cpp tests/storage_optimizer_tests.cpp,../archive.md#a13
-A14,P3,낮음,보관 파일과 저장 공간,USTAR 변환에서 사용하지 않는 CRC를 위해 인코딩 결과를 한 번 더 읽는다,4adade3a fc109d68,tests/storage_archive_tests.cpp,../archive.md#a14
+A14,P3,낮음,보관 파일과 저장 공간,USTAR 변환에서 사용하지 않는 CRC를 위해 인코딩 결과를 한 번 더 읽는다,4adade3a fc109d68 c70ae0c4,tests/storage_archive_tests.cpp,../archive.md#a14
 A15,P3,낮음,보관 파일과 저장 공간,용량 측정 완료 시 이미 화면에 전달한 모든 행을 다시 보낸다,6a94c72d,tests/settings_event_lifetime_extract.py tests/settings_event_lifetime_fixture.cpp tests/storage_inventory_task_tests.cpp,../archive.md#a15
 A16,P3,낮음,보관 파일과 저장 공간,플레이 스킨의 보관 파일 일괄 읽기가 실행되지 않고 누락 파일은 두 번 찾는다,0ad73eac 8ef0d20a d7385f63 f4987132,tests/archive_file_concurrency_tests.cpp tests/gameplay_builtin_image_batch_tests.py tests/skin_resource_catalog_tests.cpp,../archive.md#a16
 A17,P3,낮음,보관 파일과 저장 공간,이미 디코딩한 표지도 플레이 스킨 준비 중 원본을 다시 추출하고 해시한다,d7385f63,tests/skin_resource_catalog_tests.cpp,../archive.md#a17
@@ -529,7 +529,7 @@ X18,P3,낮음,장치 전환·OS 입력 처리,자이로 상태가 변하지 않�
 X19,P3,낮음,장치 전환·OS 입력 처리,실시간 플레이를 시작할 때도 일반 입력 판정기가 차트 전체 크기만큼 후보 공간을 예약한다,70904da6 37498196 e5851466,tests/gameplay_practice_input_boundary_tests.cpp,../hardware.md#x19
 X20,P3,낮음,장치 전환·OS 입력 처리,구간을 지정하지 않은 연습에서 일반 키를 놓을 때마다 차트 전체를 훑는다,70904da6 e5851466,tests/gameplay_practice_input_boundary_tests.cpp,../hardware.md#x20
 X21,P3,낮음,장치 전환·OS 입력 처리,입력 설정에 변경이 없어도 매 프레임 SDL 메인 스레드에 포인터 조회를 요청한다,bfb9b153,tests/view_layout_tests.cpp,../hardware.md#x21
-X22,P3,낮음,장치 전환·OS 입력 처리,축 감도 입력란에 들어갔다가 다른 곳을 누르기만 해도 저장값이 바뀐다,373318ff,tests/input_capture_controller_tests.cpp tests/view_layout_tests.cpp,../hardware.md#x22
+X22,P3,낮음,장치 전환·OS 입력 처리,축 감도 입력란에 들어갔다가 다른 곳을 누르기만 해도 저장값이 바뀐다,373318ff aab19008,tests/input_capture_controller_tests.cpp tests/view_layout_tests.cpp,../hardware.md#x22
 Y01,P2,이관,앱 시작·프로필 이관과 복구,채보 재구축을 기다리는 구형 점수 DB 때문에 프로필 가져오기와 전환이 실패한다,426ebd2f 38ab7908 d7919f06 1c776586,tests/player_profile_manager_tests.cpp tests/profile_archive_tests.cpp tests/score_provenance_db_tests.cpp,../startup.md#y01
 Y02,P2,이관,앱 시작·프로필 이관과 복구,구형 프로필 복제에 실패했다고 표시해도 같은 이름의 복제본이 계속 생긴다,38ab7908 1c776586,tests/player_profile_manager_tests.cpp,../startup.md#y02
 Y03,P1,이관,앱 시작·프로필 이관과 복구,한 곡의 연습 프리셋이 커지면 다음 시작에서 플레이어가 목록에서 사라진다,57b0c86d 4300d9a2 1c776586,tests/player_profile_manager_tests.cpp tests/practice_preset_store_tests.cpp,../startup.md#y03
