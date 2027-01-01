@@ -62,27 +62,27 @@ public final class DocumentsMutabilityTests {
                 ChartFolderImport.Source source = new ChartFolderImport.Source() {
                     public ChartFolderImport.Entry root() { return root; }
                     public java.util.List<ChartFolderImport.Entry> children(ChartFolderImport.Entry directory) {
-                        if (directory == root) return removed.contains("album") ? java.util.List.of(chart)
-                                : java.util.List.of(album, chart);
+                        if (directory == root) return java.util.List.of(album, chart);
                         return java.util.List.of(nestedChart);
                     }
                     public java.io.InputStream open(ChartFolderImport.Entry file) {
                         return new java.io.ByteArrayInputStream(SENTINEL);
                     }
-                    public void delete(ChartFolderImport.Entry directory) throws IOException {
+                    public void delete(ChartFolderImport.Entry file) throws IOException {
+                        check(!file.directory, "Move must never delete entire directories");
                         check(Thread.holdsLock(DocumentsMutationGuard.LOCK),
                                 "Source removal must be serialized with Files mutations");
                         try {
                             verifyImportBlocked(provider, "BMS/Imported/Album/chart.bms");
-                            if (directory == root) verifyImportBlocked(provider, "BMS/Imported/chart.bms");
+                            if (file == chart) verifyImportBlocked(provider, "BMS/Imported/chart.bms");
                         } catch (Exception error) { throw new IOException(error); }
-                        removed.add(directory.id);
+                        removed.add(file.id);
                     }
                 };
                 ChartFolderImport.Result result = ChartFolderImport.run(source, reservation.canonicalOutput,
                         true, new ChartImportCopyControl(() -> 1, () -> false),
                         (copied, total, bytes, totalBytes, name, phase) -> {}, () -> {}, DocumentsMutationGuard.LOCK);
-                check(result.complete && removed.contains("root") && removed.contains("album"),
+                check(result.complete && removed.equals(java.util.Set.of("chart", "nested")),
                         "Reserved move did not finish: " + result.error);
                 check(Arrays.equals(Files.readAllBytes(output.resolve("Album/chart.bms")), SENTINEL),
                         "Previously moved child copy was damaged");

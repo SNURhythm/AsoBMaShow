@@ -149,13 +149,13 @@ public final class ChartFolderImportTests {
         return source;
     }
 
-    private static void testMoveDeletesCompletedSubfoldersPromptly() throws Exception {
+    private static void testMoveDeletesCompletedFilesPromptly() throws Exception {
         FakeSource source = twoAlbums();
         List<String> marks = new ArrayList<>();
         File output = output();
         source.deleting = node -> {
             require(!marks.isEmpty(), "Recovery marker must be stored before provider deletion");
-            if (node.entry.id.equals("first")) {
+            if (node.entry.id.equals("first-chart")) {
                 contents(new File(output, "First/chart.bms"), new byte[] {1, 2, 3});
                 require(!source.events.contains("open:second-chart"), "First folder must release space immediately");
             }
@@ -163,8 +163,8 @@ public final class ChartFolderImportTests {
         ChartFolderImport.Result result = ChartFolderImport.run(source, output, true, control(),
                 (copied, total, bytes, totalBytes, name, phase) -> {}, () -> marks.add("dirty"));
         require(result.complete && result.retainedOutput, "Move should complete");
-        require(source.events.equals(Arrays.asList("open:first-chart", "open:first-chart", "delete:first", "open:second-chart",
-                "open:second-chart", "delete:second", "open:root-chart", "open:root-chart", "delete:root")),
+        require(source.events.equals(Arrays.asList("open:first-chart", "open:first-chart", "delete:first-chart", "open:second-chart",
+                "open:second-chart", "delete:second-chart", "open:root-chart", "open:root-chart", "delete:root-chart")),
                 "Move must copy/delete in postorder before copying parent files: " + source.events);
     }
 
@@ -180,9 +180,10 @@ public final class ChartFolderImportTests {
         contents(new File(output, "First/chart.bms"), new byte[] {1, 2, 3});
         require(!new File(output, "Second/chart.bms").exists(), "Failed file must be removed");
         require(source.root.children.contains(source.nodes.get("second"))
-                && !source.root.children.contains(source.nodes.get("first")),
-                "Only completed moved directories may disappear from the source");
-        require(!source.events.contains("delete:root"), "An incomplete parent must remain");
+                && source.root.children.contains(source.nodes.get("first"))
+                && source.nodes.get("first").children.isEmpty(),
+                "Only completed files may disappear from the source");
+        require(!source.events.contains("delete:root-chart"), "An incomplete parent must remain");
     }
 
     private static void testCancellationRemovesCurrentPartialFile() throws Exception {
@@ -200,7 +201,7 @@ public final class ChartFolderImportTests {
         require(!result.complete && result.retainedOutput, "Cancellation after first move must retain output");
         contents(new File(output, "First/chart.bms"), new byte[] {1, 2, 3});
         require(!new File(output, "Second/chart.bms").exists(), "Cancelled partial file must be cleaned");
-        require(!source.events.contains("delete:second"), "Cancel must preserve unfinished source");
+        require(!source.events.contains("delete:second-chart"), "Cancel must preserve unfinished source");
     }
 
     private static void testPartialProviderDeleteFailureRetainsEveryCopy() throws Exception {
@@ -208,7 +209,7 @@ public final class ChartFolderImportTests {
         source.file(source.root, "one", "one.bms");
         source.file(source.root, "two", "two.bms");
         source.deleting = node -> {
-            node.children.remove(0);
+            source.root.children.remove(node);
             throw new IOException("Provider deleted one file then failed");
         };
         File output = output();
@@ -227,7 +228,7 @@ public final class ChartFolderImportTests {
             ChartFolderImport.Result result = run(source, output, move);
             require(!result.complete && !result.retainedOutput && !output.exists(),
                     "Length mismatch must clean destination while all originals are intact");
-            require(!source.events.contains("delete:root"), "Length mismatch must never remove source");
+            require(source.events.stream().noneMatch(event -> event.startsWith("delete:")), "Length mismatch must never remove source");
         }
     }
 
@@ -249,7 +250,7 @@ public final class ChartFolderImportTests {
             ChartFolderImport.Result result = run(source, output, true);
             require(!result.complete && !result.retainedOutput && !output.exists(),
                     "Source mutation must abort safe move: " + change);
-            require(!source.events.contains("delete:root"), "Changed source must remain: " + change);
+            require(source.events.stream().noneMatch(event -> event.startsWith("delete:")), "Changed source must remain: " + change);
         }
     }
 
@@ -264,7 +265,7 @@ public final class ChartFolderImportTests {
             require(!result.complete && !result.retainedOutput && !output.exists(),
                     "Source content changes with unchanged size/mtime metadata must abort Move");
             require(source.root.children.contains(file) && Arrays.equals(file.bytes, replacement)
-                    && !source.events.contains("delete:root"), "Replacement source must survive Move");
+                    && source.events.stream().noneMatch(event -> event.startsWith("delete:")), "Replacement source must survive Move");
         }
     }
 
@@ -286,7 +287,7 @@ public final class ChartFolderImportTests {
             ChartFolderImport.Result result = run(source, output, true);
             require(!result.complete && result.error.contains("Cannot reread source")
                     && !output.exists() && source.root.children.size() == 1
-                    && !source.events.contains("delete:root"), "Failed verification read must preserve source");
+                    && source.events.stream().noneMatch(event -> event.startsWith("delete:")), "Failed verification read must preserve source");
             require(failOpen || closed.get(), "Failed verification stream must be closed");
         }
     }
@@ -330,7 +331,7 @@ public final class ChartFolderImportTests {
                     "Cancellation must unblock source verification");
             require(closedBeforeCleanup.get() && !output.exists(),
                     "Verification reader must close and drain before output cleanup");
-            require(source.root.children.size() == 1 && !source.events.contains("delete:root"),
+            require(source.root.children.size() == 1 && source.events.stream().noneMatch(event -> event.startsWith("delete:")),
                     "Cancelled verification must preserve the source");
         } finally {
             cancelled.set(true);
@@ -373,7 +374,7 @@ public final class ChartFolderImportTests {
             require(!worker.isAlive() && result.get() != null && !result.get().complete,
                     "Resumed Move must detect source changes even with unchanged metadata");
             require(!output.exists() && source.root.children.contains(file)
-                    && !source.events.contains("delete:root"), "Paused source replacement must survive");
+                    && source.events.stream().noneMatch(event -> event.startsWith("delete:")), "Paused source replacement must survive");
         } finally {
             worker.interrupt();
             worker.join(3000);
@@ -427,7 +428,7 @@ public final class ChartFolderImportTests {
         FakeSource empty = new FakeSource();
         File emptyOutput = output();
         require(run(empty, emptyOutput, true).complete && emptyOutput.isDirectory()
-                && empty.events.equals(Arrays.asList("delete:root")), "Empty root must move successfully");
+                && empty.events.isEmpty(), "Empty root must move successfully");
         FakeSource unknown = new FakeSource();
         Node file = unknown.file(unknown.root, "unknown", "unknown.bms");
         file.entry = new ChartFolderImport.Entry("unknown", "unknown.bms", false, -1, -1);
@@ -477,7 +478,7 @@ public final class ChartFolderImportTests {
             require(!result.complete && !result.retainedOutput && !output.exists(),
                     "Metadata disappearing after copy must prevent deletion");
             require(source.root.children.size() == 1 && Arrays.equals(file.bytes, new byte[] {4, 5, 6})
-                    && !source.events.contains("delete:root"),
+                    && source.events.stream().noneMatch(event -> event.startsWith("delete:")),
                     "The newer source contents must survive an uncertain final validation");
         }
     }
@@ -504,7 +505,7 @@ public final class ChartFolderImportTests {
                             }
                         } catch (IOException error) { throw new java.io.UncheckedIOException(error); }
                     });
-            require(!result.complete && !source.events.contains("delete:root")
+            require(!result.complete && source.events.stream().noneMatch(event -> event.startsWith("delete:"))
                             && source.root.children.size() == 1,
                     "Changed destination must preserve its source: " + mutation);
         }
@@ -529,7 +530,7 @@ public final class ChartFolderImportTests {
                 (copied, total, bytes, totalBytes, name, phase) -> {},
                 () -> checkingCopy.set(true), mutationLock);
         require(changed.get(), "Regression must edit source during copy verification before final source listing");
-        require(!result.complete && !source.events.contains("delete:root") && source.root.children.size() == 2,
+        require(!result.complete && source.events.stream().noneMatch(event -> event.startsWith("delete:")) && source.root.children.size() == 2,
                 "A source edit during destination verification must prevent source deletion");
     }
 
@@ -544,7 +545,7 @@ public final class ChartFolderImportTests {
                     if (phase == ChartFolderImport.Phase.REMOVING_SOURCE) cancelled.set(true);
                 }, () -> {});
         require(!result.complete && !result.retainedOutput && !output.exists()
-                && !source.events.contains("delete:root"), "Cancellation before provider call must preserve source");
+                && source.events.stream().noneMatch(event -> event.startsWith("delete:")), "Cancellation before provider call must preserve source");
     }
 
     private static void testNestedMoveRemovesChildrenBeforeParentFiles() throws Exception {
@@ -555,8 +556,8 @@ public final class ChartFolderImportTests {
         source.file(samples, "sample", "sample.wav");
         File output = output();
         require(run(source, output, true).complete, "Nested move should complete");
-        require(source.events.equals(Arrays.asList("open:sample", "open:sample", "delete:samples", "open:album-chart",
-                "open:album-chart", "delete:album", "delete:root")), "Nested sources must be removed in postorder");
+        require(source.events.equals(Arrays.asList("open:sample", "open:sample", "delete:sample", "open:album-chart",
+                "open:album-chart", "delete:album-chart")), "Nested sources must be removed in postorder");
         contents(new File(output, "Album/Samples/sample.wav"), new byte[] {1, 2, 3});
         contents(new File(output, "Album/album.bms"), new byte[] {1, 2, 3});
     }
@@ -572,7 +573,7 @@ public final class ChartFolderImportTests {
         contents(new File(output, "First/chart.bms"), new byte[] {1, 2, 3});
         contents(new File(output, "Second/chart.bms"), new byte[] {1, 2, 3});
         contents(new File(output, "root.bms"), new byte[] {1, 2, 3});
-        require(!source.events.contains("delete:root") && source.root.children.size() == 2,
+        require(!source.events.contains("delete:root-chart") && source.root.children.size() == 4,
                 "Root must retain its original direct file and newly added file");
     }
 
@@ -584,7 +585,7 @@ public final class ChartFolderImportTests {
                 (copied, total, bytes, totalBytes, name, phase) -> {},
                 () -> { throw new IllegalStateException("Cannot save recovery marker"); });
         require(!result.complete && !result.retainedOutput && !output.exists()
-                && !source.events.contains("delete:root"), "Missing recovery marker must prevent deletion");
+                && source.events.stream().noneMatch(event -> event.startsWith("delete:")), "Missing recovery marker must prevent deletion");
     }
 
     private static void testDiscoveryFailureDoesNotStartMoving() throws Exception {
@@ -623,6 +624,58 @@ public final class ChartFolderImportTests {
         Files.delete(output.toPath());
     }
 
+    private static void testMovePreservesUnlistedSourceFiles() throws Exception {
+        FakeSource source = new FakeSource();
+        Node chart = source.file(source.root, "chart", "chart.bms");
+        CountDownLatch listed = new CountDownLatch(1);
+        source.listed = (node, count) -> { if (count == 2) listed.countDown(); };
+        source.deleting = node -> source.file(source.root, "during", "during.bms");
+        File output = output();
+        Object lock = new Object();
+        AtomicReference<ChartFolderImport.Result> result = new AtomicReference<>();
+        Thread worker = new Thread(() -> result.set(ChartFolderImport.run(source, output, true, control(),
+                (copied, total, bytes, totalBytes, name, phase) -> {}, () -> {}, lock)));
+        synchronized (lock) {
+            worker.start();
+            require(listed.await(2, TimeUnit.SECONDS), "Expected a final source listing");
+            source.file(source.root, "late", "late.bms");
+        }
+        worker.join(3000);
+        require(!worker.isAlive() && result.get().complete, "Verified file should move");
+        require(source.root.children.equals(Arrays.asList(source.nodes.get("late"), source.nodes.get("during"))),
+                "Files added while waiting for the destination lock or just before deletion must survive");
+        contents(new File(output, "chart.bms"), chart.bytes);
+    }
+
+    private static void testPauseBetweenFileRemovals() throws Exception {
+        FakeSource source = new FakeSource();
+        source.file(source.root, "one", "one.bms");
+        source.file(source.root, "two", "two.bms");
+        AtomicInteger state = new AtomicInteger(1);
+        CountDownLatch paused = new CountDownLatch(1);
+        source.deleting = node -> { if (node.entry.id.equals("one")) state.set(0); };
+        ChartImportCopyControl control = new ChartImportCopyControl(() -> {
+            if (state.get() == 0) paused.countDown();
+            return state.get();
+        }, () -> false);
+        File output = output();
+        AtomicReference<ChartFolderImport.Result> result = new AtomicReference<>();
+        Thread worker = new Thread(() -> result.set(ChartFolderImport.run(source, output, true, control,
+                (copied, total, bytes, totalBytes, name, phase) -> {}, () -> {})));
+        worker.start();
+        try {
+            require(paused.await(2, TimeUnit.SECONDS), "Expected a pause after removing the first file");
+            state.set(1);
+            worker.join(3000);
+            require(!worker.isAlive() && result.get().complete && source.root.children.isEmpty()
+                            && source.listings.get("root") == 3,
+                    "Resume must revalidate remaining files without reopening deleted originals");
+        } finally {
+            worker.interrupt();
+            worker.join(2000);
+        }
+    }
+
     private static void testPauseAfterValidationRequiresFreshSourceListing() throws Exception {
         FakeSource source = new FakeSource();
         AtomicInteger state = new AtomicInteger(1);
@@ -648,7 +701,7 @@ public final class ChartFolderImportTests {
             worker.join(2000);
             require(!worker.isAlive(), "Move must finish after resume");
             require(!result.get().complete && source.root.children.size() == 1
-                    && !source.events.contains("delete:root"),
+                    && source.events.stream().noneMatch(event -> event.startsWith("delete:")),
                     "Resume must revalidate source instead of deleting a newly added file");
             require(!result.get().retainedOutput && !output.exists(), "No deletion attempt must mean safe cleanup");
         } finally {
@@ -684,7 +737,7 @@ public final class ChartFolderImportTests {
             require(!worker.isAlive(), "Move must finish after provider resumes");
             require(!result.get().complete && result.get().retainedOutput
                     && source.nodes.get("second").children.size() == 2
-                    && !source.events.contains("delete:second"),
+                    && !source.events.contains("delete:second-chart"),
                     "A pause within provider iteration must invalidate its source snapshot");
             contents(new File(output, "First/chart.bms"), new byte[] {1, 2, 3});
         } finally {
@@ -715,7 +768,7 @@ public final class ChartFolderImportTests {
         worker.start();
         try {
             require(paused.await(2, TimeUnit.SECONDS), "Provider must pause during final validation");
-            require(!source.events.contains("delete:root"), "Paused move must not delete source");
+            require(source.events.stream().noneMatch(event -> event.startsWith("delete:")), "Paused move must not delete source");
             state.set(1);
             worker.join(2000);
             require(!worker.isAlive() && result.get().complete && source.listings.get("root") == 3,
@@ -807,10 +860,8 @@ public final class ChartFolderImportTests {
         File destination = output();
         List<String> barriers = new ArrayList<>();
         source.deleting = node -> {
-            List<String> expected;
-            if (node.entry.id.equals("empty")) expected = Arrays.asList("Album/Empty", "Album", "", "..");
-            else if (node.entry.id.equals("album")) expected = Arrays.asList("Album", "", "..");
-            else expected = Arrays.asList("", "..");
+            require(node.entry.id.equals("chart"), "Never recursively remove an original directory");
+            List<String> expected = Arrays.asList("Album/Empty", "Album", "", "..", "Album", "", "..");
             require(barriers.equals(expected), "Persist every directory entry to its existing parent before deletion: " + barriers);
             barriers.clear();
         };
@@ -819,7 +870,7 @@ public final class ChartFolderImportTests {
                     ChartFolderImport.syncDirectory(directory);
                     barriers.add(destination.getCanonicalFile().toPath().relativize(directory.toPath()).toString());
                 });
-        require(result.complete && source.events.contains("delete:root"), "Durable nested move must finish: " + result.error);
+        require(result.complete && source.events.contains("delete:chart") && barriers.equals(Arrays.asList("", "..")), "Durable nested move must finish: " + result.error);
         require(new File(destination, "Album/Empty").isDirectory(), "Empty destination directories must survive move");
         contents(new File(destination, "Album/chart.bms"), new byte[]{1, 2, 3});
     }
@@ -830,7 +881,7 @@ public final class ChartFolderImportTests {
         AtomicBoolean failed = new AtomicBoolean();
         ChartFolderImport.Result result = ChartFolderImport.run(source, destination, true, control(),
                 (files, total, bytes, totalBytes, name, phase) -> {}, () -> {}, new Object(), directory -> {
-                    if ((!afterFirstMove || source.events.contains("delete:first"))
+                    if ((!afterFirstMove || source.events.contains("delete:first-chart"))
                             && directory.equals(destination.getCanonicalFile().getParentFile())) {
                         failed.set(true);
                         throw new IOException("Directory durability unavailable");
@@ -839,14 +890,14 @@ public final class ChartFolderImportTests {
                 });
         require(failed.get() && !result.complete && result.error.contains("Directory durability unavailable"),
                 "Directory sync failure must fail the move");
-        require(!source.events.contains("delete:root") && !source.events.contains("delete:second"),
+        require(!source.events.contains("delete:root-chart") && !source.events.contains("delete:second-chart"),
                 "Do not delete the source of an uncommitted directory");
         if (afterFirstMove) {
             require(result.retainedOutput && source.nodes.get("second").children.size() == 1,
                     "Retain both earlier moved output and later uncommitted source");
             contents(new File(destination, "First/chart.bms"), new byte[]{1, 2, 3});
         } else {
-            require(!source.events.contains("delete:first") && !destination.exists() && !result.retainedOutput,
+            require(!source.events.contains("delete:first-chart") && !destination.exists() && !result.retainedOutput,
                     "Failure before the first deletion must preserve all source and clean output");
         }
     }
@@ -896,7 +947,7 @@ public final class ChartFolderImportTests {
             require(!coordinator.isAlive() && providerCancelled.get(),
                     "Blocked provider must receive cancellation: " + operation + "/" + interruptOnly);
             require(result.get() != null && !result.get().complete && !destination.exists()
-                            && source.root.children.size() == 1 && !source.events.contains("delete:root"),
+                            && source.root.children.size() == 1 && source.events.stream().noneMatch(event -> event.startsWith("delete:")),
                     "Cancelled query must preserve source and clean its owned destination");
         } finally {
             released.countDown();
@@ -924,7 +975,7 @@ public final class ChartFolderImportTests {
             testParallelCopiesFinishBeforeMoveDeletion();
             testCopyOverlapsFilesInDifferentDirectories();
             testCopyKeepsSourceAndCountsChunks();
-            testMoveDeletesCompletedSubfoldersPromptly();
+            testMoveDeletesCompletedFilesPromptly();
             testLaterFailureRetainsEarlierMovedContent();
             testCancellationRemovesCurrentPartialFile();
             testPartialProviderDeleteFailureRetainsEveryCopy();
@@ -944,10 +995,12 @@ public final class ChartFolderImportTests {
             testDiscoveryFailureDoesNotStartMoving();
             testCancelledCopyCleansAllDestination();
             testDestinationSymlinkCannotRedirectTransfer();
+            testMovePreservesUnlistedSourceFiles();
+            testPauseBetweenFileRemovals();
             testPauseAfterValidationRequiresFreshSourceListing();
             testPauseInsideProviderListingRequiresFreshSnapshot();
             testPauseDuringValidationCanResumeUnchangedMove();
-            System.out.println("40 chart folder import tests passed");
+            System.out.println("42 chart folder import tests passed");
         } finally {
             cleanup(temporary);
         }

@@ -68,10 +68,25 @@ final class SafChartFolderSource implements ChartFolderImport.Source {
 
     @Override public void cancel() { providerCalls.cancel(); }
 
-    @Override public void delete(ChartFolderImport.Entry directory) throws IOException {
-        // The engine validates immediately before deletion; do not pause after that snapshot.
-        if (!DocumentsContract.deleteDocument(resolver, document(directory.id))) {
-            throw new IOException("Could not remove original folder: " + directory.name);
+    @Override public void delete(ChartFolderImport.Entry file) throws IOException {
+        if (file.directory) throw new IOException("Cannot remove a source directory.");
+        Uri target = document(file.id);
+        // Some providers use paths as IDs. Reject a replacement directory or a
+        // changed file even if the ID survived the wait for the destination lock.
+        try (SafImportCancellation.Operation operation = providerCalls.begin();
+             Cursor cursor = resolver.query(target, COLUMNS, null, null, null, operation.signal)) {
+            if (cursor == null || !cursor.moveToFirst()) throw new IOException("Could not verify: " + file.name);
+            requireComplete(cursor);
+            ChartFolderImport.Entry current = entry(cursor);
+            if (current.directory || !file.id.equals(current.id) || !file.name.equals(current.name)
+                    || file.size != current.size || file.lastModified != current.lastModified || cursor.moveToNext()) {
+                throw new IOException("Source changed before removal: " + file.name);
+            }
+            requireComplete(cursor);
+        }
+        control.checkCancellation();
+        if (!DocumentsContract.deleteDocument(resolver, target)) {
+            throw new IOException("Could not remove original file: " + file.name);
         }
     }
 

@@ -9,8 +9,9 @@ subtree and application ID.
 Android's **Manage files** button offers folder import, archive import and
 **Open in Files**, with a short explanation of each. Folder import offers Copy
 (keep the originals) or Move. Move frees space after each subfolder is fully
-copied and synced, then removes that source subfolder before continuing. It needs
-space for the current subfolder, rather than another copy of the entire tree.
+copied and synced. It removes only verified original files. Source folders stay
+in place so that files added during the move are safe. Move needs space for
+the current subfolder.
 Tasks shows discovery, copied files/bytes, source removal and library indexing.
 If a move is interrupted or source deletion fails, completed destination copies
 remain in BMS and remaining source content is kept; the task reports the failure.

@@ -47,7 +47,7 @@ final class ChartFolderImport {
         InputStream open(Entry file) throws IOException;
         default void cancel() { }
         // Must not pause between the engine's final validation and the provider call.
-        void delete(Entry directory) throws IOException;
+        void delete(Entry file) throws IOException;
     }
 
     interface DirectorySync { void sync(File directory) throws IOException; }
@@ -83,6 +83,7 @@ final class ChartFolderImport {
         final List<PlannedEntry> children;
         byte[] copiedDigest;
         long copiedLength;
+        boolean removed;
 
         PlannedEntry(Entry entry, String destinationName, List<PlannedEntry> children) {
             this.entry = entry;
@@ -243,6 +244,7 @@ final class ChartFolderImport {
                 report(directory.entry.name, Phase.REMOVING_SOURCE);
                 control.checkpoint();
                 beforeSourceDeletion.run();
+                validate:
                 while (true) {
                     control.checkpoint();
                     long generation = control.pauseGeneration();
@@ -251,17 +253,21 @@ final class ChartFolderImport {
                     if (!verifyCopiedDestination(directory, destination, generation)) continue;
                     if (!verifySourceContents(directory, generation, workers)) continue;
                     verifyRemainingSource(directory);
-                    synchronized (destinationMutationLock) {
-                        // The caller reserves this new destination for the whole transfer.
-                        // Serialize the final check and delete with Files mutations, without
-                        // ever waiting for a paused import while holding their monitor.
-                        if (!control.continueWithoutWaiting(generation)) continue;
-                        verifyCopiedPaths(directory, destination);
-                        if (!control.continueWithoutWaiting(generation)) continue;
-                        deletionAttempted = true;
-                        source.delete(directory.entry);
-                        break;
+                    if (!control.continueWithoutWaiting(generation)) continue;
+                    // SAF has no atomic remove-if-empty. A recursive folder deletion
+                    // could also discard an entry added after the final listing.
+                    for (PlannedEntry child : directory.children) {
+                        if (child.entry.directory || child.removed) continue;
+                        synchronized (destinationMutationLock) {
+                            if (!control.continueWithoutWaiting(generation)) continue validate;
+                            verifyCopiedPath(child, destination);
+                            if (!control.continueWithoutWaiting(generation)) continue validate;
+                            deletionAttempted = true;
+                            source.delete(child.entry);
+                            child.removed = true;
+                        }
                     }
+                    break;
                 }
             }
         }
@@ -341,23 +347,23 @@ final class ChartFolderImport {
                     || !Files.isDirectory(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("Copied folder changed before source removal: " + directory.entry.name);
             }
-            for (PlannedEntry child : directory.children) {
-                File copied = childPath(destination, child.destinationName);
-                // Child contents were verified before their own source deletion. The
-                // reservation protects every copied subtree until the root completes.
-                boolean valid = child.entry.directory
-                        ? Files.isDirectory(copied.toPath(), LinkOption.NOFOLLOW_LINKS)
-                        : Files.isRegularFile(copied.toPath(), LinkOption.NOFOLLOW_LINKS)
-                                && copied.length() == child.copiedLength;
-                if (!valid) throw new IOException("Copied entry changed before source removal: " + child.entry.name);
-            }
+            for (PlannedEntry child : directory.children) verifyCopiedPath(child, destination);
+        }
+
+        private void verifyCopiedPath(PlannedEntry child, File destination) throws IOException {
+            File copied = childPath(destination, child.destinationName);
+            boolean valid = child.entry.directory
+                    ? Files.isDirectory(copied.toPath(), LinkOption.NOFOLLOW_LINKS)
+                    : Files.isRegularFile(copied.toPath(), LinkOption.NOFOLLOW_LINKS)
+                            && copied.length() == child.copiedLength;
+            if (!valid) throw new IOException("Copied entry changed before source removal: " + child.entry.name);
         }
 
         private boolean verifySourceContents(PlannedEntry directory, long generation,
                                              ImportCopyWorkers workers) throws IOException {
             AtomicBoolean uninterrupted = new AtomicBoolean(true);
             for (PlannedEntry child : directory.children) {
-                if (child.entry.directory) continue;
+                if (child.entry.directory || child.removed) continue;
                 // Keep provider reads on tracked workers so cancellation can close blocked
                 // streams and drain them before destination cleanup, just as during copying.
                 workers.submit(() -> {
@@ -395,17 +401,16 @@ final class ChartFolderImport {
         private void verifyRemainingSource(PlannedEntry directory) throws IOException {
             Map<String, Entry> remainingFiles = new HashMap<>();
             for (PlannedEntry child : directory.children) {
-                if (!child.entry.directory) remainingFiles.put(child.entry.id, child.entry);
+                if (!child.removed) remainingFiles.put(child.entry.id, child.entry);
             }
             for (Entry current : list(directory.entry)) {
                 control.checkpoint();
                 validate(current);
                 Entry original = remainingFiles.remove(current.id);
-                // Completed child directories have already been removed. A surviving or
-                // newly added directory must never be recursively deleted by the parent.
-                if (original == null || current.directory || !original.name.equals(current.name)
-                        || original.size != current.size
-                        || original.lastModified != current.lastModified) {
+                // Retained directories may have a new modification time after their files moved.
+                if (original == null || original.directory != current.directory || !original.name.equals(current.name)
+                        || (!current.directory && (original.size != current.size
+                        || original.lastModified != current.lastModified))) {
                     throw new IOException("Source folder changed while copying: " + directory.entry.name);
                 }
             }
