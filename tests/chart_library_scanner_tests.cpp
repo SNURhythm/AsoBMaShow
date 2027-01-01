@@ -1020,6 +1020,17 @@ void testFolderCleanupWorkTracksStoredEdgesNotTheCartesianProduct() {
     assert(unchangedStats.subtreeChecks == 0);
     assert(repository.GetLibraryRevision() == revision);
 
+    ChartFolderSyncStats leafStats;
+    auto leaf = session->BeginScanBatch();
+    assert(leaf.has_value());
+    const std::vector<std::filesystem::path> leafRoots{nodes.back().path};
+    assert(leaf->SynchronizeFolders(std::span(nodes).last(1), leafRoots, {},
+                                    &leafStats));
+    assert(leaf->Commit());
+    assert(leafStats.storedFolders == 1);
+    assert(leafStats.visitedFolders == 1);
+    assert(repository.GetLibraryRevision() == revision);
+
     ChartFolderSyncStats overlappingStats;
     auto overlapping = session->BeginScanBatch();
     assert(overlapping.has_value());

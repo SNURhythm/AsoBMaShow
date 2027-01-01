@@ -511,8 +511,9 @@ bool clearMetadataRebuildRequired(sqlite3 *database) {
 // A scoped refresh binds one indexed range per disjoint requested root. The
 // prepared statement is reused across roots, with no whole-library result set.
 template<class Row>
-void visitScopedRows(sqlite3 *database, const char *selectSql,
-    const std::vector<std::filesystem::path> &roots, Row row) {
+bool visitScopedRows(sqlite3 *database, const char *selectSql,
+                     std::span<const std::filesystem::path> roots, Row row,
+                     const std::function<bool()> &checkpoint = {}) {
   std::vector<std::string> keys;
   for (const auto &root : roots) {
     auto key = chart_storage_identity::StoredFolderPathText(root);
@@ -547,10 +548,14 @@ void visitScopedRows(sqlite3 *database, const char *selectSql,
       "selecting scoped scan rows", logSqlErrorText)) throw std::runtime_error("Cannot prepare scan scope query");
   auto read = [&] {
     int status;
-    while ((status = sqlite3_step(statement.get())) == SQLITE_ROW) row(statement.get());
+    while ((status = sqlite3_step(statement.get())) == SQLITE_ROW) {
+      if (checkpoint && !checkpoint()) return false;
+      row(statement.get());
+    }
     if (status != SQLITE_DONE) throw std::runtime_error("Cannot read scan scope query");
+    return true;
   };
-  if (!scoped) { read(); return; }
+  if (!scoped) return read();
   for (const auto &key : minimal) {
     std::string prefix = key;
     if (prefix.back() != std::filesystem::path::preferred_separator)
@@ -559,8 +564,9 @@ void visitScopedRows(sqlite3 *database, const char *selectSql,
     bindSqliteText(statement.get(), 1, key);
     bindSqliteText(statement.get(), 2, prefix);
     bindSqliteText(statement.get(), 3, sqliteLexicographicSuccessor(prefix));
-    read();
+    if (!read()) return false;
   }
+  return true;
 }
 
 ChartScanSnapshot loadScanSnapshot(sqlite3 *database,
@@ -1148,35 +1154,31 @@ bool ChartRepository::Session::ScanBatch::SynchronizeFolders(
   std::map<std::filesystem::path, StoredFolder> stored;
   std::map<std::filesystem::path, std::vector<std::filesystem::path>>
       storedChildren;
-  SqliteStatementHandle select;
-  if (!prepareSqliteStatementLogged(
-          impl_->database(), "SELECT path, date, adddate FROM folder", select,
-          "selecting folder scan records", logSqlErrorText)) {
-    return false;
-  }
-  int selectResult = SQLITE_OK;
-  while ((selectResult = sqlite3_step(select.get())) == SQLITE_ROW) {
-    if (!canContinue()) {
-      return false;
-    }
+  const auto rememberFolder = [&](sqlite3_stmt *row) {
     if (stats != nullptr) ++stats->storedFolders;
-    const std::string storedPath = sqliteColumnString(select.get(), 0);
+    const std::string storedPath = sqliteColumnString(row, 0);
     const auto path = storedPathFromDatabase(storedPath).lexically_normal();
     if (!path.empty()) {
       const auto [existing, inserted] = stored.emplace(
           path, StoredFolder{
                     .storedPath = storedPath,
-                    .dateSeconds = sqlite3_column_int64(select.get(), 1),
-                    .addDateSeconds = sqlite3_column_int64(select.get(), 2),
+                    .dateSeconds = sqlite3_column_int64(row, 1),
+                    .addDateSeconds = sqlite3_column_int64(row, 2),
                 });
       const auto parent = path.parent_path();
       if (inserted && parent != path) {
         storedChildren[parent].push_back(existing->first);
       }
     }
-  }
-  if (selectResult != SQLITE_DONE) {
-    logSqlError("selecting folder scan records", impl_->database());
+  };
+  try {
+    if (!roots.empty() &&
+        !visitScopedRows(impl_->database(), "SELECT path, date, adddate FROM folder",
+                         roots, rememberFolder, checkpoint)) {
+      return false;
+    }
+  } catch (const std::runtime_error &error) {
+    logSqlErrorText("selecting folder scan records", error.what());
     return false;
   }
 
