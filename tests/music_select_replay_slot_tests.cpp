@@ -88,6 +88,33 @@ void testFindsOnlyTheExactModernChartReference() {
           "slot lookup never substitutes another replay history entry");
 }
 
+void testCourseLongNoteConstraintOverridesSelection() {
+  MusicSelectBar course;
+  course.courseCharts.resize(1);
+  auto &meta = course.courseCharts.front().meta;
+  meta.SHA256 = std::string(64, 'a');
+  const std::array<std::string, 4> constraints{
+      "[]", R"(["ln"])", R"(["cn"])", R"(["hcn"])"};
+  const std::array<std::string, 4> prefixes{"", "", "C", "H"};
+  for (int selected = 1; selected <= 3; ++selected) {
+    for (int forced = 0; forced <= 3; ++forced) {
+      course.courseConstraintJson = constraints[forced];
+      for (int source = 0; source < 3; ++source) {
+        meta.LnMode = source == 2 ? 2 : 0;
+        meta.TotalBackSpinNotes = source == 1 ? 1 : 0;
+        meta.TotalLongNotes = source == 1 ? 0 : 1;
+        const auto slots = musicSelectCourseReplaySlotPaths(course, selected);
+        const auto prefix = source == 2 ? "" : prefixes[forced ? forced : selected];
+        const auto suffix = forced ? "_" + std::to_string(11 + forced) : "";
+        require(slots && slots->front().relativePath ==
+                    std::filesystem::path("replay") /
+                        (prefix + "aaaaaaaaaa" + suffix + ".brd"),
+                "course mode applies only to undefined long notes and backspins");
+      }
+    }
+  }
+}
+
 void testUsesExactSourceCoursePathsAndCourseOwnership() {
   MusicSelectBar course;
   course.courseConstraintJson = R"(["grade_mirror","no_speed"])";
@@ -138,6 +165,7 @@ void testUsesExactSourceCoursePathsAndCourseOwnership() {
 int main() {
   testUsesExactSourceChartPathsAndFilesExistsSemantics();
   testFindsOnlyTheExactModernChartReference();
+  testCourseLongNoteConstraintOverridesSelection();
   testUsesExactSourceCoursePathsAndCourseOwnership();
   if (failures != 0) return 1;
   std::cout << "music-select replay slot tests passed\n";

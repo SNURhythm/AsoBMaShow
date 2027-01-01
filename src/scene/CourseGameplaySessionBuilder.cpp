@@ -18,12 +18,6 @@ buildCourseGameplaySession(CourseGameplaySessionRequest request) {
 
   const CourseConstraintSettings constraints =
       courseConstraintSettingsFromJson(session->constraintJson);
-  int longNoteMode =
-      long_note_mode::valueFromId(request.selections.longNoteMode);
-  if (constraints.rules.longNoteMode != CourseLongNoteMode::Unspecified) {
-    longNoteMode = courseLongNoteModeToChartMetaValue(
-        constraints.rules.longNoteMode);
-  }
   session->currentIndex = 0;
   session->ruleset = request.selections.ruleset;
   session->rulesetDescriptor = RulesetDescriptor::For(session->ruleset);
@@ -32,7 +26,8 @@ buildCourseGameplaySession(CourseGameplaySessionRequest request) {
   session->gaugeAutoShift = request.selections.gaugeAutoShift;
   session->gaugeAutoShiftLowerBound =
       request.selections.gaugeAutoShiftLowerBound;
-  session->longNoteMode = longNoteMode;
+  session->longNoteMode = constraints.effectiveLongNoteMode(
+      long_note_mode::valueFromId(request.selections.longNoteMode));
   session->constraints = constraints.rules;
   const auto playOptions = coursePlayOptionsForConstraints(
       request.selections.playOption, request.player2PlayOption,

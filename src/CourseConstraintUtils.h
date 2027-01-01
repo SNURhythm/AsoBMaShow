@@ -29,6 +29,12 @@ struct CourseConstraintSettings {
   GaugeProfile gaugeProfile = GaugeProfile::Standard;
   CourseConstraintRules rules;
   std::optional<std::string> gradeConstraint;
+
+  [[nodiscard]] int effectiveLongNoteMode(int selected) const {
+    return rules.longNoteMode == CourseLongNoteMode::Unspecified
+               ? selected
+               : courseLongNoteModeToChartMetaValue(rules.longNoteMode);
+  }
 };
 
 inline std::string normalizeCourseConstraintName(std::string name) {

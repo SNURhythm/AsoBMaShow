@@ -63,8 +63,10 @@ std::optional<int> musicSelectChartReplayResultId(
 std::optional<std::array<replay::ReplayPathIdentity, 4>>
 musicSelectCourseReplaySlotPaths(const MusicSelectBar &course,
                                  int selectedLongNoteMode) {
+  const auto constraints =
+      courseConstraintSettingsFromJson(course.courseConstraintJson);
   replay::CoursePathInput input{
-      .longNoteMode = selectedLongNoteMode,
+      .longNoteMode = constraints.effectiveLongNoteMode(selectedLongNoteMode),
       .beatorajaConstraintIds =
           beatorajaCourseConstraintIdsFromJson(course.courseConstraintJson),
   };
