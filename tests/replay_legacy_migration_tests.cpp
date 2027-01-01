@@ -13,6 +13,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +23,12 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#if defined(__APPLE__) || defined(__linux__)
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+#endif
 
 namespace {
 
@@ -1414,11 +1421,18 @@ struct ConcurrentMigrationWriteProbe {
   bool attempted = false;
   bool readStarted = false;
   bool committed = false;
+  bool namedSnapshot = false;
 };
 
 void tryConcurrentMigrationWrite(void *context) {
   auto &probe = *static_cast<ConcurrentMigrationWriteProbe *>(context);
   probe.attempted = true;
+  for (const auto &entry : std::filesystem::directory_iterator(probe.path.parent_path())) {
+    if (entry.path().filename().string().starts_with(
+            probe.path.filename().string() + ".migration-")) {
+      probe.namedSnapshot = true;
+    }
+  }
   sqlite3 *raw = nullptr;
   assert(sqlite3_open(probe.path.string().c_str(), &raw) == SQLITE_OK);
   SqliteConnectionHandle concurrent(raw);
@@ -1453,6 +1467,7 @@ void testPathMigrationRetainsWriteOwnershipAcrossInstall() {
   replay_repository_test::SetPathMigrationAfterSnapshotHook(nullptr, nullptr);
 
   assert(probe.attempted);
+  assert(!probe.namedSnapshot);
   assert(!probe.readStarted);
   assert(!probe.committed);
   auto database = openDatabase(path);
@@ -1461,6 +1476,43 @@ void testPathMigrationRetainsWriteOwnershipAcrossInstall() {
                    "WHERE legacy_replay_id=11") == "Inactive");
   assert(queryInt(database.get(), "PRAGMA user_version") == ReplayRepository::kCurrentSchemaVersion);
 }
+
+#if defined(__APPLE__) || defined(__linux__)
+void testInterruptedSnapshotsArePrivate(char *executable) {
+  TemporaryDirectory temporary;
+  const auto path = temporary.path / "interrupted.db";
+  createVersion13Fixture(path);
+  const auto unrelated = temporary.path / "interrupted.db.migration-user.tmp";
+  std::ofstream(unrelated) << "keep";
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    std::string mode = "--interrupt-snapshot";
+    std::string filename = path.string();
+    char *args[] = {executable, mode.data(), filename.data(), nullptr};
+    pid_t child = 0;
+    assert(posix_spawn(&child, executable, nullptr, nullptr, args, environ) == 0);
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 77);
+    auto database = openDatabase(path);
+    assert(queryInt(database.get(), "PRAGMA user_version") == 13);
+    exec(database.get(), attempt == 0
+                             ? "UPDATE replays SET chart_title='First' WHERE id=11"
+                             : "UPDATE replays SET chart_title='Latest' WHERE id=11");
+  }
+  ReplayRepository repository(path);
+  assert(repository.EnsureSchema());
+  repository.Shutdown();
+  auto database = openDatabase(path);
+  assert(queryText(database.get(), "SELECT chart_title FROM "
+                                   "legacy_chart_result_summaries WHERE "
+                                   "legacy_replay_id=11") == "Latest");
+  assert(readFile(unrelated) == "keep");
+  for (const auto &entry : std::filesystem::directory_iterator(temporary.path)) {
+    assert(entry.path() == unrelated ||
+           !entry.path().filename().string().starts_with("interrupted.db.migration-"));
+  }
+}
+#endif
 
 void testPathMigrationFaultsPreserveOriginalDatabase() {
   TemporaryDirectory temporary;
@@ -1759,6 +1811,14 @@ void testMigrationErrorMessageOwnership() {
 
 int main(int argc, char **argv) {
   assert(sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 1) == SQLITE_OK);
+#if defined(__APPLE__) || defined(__linux__)
+  if (argc == 3 && std::strcmp(argv[1], "--interrupt-snapshot") == 0) {
+    replay_repository_test::SetPathMigrationAfterSnapshotHook(
+        nullptr, [](void *) { std::_Exit(77); });
+    ReplayRepository repository(argv[2]);
+    return repository.EnsureSchema() ? 1 : 2;
+  }
+#endif
   testVersion18BadPointsRemainUnknownAfterMigration();
   testMigrationErrorMessageOwnership();
   if (argc > 1 && std::strcmp(argv[1], "--error-ownership") == 0) return 0;
@@ -1782,6 +1842,9 @@ int main(int argc, char **argv) {
   testPathMigrationReclaimsDroppedReplayDetailPages();
   testVersion16CompactionMarkerReclaimsAlreadyDroppedPages();
   testPathMigrationRetainsWriteOwnershipAcrossInstall();
+#if defined(__APPLE__) || defined(__linux__)
+  testInterruptedSnapshotsArePrivate(argv[0]);
+#endif
   testPathMigrationFaultsPreserveOriginalDatabase();
   testVersion15OwnershipMigrationRollbackFaultMatrix();
   std::cout << "legacy replay migration tests passed\n";

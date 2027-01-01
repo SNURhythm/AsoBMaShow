@@ -11,7 +11,6 @@
 #include "../LongNoteModeUtils.h"
 #include "../ProfileDatabaseActivity.h"
 #include "SqliteRAII.h"
-#include "../Uuid.h"
 #include "../Utils.h"
 #include "../path.h"
 
@@ -2415,45 +2414,6 @@ bool equivalentReplayDatabasePaths(const std::filesystem::path &first,
          normalizedReplayDatabasePath(second);
 }
 
-class ReplayMigrationTemporaryFile {
-public:
-  explicit ReplayMigrationTemporaryFile(std::filesystem::path path)
-      : path_(std::move(path)) {}
-
-  ~ReplayMigrationTemporaryFile() {
-    for (const std::string_view suffix : {
-             std::string_view(""), std::string_view("-journal"),
-             std::string_view("-wal"), std::string_view("-shm")}) {
-      std::error_code ignored;
-      std::filesystem::remove(
-          std::filesystem::path(path_.string() + std::string(suffix)),
-          ignored);
-    }
-  }
-
-  [[nodiscard]] const std::filesystem::path &path() const noexcept {
-    return path_;
-  }
-
-private:
-  std::filesystem::path path_;
-};
-
-std::optional<std::filesystem::path>
-replayMigrationTemporaryPath(const std::filesystem::path &databasePath) {
-  for (int attempt = 0; attempt < 8; ++attempt) {
-    std::filesystem::path filename = databasePath.filename();
-    filename += ".migration-" + uuid::generateV4() + ".tmp";
-    const auto candidate = databasePath.parent_path() / filename;
-    std::error_code error;
-    const bool exists = std::filesystem::exists(candidate, error);
-    if (!error && !exists) {
-      return candidate;
-    }
-  }
-  return std::nullopt;
-}
-
 bool hasReplayUserSchema(sqlite3 *database, bool &hasSchema) {
   SqliteStatementHandle statement;
   if (prepareSqliteStatement(
@@ -2634,23 +2594,18 @@ bool truncateReplayMigrationWal(sqlite3 *database, const char *context) {
   return false;
 }
 
-bool prepareReplayDatabaseWithCompaction(
-    sqlite3 *database, const std::filesystem::path &databasePath) {
-  const auto temporaryPath = replayMigrationTemporaryPath(databasePath);
-  if (!temporaryPath) {
-    SDL_Log("Could not reserve a replay migration staging path");
-    return false;
-  }
-  ReplayMigrationTemporaryFile temporary(*temporaryPath);
+bool prepareReplayDatabaseWithCompaction(sqlite3 *database) {
   ReplayMigrationExclusiveOwnership ownership(database);
   if (!ownership.acquire()) {
     return false;
   }
 
   sqlite3 *rawStaged = nullptr;
-  const std::string stagedPath = fspath_to_utf8(temporary.path());
+  // SQLite owns the private temporary file. Its VFS can unlink it at
+  // creation or delete it on handle close even after process termination.
+  // A retry always snapshots the newly locked source, never a stale copy.
   const int openRc = sqlite3_open_v2(
-      stagedPath.c_str(), &rawStaged,
+      "", &rawStaged,
       SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_PRIVATECACHE,
       nullptr);
   SqliteConnectionHandle staged(rawStaged);
@@ -2984,7 +2939,7 @@ bool ensureIrCandidateSummaryCache(sqlite3 *database) {
 } // namespace
 
 bool replay_repository_detail::PrepareReplayDatabaseOnConnection(
-    sqlite3 *database, const std::filesystem::path &path) {
+    sqlite3 *database, const std::filesystem::path &) {
   if (database == nullptr || rejectFutureReplayDatabase(database)) {
     return false;
   }
@@ -3005,7 +2960,8 @@ bool replay_repository_detail::PrepareReplayDatabaseOnConnection(
   if (*version >= 19) {
     return MigrateSchema(database) && ensureIrCandidateSummaryCache(database);
   }
-  return prepareReplayDatabaseWithCompaction(database, path) && ensureIrCandidateSummaryCache(database);
+  return prepareReplayDatabaseWithCompaction(database) &&
+         ensureIrCandidateSummaryCache(database);
 }
 
 sqlite3 *
