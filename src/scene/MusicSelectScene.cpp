@@ -1544,7 +1544,7 @@ void MusicSelectScene::openSelected() {
   }
 }
 
-void MusicSelectScene::showDirectoryStatus(std::string message) {
+void MusicSelectScene::showDirectoryStatus(i18n::Text message) {
   if (directoryStatusMessage_ == message) return;
   directoryStatusMessage_ = std::move(message);
   if (!directoryStatus_ && !directoryStatusMessage_.empty()) {
@@ -1558,7 +1558,7 @@ void MusicSelectScene::showDirectoryStatus(std::string message) {
     addView(directoryStatus_);
   }
   if (directoryStatus_) {
-    directoryStatus_->setText(directoryStatusMessage_);
+    directoryStatus_->setLocalizedText(directoryStatusMessage_);
     directoryStatus_->setVisible(!directoryStatusMessage_.empty());
   }
 }
@@ -1631,7 +1631,8 @@ void MusicSelectScene::requestDirectoryLoad(const MusicSelectBar &directory,
       .autoplay = autoplay,
       .reload = !snapshot.directory.empty() &&
                 snapshot.directory.back() == directory.id};
-  showDirectoryStatus("Loading folder: " + directory.title);
+  showDirectoryStatus(i18n::message("music_select.directory.loading",
+                                    {{"folder", directory.title}}));
 }
 
 void MusicSelectScene::continueDirectoryRestore() {
@@ -1687,10 +1688,12 @@ void MusicSelectScene::applyDirectoryLoads() {
     return;
   }
   const auto view = bars_.readView();
-  if (!directoryRequest_ && view.rowProvider &&
-      !view.rowProvider->diagnostic().empty()) {
-    showDirectoryStatus("Chart page unavailable.\nSelect a blank row to retry, or go back.\n" +
-        view.rowProvider->diagnostic().substr(0, 120));
+  // A failed explicit reload can leave the previous page provider installed.
+  // Keep the newer retry message instead of rebuilding the same prompt every frame.
+  if (!directoryRequest_ && view.rowProvider && !view.rowProvider->diagnostic().empty() &&
+      directoryStatusMessage_ == i18n::Text{}) {
+    showDirectoryStatus(i18n::message("music_select.directory.page_error",
+                                      {{"detail", view.rowProvider->diagnostic()}}));
   }
   if (!directoryLoader_) return;
   if (directoryRequest_ &&
@@ -1710,7 +1713,7 @@ void MusicSelectScene::applyDirectoryLoads() {
       restoreSelection_.reset();
       SDL_Log("Music-select folder %s: %s", result.id.value.c_str(),
                 result.error.c_str());
-      showDirectoryStatus("Unable to load folder. Select it again to retry.");
+      showDirectoryStatus(i18n::message("music_select.directory.folder_error"));
       continue;
     }
     if (request.autoplay && result.content.children.empty()) {
@@ -2113,7 +2116,7 @@ void MusicSelectScene::search(std::string text) {
     hasResults = chartSession_->HasChartMetaMatchingKeyword(text);
   } catch (const std::exception &error) {
     SDL_Log("Music-select search: %s", error.what());
-    showDirectoryStatus("Unable to search the library. Submit the search again to retry.");
+    showDirectoryStatus(i18n::message("music_select.directory.search_error"));
     return;
   }
   if (!searchHistory_.remember(
@@ -5058,7 +5061,7 @@ void MusicSelectScene::cleanupScene() {
   tasksModalText_ = nullptr;
   errorView_ = nullptr;
   directoryStatus_ = nullptr;
-  directoryStatusMessage_.clear();
+  directoryStatusMessage_ = {};
   diagnostics_.clear();
 }
 

@@ -656,10 +656,10 @@ struct MusicSelectScene {
   struct Id { std::string value; };
   struct Bars { std::string selected; bool select(Id id) { selected = id.value; return true; } } bars_;
   int reloads = 0;
-  std::string status;
+  i18n::Text status;
   void reloadLibrary(bool) { ++reloads; }
   void selectedBarMoved() {}
-  void showDirectoryStatus(std::string message) { status = message; }
+  void showDirectoryStatus(i18n::Text message) { status = message; }
   void search(std::string);
 };
 SCENE_METHODS
@@ -676,6 +676,8 @@ int main() {
   scene.session.fail = true;
   scene.search("%");
   assert(!scene.status.empty() && scene.reloads == 2);
+  i18n::setLanguage(i18n::Language::Korean);
+  assert(scene.status.resolve().starts_with("라이브러리") && scene.reloads == 2);
 }
 '''
         fixture = fixture.replace("REPOSITORY_ROOT", ROOT.as_posix()).replace(

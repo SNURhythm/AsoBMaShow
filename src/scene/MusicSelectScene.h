@@ -1,5 +1,6 @@
 #pragma once
 #include "../goals/GoalPacemaker.h"
+#include "../i18n/Localization.h"
 
 #include "MusicSelectToolbarView.h"
 #include "MusicSelectSoundRoots.h"
@@ -175,7 +176,7 @@ private:
   void cancelDirectoryLoad();
   void suspendDirectoryLoad();
   void continueDirectoryRestore();
-  void showDirectoryStatus(std::string);
+  void showDirectoryStatus(i18n::Text);
   void requestFolderStatus(const MusicSelectBarManagerReadView &);
   bool openSameFolder(bool notifySelection = true);
   void copySelectedHash(bool sha256);
@@ -276,7 +277,7 @@ private:
   std::vector<MusicSelectBar> restoreDirectoryBars_;
   std::optional<MusicSelectBarId> restoreSelection_;
   TextView *directoryStatus_ = nullptr;
-  std::string directoryStatusMessage_;
+  i18n::Text directoryStatusMessage_;
   std::optional<std::uint64_t> folderStatusRowsRevision_;
   std::optional<std::chrono::steady_clock::time_point> folderStatusRetryAt_;
   std::shared_ptr<const ScoreClearRankCache> clearRankCache_;

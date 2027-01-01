@@ -282,7 +282,7 @@ struct MusicSelectScene {
   std::vector<MusicSelectBar> restoreDirectoryBars_;
   std::optional<MusicSelectBarId> restoreSelection_;
   SystemSound *systemSound_ = nullptr;
-  std::string directoryStatusMessage_;
+  i18n::Text directoryStatusMessage_;
   std::vector<MusicSelectBar> launchedPlaylists;
 
   std::function<bool()> deferredGoal;
@@ -303,7 +303,7 @@ struct MusicSelectScene {
   void applySkinPointerResult(const skin::MusicSelectSkinPointerResult &,
                               MusicSelectPointerOrigin);
 
-  void showDirectoryStatus(std::string message) {
+  void showDirectoryStatus(i18n::Text message) {
     directoryStatusMessage_ = std::move(message);
   }
   void executeEvent(const skin::MusicSelectSkinAction &) {}
@@ -462,15 +462,24 @@ void testFailedPageRecovery() {
   MusicSelectScene scene;
   const auto directory = scene.bars_.readView().rowAt(0);
   auto failed = std::make_shared<FailedRows>();
+  failed->error += std::string(91, '-') + "진단{detail}";
   expect(scene.bars_.installRowProvider(directory.id, failed) &&
              scene.bars_.open(directory.id), "fixture opens failed provider");
   const auto retained = scene.bars_.songListFrame();
   for (int frame = 0; frame < 100; ++frame) scene.applyDirectoryLoads();
-  expect(scene.directoryStatusMessage_.find("retry") != std::string::npos &&
+  expect(scene.directoryStatusMessage_.resolve().find("retry") != std::string::npos &&
              !scene.directoryLoader_, "page diagnosis is visible without automatic retry storms");
+  i18n::setLanguage(i18n::Language::Japanese);
+  const auto translated = scene.directoryStatusMessage_.resolve();
+  expect(translated.starts_with("譜面") && translated.ends_with(failed->error) &&
+             !scene.directoryLoader_,
+         "language switches preserve the complete raw page diagnostic and pending work");
   scene.applySkinPointerResult({.selectIndex = 0}, MusicSelectPointerOrigin::Mouse);
   expect(scene.directoryRequest_ && scene.directoryLoader_->requests == 1,
          "activating unavailable row requests fresh asynchronous snapshot");
+  i18n::setLanguage(i18n::Language::Korean);
+  expect(scene.directoryStatusMessage_.resolve() == "폴더 여는 중 · " + directory.title &&
+             scene.directoryLoader_->requests == 1, "the loading hint changes without a new request");
   scene.openSelected();
   expect(scene.directoryLoader_->requests == 1, "pending explicit retries coalesce");
   scene.context.chartRepository.failNormal = true;
@@ -479,6 +488,10 @@ void testFailedPageRecovery() {
   for (int frame = 0; frame < 100; ++frame) scene.applyDirectoryLoads();
   expect(scene.directoryLoader_->requests == 1 && !scene.directoryStatusMessage_.empty(),
          "repeated storage failure waits for another explicit retry");
+  expect(scene.directoryStatusMessage_.resolve().starts_with("폴더"), "folder failure is translated");
+  i18n::setLanguage(i18n::Language::English);
+  expect(scene.directoryStatusMessage_.resolve().find("retry") != std::string::npos &&
+             scene.directoryLoader_->requests == 1, "the retry message retains its language binding");
   scene.openSelected();
   scene.closeDirectory();
   expect(!scene.directoryRequest_ && scene.bars_.readView().rowProvider == failed,
