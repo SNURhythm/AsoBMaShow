@@ -50,31 +50,43 @@ require(
     "programmatic editing and clear-button paths must sync UIKit text",
 )
 
-set_editing_start = text_input.find("void TextInputBox::setEditingText(")
-set_editing_end = text_input.find("size_t TextInputBox::getNextUnicodePos(")
-set_editing_body = (
-    text_input[set_editing_start:set_editing_end]
-    if set_editing_start >= 0 and set_editing_end > set_editing_start
-    else ""
-)
+
+def editor_method(name: str) -> str:
+    # Use the method's own closing brace, independent of neighbouring helpers.
+    start = text_input.find(f"void TextInputBox::{name}(")
+    end = text_input.find("\n}", start)
+    return text_input[start:end] if 0 <= start < end else ""
+
+
+set_editing_body = editor_method("setEditingText")
 require(
     "syncNativeTextEditorText();" in set_editing_body
-    and "hideNativeTextEditor(false);" not in set_editing_body,
+    and "hideNativeTextEditor(" not in set_editing_body
+    and "HideIOSNativeTextEditor(" not in set_editing_body
+    and "detachNativeTextEditor(" not in set_editing_body,
     "programmatic text updates must sync the visible editor without hiding it",
 )
 
-clear_start = text_input.find("void TextInputBox::clearFromButton()")
-clear_end = text_input.find("void TextInputBox::updateCompositionGeometry(")
-clear_body = (
-    text_input[clear_start:clear_end]
-    if clear_start >= 0 and clear_end > clear_start
-    else ""
-)
+clear_body = editor_method("clearFromButton")
 require(
     "syncNativeTextEditorText();" in clear_body
     and clear_body.find("syncNativeTextEditorText();")
     < clear_body.find("refreshDisplay(true);"),
     "clear-button updates must reach UIKit before publishing the text change",
+)
+
+require(
+    "config.placeholder = editingHint();" in editor_method("showNativeTextEditor")
+    and "SetIOSNativeTextEditorHint(this, editingHint())" in editor_method("syncEditingHint")
+    and "_textField.placeholder = label;" in native
+    and "_textField.accessibilityLabel = label;" in native,
+    "the localized editor purpose must reach the UIKit placeholder and accessibility label",
+)
+require(
+    "HideIOSNativeTextEditor(this, true)" in text_input
+    and "nativeTextMailbox.finish(generation)" in native
+    and "if (!captureFinal) nativeTextMailbox.close(generation)" in native,
+    "live editors must capture the latest draft while destruction drops pending callbacks",
 )
 
 if failures:
