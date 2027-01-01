@@ -119,8 +119,9 @@ struct Context {
   } chartRepository,scoreRepository,musicPlayer;
   std::atomic<std::uint64_t> profileCacheRevision{1}, irAccountEvidenceRevision{1};
   struct Submission {
-    struct Status { std::uint64_t revision=1; } value;
-    Status status(std::string_view,std::string_view) const { return value; }
+    std::uint64_t revision=1;
+    mutable int revisionReads=0;
+    std::uint64_t outboxRevision() const { ++revisionReads; return revision; }
   } submission;
   Submission *irSubmissionService=&submission;
 };
@@ -225,7 +226,7 @@ int main() {
   assert(ir.reads==1);
   ++ir.context.irAccountEvidenceRevision;ir.onResume();
   assert(ir.reads==2);
-  ++ir.context.submission.value.revision;ir.onResume();
+  ++ir.context.submission.revision;ir.onResume();
   assert(ir.reads==3);
   ++ir.context.profileCacheRevision;ir.onResume();
   assert(ir.reads==4);
@@ -240,14 +241,16 @@ int main() {
   assert(ir.credentials==ir.reads);
 
   IrUploadsScene hidden;
-  ++hidden.context.submission.value.revision;
+  ++hidden.context.submission.revision;
   hidden.update(0);
   assert(hidden.reads==1 && "a standalone foreground scene must refresh normally");
   hidden.onPause();
   assert(hidden.pointerCancellations==1);
   const int visibleRefreshes=hidden.uiRefreshes;
+  const int visibleReads=hidden.context.submission.revisionReads;
+  assert(visibleReads>0);
   for(int frame=0;frame<600;++frame) {
-    if(frame%60==0) ++hidden.context.submission.value.revision;
+    if(frame%60==0) ++hidden.context.submission.revision;
     hidden.update(0);
   }
   assert(hidden.reads==1 && hidden.credentials==1 &&
@@ -262,7 +265,10 @@ int main() {
          "hidden preparation completion must still reach the controller");
   assert(hidden.reads==1 && hidden.uiRefreshes==visibleRefreshes &&
          hidden.layoutUpdates==0 && "hidden completion must defer presentation work");
+  assert(hidden.context.submission.revisionReads==visibleReads &&
+         "hidden updates must not poll delivery state");
   hidden.onResume();
+  assert(hidden.observedAttemptStatusRevision==hidden.context.submission.revision);
   assert(hidden.reads==2 && hidden.credentials==2 && !hidden.reloadRequested &&
          "resume must coalesce hidden revisions and completion into one refresh");
   hidden.update(0);hidden.onResume();
