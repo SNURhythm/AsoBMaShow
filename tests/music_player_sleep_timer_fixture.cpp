@@ -1,6 +1,9 @@
 #include "ThreadCompat.h"
 #include "i18n/Localization.h"
+#include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <functional>
@@ -88,6 +91,49 @@ public:
 };
 TIMER_METHODS
 
+struct MusicPlayerScene {
+  struct Input {
+    std::string text;
+    std::string getText() const { return text; }
+  } input, *sleepTimerInput = &input;
+  struct {
+    struct {
+      long long scheduled = 0;
+      bool SetSleepTimer(long long value, std::string &) { scheduled = value; return true; }
+      void ClearSleepTimer() { scheduled = 0; }
+    } musicPlayer;
+  } context;
+  std::string status;
+  void setStatus(const std::string &value) { status = value; }
+  void refreshSleepTimerUi() {}
+  void setSleepTimerFromInput();
+  void clearSleepTimer();
+};
+TIMER_CONTROLS
+
+void testDurationEntry() {
+  MusicPlayerScene scene;
+  for (auto example : {"1.5h", "1h30m", "1h,30m", "1 h, 30 min", "90"}) {
+    scene.input.text = example;
+    scene.setSleepTimerFromInput();
+    require(scene.status.empty() && scene.context.musicPlayer.scheduled == 5'400'000'000LL,
+            "valid mixed units and bare minute values schedule ninety minutes");
+  }
+  for (auto invalid : {"1,5h", "1..5h", "1h,", ",5m", "1h,,5m", "1e2", "25h",
+                       "0s", "0.0000001s", "0x10"}) {
+    scene.input.text = invalid;
+    scene.setSleepTimerFromInput();
+    require(!scene.status.empty() && scene.context.musicPlayer.scheduled == 5'400'000'000LL,
+            "invalid or sub-microsecond duration leaves existing deadline alone");
+  }
+  scene.input.text = "0.000001s";
+  scene.setSleepTimerFromInput();
+  require(scene.status.empty() && scene.context.musicPlayer.scheduled == 1,
+          "one microsecond remains a positive timer");
+  scene.clearSleepTimer();
+  require(scene.context.musicPlayer.scheduled == 0, "the explicit clear button still clears");
+}
+
 void testShutdownCannotNotifyBeforeWaitRegistration() {
   MusicPlayerService service;
   auto waiting = service.sleepTimerCv.initialWait.get_future();
@@ -171,6 +217,7 @@ void testShutdownWaitsForUnlockedExpiryCallback() {
   require(service.waitForStatus(1) == "Sleep timer stopped playback.", "started expiry keeps its outcome");
 }
 int main() {
+  testDurationEntry();
   testShutdownCannotNotifyBeforeWaitRegistration();
   testReplacementClearAndExpiryStatus();
   testShutdownWaitsForUnlockedExpiryCallback();

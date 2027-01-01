@@ -25,6 +25,7 @@ add_custom_command(
             --root ${CMAKE_SOURCE_DIR} --output ${music_player_sleep_timer_source}
     DEPENDS tests/music_player_sleep_timer_extract.py tests/gameplay_terminal_scene_extract.py
             tests/music_player_sleep_timer_fixture.cpp src/audio/MusicPlayerService.cpp
+            src/scene/MusicPlayerScene.cpp
     VERBATIM
 )
 add_executable(music_player_sleep_timer_tests ${music_player_sleep_timer_source})

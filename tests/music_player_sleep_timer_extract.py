@@ -20,6 +20,14 @@ def main():
         "void MusicPlayerService::StopSleepTimerWorker()",
         "void MusicPlayerService::SleepTimerWorker(",
     ))
+    scene = (args.root / "src/scene/MusicPlayerScene.cpp").read_text()
+    controls = "\n\n".join(extract(scene, signature) for signature in (
+        "std::string trimPlaylistName(", "std::string lowercaseText(",
+        "std::optional<long long>\nparseSleepTimerDurationMicros(",
+        "void MusicPlayerScene::setSleepTimerFromInput()",
+        "void MusicPlayerScene::clearSleepTimer()",
+    ))
+    fixture = fixture.replace("TIMER_CONTROLS", controls)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(fixture.replace("TIMER_METHODS", methods))
 

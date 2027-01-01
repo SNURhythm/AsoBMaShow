@@ -169,35 +169,33 @@ parseSleepTimerDurationMicros(const std::string &rawValue,
     return std::nullopt;
   }
 
+  const auto invalid = [&]() -> std::optional<long long> {
+    errorMessage = i18n::tr("music_player.invalid_sleep_timer_duration.message");
+    return std::nullopt;
+  };
   double totalSeconds = 0.0;
-  bool consumed = false;
   std::size_t i = 0;
+  const auto skipSpace = [&] {
+    while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+  };
+  const auto digit = [&] { return i < text.size() && text[i] >= '0' && text[i] <= '9'; };
+  bool afterComma = false;
   while (i < text.size()) {
-    while (i < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[i])) != 0) {
+    // Read decimal digits explicitly so the process locale cannot turn a
+    // component separator into a decimal point or accept hex/exponent syntax.
+    if (!digit() && text[i] != '.') return invalid();
+    double value = 0;
+    while (digit()) value = 10 * value + (text[i++] - '0');
+    if (i < text.size() && text[i] == '.') {
       ++i;
+      if (!digit()) return invalid();
+      double place = 0.1;
+      while (digit()) {
+        value += (text[i++] - '0') * place;
+        place *= 0.1;
+      }
     }
-    if (i >= text.size()) {
-      break;
-    }
-    if (text[i] == ',') {
-      ++i;
-      continue;
-    }
-
-    const char *start = text.c_str() + i;
-    char *end = nullptr;
-    const double value = std::strtod(start, &end);
-    if (end == start || !std::isfinite(value) || value < 0.0) {
-      errorMessage = i18n::tr("music_player.invalid_sleep_timer_duration.message");
-      return std::nullopt;
-    }
-    i += static_cast<std::size_t>(end - start);
-    while (i < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[i])) != 0) {
-      ++i;
-    }
-
+    skipSpace();
     const std::size_t unitStart = i;
     while (i < text.size() &&
            std::isalpha(static_cast<unsigned char>(text[i])) != 0) {
@@ -205,6 +203,7 @@ parseSleepTimerDurationMicros(const std::string &rawValue,
     }
     const std::string unit = text.substr(unitStart, i - unitStart);
 
+    if (unit.empty() && (i < text.size() || afterComma)) return invalid();
     double multiplier = 60.0;
     if (unit.empty() || unit == "m" || unit == "min" || unit == "mins" ||
         unit == "minute" || unit == "minutes") {
@@ -220,18 +219,25 @@ parseSleepTimerDurationMicros(const std::string &rawValue,
       return std::nullopt;
     }
     totalSeconds += value * multiplier;
-    consumed = true;
+    skipSpace();
+    afterComma = i < text.size() && text[i] == ',';
+    if (afterComma) {
+      ++i;
+      skipSpace();
+      if (i == text.size()) return invalid();
+    }
   }
 
-  if (!consumed || totalSeconds <= 0.0) {
-    errorMessage = i18n::tr("music_player.sleep_timer_duration_must_positive.message");
-    return std::nullopt;
-  }
   if (totalSeconds > 24.0 * 3600.0) {
     errorMessage = i18n::tr("music_player.sleep_timer_must_24_hours_less.message");
     return std::nullopt;
   }
-  return static_cast<long long>(std::llround(totalSeconds * 1000000.0));
+  const auto micros = std::llround(totalSeconds * 1000000.0);
+  if (micros <= 0) {
+    errorMessage = i18n::tr("music_player.sleep_timer_duration_must_positive.message");
+    return std::nullopt;
+  }
+  return micros;
 }
 
 bool sameTrackList(const std::vector<music_playlist::MusicTrack> &a,
