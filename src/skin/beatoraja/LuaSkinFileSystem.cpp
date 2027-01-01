@@ -1,6 +1,7 @@
 #include "LuaSkinFileSystem.h"
 
 #include "LuaSkinJavaPattern.h"
+#include "SkinOptionSelection.h"
 
 #include "../package/SkinAliasDetector.h"
 #include "../package/SkinPathPolicy.h"
@@ -519,6 +520,9 @@ struct LuaSkinFileSystem::Impl {
   bool allowDataWrites = false;
   SkinSafetyPolicy safetyPolicy;
   mutable std::mutex operationMutex;
+  std::mutex wildcardMutex;
+  SkinWildcardSelections wildcards;
+  std::optional<SkinWildcardSelections> pinnedWildcards;
   bool renderPhase = false;
   mutable SkinFileActivityCounters activity;
 
@@ -1032,6 +1036,51 @@ SkinFileListResult LuaSkinFileSystem::listResourceDirectory(
                                   "skin resource directory could not be listed")});
   }
   return impl_->finishScan({.entries = std::move(entries)});
+}
+
+void LuaSkinFileSystem::pinResourceWildcards(SkinWildcardSelections selections) {
+  const std::scoped_lock lock(impl_->wildcardMutex);
+  impl_->wildcards.clear();
+  impl_->pinnedWildcards = std::move(selections);
+}
+
+SkinWildcardSelections LuaSkinFileSystem::takeResourceWildcards() {
+  const std::scoped_lock lock(impl_->wildcardMutex);
+  return std::move(impl_->wildcards);
+}
+
+std::optional<std::string> LuaSkinFileSystem::chooseResourceWildcard(
+    std::uint32_t source, std::string_view authored) const {
+  const auto star = authored.rfind('*');
+  if (star == std::string_view::npos) return std::nullopt;
+  const std::scoped_lock lock(impl_->wildcardMutex);
+  auto [position, inserted] = impl_->wildcards.try_emplace(
+      std::make_pair(source, std::string(authored)));
+  auto &selected = position->second;
+  if (inserted) {
+    const auto slash = authored.rfind('/', star);
+    auto listed = listResourceDirectory(
+        slash == std::string_view::npos ? "." : authored.substr(0, slash));
+    std::string suffix(authored.substr(star + 1));
+    if (const auto pipe = suffix.find('|'); pipe != std::string::npos) {
+      suffix.erase(pipe, 1);
+    }
+    std::erase_if(listed.entries, [&](std::string_view candidate) {
+      return candidate.size() < suffix.size() ||
+             !skinAsciiEqual(candidate.substr(candidate.size() - suffix.size()), suffix);
+    });
+    if (impl_->pinnedWildcards) {
+      const auto pinned = impl_->pinnedWildcards->find(position->first);
+      if (pinned != impl_->pinnedWildcards->end() &&
+          std::ranges::find(listed.entries, pinned->second) != listed.entries.end()) {
+        selected = pinned->second;
+      }
+    } else if (!listed.entries.empty()) {
+      selected = std::move(listed.entries[randomSkinChoiceIndex(listed.entries.size())]);
+    }
+  }
+  if (selected.empty()) return std::nullopt;
+  return selected;
 }
 
 SkinFileReadResult LuaSkinFileSystem::readResolvedResource(

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../SkinProfileSettings.h"
+#include "SkinFileChoice.h"
 
 #include <cstdint>
 #include <map>
@@ -36,6 +37,7 @@ struct RuntimeConfiguredFileSelection {
 struct RuntimeSkinConfigurationSelection {
   std::vector<ConfiguredOption> orderedOptions;
   std::vector<RuntimeConfiguredFileSelection> orderedFiles;
+  std::optional<SkinWildcardSelections> resourceWildcards;
 };
 
 using OffsetPermissionMask = std::uint8_t;

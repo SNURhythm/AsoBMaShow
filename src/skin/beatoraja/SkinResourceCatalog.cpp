@@ -160,7 +160,7 @@ struct ConfiguredResourcePath {
 };
 
 ConfiguredResourcePath applyConfiguredFileSelection(
-    std::string_view authored,
+    SkinResourceId source, std::string_view authored,
     const BeatorajaSkinConfiguration &configuration,
     const LuaSkinFileSystem &files,
     const SkinSafetyPolicy &safetyPolicy) {
@@ -171,39 +171,10 @@ ConfiguredResourcePath applyConfiguredFileSelection(
     break;
   }
   if (match == nullptr) {
-    const std::size_t wildcard = authored.rfind('*');
-    if (wildcard == std::string_view::npos) {
-      return {.path=std::string(authored)};
+    if (auto selected = files.chooseResourceWildcard(source, authored)) {
+      return {.path = std::move(selected), .resolved = true};
     }
-    const std::size_t slash = authored.rfind('/', wildcard);
-    std::string suffix(authored.substr(wildcard + 1));
-    if (const std::size_t pipe = authored.find('|'); pipe != std::string_view::npos) {
-      suffix = std::string(authored.substr(wildcard + 1, pipe - wildcard - 1));
-      if (pipe + 1 < authored.size()) {
-        suffix.append(authored.substr(pipe + 1));
-      }
-    }
-    const auto listed = files.listResourceDirectory(
-        slash == std::string_view::npos ? "." : authored.substr(0, slash));
-    if (listed.failure) {
-      return {.path=std::string(authored)};
-    }
-    std::vector<std::string> candidates;
-    for (const std::string &candidate : listed.entries) {
-      std::string lowercase = candidate;
-      std::ranges::transform(lowercase, lowercase.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-      });
-      if (lowercase.ends_with(suffix)) {
-        candidates.push_back(candidate);
-      }
-    }
-    if (candidates.empty()) {
-      return {.path=std::string(authored)};
-    }
-    return {.path=candidates[static_cast<std::size_t>(std::rand()) %
-                             candidates.size()],
-            .resolved = true};
+    return {.path = std::string(authored)};
   }
   const std::size_t wildcard = authored.rfind('*');
   if (wildcard == std::string::npos ||
@@ -658,7 +629,7 @@ std::vector<FontAtlasRequest> collectFontAtlasRequests(
         return;
       }
       const auto configured = applyConfiguredFileSelection(
-          path, configuration, files, safetyPolicy);
+          found->second.id, path, configuration, files, safetyPolicy);
       if (!configured.path) {
         if (primary) {
           resolved = false;
@@ -2897,7 +2868,7 @@ SkinResourceValidationResult SkinResourcePreparationService::validateResources(
     if (cancellationRequested(input.stop)) { result.cancelled = true; return result; }
     const auto use = uses.images.find(resource->id);
     const auto configured = applyConfiguredFileSelection(
-        resource->virtualPath, input.configuration, input.fileSystem,
+        resource->id, resource->virtualPath, input.configuration, input.fileSystem,
         input.safetyPolicy);
     if (!configured.path) {
       result.diagnostics.push_back(useDiagnostic(
@@ -3449,7 +3420,7 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
       if (!drainPendingImages()) return result;
     }
     const auto configured = applyConfiguredFileSelection(
-        resource->virtualPath, input.configuration, input.fileSystem,
+        resource->id, resource->virtualPath, input.configuration, input.fileSystem,
         input.safetyPolicy);
     if (!configured.path) {
       result.diagnostics.push_back(useDiagnostic(

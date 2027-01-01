@@ -186,7 +186,8 @@ void testWildcardMoviesResolveListedPathsOnlyOnce() {
                                             relativeRoot);
     expect(leased.has_value(), "wildcard movie package root leases");
     if (!leased) continue;
-    for (const std::string pattern : {"background/*.mp4", "*.mp4", "background/bg-*.mp4"}) {
+    for (const std::string pattern : {"background/*.mp4", "*.mp4", "background/bg-*.mp4",
+                                      "background/*.Mp4"}) {
       const auto model = singleImageModel(pattern);
       for (const bool configured : {false, true}) {
         skin::BeatorajaSkinConfiguration configuration;
@@ -205,6 +206,52 @@ void testWildcardMoviesResolveListedPathsOnlyOnce() {
       }
     }
   }
+}
+
+void testWildcardSourceIsDrawnOncePerActivation() {
+  namespace fs = std::filesystem;
+  TemporaryDirectory temporary;
+  const auto root = temporary.root / "visible/Mixed/entry";
+  fs::create_directories(root / "art");
+  std::ofstream(root / "play.luaskin") << "return {}\n";
+  std::ofstream(root / "art/stage.MP4") << "movie bytes\n";
+  fs::copy_file(fs::path(ASOBMASHOW_SOURCE_DIR) /
+                    "tests/fixtures/beatoraja_skin/resources/fixture.png",
+                root / "art/stage.PNG");
+  auto leased = LeasedMoviePackage::create("Mixed", temporary.root);
+  expect(leased.has_value(), "mixed image/movie package leases");
+  if (!leased) return;
+  auto &files = *leased->fileSystem;
+  const auto model = singleImageModel("art/*");
+  skin::BeatorajaSkinConfiguration configuration;
+  skin::SkinResourcePreparationService service;
+  auto device = std::make_shared<FakeMovieDevice>();
+  const auto prepare = [&] {
+    const auto scans = files.activityCounters().directoryScansPerformed;
+    auto images = service.decodeAndPlan(
+        {.revision = leased->lease->clone(), .entry = leased->entry,
+         .fileSystem = files, .model = model, .configuration = configuration});
+    auto movies = skin::SkinMovieCatalog::prepare(
+        {.fileSystem = files, .model = model, .configuration = configuration, .device = device});
+    expect(images.plan && movies.catalog &&
+               images.plan->images.size() + movies.catalog->movieCount() == 1 &&
+               files.activityCounters().directoryScansPerformed == scans + 1,
+           "both catalogs share one directory scan and exactly one resource");
+    return files.takeResourceWildcards();
+  };
+  const auto chosen = prepare();
+  expect(chosen.size() == 1 && !chosen.begin()->second.empty(),
+         "replay preflight captures an implicit wildcard");
+  const auto available = files.listResourceDirectory("art");
+  expect(available.entries.size() == 2, "the fixture lists both media types");
+  for (const auto &filename : available.entries) {
+    skin::SkinWildcardSelections pinned{{{1, "art/*"}, filename}};
+    files.pinResourceWildcards(pinned);
+    expect(prepare() == pinned, "stage loading reuses the exact preflight pick");
+  }
+  files.pinResourceWildcards({{{1, "art/*"}, "missing.PNG"}});
+  expect(!files.chooseResourceWildcard(1, "art/*"),
+         "a stale preflight choice cannot silently select another resource");
 }
 
 void testMovieExtensionImageResourcePromotesToPreparedMovie() {
@@ -373,6 +420,7 @@ void testStillExtensionImageResourceStaysImage() {
 
 int main() {
   testWildcardMoviesResolveListedPathsOnlyOnce();
+  testWildcardSourceIsDrawnOncePerActivation();
   testMovieExtensionImageResourcePromotesToPreparedMovie();
   testSharedMovieExtensionPathMaterializesOnce();
   testStillExtensionImageResourceStaysImage();

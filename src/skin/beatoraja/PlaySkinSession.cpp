@@ -296,6 +296,7 @@ struct PlaySkinSession::OwnedActivation final {
   EntryProfileSettings reconciledSettings;
   ValidatedBeatorajaSkinModel model;
   BeatorajaSkinConfiguration configuration;
+  SkinWildcardSelections resourceWildcards;
   SkinEventMutationTable mutationTable;
   std::unique_ptr<LuaSkinRuntime> runtime;
   std::unique_ptr<SkinResourceCatalog> resources;
@@ -477,7 +478,9 @@ PlaySkinSession::~PlaySkinSession() {
 
 RuntimeSkinConfigurationSelection
 PlaySkinSession::runtimeConfigurationSelection() const {
-  return runtimeSkinConfigurationSelection(context_.configuration);
+  auto selection = runtimeSkinConfigurationSelection(context_.configuration);
+  if (owned_) selection.resourceWildcards = owned_->resourceWildcards;
+  return selection;
 }
 
 #if defined(ASOBMASHOW_PLAY_SKIN_SESSION_TESTING)
@@ -774,6 +777,11 @@ PlaySkinSession::create(ValidatedSkinActivation activation,
     addBuiltinPath(102,
                    context.chartModel.staticMetadata.bannerResourcePath);
     const auto resourceStarted = LoadingClock::now();
+    const auto *pinnedWildcards =
+        context.pinnedRuntimeSelection && context.pinnedRuntimeSelection->resourceWildcards
+            ? &*context.pinnedRuntimeSelection->resourceWildcards
+            : nullptr;
+    if (pinnedWildcards) resourceFiles.fileSystem->pinResourceWildcards(*pinnedWildcards);
     auto planned = context.resourcePreparation.decodeAndPlan(
         {.revision = activation.revision.clone(),
          .entry = activation.entry,
@@ -834,6 +842,12 @@ PlaySkinSession::create(ValidatedSkinActivation activation,
       return finish();
     }
     if (!preparedMovies.catalog || hasErrors(result.diagnostics)) {
+      return finish();
+    }
+    auto resourceWildcards = resourceFiles.fileSystem->takeResourceWildcards();
+    if (pinnedWildcards && *pinnedWildcards != resourceWildcards) {
+      result.diagnostics.push_back(sessionDiagnostic(
+          "skin_pinned_file_invalid", "Pinned skin resource selection changed."));
       return finish();
     }
     result.loadingTelemetry.resources.movieDecodes =
@@ -917,6 +931,7 @@ PlaySkinSession::create(ValidatedSkinActivation activation,
         std::move(context.captureLegacyInputGeneration),
         context.viewport, context.safeUiBounds, viewport,
         context.safetyPolicy, pomyuMotionCyclesMillis);
+    owned->resourceWildcards = std::move(resourceWildcards);
     owned->externalActionsAllowed =
         [enabled = context.externalActionsEnabled,
          allowed = std::move(context.externalActionsAllowed)] {

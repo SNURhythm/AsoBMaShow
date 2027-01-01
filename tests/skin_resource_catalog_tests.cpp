@@ -1327,7 +1327,8 @@ void testWildcardImagesResolveListedPathsOnlyOnce() {
         {.revision = lease->readView(), .entry = entry, .storageRoots = roots});
     expect(files.fileSystem != nullptr, "wildcard image filesystem opens");
     if (!files.fileSystem) continue;
-    for (const std::string pattern : {"background/*.png", "*.png", "background/bg-*.png"}) {
+    for (const std::string pattern : {"background/*.png", "*.png", "background/bg-*.png",
+                                      "background/*.PnG"}) {
       const auto model = singleImageModel(pattern);
       for (const bool configured : {false, true}) {
         skin::BeatorajaSkinConfiguration configuration;

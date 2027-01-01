@@ -1,13 +1,20 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 
 namespace skin {
+
+// Unconfigured image, movie and font paths exist only during activation and
+// replay-video preflight. Their selected paths never enter a profile or replay.
+using SkinWildcardSelections =
+    std::map<std::pair<std::uint32_t, std::string>, std::string>;
 
 // Earlier JSON defaults can be extensionless. Keep the saved text intact
 // and materialize a full filename only for an unambiguous choice.

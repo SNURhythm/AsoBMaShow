@@ -4,6 +4,7 @@
 #include "../SkinSafetyPolicy.h"
 #include "../SkinStoragePaths.h"
 #include "../package/SkinTreeSnapshotter.h"
+#include "SkinFileChoice.h"
 
 #include <cstddef>
 #include <cstdio>
@@ -170,6 +171,11 @@ public:
   // intentionally permits paths such as "../shared".
   SkinFileListResult listResourceDirectory(
       std::string_view entryRelativeDirectory) const;
+  // Image and movie preparation share this filesystem for one activation.
+  std::optional<std::string> chooseResourceWildcard(
+      std::uint32_t source, std::string_view authored) const;
+  void pinResourceWildcards(SkinWildcardSelections selections);
+  [[nodiscard]] SkinWildcardSelections takeResourceWildcards();
   SkinFileReadResult readResolvedResource(std::string_view packageNormalized,
                                           std::uint64_t maximumBytes) const;
   [[nodiscard]] const SkinEntryId &entry() const noexcept;
