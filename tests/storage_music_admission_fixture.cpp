@@ -14,9 +14,16 @@ namespace native_music_player {
 int plays = 0, unloads = 0, stops = 0, pauses = 0;
 enum class ControlEvent { Previous, Next, Finished };
 struct State { bool loaded = true, playing = false; };
-std::vector<ControlEvent> events;
+struct ControlMessage {
+  ControlMessage(ControlEvent event) : event(event) {}
+  ControlEvent event;
+};
+bool currentMessage = true;
+bool IsCurrentControlMessage(const ControlMessage &) { return currentMessage; }
+void InvalidateFinishedEvents() {}
+std::vector<ControlMessage> events;
 std::function<void()> afterDrain;
-std::vector<ControlEvent> DrainControlEvents() {
+std::vector<ControlMessage> DrainControlEvents() {
   auto result = std::exchange(events, {});
   if (afterDrain) afterDrain();
   return result;
@@ -34,6 +41,8 @@ bool Unload(std::string &error) { ++unloads; if (failUnload) error = "native unl
 }
 class MusicPlayerService {
 public:
+  bool stopping = false, pendingSelection = false;
+  std::mutex transportResetMutex;
   enum class PlaybackRequest { Current, Next, Previous };
   std::mutex stateMutex, playbackAdmissionMutex, playbackThreadMutex;
   bool storageMaintenance = false, clubMode = false;
@@ -81,6 +90,7 @@ public:
   bool PlayPrevious(std::string &);
   bool Resume(std::string &);
   bool StartPlaybackAsync(PlaybackRequest, i18n::Text &, i18n::Text);
+  bool StartPlaybackAsyncAdmitted(PlaybackRequest, i18n::Text &, i18n::Text);
 };
 METHODS
 int main() {

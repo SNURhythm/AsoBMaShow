@@ -28,8 +28,15 @@ int loads = 0, starts = 0, streamLoads = 0;
 int stops = 0, pauses = 0;
 struct State { bool playing = false, loaded = false; } state;
 enum class ControlEvent { Previous, Next, Finished };
-std::vector<ControlEvent> events;
-std::vector<ControlEvent> DrainControlEvents() { return std::exchange(events, {}); }
+struct ControlMessage {
+  ControlMessage(ControlEvent event) : event(event) {}
+  ControlEvent event;
+};
+bool currentMessage = true;
+bool IsCurrentControlMessage(const ControlMessage &) { return currentMessage; }
+void InvalidateFinishedEvents() {}
+std::vector<ControlMessage> events;
+std::vector<ControlMessage> DrainControlEvents() { return std::exchange(events, {}); }
 std::vector<std::string> playbackErrors;
 std::vector<std::string> DrainPlaybackErrors() { return std::exchange(playbackErrors, {}); }
 bool Pause(std::string &) { ++pauses; state.playing = false; return true; }
@@ -62,13 +69,19 @@ PreparedMusic PrepareMusicForPlayback(int, std::atomic_bool &, bool) {
 
 class MusicPlayerService {
 public:
+  bool stopping = false, pendingSelection = false;
+  std::mutex transportResetMutex;
   using Status = STATUS_TYPE;
   void PlaybackWorker(music_playlist::MusicTrack, std::uint64_t, bool,
                       Status, const std::stop_token &);
   bool ProcessNativeControlEvents(Status &);
   bool queueCanAdvance = false, storageMaintenance = false;
-  bool PlayPreviousAsync(Status &) { return queueCanAdvance; }
-  bool PlayNextAsync(Status &, Status = {}) { return queueCanAdvance; }
+  enum class PlaybackRequest { Current, Next, Previous };
+  int starts = 0;
+  bool StartPlaybackAsyncAdmitted(PlaybackRequest, Status &, Status) {
+    ++starts;
+    return queueCanAdvance;
+  }
   void PublishNativeControlStatus(const Status &);
   bool ConsumeNativeControlStatus(Status &);
   void SyncNativeQueueLocked() {}
@@ -236,6 +249,18 @@ int main() {
                native_music_player::pauses == pauses + 1,
            "queue boundary leaves active playback running");
   }
+  const int requests = service.starts;
+  const int stopCount = native_music_player::stops;
+  native_music_player::currentMessage = false;
+  native_music_player::events = {native_music_player::ControlEvent::Finished};
+  service.ProcessNativeControlEvents(completion);
+  native_music_player::currentMessage = true;
+  service.pendingSelection = true;
+  native_music_player::events = {native_music_player::ControlEvent::Finished};
+  service.ProcessNativeControlEvents(completion);
+  service.pendingSelection = false;
+  expect(service.starts == requests && native_music_player::stops == stopCount,
+         "a stale finish or a finish during selection must not skip or stop the new track");
   service.loadedTrack = music_playlist::MusicTrack{.title = "Failed track"};
   native_music_player::state = {};
   native_music_player::playbackErrors = {"Native decoder failed."};

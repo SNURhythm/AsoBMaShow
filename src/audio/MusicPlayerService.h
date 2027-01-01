@@ -134,6 +134,7 @@ public:
   bool Resume(std::string &errorMessage);
   bool Pause(std::string &errorMessage);
   bool Stop(std::string &errorMessage);
+  bool ClearQueue(std::string &errorMessage);
   bool Seek(long long positionMicros, std::string &errorMessage);
   bool SetPlaybackRate(audio::PlaybackRate rate, std::string &errorMessage);
   [[nodiscard]] audio::PlaybackRate PlaybackRate() const;
@@ -157,9 +158,11 @@ private:
   bool PlayPreviousLocked(std::string &errorMessage);
   bool PlayTrackLocked(const music_playlist::MusicTrack &track,
                        std::string &errorMessage);
-  bool StopPlaybackInternal(std::string &errorMessage);
+  bool StopPlaybackInternal(std::string &errorMessage, bool clearQueue = false);
   bool StartPlaybackAsync(PlaybackRequest request, i18n::Text &statusMessage,
                           i18n::Text successMessage);
+  bool StartPlaybackAsyncAdmitted(PlaybackRequest request, i18n::Text &statusMessage,
+                                  i18n::Text successMessage);
   void PlaybackWorker(music_playlist::MusicTrack track,
                       std::uint64_t requestRevision,
                       bool requestedClubMode,
@@ -191,6 +194,9 @@ private:
   ChartRepository &charts;
   mutable std::mutex stateMutex;
   std::mutex playbackAdmissionMutex;
+  std::mutex transportResetMutex;
+  std::atomic_bool stopping{false};
+  bool pendingSelection = false;
   bool storageMaintenance = false;
   std::atomic<std::uint64_t> contentRevision{0};
   mutable std::mutex nativeControlStatusMutex;

@@ -2,6 +2,7 @@
 
 #include "PlaybackRate.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -15,6 +16,12 @@ enum class ControlEvent {
   Previous,
   Next,
   Finished,
+};
+
+struct ControlMessage {
+  ControlEvent event;
+  std::uint64_t epoch;
+  std::uint64_t mediaRevision;
 };
 
 struct TrackMetadata {
@@ -68,7 +75,9 @@ bool SetPlaybackRate(audio::PlaybackRate rate, std::string &errorMessage);
 PlaybackState GetState();
 void SetControlEventsEnabled(bool enabled);
 void NotifyControlEvent(ControlEvent event);
-std::vector<ControlEvent> DrainControlEvents();
+std::vector<ControlMessage> DrainControlEvents();
+bool IsCurrentControlMessage(const ControlMessage &message);
+void InvalidateFinishedEvents();
 void NotifyPlaybackError(std::string message);
 std::vector<std::string> DrainPlaybackErrors();
 

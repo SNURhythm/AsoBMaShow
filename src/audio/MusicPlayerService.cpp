@@ -145,8 +145,12 @@ MusicPlayerService::MusicPlayerService(MusicPlaylistRepository &repository,
 
 MusicPlayerService::~MusicPlayerService() {
   StopSleepTimerWorker();
-  StopPlaybackWorker();
+  {
+    std::lock_guard admission(playbackAdmissionMutex);
+    stopping = true;
+  }
   StopNativeControlEventPump();
+  StopPlaybackWorker();
   std::lock_guard<std::mutex> lock(stateMutex);
   repository.Shutdown();
 }
@@ -978,6 +982,7 @@ bool MusicPlayerService::ShuffleQueue(std::string &errorMessage) {
 }
 
 bool MusicPlayerService::SetStorageMaintenance(bool active, std::string &errorMessage) {
+  std::lock_guard reset(transportResetMutex);
   errorMessage.clear();
   {
     std::lock_guard admission(playbackAdmissionMutex);
@@ -1007,7 +1012,7 @@ bool MusicPlayerService::SetStorageMaintenance(bool active, std::string &errorMe
 
 bool MusicPlayerService::PlayCurrent(std::string &errorMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
-  if (storageMaintenance) { errorMessage = "Storage maintenance is active."; return false; }
+  if (storageMaintenance || stopping) { errorMessage = "Storage maintenance is active."; return false; }
   std::lock_guard<std::mutex> lock(stateMutex);
   return PlayCurrentLocked(errorMessage);
 }
@@ -1024,7 +1029,7 @@ bool MusicPlayerService::PlayCurrentLocked(std::string &errorMessage) {
 
 bool MusicPlayerService::PlayNext(std::string &errorMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
-  if (storageMaintenance) { errorMessage = "Storage maintenance is active."; return false; }
+  if (storageMaintenance || stopping) { errorMessage = "Storage maintenance is active."; return false; }
   std::lock_guard<std::mutex> lock(stateMutex);
   return PlayNextLocked(errorMessage);
 }
@@ -1042,7 +1047,7 @@ bool MusicPlayerService::PlayNextLocked(std::string &errorMessage) {
 
 bool MusicPlayerService::PlayPrevious(std::string &errorMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
-  if (storageMaintenance) { errorMessage = "Storage maintenance is active."; return false; }
+  if (storageMaintenance || stopping) { errorMessage = "Storage maintenance is active."; return false; }
   std::lock_guard<std::mutex> lock(stateMutex);
   return PlayPreviousLocked(errorMessage);
 }
@@ -1102,9 +1107,15 @@ bool MusicPlayerService::PlayPreviousAsync(std::string &statusMessage,
 
 bool MusicPlayerService::Resume(std::string &errorMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
-  if (storageMaintenance) { errorMessage = "Storage maintenance is active."; return false; }
+  if (storageMaintenance || stopping) { errorMessage = "Storage maintenance is active."; return false; }
   std::lock_guard<std::mutex> lock(stateMutex);
-  return native_music_player::Play(errorMessage);
+  if (!loadedTrack) {
+    errorMessage = "No music track is loaded.";
+    return false;
+  }
+  const bool playing = native_music_player::Play(errorMessage);
+  if (playing) EnsureNativeControlEventPump();
+  return playing;
 }
 
 bool MusicPlayerService::Pause(std::string &errorMessage) {
@@ -1117,16 +1128,53 @@ bool MusicPlayerService::Stop(std::string &errorMessage) {
   return StopPlaybackInternal(errorMessage);
 }
 
-bool MusicPlayerService::StopPlaybackInternal(std::string &errorMessage) {
-  StopPlaybackWorker();
-  bool stopped = false;
+bool MusicPlayerService::ClearQueue(std::string &errorMessage) {
+  ClearSleepTimer();
+  return StopPlaybackInternal(errorMessage, true);
+}
+
+bool MusicPlayerService::StopPlaybackInternal(std::string &errorMessage, bool clearQueue) {
+  std::lock_guard reset(transportResetMutex);
   {
-    std::lock_guard<std::mutex> lock(stateMutex);
-    stopped = native_music_player::Stop(errorMessage);
-    loadedTrack.reset();
+    std::lock_guard admission(playbackAdmissionMutex);
+    stopping = true;
+    native_music_player::SetControlEventsEnabled(false);
   }
+  // A drained event can be waiting for admission. Let the pump join with
+  // admission closed, then cancel any work it admitted before the barrier.
   StopNativeControlEventPump();
-  return stopped;
+  StopPlaybackWorker();
+  std::lock_guard admission(playbackAdmissionMutex);
+  std::lock_guard lock(stateMutex);
+  ScopeExit reopen([this] {
+    stopping = false;
+    native_music_player::SetControlEventsEnabled(!storageMaintenance);
+    if (loadedTrack && !storageMaintenance) EnsureNativeControlEventPump();
+  });
+  if (!clearQueue) {
+    const bool stopped = native_music_player::Stop(errorMessage);
+    // Stop rewinds on mobile. Retain the matching metadata and control pump
+    // while the platform still accepts Resume from the app or lock screen.
+    if (!native_music_player::GetState().loaded) loadedTrack.reset();
+    return stopped;
+  }
+  if (native_music_player::IsSupported() && !native_music_player::Unload(errorMessage)) {
+    return false;
+  }
+  loadedTrack.reset();
+  auto state = persistedState;
+  state.queueSourcePlaylistId = 0;
+  state.queueCursorIndex = -1;
+  state.queueDisplayName = music_playlist::kNowPlayingDisplayName;
+  if (!repository.SaveNowPlayingState({}, state)) {
+    errorMessage = "Could not clear the music queue.";
+    return false;
+  }
+  sessionOnlyQueueOrder = false;
+  queue.Clear();
+  persistedState = std::move(state);
+  SyncNativeQueueLocked();
+  return true;
 }
 
 bool MusicPlayerService::Seek(long long positionMicros,
@@ -1153,7 +1201,7 @@ audio::PlaybackRate MusicPlayerService::PlaybackRate() const {
 bool MusicPlayerService::SetClubMode(bool enabled,
                                      std::string &statusMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
-  if (storageMaintenance) { statusMessage = "Storage maintenance is active."; return false; }
+  if (storageMaintenance || stopping) { statusMessage = "Storage maintenance is active."; return false; }
   std::optional<music_playlist::MusicTrack> track;
   bool appliedImmediately = false;
   {
@@ -1244,10 +1292,6 @@ bool MusicPlayerService::ProcessNativeControlEvents(
   statusMessage = {};
   bool handled = false;
   const auto restoreIdleSession = [this] {
-    // The pump may already have drained this event when maintenance closes
-    // admission. Its rejected request must not mutate the retained transport.
-    std::lock_guard admission(playbackAdmissionMutex);
-    if (storageMaintenance) return;
     std::lock_guard lock(stateMutex);
     const auto state = native_music_player::GetState();
     if (!state.playing) {
@@ -1268,24 +1312,33 @@ bool MusicPlayerService::ProcessNativeControlEvents(
       loadedTrack.reset();
     }
   }
-  for (const auto event : native_music_player::DrainControlEvents()) {
+  for (const auto &message : native_music_player::DrainControlEvents()) {
     handled = true;
-    switch (event) {
+    std::lock_guard admission(playbackAdmissionMutex);
+    if (storageMaintenance || stopping) continue;
+    {
+      std::lock_guard lock(stateMutex);
+      if (!native_music_player::IsCurrentControlMessage(message) ||
+          (message.event == native_music_player::ControlEvent::Finished && pendingSelection)) {
+        continue;
+      }
+    }
+    switch (message.event) {
     case native_music_player::ControlEvent::Previous:
-      if (!PlayPreviousAsync(statusMessage)) {
+      if (!StartPlaybackAsyncAdmitted(PlaybackRequest::Previous, statusMessage,
+              i18n::message("music_player.playing_previous_track.message"))) {
         restoreIdleSession();
       }
       break;
     case native_music_player::ControlEvent::Next:
-      if (!PlayNextAsync(statusMessage)) {
+      if (!StartPlaybackAsyncAdmitted(PlaybackRequest::Next, statusMessage,
+              i18n::message("music_player.playing_next_track.message"))) {
         restoreIdleSession();
       }
       break;
     case native_music_player::ControlEvent::Finished:
-      if (!PlayNextAsync(statusMessage, i18n::message(
-              "music_player.service.finished_next.message"))) {
-        std::lock_guard admission(playbackAdmissionMutex);
-        if (storageMaintenance) break;
+      if (!StartPlaybackAsyncAdmitted(PlaybackRequest::Next, statusMessage,
+              i18n::message("music_player.service.finished_next.message"))) {
         std::lock_guard lock(stateMutex);
         std::string ignored;
         native_music_player::Stop(ignored);
@@ -1416,7 +1469,13 @@ bool MusicPlayerService::StartPlaybackAsync(PlaybackRequest request,
                                             i18n::Text &statusMessage,
                                             i18n::Text successMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
-  if (storageMaintenance) { statusMessage = "Storage maintenance is active."; return false; }
+  if (storageMaintenance || stopping) { statusMessage = "Storage maintenance is active."; return false; }
+  return StartPlaybackAsyncAdmitted(request, statusMessage, std::move(successMessage));
+}
+
+bool MusicPlayerService::StartPlaybackAsyncAdmitted(PlaybackRequest request,
+                                                    i18n::Text &statusMessage,
+                                                    i18n::Text successMessage) {
   statusMessage = {};
   if (!native_music_player::IsSupported()) {
     statusMessage = i18n::message("music_player.service.native_unavailable.message");
@@ -1458,9 +1517,14 @@ bool MusicPlayerService::StartPlaybackAsync(PlaybackRequest request,
     }
     track = *selectedTrack;
     requestedClubMode = clubMode;
+    native_music_player::InvalidateFinishedEvents();
   }
 
   StopPlaybackWorker();
+  {
+    std::lock_guard lock(stateMutex);
+    pendingSelection = true;
+  }
 
   const std::uint64_t requestRevision =
       playbackRequestRevision.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -1515,6 +1579,7 @@ void MusicPlayerService::PlaybackWorker(
     if (!isCurrentRequest()) {
       return;
     }
+    pendingSelection = false;
     if (!prepared.success) {
       statusMessage = prepared.message.empty()
                           ? i18n::message("music_player.service.render_failed.message")
@@ -1634,6 +1699,10 @@ void MusicPlayerService::ClubModeSwitchWorker(
 void MusicPlayerService::StopPlaybackWorker() {
   renderCancelled.store(true, std::memory_order_release);
   playbackRequestRevision.fetch_add(1, std::memory_order_acq_rel);
+  {
+    std::lock_guard lock(stateMutex);
+    pendingSelection = false;
+  }
 
   std::jthread threadToStop;
   {
@@ -1728,7 +1797,7 @@ void MusicPlayerService::EnsureNativeControlEventPump() {
   }
 
   std::lock_guard<std::mutex> lock(nativeControlThreadMutex);
-  if (nativeControlEventThreadStopping) {
+  if (nativeControlEventThreadStopping || stopping.load()) {
     return;
   }
   if (nativeControlEventThread.joinable()) {

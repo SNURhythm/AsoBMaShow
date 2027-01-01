@@ -20,7 +20,9 @@ namespace {
 
 std::mutex gControlEventsMutex;
 bool gControlEventsEnabled = true;
-std::vector<ControlEvent> gControlEvents;
+std::vector<ControlMessage> gControlEvents;
+std::uint64_t gControlEpoch = 0;
+std::uint64_t gMediaRevision = 0;
 std::vector<std::string> gPlaybackErrors;
 std::mutex gMetadataMutex;
 MetadataVisibility gMetadataVisibility;
@@ -262,6 +264,7 @@ bool Load(const std::filesystem::path &audioPath,
   return false;
 #endif
   if (loaded) {
+    InvalidateFinishedEvents();
     std::lock_guard<std::mutex> lock(gMetadataMutex);
     gLastRawMetadata = normalized;
   }
@@ -298,6 +301,7 @@ bool LoadStream(std::shared_ptr<music_stream::Source> source,
   errorMessage = "Native music playback is not supported on this platform.";
 #endif
   if (loaded) {
+    InvalidateFinishedEvents();
     std::lock_guard lock(gMetadataMutex);
     gLastRawMetadata = normalized;
   }
@@ -406,6 +410,7 @@ PlaybackState GetState() {
 
 void SetControlEventsEnabled(bool enabled) {
   std::lock_guard lock(gControlEventsMutex);
+  ++gControlEpoch;
   gControlEventsEnabled = enabled;
   gControlEvents.clear();
   gPlaybackErrors.clear();
@@ -414,12 +419,23 @@ void SetControlEventsEnabled(bool enabled) {
 void NotifyControlEvent(ControlEvent event) {
   std::lock_guard<std::mutex> lock(gControlEventsMutex);
   if (gControlEventsEnabled && gControlEvents.size() < 32) {
-    gControlEvents.push_back(event);
+    gControlEvents.push_back({event, gControlEpoch, gMediaRevision});
   }
 }
 
-std::vector<ControlEvent> DrainControlEvents() {
-  std::vector<ControlEvent> events;
+void InvalidateFinishedEvents() {
+  std::lock_guard lock(gControlEventsMutex);
+  ++gMediaRevision;
+}
+
+bool IsCurrentControlMessage(const ControlMessage &message) {
+  std::lock_guard lock(gControlEventsMutex);
+  return gControlEventsEnabled && gControlEpoch == message.epoch &&
+         (message.event != ControlEvent::Finished || message.mediaRevision == gMediaRevision);
+}
+
+std::vector<ControlMessage> DrainControlEvents() {
+  std::vector<ControlMessage> events;
   std::lock_guard<std::mutex> lock(gControlEventsMutex);
   events.swap(gControlEvents);
   return events;

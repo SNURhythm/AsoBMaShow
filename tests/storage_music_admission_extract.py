@@ -14,6 +14,7 @@ methods = '\n'.join(extract(source, signature) for signature in (
     'bool MusicPlayerService::PlayPrevious(',
     'bool MusicPlayerService::Resume(',
     'bool MusicPlayerService::StartPlaybackAsync(',
+    'bool MusicPlayerService::StartPlaybackAsyncAdmitted(',
 ))
 a.output.parent.mkdir(parents=True, exist_ok=True)
 a.output.write_text((a.root / 'tests/storage_music_admission_fixture.cpp').read_text().replace('METHODS', methods))

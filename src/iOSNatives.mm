@@ -5116,17 +5116,12 @@ bool LoadIOSNativeMusicFile(const std::string &filePath,
                           object:item
                            queue:nil
                       usingBlock:^(NSNotification *) {
-                        bool finishedCurrentItem = false;
                         @synchronized(IOSNativeMusicLock()) {
-                          finishedCurrentItem =
-                              gIOSNativeMusicPlayer.currentItem == item;
-                          if (finishedCurrentItem) {
+                          if (gIOSNativeMusicPlayer.currentItem == item) {
                             UpdateIOSNativeMusicNowPlayingInfoLocked();
+                            native_music_player::NotifyControlEvent(
+                                native_music_player::ControlEvent::Finished);
                           }
-                        }
-                        if (finishedCurrentItem) {
-                          native_music_player::NotifyControlEvent(
-                              native_music_player::ControlEvent::Finished);
                         }
                       }];
       gIOSNativeMusicMetadata = metadata;

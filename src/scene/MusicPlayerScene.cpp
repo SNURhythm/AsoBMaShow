@@ -3659,9 +3659,13 @@ void MusicPlayerScene::clearPlaylist() {
   pendingClearPlaylistId = 0;
 
   if (isNowPlayingPlaylistId(selectedPlaylistId)) {
-    std::string ignoredStatus;
-    context.musicPlayer.Stop(ignoredStatus);
-    replaceNowPlaying({}, -1, i18n::tr("music_player.playlist.cleared_now_playing.message"));
+    std::string error;
+    if (context.musicPlayer.ClearQueue(error)) {
+      refreshActiveQueueList(true);
+      setStatus(i18n::tr("music_player.playlist.cleared_now_playing.message"));
+    } else {
+      setStatus(error);
+    }
     refreshUi();
     return;
   }
@@ -3926,6 +3930,11 @@ void MusicPlayerScene::togglePlayback() {
     context.musicPlayer.Pause(status);
   } else if (playback.loaded) {
     context.musicPlayer.Resume(status);
+  } else if (queueTracks.empty() &&
+             (activeTab == MusicPlayerTab::Player ||
+              (activeTab == MusicPlayerTab::Playlists && isNowPlayingPlaylistId(selectedPlaylistId)))) {
+    setStatus(i18n::tr("music_player.playlist.now_playing_empty.message"));
+    return;
   } else if (selectedQueueIndex >= 0 &&
              selectedQueueIndex < static_cast<int>(queueTracks.size())) {
     playSelectedQueueTrack();

@@ -28,6 +28,12 @@ PreparedMusic PrepareMusicForPlayback(const bms_parser::ChartMeta &, std::atomic
 namespace native_music_player {
 namespace {
 PlaybackState playback;
+bool failUnload = false;
+std::atomic_uint64_t epoch{0}, mediaRevision{0};
+std::mutex eventsMutex;
+std::vector<ControlMessage> events;
+std::condition_variable eventReady;
+bool suspendDrain = false, draining = false;
 QueueMetadata published;
 }
 bool IsSupported() { return true; }
@@ -42,12 +48,35 @@ bool LoadStream(std::shared_ptr<music_stream::Source>, const TrackMetadata &, st
 bool Play(std::string &) { return playback.playing = playback.loaded; }
 bool Pause(std::string &) { playback.playing = false; return true; }
 bool Stop(std::string &error) { return Pause(error); }
-bool Unload(std::string &) { playback = {}; return true; }
+bool Unload(std::string &error) {
+  if (failUnload) { error = "synthetic unload failure"; return false; }
+  playback = {};
+  return true;
+}
 bool Seek(long long, std::string &) { return true; }
 bool SetPlaybackRate(audio::PlaybackRate, std::string &) { return true; }
 PlaybackState GetState() { return playback; }
-void SetControlEventsEnabled(bool) {}
-std::vector<ControlEvent> DrainControlEvents() { return {}; }
+void SetControlEventsEnabled(bool) {
+  std::lock_guard lock(eventsMutex);
+  ++epoch;
+  events.clear();
+  eventReady.notify_all();
+}
+void InvalidateFinishedEvents() { ++mediaRevision; }
+bool IsCurrentControlMessage(const ControlMessage &message) {
+  return message.epoch == epoch &&
+         (message.event != ControlEvent::Finished || message.mediaRevision == mediaRevision);
+}
+std::vector<ControlMessage> DrainControlEvents() {
+  std::unique_lock lock(eventsMutex);
+  auto drained = std::exchange(events, {});
+  if (!drained.empty() && suspendDrain) {
+    draining = true;
+    eventReady.notify_all();
+    eventReady.wait(lock, [] { return !suspendDrain; });
+  }
+  return drained;
+}
 std::vector<std::string> DrainPlaybackErrors() { return {}; }
 } // namespace native_music_player
 
@@ -122,6 +151,47 @@ void testMusicPlayerService(const std::filesystem::path &path,
   assert(count("SELECT count(*) FROM music_now_playing_items") == 5);
   exec("DROP TRIGGER reject_state");
   assert(service.Stop(error));
+  assert(service.Resume(error));
+  assert(service.PlaybackState().playing);
+  native_music_player::failUnload = true;
+  assert(!service.ClearQueue(error) && !error.empty());
+  assert(service.QueueSnapshot().tracks.size() == 5 && service.PlaybackState().loaded);
+  native_music_player::failUnload = false;
+  assert(service.ClearQueue(error));
+  assert(!service.PlaybackState().loaded && !service.Resume(error));
+  assert(service.QueueSnapshot().tracks.empty());
+  assert(count("SELECT count(*) FROM music_now_playing_items") == 0);
+
+  // Freeze a remote Next between dequeue and admission. A stop or timer
+  // expiration must close the gate before waiting for that callback.
+  for (bool timer : {false, true}) {
+    using namespace native_music_player;
+    using namespace std::chrono_literals;
+    service.SetNowPlaying({a, b});
+    assert(service.PlayCurrent(error));
+    std::unique_lock lock(eventsMutex);
+    const auto previousEpoch = epoch.load();
+    suspendDrain = true;
+    draining = false;
+    events.push_back({ControlEvent::Next, previousEpoch, mediaRevision});
+    assert(eventReady.wait_for(lock, 2s, [] { return draining; }));
+    std::jthread stop;
+    if (timer) {
+      assert(service.SetSleepTimer(1000, error));
+    } else {
+      stop = std::jthread([&] { assert(service.Stop(error)); });
+    }
+    assert(eventReady.wait_for(lock, 2s, [&] { return epoch > previousEpoch; }));
+    suspendDrain = false;
+    eventReady.notify_all();
+    assert(eventReady.wait_for(lock, 2s, [&] { return epoch > previousEpoch + 1; }));
+    lock.unlock();
+    if (stop.joinable()) stop.join();
+    assert(!service.PlaybackState().playing);
+    assert(service.QueueSnapshot().currentIndex == 0);
+    assert(service.Resume(error));
+    assert(service.ClearQueue(error));
+  }
 
   MusicTrackRecord available;
   available.representativeChart = meta;
