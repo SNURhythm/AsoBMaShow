@@ -7,17 +7,20 @@
 namespace storage_management {
 enum class StorageVisitMode { SizeOnly, Preflight };
 enum class StorageEntryKind { Regular, Directory, Symlink, Other };
-// Chart-only change time detects in-place writes even when mtime is restored.
+// File change time detects in-place writes even when mtime is restored.
 // Keep it separate from FileIdentity: transaction renames legitimately change it.
-using StorageChartChangeStamp = std::array<std::uint64_t, 2>;
-std::optional<StorageChartChangeStamp> ReadStorageChartChangeStamp(const std::filesystem::path &, std::string &);
+using StorageFileChangeStamp = std::array<std::uint64_t, 2>;
+std::optional<StorageFileChangeStamp> ReadStorageFileChangeStamp(const std::filesystem::path &, std::string &);
+inline auto ReadStorageChartChangeStamp(const std::filesystem::path &path, std::string &error) {
+  return ReadStorageFileChangeStamp(path, error);
+}
 struct StorageDirectoryEntry {
   std::filesystem::path name;
   StorageEntryKind kind = StorageEntryKind::Other;
   std::uint64_t bytes = 0;
   std::filesystem::perms permissions = std::filesystem::perms::unknown;
   std::optional<FileIdentity> identity;
-  std::optional<StorageChartChangeStamp> chartChange;
+  std::optional<StorageFileChangeStamp> fileChange;
 };
 struct StorageDirectoryStamp {
   std::uint64_t device = 0, fileId = 0;

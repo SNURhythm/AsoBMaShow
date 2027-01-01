@@ -21,6 +21,7 @@ public:
 private:
   bool CaptureCharts(const StorageDirectoryInventory &, Checkpoint, std::string &);
   bool LoadDescendants(Checkpoint, std::string &);
+  bool Unchanged(const std::filesystem::path &, const FileIdentity &, std::string &) const;
   bool CheckScopes(bool changingLocal, Checkpoint, std::string &) const;
   bool CheckEntries(const std::vector<StorageFileChange> &, Checkpoint, std::string &, StorageDirectoryStamp &) const;
   bool CheckChanges(const std::vector<StorageFileChange> &, Checkpoint, std::string &) const;

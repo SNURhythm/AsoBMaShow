@@ -606,6 +606,46 @@ void timestampPreservingChartEditsInvalidateEvidence() {
     }
   }
 }
+void timestampPreservingMediaEditsInvalidateEvidence() {
+  for (bool reuse : {false, true}) for (bool beforeLoad : {false, true}) for (bool spill : {false, true}) {
+    TempDirectory temp;
+    temp.write("charts/movie.mp4", "original");
+    if (reuse) temp.write("charts/movie.avi", "source");
+    const auto video = temp.root / "charts/movie.mp4";
+    auto input = request(video.parent_path());
+    if (!reuse) input.inventory.policy.bga = input.policy.bga = BgaAction::Delete;
+    auto review = BuildStoragePreflight(input.inventory);
+    std::string error;
+    const auto identity = ReadFileIdentity(video, error);
+    const auto edit = [&] {
+      std::fstream(video, std::ios::in | std::ios::out | std::ios::binary).put('X');
+      fs::last_write_time(video, identity->modified);
+      require(ReadFileIdentity(video, error) == identity, "same-size media edit restores the reviewed mtime and inode");
+    };
+    StorageDirectoryEvidence evidence(review.directories.at(video.parent_path()), review,
+        {.records = spill ? 0u : 100u, .scratchRoot = temp.root / "scratch"});
+    if (beforeLoad) {
+      edit();
+      require(!evidence.Load({}, error), "media edits invalidate reviewed directory fingerprints");
+      if (!reuse) {
+        input.preflight = std::move(review);
+        std::vector<std::string> events;
+        const auto report = StorageOptimizer(dependencies(temp, events)).Run(std::move(input));
+        require(report.skipped == 1 && !report.deleted && fs::exists(video), "a changed movie survives Apply");
+      }
+    } else {
+      require(evidence.Load({}, error), "reviewed media evidence loads");
+      const auto entry = evidence.Candidates().Next({}, error);
+      StorageDiagnostic reason;
+      const auto candidate = StorageCandidateForEntry(*entry, evidence.Directory(), input.policy, {}, reason);
+      require(candidate && candidate->reuseDestination == reuse && evidence.Candidate(*candidate, {}, error),
+          "unchanged source and retained destination are usable");
+      edit();
+      require(!evidence.Candidate(*candidate, {}, error) && !evidence.BeforeCommit(*candidate, {}, {}, error),
+          "a later source or retained destination edit blocks retirement");
+    }
+  }
+}
 void descendantChartEvidenceSharesOneSpillBudget() {
   TempDirectory temp;
   temp.write("charts/shared.wav", std::string(100, 'a'));
@@ -1038,6 +1078,7 @@ int main(int argc, char **argv) {
     subsetRefreshNeverEnumeratesAncestorSiblings();
     ancestorChartsStayProtectedWithoutBlockingIndependentRoots(); descendantChartsStayProtectedWithoutBlockingIndependentRoots();
     timestampPreservingChartEditsInvalidateEvidence();
+    timestampPreservingMediaEditsInvalidateEvidence();
     descendantChartEvidenceSharesOneSpillBudget();
     committedDeltasSurviveDetailLimitAndRetainedBackups();
     partialFailureAndAccounting(); revalidateAtTheActualCommitBoundary(); cleanupFailureAndFatalRecovery();

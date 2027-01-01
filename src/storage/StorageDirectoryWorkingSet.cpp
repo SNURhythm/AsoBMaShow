@@ -40,9 +40,9 @@ std::string payload(const StorageDirectoryEntry &entry) {
     number(bytes, std::bit_cast<std::uint64_t>(static_cast<std::int64_t>(seconds.count())));
     number(bytes, nanos.count());
   }
-  number(bytes, entry.chartChange.has_value());
-  number(bytes, entry.chartChange ? (*entry.chartChange)[0] : 0);
-  number(bytes, entry.chartChange ? (*entry.chartChange)[1] : 0);
+  number(bytes, entry.fileChange.has_value());
+  number(bytes, entry.fileChange ? (*entry.fileChange)[0] : 0);
+  number(bytes, entry.fileChange ? (*entry.fileChange)[1] : 0);
   return bytes;
 }
 StorageDirectoryEntry decode(sqlite3_stmt *statement) {
@@ -68,7 +68,7 @@ StorageDirectoryEntry decode(sqlite3_stmt *statement) {
             std::chrono::duration_cast<fs::file_time_type::duration>(nanos)),
         .device = read(32), .fileId = read(40)};
   }
-  if (read(size - 24)) entry.chartChange = StorageChartChangeStamp{read(size - 16), read(size - 8)};
+  if (read(size - 24)) entry.fileChange = StorageFileChangeStamp{read(size - 16), read(size - 8)};
   return entry;
 }
 bool validName(const fs::path &path) {

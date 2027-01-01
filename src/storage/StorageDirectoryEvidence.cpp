@@ -130,26 +130,31 @@ bool StorageDirectoryEvidence::CheckScopes(bool changingLocal, Checkpoint check,
   }
   std::string chartError;
   if (!charts_->Visit(check, [&](const auto &entry) {
-    if (!entry.identity || !entry.chartChange) { chartError = "Chart identity cannot be verified"; return false; }
+    if (!entry.identity || !entry.fileChange) { chartError = "Chart identity cannot be verified"; return false; }
     if (metrics_) ++metrics_->chartChecks;
     const auto path = chartPath(entry.name);
     if (!path) { chartError = "Chart path cannot be verified"; return false; }
     const auto scope = preflight_.directories.find(path->parent_path());
     if (scope == preflight_.directories.end()) { chartError = "Chart scope cannot be verified"; return false; }
     const auto current = ReadFileIdentity(*path, chartError, boundaries(scope->second));
-    if (!current || *current != *entry.identity || ReadStorageChartChangeStamp(*path, chartError) != entry.chartChange) {
+    if (!current || *current != *entry.identity || ReadStorageFileChangeStamp(*path, chartError) != entry.fileChange) {
       chartError = "Chart changed since preflight"; return false;
     }
     return true;
   }, error)) { if (!chartError.empty()) error = chartError; return false; }
   return true;
 }
+bool StorageDirectoryEvidence::Unchanged(const fs::path &path, const FileIdentity &identity, std::string &error) const {
+  const auto reviewed = directory_->Find(path.filename(), error);
+  return reviewed && reviewed->identity == identity && reviewed->fileChange &&
+      ReadFileIdentity(path, error, boundaries(summary_)) == reviewed->identity &&
+      ReadStorageFileChangeStamp(path, error) == reviewed->fileChange;
+}
 bool StorageDirectoryEvidence::Candidate(const AssetCandidate &asset, Checkpoint check, std::string &error) const {
   if (!CheckScopes(false, check, error)) return false;
-  const auto identity = ReadFileIdentity(asset.source, error, boundaries(summary_));
-  if (!identity || *identity != asset.identity) { error = "Source changed since preflight"; return false; }
+  if (!Unchanged(asset.source, asset.identity, error)) { error = "Source changed since preflight"; return false; }
   if (asset.reuseDestination && (!asset.existingDestinationIdentity ||
-      ReadFileIdentity(asset.destination, error, boundaries(summary_)) != asset.existingDestinationIdentity)) {
+      !Unchanged(asset.destination, *asset.existingDestinationIdentity, error))) {
     error = "Existing destination changed since preflight"; return false;
   }
   return true;
@@ -188,8 +193,12 @@ bool StorageDirectoryEvidence::BeforeCommit(const AssetCandidate &asset, const s
   error.clear();
   if (asset.source.parent_path() != summary_.directory || !CheckScopes(true, check, error)) return false;
   const bool sourceChanged = std::ranges::any_of(owned, [&](const auto &change) { return change.path == asset.source; });
-  if (!sourceChanged && ReadFileIdentity(asset.source, error, boundaries(summary_)) != std::optional(asset.identity)) {
+  if (!sourceChanged && !Unchanged(asset.source, asset.identity, error)) {
     error = "Source changed before commit"; return false;
+  }
+  if (asset.reuseDestination && (!asset.existingDestinationIdentity ||
+      !Unchanged(asset.destination, *asset.existingDestinationIdentity, error))) {
+    error = "Existing destination changed before commit"; return false;
   }
   return CheckChanges(owned, std::move(check), error);
 }
@@ -226,8 +235,9 @@ bool StorageDirectoryEvidence::ApplyChanges(const std::vector<StorageFileChange>
     if (change.after) {
       std::error_code ec; const auto permissions = fs::status(change.path, ec).permissions();
       if (ec) { error = ec.message(); return false; }
-      if (!directory_->Set({.name = change.path.filename(), .kind = StorageEntryKind::Regular,
-          .bytes = change.after->bytes, .permissions = permissions, .identity = change.after}, error)) return false;
+      const auto stamp = ReadStorageFileChangeStamp(change.path, error);
+      if (!stamp || !directory_->Set({.name = change.path.filename(), .kind = StorageEntryKind::Regular,
+          .bytes = change.after->bytes, .permissions = permissions, .identity = change.after, .fileChange = stamp}, error)) return false;
     } else if (!directory_->Remove(change.path.filename(), error)) return false;
   }
   return ReadStorageDirectoryStamp(summary_.directory, summary_.accessRoot, summary_.stamp, error);
