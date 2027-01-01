@@ -158,9 +158,12 @@ attachment(const ModernReplayPathReservation &reservation, char hash = 'c') {
                            replay::BeatorajaReplayCodec::kCodecVersion}};
 }
 
+result_persistence::ModernChartResult verifiedResult(int suffix);
+
 void testLegacyLightAssistMigrationPreservesAuthenticatedResults() {
   TemporaryDirectory temporary;
   const auto path = temporary.path / "replay.db";
+  const auto earlier = verifiedResult(90);
   auto legacy = result(91);
   legacy.score.clearType = 150;
   legacy.resultFingerprint = result_persistence::modernResultFingerprint(legacy);
@@ -178,6 +181,8 @@ void testLegacyLightAssistMigrationPreservesAuthenticatedResults() {
   {
     ReplayRepository repository(path);
     assert(repository.EnsureSchema());
+    assert(repository.StageModernChartResult(earlier, snapshot(earlier), std::nullopt, {}).status ==
+           ModernChartStageStatus::Staged);
     const std::vector drafts{draft(*legacySnapshot)};
     const auto reserved=repository.ReserveModernReplayPath(legacy.attemptId,legacy.score.chartSha256,legacy.playedAtUnixMillis);
     assert(reserved.reservation);
@@ -222,7 +227,7 @@ void testLegacyLightAssistMigrationPreservesAuthenticatedResults() {
   auto db = openDatabase(path);
   assert(queryInt(db.get(), "PRAGMA user_version") == ReplayRepository::kCurrentSchemaVersion);
   assert(queryInt(db.get(), "SELECT lamp_rank FROM ir_remote_scores") == 50);
-  assert(queryInt(db.get(), "SELECT clear_type FROM modern_chart_results") == 150);
+  assert(queryInt(db.get(), "SELECT clear_type FROM modern_chart_results ORDER BY id DESC LIMIT 1") == 150);
   testflight166::preserved(expected,testflight166::snapshot(db.get()));
   const auto pending=upgraded.LoadPendingModernChartScore(legacy.attemptId);
   assert(pending.status==result_persistence::PendingReadStatus::Found && !pending.value->gaugeEvidence.recorded);
@@ -240,6 +245,34 @@ void testLegacyLightAssistMigrationPreservesAuthenticatedResults() {
   const auto rows=testflight166::snapshot(db.get());
   assert(upgraded.EnsureSchema());
   assert(testflight166::snapshot(db.get())==rows);
+
+  // A hidden newest play must not strand an older, eligible upload on the
+  // next page. Both rows predate the derived candidate summary table.
+  constexpr auto origin = "https://boku.tachi.ac";
+  const auto newest = upgraded.LoadIrReconciliationCandidates("tachi", origin, {}, 1);
+  assert(newest.candidates.size() == 1 && !newest.omittedRows &&
+         newest.candidates.front().attemptId == legacy.attemptId &&
+         newest.candidates.front().lampRank == kClearTypeLightAssistedEasyClearRank &&
+         !newest.candidates.front().eligible && newest.nextBeforeModernChartResultId);
+  const auto oldest = upgraded.LoadIrReconciliationCandidates(
+      "tachi", origin, newest.nextBeforeModernChartResultId, 1);
+  assert(oldest.candidates.size() == 1 && !oldest.omittedRows &&
+         oldest.candidates.front().attemptId == earlier.attemptId &&
+         oldest.candidates.front().eligible && !oldest.nextBeforeModernChartResultId);
+  const auto hidden = upgraded.ListIrUploadCandidateSummaries("tachi", origin, {}, 1);
+  assert(hidden.candidates.empty() && !hidden.omittedRows &&
+         hidden.nextBeforeModernChartResultId == newest.nextBeforeModernChartResultId);
+  const auto visible = upgraded.ListIrUploadCandidateSummaries(
+      "tachi", origin, hidden.nextBeforeModernChartResultId, 1);
+  assert(visible.candidates.size() == 1 && !visible.omittedRows &&
+         visible.candidates.front().result.attemptId == earlier.attemptId &&
+         !visible.nextBeforeModernChartResultId);
+  const auto saved = upgraded.LoadModernIrSubmissionSnapshot(legacy.attemptId);
+  assert(saved.status == ModernIrSnapshotReadStatus::Loaded && saved.snapshot == legacySnapshot);
+  const auto afterReads = testflight166::snapshot(db.get());
+  for (const auto table : {"modern_chart_results", "modern_replay_files",
+                           "ir_submission_snapshots", "ir_submission_receipts", "ir_outbox"})
+    assert(afterReads.at(table) == original.at(table));
 }
 
 void testCurrentVersionRemoteLampUpgrade() {
