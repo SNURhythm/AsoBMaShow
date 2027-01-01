@@ -36,6 +36,29 @@ int main() {
   assert(!editor.AwaitingAcknowledgment());
   assert(editor.ToggleAutomation(preferences) && preferences.afterDownload);
 
+  for (const auto *name : {"library.zip", "library.tar"}) {
+    const auto archive = std::filesystem::absolute(name);
+    auto root = group("root", "Root");
+    root.representativeChart.Folder = archive;
+    root.representativeChart.BmsPath = archive / "chart.bms";
+    auto nested = group("nested", "Nested");
+    nested.representativeChart.Folder = archive / "song";
+    nested.representativeChart.BmsPath = archive / "song/chart.bms";
+    const StorageGroupArchives archives{{"root", archive}, {"nested", archive}};
+    const auto selected = StorageFolderForTrack(root, archives);
+    assert(selected.path == archive && selected.sourceKind == StorageSourceKind::Archive && !selected.writableLocal);
+    assert(StorageFolderForTrack(root, {}).sourceKind == StorageSourceKind::Local);
+    StorageGroupSelection selection;
+    selection.SetGroups({root, nested});
+    selection.Toggle(root);
+    assert(IncludeStorageArchiveDescendants({root, nested}, archives, selection));
+    assert(selection.Count() == 2 && !IncludeStorageArchiveDescendants({root, nested}, archives, selection));
+    root.representativeChart.Folder.clear();
+    assert(StorageFolderForTrack(root, archives).chartPathFallback);
+    selection.Toggle(root);
+    assert(!IncludeStorageArchiveDescendants({root, nested}, archives, selection) && selection.Count() == 1);
+  }
+
   auto a = group("folder-a", "Alpha");
   auto b = group("folder-b", "Beta");
   auto child = a;

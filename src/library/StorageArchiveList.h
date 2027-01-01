@@ -1,10 +1,15 @@
 #pragma once
 #include "GroupedChartListModel.h"
+#include "../storage/ChartResourceInventory.h"
 #include <functional>
 #include <optional>
 
 // Archive identity comes from library paths, without opening archive contents.
 using StorageGroupArchives = std::map<std::string, std::filesystem::path>;
+storage_management::FolderSelection StorageFolderForTrack(
+    const music_playlist::MusicTrack &, const StorageGroupArchives &);
+bool IncludeStorageArchiveDescendants(const std::vector<music_playlist::MusicTrack> &groups,
+    const StorageGroupArchives &, StorageGroupSelection &);
 using StorageArchiveSizeLookup = std::function<std::optional<std::uint64_t>(
     const std::filesystem::path &archive, const std::string &groupId)>;
 struct StorageArchiveRow {

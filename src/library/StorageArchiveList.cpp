@@ -1,6 +1,41 @@
 #include "StorageArchiveList.h"
+#include "../path.h"
 #include <algorithm>
 
+storage_management::FolderSelection StorageFolderForTrack(
+    const music_playlist::MusicTrack &track, const StorageGroupArchives &archives) {
+  using storage_management::StorageSourceKind;
+  const auto &meta = track.representativeChart;
+  const bool fallback = meta.Folder.empty();
+  const auto &path = fallback ? meta.BmsPath : meta.Folder;
+  // The header map resolves both Folder and BmsPath. For a root chart only
+  // the latter is a virtual path and the folder is the container itself.
+  if (archives.contains(track.groupId))
+    return {track.groupId, path, false, fallback, StorageSourceKind::Archive};
+  const auto name = fspath_to_utf8(path);
+  const bool local = path.is_absolute() && !name.starts_with("@androidtree@") && !name.starts_with("content:");
+  return {track.groupId, path, local, fallback, local ? StorageSourceKind::Local : StorageSourceKind::Unsupported};
+}
+bool IncludeStorageArchiveDescendants(const std::vector<music_playlist::MusicTrack> &groups,
+    const StorageGroupArchives &archives, StorageGroupSelection &selection) {
+  std::set<std::filesystem::path> whole;
+  for (const auto &track : groups) {
+    if (!selection.Contains(track.groupId)) continue;
+    const auto found = archives.find(track.groupId);
+    if (found == archives.end()) continue;
+    const auto &meta = track.representativeChart;
+    const auto folder = meta.Folder.empty() ? meta.BmsPath.parent_path() : meta.Folder;
+    if (folder.lexically_normal() == found->second) whole.insert(found->second);
+  }
+  if (whole.empty()) return false;
+  const auto previous = selection.Count();
+  for (const auto &track : groups) {
+    const auto found = archives.find(track.groupId);
+    if (found != archives.end() && whole.contains(found->second) && !selection.Contains(track.groupId))
+      selection.Toggle(track);
+  }
+  return previous != selection.Count();
+}
 unsigned StorageArchiveRow::IndentLevel() const {
   return archiveHeader ? 0 : (!archivePath.empty() ? 1 : 0) + (track.expandedChart && !songLeader ? 1 : 0);
 }

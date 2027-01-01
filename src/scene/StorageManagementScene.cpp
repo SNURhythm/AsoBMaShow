@@ -312,16 +312,7 @@ InventoryRequest StorageManagementScene::RequestFor(const std::vector<Track> &tr
 #if TARGET_OS_ANDROID || TARGET_OS_IOS || TARGET_OS_SIMULATOR
   request.scanAccessRoot = privateRoot;
 #endif
-  for (const auto &track : tracks) {
-    const auto &meta = track.representativeChart;
-    const bool fallback = meta.Folder.empty();
-    const auto path = fallback ? meta.BmsPath : meta.Folder;
-    const auto name = fspath_to_utf8(path);
-    const bool local = path.is_absolute() && !archive_file::isVirtualPath(path) &&
-        !name.starts_with("@androidtree@") && !name.starts_with("content:");
-    request.groups.push_back({track.groupId, path, local, fallback, local ? StorageSourceKind::Local :
-        archive_file::isVirtualPath(path) ? StorageSourceKind::Archive : StorageSourceKind::Unsupported});
-  }
+  for (const auto &track : tracks) request.groups.push_back(StorageFolderForTrack(track, groupArchives_));
   return request;
 }
 void StorageManagementScene::ReloadGroups(bool invalidateAll) {
@@ -483,7 +474,10 @@ void StorageManagementScene::RefreshRows() {
 }
 void StorageManagementScene::ReviewOrApply() {
   if (shownTask_.running || (measuring_ && measuringSelection_) || selection_.Count() == 0 || IsNoOp(policy_)) return;
-  if (!preflight_) { Measure(true); return; }
+  if (!preflight_) {
+    if (IncludeStorageArchiveDescendants(groups_, groupArchives_, selection_)) RefreshRows();
+    Measure(true); return;
+  }
   if (!preflight_->complete || preflight_->eligibleCount == 0 || !context.storageTask) return;
   auto request = OptimizationRequest{.inventory = preflight_->request, .policy = policy_, .preflight = std::move(preflight_)};
   for (const auto &[id, row] : measurements_) request.measurementBaselines.push_back(row);
