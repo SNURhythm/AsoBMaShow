@@ -4458,7 +4458,7 @@ void GamePlayScene::updateWhileBackgrounded() {
   // A long late window can outlast the skin margin in fallback play too.
   // A recorded attempt ends with its own events, even if it ended early.
   sourcePlaytimeElapsed = sourcePlaytimeElapsed &&
-      (state->stagePassedNotes >= chart->Meta.TotalNotes ||
+      (options.practiceSession || state->stagePassedNotes >= chart->Meta.TotalNotes ||
        (isReplayPlayback() ? replayEventCursor == options.replayData->events.size()
                            : state->passedMeasureCount == chart->Measures.size()));
   if (!gaugeFailed() &&
@@ -7746,7 +7746,8 @@ void GamePlayScene::update(float dt) {
   const bool sourcePlaytimeElapsed =
       (resultDelaySkipRequested && canSkipResultDelay()) ||
       (playtimeMillis.has_value() &&
-       (realtimeAtFrameStart || state->stagePassedNotes >= chart->Meta.TotalNotes ||
+       (realtimeAtFrameStart || options.practiceSession ||
+        state->stagePassedNotes >= chart->Meta.TotalNotes ||
         (isReplayPlayback() ? replayEventCursor == options.replayData->events.size()
                             : state->passedMeasureCount == chart->Measures.size())) &&
        skin::beatorajaGameplayStateFinished(gameplayTimeMicros,
