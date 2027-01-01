@@ -101,8 +101,11 @@ struct Player {
   float GetOutputLevel() const { return state.playing ? 0.4F : 0; }
   audio::Spectrum GetOutputSpectrum() const { return {0.4F}; }
 };
+struct PreviewBus { float master = 1; };
 struct FilePlayer {
-  explicit FilePlayer(void *, std::filesystem::path, bool analyze = false) : analyze(analyze) {}
+  explicit FilePlayer(PreviewBus *bus, std::filesystem::path, bool analyze = false)
+      : bus(bus), analyze(analyze) {}
+  PreviewBus *bus;
   bool analyze;
   bool available = false, playing = false;
   float gain = 1;
@@ -115,8 +118,8 @@ struct FilePlayer {
     return playing = available;
   }
   void stopCurrent() { playing = false; }
-  float outputLevel() const { return playing && analyze ? gain * 0.6F : 0; }
-  audio::Spectrum outputSpectrum() const { return {playing && analyze ? gain * 0.8F : 0}; }
+  float outputLevel() const { return playing && analyze ? bus->master * gain * 0.6F : 0; }
+  audio::Spectrum outputSpectrum() const { return {playing && analyze ? bus->master * gain * 0.8F : 0}; }
 };
 using MusicSelectPreviewFilePlayer = FilePlayer;
 struct Visuals {
@@ -176,7 +179,8 @@ struct Scene {
       State runtimeState() const { return {{"", 44100, 64}}; }
     } applicationAudio;
     Visuals jukebox;
-    Visuals &systemAudio() { return jukebox; }
+    PreviewBus bus;
+    PreviewBus &systemAudio() { return bus; }
     struct Settings {
       audio::ChartPreviewMode chartPreviewMode = audio::ChartPreviewMode::Highlight;
       bool chartPreviewFallbackHighlight = true;
@@ -262,10 +266,16 @@ int main() {
       require(modes.chartDetailsView_->level == 0, "old file audio cannot pulse the next selection");
       modes.selectedChartRecord->meta.BmsPath = "chart.bms";
       for (const float master : {0.0F, 0.25F}) {
-        modes.context.settings.audioVideo.audio.masterVolume = master;
+        modes.context.bus.master = modes.context.settings.audioVideo.audio.masterVolume = master;
         modes.process({.meta = {.BmsPath = "chart.bms", .Preview = "preview.ogg"}}, cancelled);
-        require(modes.previewFilePlayer_->playing && modes.previewFilePlayer_->gain == master,
-                "authored preview must obey master volume, including mute");
+        modes.updateGlow(0.016F);
+        require(modes.previewFilePlayer_->playing && modes.previewFilePlayer_->gain == 1 &&
+                    modes.chartDetailsView_->level == master * 0.6F,
+                "authored preview must obey the live master once, including mute");
+        modes.context.bus.master = 1;
+        modes.updateGlow(0.016F);
+        require(modes.chartDetailsView_->level == 0.6F && modes.chartDetailsView_->spectrum[0] == 0.8F,
+                "unmuting the preview bus needs no new file play request");
       }
       modes.stopPlayback();
       require(!modes.previewFilePlayer_->playing, "handoff stops the authored preview");
