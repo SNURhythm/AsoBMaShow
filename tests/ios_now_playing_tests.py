@@ -23,6 +23,64 @@ def method(source, signature):
 
 @unittest.skipUnless(sys.platform == "darwin", "requires host Foundation")
 class IOSNowPlayingTests(unittest.TestCase):
+    def test_artwork_downsamples_and_invalidates_on_replacement(self):
+        source = (ROOT / "src/iOSNatives.mm").read_text()
+        artwork = method(source, "UIImage *IOSNativeMusicArtworkLocked(")
+        fixture = r'''
+#import <Foundation/Foundation.h>
+#import <ImageIO/ImageIO.h>
+#import <CoreGraphics/CoreGraphics.h>
+#include <cassert>
+#include <sys/stat.h>
+@interface UIImage : NSObject
+@property size_t width;
+@end
+@implementation UIImage
++ (instancetype)imageWithCGImage:(CGImageRef)source {
+    UIImage *image = [UIImage new];
+    image.width = CGImageGetWidth(source);
+    return image;
+}
+@end
+ARTWORK
+int main() {
+  @autoreleasepool {
+    NSString *path = @"cover.png";
+    auto write = ^(size_t side) {
+      CGColorSpaceRef space = CGColorSpaceCreateDeviceGray();
+      CGContextRef pixels = CGBitmapContextCreate(nullptr, side, side, 8, 0, space, kCGImageAlphaNone);
+      CGColorSpaceRelease(space);
+      CGImageRef image = CGBitmapContextCreateImage(pixels);
+      CGContextRelease(pixels);
+      NSURL *url = [NSURL fileURLWithPath:path];
+      CGImageDestinationRef output = CGImageDestinationCreateWithURL(
+          (__bridge CFURLRef)url, CFSTR("public.png"), 1, nullptr);
+      CGImageDestinationAddImage(output, image, nullptr);
+      assert(CGImageDestinationFinalize(output));
+      CFRelease(output);
+      CGImageRelease(image);
+    };
+    write(4096);
+    UIImage *first = IOSNativeMusicArtworkLocked(path);
+    assert(first.width > 0 && first.width <= 384);
+    assert(IOSNativeMusicArtworkLocked(path) == first);
+    write(100);
+    UIImage *second = IOSNativeMusicArtworkLocked(path);
+    assert(second != first && second.width == 100);
+    assert(IOSNativeMusicArtworkLocked(nil) == nil);
+  }
+}
+'''.replace("ARTWORK", artwork)
+        with tempfile.TemporaryDirectory() as tmp:
+            mm = Path(tmp) / "artwork.mm"
+            mm.write_text(fixture)
+            executable = Path(tmp) / "test"
+            FixtureCompiler.from_environment().build(
+                [mm], executable, tmp, compile_options=["-fobjc-arc", "-fblocks"],
+                link_options=["-framework", "Foundation", "-framework", "ImageIO",
+                              "-framework", "CoreGraphics"])
+            subprocess.run([executable], cwd=tmp, check=True)
+
     def test_stream_completion_and_failure_pause_the_audio_engine(self):
         stream = (ROOT / "src/audio/IOSMusicStream.mm").read_text()
         run = method(stream, "void Run()")

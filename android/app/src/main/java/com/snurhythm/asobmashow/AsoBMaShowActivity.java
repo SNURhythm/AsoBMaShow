@@ -12,7 +12,6 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -316,6 +315,8 @@ public class AsoBMaShowActivity extends SDLActivity {
     private String nativeMusicAlbum = "";
     private String nativeMusicArtworkPath = "";
     private Bitmap nativeMusicArtwork;
+    private boolean nativeMusicMetadataDirty = true, nativeMusicQueueDirty = true;
+    private long publishedDurationMs = -1;
     private long nativeMusicDurationMicros = 0;
     private float nativeMusicPlaybackRate = 1.0f;
     private boolean nativeMusicTimeStretch = false;
@@ -1731,6 +1732,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                 nativeMusicAlbum = metadataLine(lines, 2, "");
                 nativeMusicArtworkPath = metadataLine(lines, 3, "");
                 nativeMusicArtwork = decodeNativeMusicArtwork(nativeMusicArtworkPath);
+                nativeMusicMetadataDirty = true;
                 nativeMusicDurationMicros = durationMicros;
                 ensureNativeMusicSessionLocked();
                 updateNativeMusicSessionLocked(false, false);
@@ -1763,6 +1765,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                 nativeMusicAlbum = metadataLine(metadataLines, 2, "");
                 nativeMusicArtworkPath = metadataLine(metadataLines, 3, "");
                 nativeMusicArtwork = decodeNativeMusicArtwork(nativeMusicArtworkPath);
+                nativeMusicMetadataDirty = true;
                 player.setOnCompletionListener(ignored -> {
                     synchronized (nativeMusicLock) {
                         if (nativeMusicPlayer != player) return;
@@ -1799,6 +1802,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                 nativeMusicAlbum = metadataLine(metadataLines, 2, "");
                 nativeMusicArtworkPath = metadataLine(metadataLines, 3, "");
                 nativeMusicArtwork = decodeNativeMusicArtwork(nativeMusicArtworkPath);
+                nativeMusicMetadataDirty = true;
                 if (durationMicros > 0) {
                     nativeMusicDurationMicros = durationMicros;
                 }
@@ -1873,6 +1877,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                                 : queueTitle.trim();
                 nativeMusicQueue.clear();
                 nativeMusicQueue.addAll(nextQueue);
+                nativeMusicQueueDirty = true;
                 nativeMusicActiveQueueItemId = NATIVE_MUSIC_UNKNOWN_QUEUE_ID;
                 if (currentIndex >= 0 && currentIndex < nativeMusicQueue.size()) {
                     nativeMusicActiveQueueItemId =
@@ -2003,7 +2008,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                         (positionMicros / 1000000L) * AndroidMusicStream.SAMPLE_RATE
                         + (positionMicros % 1000000L) * AndroidMusicStream.SAMPLE_RATE / 1000000L);
                 else nativeMusicPlayer.seekTo(positionMicros / 1000L, MediaPlayer.SEEK_CLOSEST);
-                updateNativeMusicSessionLocked(isNativeMusicPlayingLocked());
+                updateNativeMusicSessionLocked(isNativeMusicPlayingLocked(), false);
                 return "OK";
             } catch (Exception e) {
                 return ERROR_PREFIX + messageForException(e, "Could not seek music.");
@@ -2228,6 +2233,7 @@ public class AsoBMaShowActivity extends SDLActivity {
             return;
         }
         nativeMusicSession = new MediaSession(this, "AsoBMaShowMusic");
+        nativeMusicMetadataDirty = nativeMusicQueueDirty = true;
         nativeMusicSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
                 | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         nativeMusicSession.setCallback(new MediaSession.Callback() {
@@ -2347,28 +2353,38 @@ public class AsoBMaShowActivity extends SDLActivity {
             }
         }
 
-        MediaMetadata.Builder metadata = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, nativeMusicTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, nativeMusicArtist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, nativeMusicAlbum)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs);
-        if (nativeMusicArtwork != null) {
-            metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, nativeMusicArtwork);
-            metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, nativeMusicArtwork);
-        }
-        nativeMusicSession.setMetadata(metadata.build());
-        if (nativeMusicQueue.isEmpty()) {
-            nativeMusicSession.setQueue(null);
-            nativeMusicSession.setQueueTitle(null);
-        } else {
-            nativeMusicSession.setQueue(new ArrayList<>(nativeMusicQueue));
-            nativeMusicSession.setQueueTitle(nativeMusicQueueTitle);
-        }
-
+        publishNativeMusicContentLocked(durationMs);
         updateNativeMusicPlaybackStateLocked(playing, positionMs);
         nativeMusicSession.setActive(hasNativeMusicLocked());
         if (updateService) {
             updateNativeMusicForegroundServiceLocked(playing);
+        }
+    }
+
+    private void publishNativeMusicContentLocked(long durationMs) {
+        if (nativeMusicMetadataDirty || durationMs != publishedDurationMs) {
+            MediaMetadata.Builder metadata = new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, nativeMusicTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, nativeMusicArtist)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, nativeMusicAlbum)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs);
+            if (nativeMusicArtwork != null) {
+                metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, nativeMusicArtwork);
+                metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, nativeMusicArtwork);
+            }
+            nativeMusicSession.setMetadata(metadata.build());
+            publishedDurationMs = durationMs;
+            nativeMusicMetadataDirty = false;
+        }
+        if (nativeMusicQueueDirty) {
+            if (nativeMusicQueue.isEmpty()) {
+                nativeMusicSession.setQueue(null);
+                nativeMusicSession.setQueueTitle(null);
+            } else {
+                nativeMusicSession.setQueue(new ArrayList<>(nativeMusicQueue));
+                nativeMusicSession.setQueueTitle(nativeMusicQueueTitle);
+            }
+            nativeMusicQueueDirty = false;
         }
     }
 
@@ -2481,8 +2497,10 @@ public class AsoBMaShowActivity extends SDLActivity {
         nativeMusicAlbum = "";
         nativeMusicArtworkPath = "";
         nativeMusicArtwork = null;
+        nativeMusicMetadataDirty = true;
         if (preserveSession) return;
         nativeMusicQueueTitle = "";
+        nativeMusicQueueDirty = true;
         nativeMusicQueue.clear();
         nativeMusicActiveQueueItemId = NATIVE_MUSIC_UNKNOWN_QUEUE_ID;
         if (nativeMusicSession != null) {
@@ -2498,14 +2516,7 @@ public class AsoBMaShowActivity extends SDLActivity {
     }
 
     private Bitmap decodeNativeMusicArtwork(String pathText) {
-        if (pathText == null || pathText.trim().isEmpty()) {
-            return null;
-        }
-        try {
-            return BitmapFactory.decodeFile(pathText);
-        } catch (Exception ignored) {
-            return null;
-        }
+        return NativeMusicArtwork.load(pathText);
     }
 
     private String messageForException(Exception e, String fallback) {

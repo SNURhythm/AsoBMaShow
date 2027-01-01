@@ -36,6 +36,7 @@ class AndroidNativeMusicFocusTests(unittest.TestCase):
             "public String loadNativeMusicStream(",
             "public String playNativeMusic()",
             "public String applyNativeMusicIntent()",
+            "private void publishNativeMusicContentLocked(",
             "public String pauseNativeMusic()",
             "public String stopNativeMusic()",
             "private void ensureNativeMusicSessionLocked()",
@@ -55,6 +56,8 @@ class AndroidNativeMusicFocusTests(unittest.TestCase):
                            "private String nonEmpty(", "private void sendTransportAction(",
                            "private void updateNotification()", "private PendingIntent serviceIntent("]
         fixture = (ROOT / "tests/java/AndroidNativeMusicFocusFixture.java").read_text()
+        artwork = (ROOT / "android/app/src/main/java/com/snurhythm/asobmashow/NativeMusicArtwork.java").read_text()
+        fixture = fixture.replace("// ARTWORK", "static " + method(artwork, "final class NativeMusicArtwork"))
         fixture = fixture.replace("// ACTIVITY_METHODS", "\n".join(method(source, s) for s in signatures))
         constants = service[service.index("    public static final String ACTION_UPDATE"):service.index("    private static final String CHANNEL_ID")]
         fixture = fixture.replace("// SERVICE_METHODS", constants + "\n".join(method(service, s) for s in service_methods))
@@ -72,6 +75,9 @@ class AndroidNativeMusicFocusTests(unittest.TestCase):
                                  "AndroidNativeMusicFocusFixture", name],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_bounded_artwork_and_session_publication(self):
+        self.run_case("artwork")
 
     def test_pause_survives_prepared_stream_until_user_resumes(self):
         self.run_case("remote-preparing")

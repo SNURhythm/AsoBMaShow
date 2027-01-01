@@ -11,7 +11,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.os.Build;
@@ -285,14 +284,7 @@ public class AsoBMaShowMusicService extends Service {
     }
 
     private Bitmap decodeArtwork() {
-        if (artworkPath == null || artworkPath.trim().isEmpty()) {
-            return null;
-        }
-        try {
-            return BitmapFactory.decodeFile(artworkPath);
-        } catch (Exception ignored) {
-            return null;
-        }
+        return NativeMusicArtwork.load(artworkPath);
     }
 
     private void createNotificationChannel() {

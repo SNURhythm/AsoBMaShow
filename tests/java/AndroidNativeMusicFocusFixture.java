@@ -110,7 +110,51 @@ public class AndroidNativeMusicFocusFixture {
             return new PendingIntent(intent);
         }
     }
+    static class StructStat {
+        long st_dev, st_ino, st_size;
+        Long st_mtim = 0L, st_ctim = 0L;
+    }
+    static class Os {
+        static long version;
+        static StructStat stat(String path) {
+            StructStat value = new StructStat();
+            value.st_ino = version;
+            return value;
+        }
+    }
+    static class Bitmap {}
+    static class BitmapFactory {
+        static int reads;
+        static class Options {
+            int outWidth, outHeight, inSampleSize;
+            boolean inJustDecodeBounds, inScaled;
+        }
+        static Bitmap decodeFile(String path, Options options) {
+            if (options.inJustDecodeBounds) {
+                options.outWidth = options.outHeight = 4096;
+                return null;
+            }
+            assert 4096 / options.inSampleSize <= 384;
+            ++reads;
+            return new Bitmap();
+        }
+    }
+    // ARTWORK
+    static class MediaMetadata {
+        static final String METADATA_KEY_TITLE = "", METADATA_KEY_ARTIST = "", METADATA_KEY_ALBUM = "",
+                METADATA_KEY_DURATION = "", METADATA_KEY_ART = "", METADATA_KEY_ALBUM_ART = "";
+        static class Builder {
+            Builder putString(String key, String value) { return this; }
+            Builder putBitmap(String key, Object value) { return this; }
+            Builder putLong(String key, long value) { return this; }
+            MediaMetadata build() { return new MediaMetadata(); }
+        }
+    }
     static class MediaSession {
+        int metadata, queues;
+        void setMetadata(MediaMetadata data) { ++metadata; }
+        void setQueue(ArrayList<String> items) { ++queues; }
+        void setQueueTitle(String title) {}
         static final int FLAG_HANDLES_MEDIA_BUTTONS = 1, FLAG_HANDLES_TRANSPORT_CONTROLS = 2;
         static class Token { MediaSession session; Token(MediaSession value) { session = value; } }
         static class Callback {
@@ -192,6 +236,8 @@ public class AndroidNativeMusicFocusFixture {
     String nativeMusicTitle = "AsoBMaShow", nativeMusicArtist = "AsoBMaShow", nativeMusicAlbum = "",
             nativeMusicArtworkPath = "", nativeMusicQueueTitle = "";
     Object nativeMusicArtwork;
+    boolean nativeMusicMetadataDirty = true, nativeMusicQueueDirty = true;
+    long publishedDurationMs = -1;
     ArrayList<String> nativeMusicQueue = new ArrayList<>();
     long nativeMusicActiveQueueItemId = -1;
     boolean serviceActive, failMetadata;
@@ -280,6 +326,21 @@ public class AndroidNativeMusicFocusFixture {
                 assert !a.service.foreground && !player.playing && !a.nativeMusicHasFocus;
             }
             switch (args[0]) {
+            case "artwork":
+                a.ensureNativeMusicSessionLocked();
+                a.nativeMusicQueue.add("first");
+                a.nativeMusicArtwork = NativeMusicArtwork.load("cover");
+                int before = BitmapFactory.reads;
+                for (int i = 0; i < 100; ++i) a.publishNativeMusicContentLocked(1000);
+                assert a.nativeMusicSession.metadata == 1 && a.nativeMusicSession.queues == 1;
+                assert NativeMusicArtwork.load("cover") == a.nativeMusicArtwork && BitmapFactory.reads == before;
+                ++Os.version;
+                assert NativeMusicArtwork.load("cover") != a.nativeMusicArtwork && BitmapFactory.reads == before + 1;
+                a.nativeMusicSession = null;
+                a.ensureNativeMusicSessionLocked();
+                a.publishNativeMusicContentLocked(1000);
+                assert a.nativeMusicSession.metadata == 1 && a.nativeMusicSession.queues == 1;
+                break;
             case "remote-preparing":
                 assert a.applyNativeMusicIntent().equals("OK");
                 drain();

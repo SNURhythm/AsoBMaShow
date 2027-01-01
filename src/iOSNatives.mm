@@ -18,6 +18,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
 #include <Foundation/Foundation.h>
+#include <ImageIO/ImageIO.h>
 #include <MediaPlayer/MediaPlayer.h>
 #include <Photos/Photos.h>
 #include <QuartzCore/CAMetalLayer.h>
@@ -559,6 +560,45 @@ void PublishIOSNativeMusicNowPlayingInfoLocked(NSDictionary *info, bool playing)
   });
 }
 
+// The platform lock guards this one-item cache. Avoid decoding a full-size
+// cover or reopening its image source on every elapsed-time publication.
+UIImage *IOSNativeMusicArtworkLocked(NSString *path) {
+  static NSString *cachedPath = nil;
+  static UIImage *cachedImage = nil;
+  static struct stat cachedStat{};
+  struct stat identity{};
+  if (path.length == 0 || ::stat(path.fileSystemRepresentation, &identity) != 0) {
+    cachedPath = nil;
+    cachedImage = nil;
+    return nil;
+  }
+  if ([cachedPath isEqualToString:path] && cachedStat.st_dev == identity.st_dev &&
+      cachedStat.st_ino == identity.st_ino && cachedStat.st_size == identity.st_size &&
+      cachedStat.st_mtimespec.tv_sec == identity.st_mtimespec.tv_sec &&
+      cachedStat.st_mtimespec.tv_nsec == identity.st_mtimespec.tv_nsec &&
+      cachedStat.st_ctimespec.tv_sec == identity.st_ctimespec.tv_sec &&
+      cachedStat.st_ctimespec.tv_nsec == identity.st_ctimespec.tv_nsec) {
+    return cachedImage;
+  }
+  NSURL *url = [NSURL fileURLWithPath:path];
+  auto source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, nullptr);
+  if (!source) return nil;
+  NSDictionary *options = @{
+    (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+    (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+    (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @384,
+  };
+  CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(
+      source, 0, (__bridge CFDictionaryRef)options);
+  CFRelease(source);
+  if (!thumbnail) return nil;
+  cachedImage = [UIImage imageWithCGImage:thumbnail];
+  CGImageRelease(thumbnail);
+  cachedPath = [path copy];
+  cachedStat = identity;
+  return cachedImage;
+}
+
 void UpdateIOSNativeMusicNowPlayingInfoLocked() {
   @autoreleasepool {
     if (gIOSNativeMusicPlayer == nil && !gIOSNativeMusicStream) {
@@ -582,20 +622,17 @@ void UpdateIOSNativeMusicNowPlayingInfoLocked() {
     if (album != nil && album.length > 0) {
       info[MPMediaItemPropertyAlbumTitle] = album;
     }
-    if (artworkPath != nil && artworkPath.length > 0) {
-      UIImage *artworkImage = [UIImage imageWithContentsOfFile:artworkPath];
-      if (artworkImage != nil) {
-        MPMediaItemArtwork *artwork =
-            [[MPMediaItemArtwork alloc]
-                initWithBoundsSize:artworkImage.size
-                     requestHandler:^UIImage *(CGSize size) {
-                       (void)size;
-                       return artworkImage;
-                     }];
-        info[MPMediaItemPropertyArtwork] = artwork;
-      }
+    UIImage *artworkImage = IOSNativeMusicArtworkLocked(artworkPath);
+    if (artworkImage != nil) {
+      MPMediaItemArtwork *artwork =
+          [[MPMediaItemArtwork alloc]
+              initWithBoundsSize:artworkImage.size
+                   requestHandler:^UIImage *(CGSize size) {
+                     (void)size;
+                     return artworkImage;
+                   }];
+      info[MPMediaItemPropertyArtwork] = artwork;
     }
-
     const long long durationMicros = IOSNativeMusicDurationMicrosLocked();
     // The engine has no AVPlayerItem from which the system can infer a finite
     // audio item. Keep its seekable metadata explicit, including while buffering.
