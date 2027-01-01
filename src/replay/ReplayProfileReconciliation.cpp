@@ -11,13 +11,27 @@ ReplayFileReconciliationReport reconcileProfileReplayFiles(
     ReplayFileStore store(repository.GetResolvedProfileRoot());
     ReplayFileReconciler reconciler({
         .listTombstones =
-            [&repository] {
-              return loadAgreedModernReplayTombstoneInventory(repository);
+            [&repository, &store] {
+              auto inventory = loadAgreedModernReplayTombstoneInventory(
+                  repository, [&store](const auto &entry) {
+                    return store.cleanupCandidate(entry.cleanupMetadata()) !=
+                           ReplayCleanupCandidate::Absent;
+                  });
+              for (auto &entry : inventory.entries) {
+                // Older tombstones have no recorded manual-cleanup flag.
+                if (store.cleanupCandidate(entry.cleanupMetadata()) ==
+                    ReplayCleanupCandidate::Oversized)
+                  entry.cleanup.manualOnly = true;
+              }
+              return inventory;
             },
         .removeTombstonedEntryIfMatches =
             [&store](const ReplayFileMetadata &metadata,
                      std::string &diagnostic) {
-              return store.removeIfMatches(metadata, diagnostic);
+              bool removed = false;
+              const bool success = store.removeObservedIfMatches(
+                  metadata, diagnostic, &removed);
+              return TombstoneRemoval(success, removed);
             },
         .removeStaleTemporaryFiles =
             [&store](auto cutoff) { store.removeStaleTemporaryFiles(cutoff); },

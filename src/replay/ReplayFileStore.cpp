@@ -447,6 +447,12 @@ ReplayFileInspection inspectFileAtPath(const std::filesystem::path &path,
     outcome.diagnostic = "Unable to read replay size: " + error.message();
     return outcome;
   }
+  if (size > limits.maxCompressedBytes) {
+    outcome.state = ReplayFileState::Corrupt;
+    outcome.diagnostic = "Replay exceeds the size limit. Check manually: " +
+                         metadata.relativePath.generic_string();
+    return outcome;
+  }
   const bool sizeMatches = size == metadata.compressedSize;
   std::string checksumError;
   const auto checksum =
@@ -1026,6 +1032,31 @@ ReplayFileSnapshotOutcome ReplayFileStore::stageVerifiedSnapshot(
   return outcome;
 }
 
+ReplayCleanupCandidate ReplayFileStore::cleanupCandidate(
+    const ReplayFileMetadata &metadata) const {
+  std::string diagnostic;
+  // Let the normal validation path surface unsafe or inaccessible entries.
+  if (!canonicalObservedMetadata(metadata, limits_, diagnostic))
+    return ReplayCleanupCandidate::Present;
+  std::filesystem::path directory;
+  ReplayFileState absent = ReplayFileState::IoFailure;
+  if (!existingReplayDirectory(profileRoot_, directory, absent, diagnostic))
+    return absent == ReplayFileState::Missing ? ReplayCleanupCandidate::Absent
+                                              : ReplayCleanupCandidate::Present;
+  if (entryKind(removalDirectoryFor(directory, metadata), diagnostic) != EntryKind::Missing)
+    return ReplayCleanupCandidate::Present;
+  const auto path = profileRoot_ / metadata.relativePath;
+  const auto kind = entryKind(path, diagnostic);
+  if (kind == EntryKind::Missing) return ReplayCleanupCandidate::Absent;
+  if (kind == EntryKind::Regular) {
+    std::error_code error;
+    const auto size = std::filesystem::file_size(path, error);
+    if (!error && size > limits_.maxCompressedBytes)
+      return ReplayCleanupCandidate::Oversized;
+  }
+  return ReplayCleanupCandidate::Present;
+}
+
 bool ReplayFileStore::removeIfMatches(const ReplayFileMetadata &metadata,
                                       std::string &diagnostic) const {
   diagnostic.clear();
@@ -1036,7 +1067,9 @@ bool ReplayFileStore::removeIfMatches(const ReplayFileMetadata &metadata,
 }
 
 bool ReplayFileStore::removeObservedIfMatches(
-    const ReplayFileMetadata &metadata, std::string &diagnostic) const {
+    const ReplayFileMetadata &metadata, std::string &diagnostic,
+    bool *removed) const {
+  if (removed) *removed = false;
   diagnostic.clear();
   if (!canonicalObservedMetadata(metadata, limits_, diagnostic)) {
     return false;
@@ -1059,6 +1092,12 @@ bool ReplayFileStore::removeObservedIfMatches(
 
   auto quarantineKind = entryKind(quarantineDirectory, diagnostic);
   if (quarantineKind == EntryKind::Missing) {
+    const auto kind = entryKind(finalPath, diagnostic);
+    if (kind == EntryKind::Missing) return true;
+    if (kind != EntryKind::Regular) {
+      if (diagnostic.empty()) diagnostic = "Replay cleanup target is unsafe";
+      return false;
+    }
     std::error_code createError;
     if (!std::filesystem::create_directory(quarantineDirectory, createError) ||
         createError) {
@@ -1140,8 +1179,10 @@ bool ReplayFileStore::removeObservedIfMatches(
     }
     return false;
   }
-  return removeEntryAndSync(quarantinePath, quarantineDirectory, diagnostic) &&
-         removeEmptyDirectoryAndSync(quarantineDirectory, replayDirectory,
+  if (!removeEntryAndSync(quarantinePath, quarantineDirectory, diagnostic))
+    return false;
+  if (removed) *removed = true;
+  return removeEmptyDirectoryAndSync(quarantineDirectory, replayDirectory,
                                      diagnostic);
 }
 

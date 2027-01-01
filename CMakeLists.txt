@@ -3095,6 +3095,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         src/replay/ReplayFileActionService.cpp
         src/replay/ReplayFileReconciler.cpp
         src/replay/ReplayReferenceAgreement.cpp
+        src/replay/ReplayProfileReconciliation.cpp
         src/replay/ReplayProfileInventory.cpp
         src/replay/ReplayFileLifecycle.cpp
         src/replay/ReplayFileStore.cpp

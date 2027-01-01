@@ -321,16 +321,31 @@ enum class ModernReplayFileMutationStatus {
   IntegrityConflict,
 };
 
+// Keep deletion-time observations separate from the original replay facts.
+// With no evidence, old tombstones can only authorize the original bytes.
+struct ModernReplayCleanupEvidence {
+  std::optional<replay::ReplayFileMetadata> observed;
+  bool manualOnly = false;
+
+  bool operator==(const ModernReplayCleanupEvidence &) const = default;
+};
+
 struct ModernReplayFileMutationOutcome {
   ModernReplayFileMutationStatus status =
       ModernReplayFileMutationStatus::StorageFailure;
   std::string diagnostic;
+  ModernReplayCleanupEvidence cleanup;
 };
 
 struct ModernReplayFileInventoryEntry {
   ModernReplayOwnerKind owner = ModernReplayOwnerKind::ChartResult;
   std::string attemptId;
   ModernReplayFileReference reference;
+  ModernReplayCleanupEvidence cleanup;
+
+  const replay::ReplayFileMetadata &cleanupMetadata() const {
+    return cleanup.observed ? *cleanup.observed : reference.metadata;
+  }
 
   bool operator==(const ModernReplayFileInventoryEntry &) const = default;
 };
@@ -595,7 +610,8 @@ public:
   ModernReplayFileMutationOutcome
   MarkModernReplayFileUserDeleted(ModernReplayOwnerKind owner,
                                   std::string_view attemptId,
-                                  const ModernReplayFileReference &expected);
+                                  const ModernReplayFileReference &expected,
+                                  const ModernReplayCleanupEvidence &cleanup = {});
   ModernReplayFileInventoryOutcome ListModernReplayFileReferences();
   ModernReplayFileInventoryOutcome
   FindModernReplayFileReference(const replay::ReplayPathIdentity &slot);

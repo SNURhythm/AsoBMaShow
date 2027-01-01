@@ -12,9 +12,17 @@
 
 namespace replay {
 
+struct TombstoneRemoval {
+  // The file can disappear between the inventory scan and the cleanup lease.
+  TombstoneRemoval(bool success) : success(success), removed(success) {}
+  TombstoneRemoval(bool success, bool removed) : success(success), removed(removed) {}
+  bool success;
+  bool removed;
+};
+
 struct ReplayFileReconcilerDependencies {
   std::function<ModernReplayFileInventoryOutcome()> listTombstones;
-  std::function<bool(const ReplayFileMetadata &, std::string &)>
+  std::function<TombstoneRemoval(const ReplayFileMetadata &, std::string &)>
       removeTombstonedEntryIfMatches;
   std::function<void(std::chrono::system_clock::time_point)>
       removeStaleTemporaryFiles;
@@ -38,6 +46,7 @@ struct ReplayFileReconciliationReport {
   std::size_t attachedReservationsFound = 0;
   std::size_t unassociatedFilesRemoved = 0;
   std::size_t reservationsReleased = 0;
+  std::vector<std::string> manualCleanup;
   std::vector<std::string> failures;
 };
 

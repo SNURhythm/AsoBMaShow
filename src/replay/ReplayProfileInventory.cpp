@@ -79,10 +79,16 @@ loadAgreedModernReplayFileInventory(ReplayRepository &repository) noexcept {
 
 ModernReplayFileInventoryOutcome
 loadAgreedModernReplayTombstoneInventory(
-    ReplayRepository &repository) noexcept {
+    ReplayRepository &repository,
+    const std::function<bool(const ModernReplayFileInventoryEntry &)> &candidate) noexcept {
   try {
-    return validateAgreedInventory(
-        repository, repository.ListUserDeletedModernReplayFileReferences());
+    auto inventory = repository.ListUserDeletedModernReplayFileReferences();
+    if (candidate && inventory.status == ModernReplayFileInventoryStatus::Loaded) {
+      std::erase_if(inventory.entries, [&](const auto &entry) {
+        return !candidate(entry);
+      });
+    }
+    return validateAgreedInventory(repository, std::move(inventory));
   } catch (...) {
     return {.status = ModernReplayFileInventoryStatus::StorageFailure,
             .diagnostic = "Replay tombstone ownership inventory failed"};

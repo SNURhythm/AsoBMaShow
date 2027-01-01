@@ -52,6 +52,12 @@ ReplayFileReconciliationReport ReplayFileReconciler::reconcile(
         continue;
       }
       ++report.tombstonesFound;
+      if (entry.cleanup.manualOnly) {
+        report.manualCleanup.push_back(
+            "Replay could not be verified. Check manually: " +
+            entry.reference.metadata.relativePath.generic_string());
+        continue;
+      }
       if (!dependencies_.removeTombstonedEntryIfMatches) {
         report.failures.emplace_back(
             "replay tombstone cleanup is unavailable");
@@ -59,11 +65,10 @@ ReplayFileReconciliationReport ReplayFileReconciler::reconcile(
       }
       std::string diagnostic;
       try {
-        if (dependencies_.removeTombstonedEntryIfMatches(
-                entry.reference.metadata, diagnostic)) {
-          ++report.filesRemoved;
-          continue;
-        }
+        const auto outcome = dependencies_.removeTombstonedEntryIfMatches(
+            entry.cleanupMetadata(), diagnostic);
+        if (outcome.removed) ++report.filesRemoved;
+        if (outcome.success) continue;
       } catch (...) {
         diagnostic = "replay tombstone cleanup failed";
       }

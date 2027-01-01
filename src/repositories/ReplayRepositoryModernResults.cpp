@@ -186,6 +186,38 @@ bool validStoredAttachment(const ModernReplayFileAttachment &attachment,
   return true;
 }
 
+bool validCleanupEvidence(const ModernReplayFileReference &reference,
+                          const ModernReplayCleanupEvidence &cleanup) {
+  if (!cleanup.observed) return true;
+  const auto &observed = *cleanup.observed;
+  return !cleanup.manualOnly &&
+         observed.relativePath == reference.metadata.relativePath &&
+         observed.codecVersion == reference.metadata.codecVersion &&
+         replay::isCanonicalLowerHex(observed.sha256, 64) &&
+         observed.compressedSize <= replay::kReplayLimits.maxCompressedBytes;
+}
+
+bool readCleanupEvidence(sqlite3_stmt *statement, int column,
+                         const ModernReplayFileReference &reference,
+                         ModernReplayCleanupEvidence &cleanup) {
+  if (sqlite3_column_type(statement, column) == SQLITE_NULL) return true;
+  if (sqlite3_column_type(statement, column) != SQLITE_TEXT ||
+      sqliteColumnString(statement, column) !=
+          reference.metadata.relativePath.generic_string()) return false;
+  if (sqlite3_column_type(statement, column + 1) == SQLITE_NULL &&
+      sqlite3_column_type(statement, column + 2) == SQLITE_NULL) {
+    cleanup.manualOnly = true;
+    return true;
+  }
+  if (sqlite3_column_type(statement, column + 1) != SQLITE_TEXT ||
+      sqlite3_column_type(statement, column + 2) != SQLITE_INTEGER) return false;
+  cleanup.observed = reference.metadata;
+  cleanup.observed->sha256 = sqliteColumnString(statement, column + 1);
+  cleanup.observed->compressedSize =
+      static_cast<std::uint64_t>(sqlite3_column_int64(statement, column + 2));
+  return validCleanupEvidence(reference, cleanup);
+}
+
 bool validCurrentAttachment(const ModernReplayFileAttachment &attachment,
                             std::string &diagnostic) {
   if (!validStoredAttachment(attachment, diagnostic)) {
@@ -3046,13 +3078,14 @@ ReplayRepository::AcknowledgePendingModernCourseScore(
 
 ModernReplayFileMutationOutcome ReplayRepository::MarkModernReplayFileUserDeleted(
     ModernReplayOwnerKind owner, std::string_view attemptId,
-    const ModernReplayFileReference &expected) {
+    const ModernReplayFileReference &expected,
+    const ModernReplayCleanupEvidence &cleanup) {
   profile_database_activity::WriteGuard writeGuard;
   ModernReplayFileAttachment attachment{.identity = expected.identity,
                                         .metadata = expected.metadata};
   std::string diagnostic;
   if (!uuid::isCanonicalLowerV4(attemptId) || expected.id <= 0 ||
-      expected.resultId <= 0 ||
+      expected.resultId <= 0 || !validCleanupEvidence(expected, cleanup) ||
       !validStoredAttachment(attachment, diagnostic)) {
     return {.status = ModernReplayFileMutationStatus::Invalid,
             .diagnostic = diagnostic.empty()
@@ -3064,6 +3097,23 @@ ModernReplayFileMutationOutcome ReplayRepository::MarkModernReplayFileUserDelete
   if (!EnsureSessionDatabaseLocked()) {
     return {.status = ModernReplayFileMutationStatus::StorageFailure,
             .diagnostic = "replay storage is unavailable"};
+  }
+  // Install the optional cleanup journal on first use. The tombstone and
+  // its observation must survive a crash together, before any file move.
+  std::string error;
+  SqliteTransactionHandle transaction(
+      impl_->sessionDatabase, "BEGIN IMMEDIATE TRANSACTION", error);
+  if (!transaction.active() ||
+      sqlite3_exec(
+          impl_->sessionDatabase,
+          "CREATE TABLE IF NOT EXISTS modern_replay_cleanup("
+          "file_id INTEGER PRIMARY KEY REFERENCES modern_replay_files(id) ON DELETE CASCADE,"
+          "relative_path TEXT NOT NULL,observed_sha256 TEXT,observed_size INTEGER,"
+          "CHECK((observed_sha256 IS NULL AND observed_size IS NULL) OR "
+          "(observed_sha256 IS NOT NULL AND observed_size IS NOT NULL AND observed_size>=0)))",
+          nullptr, nullptr, nullptr) != SQLITE_OK) {
+    return {.status = ModernReplayFileMutationStatus::StorageFailure,
+            .diagnostic = "could not open replay cleanup journal"};
   }
   const bool course = owner == ModernReplayOwnerKind::CourseResult;
   const std::string ownerColumn = course ? "modern_course_result_id"
@@ -3105,12 +3155,35 @@ ModernReplayFileMutationOutcome ReplayRepository::MarkModernReplayFileUserDelete
             .diagnostic = "could not mark modern replay as user-deleted"};
   }
   if (sqlite3_changes(impl_->sessionDatabase) == 1) {
-    return {.status = ModernReplayFileMutationStatus::Changed};
+    if (cleanup.manualOnly ||
+        (cleanup.observed && *cleanup.observed != expected.metadata)) {
+      SqliteStatementHandle journal;
+      if (prepareSqliteStatement(
+              impl_->sessionDatabase,
+              "INSERT INTO modern_replay_cleanup(file_id,relative_path,"
+              "observed_sha256,observed_size) VALUES(?,?,?,?)", journal) != SQLITE_OK ||
+          sqlite3_bind_int64(journal.get(), 1, expected.id) != SQLITE_OK ||
+          !bindText(journal.get(), 2, expected.metadata.relativePath.generic_string()) ||
+          (cleanup.observed &&
+           (!bindText(journal.get(), 3, cleanup.observed->sha256) ||
+            sqlite3_bind_int64(journal.get(), 4, static_cast<sqlite3_int64>(
+                cleanup.observed->compressedSize)) != SQLITE_OK)) ||
+          sqlite3_step(journal.get()) != SQLITE_DONE) {
+        return {.status = ModernReplayFileMutationStatus::StorageFailure,
+                .diagnostic = "could not journal the selected replay bytes"};
+      }
+    }
+    if (!transaction.commit(error)) {
+      return {.status = ModernReplayFileMutationStatus::StorageFailure,
+              .diagnostic = "could not commit replay deletion"};
+    }
+    return {.status = ModernReplayFileMutationStatus::Changed, .cleanup = cleanup};
   }
 
   SqliteStatementHandle exact;
   const std::string exactSql =
-      "SELECT f.user_deleted FROM modern_replay_files f WHERE " +
+      "SELECT f.user_deleted,d.relative_path,d.observed_sha256,d.observed_size "
+      "FROM modern_replay_files f LEFT JOIN modern_replay_cleanup d ON d.file_id=f.id WHERE " +
       exactPredicate;
   if (prepareSqliteStatement(impl_->sessionDatabase, exactSql, exact) !=
           SQLITE_OK ||
@@ -3121,9 +3194,15 @@ ModernReplayFileMutationOutcome ReplayRepository::MarkModernReplayFileUserDelete
   const int exactStep = sqlite3_step(exact.get());
   if (exactStep == SQLITE_ROW && sqlite3_column_type(exact.get(), 0) ==
                                      SQLITE_INTEGER &&
-      sqlite3_column_int(exact.get(), 0) == 1 &&
-      sqlite3_step(exact.get()) == SQLITE_DONE) {
-    return {.status = ModernReplayFileMutationStatus::AlreadyChanged};
+      sqlite3_column_int(exact.get(), 0) == 1) {
+    ModernReplayCleanupEvidence recorded;
+    if (!readCleanupEvidence(exact.get(), 1, expected, recorded) ||
+        sqlite3_step(exact.get()) != SQLITE_DONE) {
+      return {.status = ModernReplayFileMutationStatus::IntegrityConflict,
+              .diagnostic = "recorded replay cleanup identity is inconsistent"};
+    }
+    return {.status = ModernReplayFileMutationStatus::AlreadyChanged,
+            .cleanup = std::move(recorded)};
   }
   if (exactStep != SQLITE_DONE && exactStep != SQLITE_ROW) {
     return {.status = ModernReplayFileMutationStatus::StorageFailure,
@@ -3176,16 +3255,32 @@ ReplayRepository::ListModernReplayFileReferences(
     return {.status = ModernReplayFileInventoryStatus::StorageFailure,
             .diagnostic = "replay storage is unavailable"};
   }
+  // Existing profiles may never have requested a cleanup observation.
+  bool withCleanup = false;
+  if (userDeletedOnly) {
+    SqliteStatementHandle exists;
+    if (prepareSqliteStatement(impl_->sessionDatabase,
+          "SELECT count(*) FROM sqlite_master WHERE name='modern_replay_cleanup'",
+          exists) != SQLITE_OK || sqlite3_step(exists.get()) != SQLITE_ROW) {
+      return {.status = ModernReplayFileInventoryStatus::StorageFailure,
+              .diagnostic = "could not inspect replay cleanup journal"};
+    }
+    withCleanup = sqlite3_column_int(exists.get(), 0) != 0;
+  }
   SqliteStatementHandle statement;
   std::string query =
       "SELECT f.id,CASE WHEN f.modern_chart_result_id IS NOT NULL THEN 0 ELSE 1 END,"
       "COALESCE(f.modern_chart_result_id,f.modern_course_result_id),"
       "COALESCE(c.attempt_id,k.attempt_id),f.stem,f.history_index,"
       "f.relative_path,f.content_sha256,f.compressed_size,f.codec_version,"
-      "f.user_deleted FROM modern_replay_files f "
+      "f.user_deleted";
+  if (withCleanup) query += ",d.relative_path,d.observed_sha256,d.observed_size";
+  query +=
+      " FROM modern_replay_files f "
       "LEFT JOIN modern_chart_results c ON c.id=f.modern_chart_result_id "
-      "LEFT JOIN modern_course_results k ON k.id=f.modern_course_result_id "
-      "WHERE ";
+      "LEFT JOIN modern_course_results k ON k.id=f.modern_course_result_id ";
+  if (withCleanup) query += "LEFT JOIN modern_replay_cleanup d ON d.file_id=f.id ";
+  query += "WHERE ";
   query += slot ? "f.relative_path=?" : userDeletedOnly ? "f.user_deleted=1" : "1";
   query += " ORDER BY f.id";
   if (prepareSqliteStatement(impl_->sessionDatabase, query.c_str(), statement) !=
@@ -3244,6 +3339,11 @@ ReplayRepository::ListModernReplayFileReferences(
               .diagnostic = validation.empty()
                                 ? "modern replay inventory is inconsistent"
                                 : std::move(validation)};
+    }
+    if (withCleanup && !readCleanupEvidence(
+            statement.get(), 11, entry.reference, entry.cleanup)) {
+      return {.status = ModernReplayFileInventoryStatus::IntegrityConflict,
+              .diagnostic = "replay cleanup journal is inconsistent"};
     }
     // Different course stems can map to the same relative path. A slot
     // requires the complete identity, even if a replacement file exists.

@@ -46,6 +46,7 @@ struct ReplayFileActionOutcome {
   ReplayFileActionState state = ReplayFileActionState::Invalid;
   bool changed = false;
   bool cleanupPending = false;
+  bool manualCleanup = false;
   std::optional<ReplaySharePreparation> share;
   std::string diagnostic;
 };

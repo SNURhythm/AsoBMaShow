@@ -2,6 +2,8 @@
 
 #include "../repositories/ReplayRepository.h"
 
+#include <functional>
+
 namespace replay {
 
 enum class ModernReplayReservationCommitState {
@@ -35,7 +37,8 @@ loadAgreedModernReplayFileInventory(ReplayRepository &repository) noexcept;
 // exact result/reference agreement as complete profile inventories.
 [[nodiscard]] ModernReplayFileInventoryOutcome
 loadAgreedModernReplayTombstoneInventory(
-    ReplayRepository &repository) noexcept;
+    ReplayRepository &repository,
+    const std::function<bool(const ModernReplayFileInventoryEntry &)> &candidate = {}) noexcept;
 
 // Classifies only durable path reservations, consulting both result owners so
 // restart cleanup never removes a final file whose attachment committed even

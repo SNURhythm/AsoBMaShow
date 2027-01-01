@@ -766,6 +766,126 @@ void testInteractiveDeletionPreservesReplacementAfterInspection() {
   assert(preserved == "replacement replay bytes");
 }
 
+void testCleanupEvidenceIsCommittedWithTheDeletion() {
+  TemporaryDirectory temporary;
+  const auto database = temporary.path / "replays.db";
+  ReplayRepository repository(database);
+  assert(repository.EnsureSchema());
+  replay::ReplayFileStore store(temporary.path);
+  replay::ReplayFileActionService actions(repository, store);
+  const auto first = installResult(repository, store, 1, 'a');
+  assert(actions.remove({.attemptId = first.result.attemptId}).changed);
+  const auto second = installResult(repository, store, 2, 'b');
+  const auto path = temporary.path / second.reference.metadata.relativePath;
+  std::ofstream(path) << "damaged";
+  sqlite3 *db = nullptr;
+  assert(sqlite3_open(database.string().c_str(), &db) == SQLITE_OK);
+  assert(sqlite3_exec(db, "CREATE TRIGGER reject_cleanup BEFORE INSERT ON "
+                          "modern_replay_cleanup BEGIN SELECT RAISE(ABORT,'fault'); END",
+                      nullptr, nullptr, nullptr) == SQLITE_OK);
+  assert(sqlite3_close(db) == SQLITE_OK);
+  const auto removed = actions.remove({.attemptId = second.result.attemptId});
+  assert(!removed.changed && removed.state == replay::ReplayFileActionState::IoFailure &&
+         std::filesystem::exists(path));
+  const auto result = repository.LoadModernChartResultByAttempt(second.result.attemptId);
+  assert(result.record && result.record->replayFile &&
+         !result.record->replayFile->userDeleted);
+}
+
+void testReopenedCleanupUsesTheObservedOccupant() {
+  for (const auto &payload : {std::string("\x1f\x8b\x08\x01", 4),
+                              std::string("broken"), std::string()}) {
+    TemporaryDirectory temporary;
+    const auto database = temporary.path / "replays.db";
+    InstalledResult installed;
+    std::filesystem::path path;
+    {
+      ReplayRepository repository(database);
+      assert(repository.EnsureSchema());
+      replay::ReplayFileStore store(temporary.path);
+      installed = installResult(repository, store, 1, 'a');
+      path = temporary.path / installed.reference.metadata.relativePath;
+      std::ofstream(path, std::ios::binary | std::ios::trunc) << payload;
+      replay::ReplayFileStore interrupted(
+          temporary.path, {.failAt = [](std::string_view point) {
+            return point == "remove-after-quarantine";
+          }});
+      replay::ReplayFileActionService actions(repository, interrupted);
+      const auto deleted = actions.remove({
+          .owner = ModernReplayOwnerKind::ChartResult,
+          .attemptId = installed.result.attemptId});
+      assert(deleted.changed && deleted.cleanupPending && !std::filesystem::exists(path));
+    }
+
+    ReplayRepository reopened(database);
+    assert(reopened.EnsureSchema());
+    std::ofstream(path) << "replacement";
+    const auto cleanup = [&] {
+      return replay::reconcileProfileReplayFiles(
+          reopened, std::chrono::system_clock::now());
+    };
+    const auto first = cleanup();
+    assert(first.failures.empty() && first.filesRemoved == 1 &&
+           std::filesystem::file_size(path) == 11);
+    for (const auto &file : std::filesystem::recursive_directory_iterator(path.parent_path()))
+      assert(file.path().filename() != "owned.brd");
+    std::filesystem::remove(path);
+    const auto before = std::filesystem::last_write_time(path.parent_path());
+    const auto second = cleanup();
+    assert(second.failures.empty() && second.filesRemoved == 0 &&
+           second.referencesScanned == 0 &&
+           std::filesystem::last_write_time(path.parent_path()) == before);
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << payload;
+    assert(cleanup().filesRemoved == 1 && !std::filesystem::exists(path));
+    const auto result = reopened.LoadModernChartResultByAttempt(installed.result.attemptId);
+    assert(result.record && result.record->result == installed.result &&
+           result.record->replayFile->userDeleted &&
+           result.record->replayFile->metadata == installed.reference.metadata);
+  }
+}
+
+void testCleanupDoesNotRetryUnverifiableOversizedFiles() {
+  TemporaryDirectory temporary;
+  const auto database = temporary.path / "replays.db";
+  std::filesystem::path path;
+  {
+    ReplayRepository repository(database);
+    assert(repository.EnsureSchema());
+    replay::ReplayFileStore store(temporary.path);
+    const auto installed = installResult(repository, store, 1, 'b');
+    path = temporary.path / installed.reference.metadata.relativePath;
+    std::filesystem::resize_file(path, replay::kReplayLimits.maxCompressedBytes);
+    assert(store.inspect(installed.reference.metadata).observedMetadata);
+    std::filesystem::resize_file(path, replay::kReplayLimits.maxCompressedBytes + 1);
+    replay::ReplayFileActionService actions(repository, store);
+    const auto deleted = actions.remove({
+        .owner = ModernReplayOwnerKind::ChartResult,
+        .attemptId = installed.result.attemptId});
+    assert(deleted.changed && deleted.cleanupPending && deleted.manualCleanup &&
+           deleted.diagnostic.find(path.filename().string()) != std::string::npos);
+  }
+  ReplayRepository reopened(database);
+  assert(reopened.EnsureSchema());
+  const auto cleanup = [&] {
+    return replay::reconcileProfileReplayFiles(reopened, std::chrono::system_clock::now());
+  };
+  for (int i = 0; i < 2; ++i) {
+    const auto before = std::filesystem::last_write_time(path.parent_path());
+    const auto report = cleanup();
+    assert(report.failures.empty() && report.filesRemoved == 0 &&
+           report.manualCleanup.size() == 1 &&
+           std::filesystem::file_size(path) == replay::kReplayLimits.maxCompressedBytes + 1 &&
+           std::filesystem::last_write_time(path.parent_path()) == before);
+  }
+  // A path replacement after an unverifiable deletion must not inherit
+  // permission to remove even the originally recorded bytes.
+  std::ofstream(path, std::ios::binary | std::ios::trunc) << std::string("\x1f\x8b\x08\x01", 4);
+  assert(cleanup().manualCleanup.size() == 1 && std::filesystem::exists(path));
+  std::filesystem::remove(path);
+  const auto empty = cleanup();
+  assert(empty.failures.empty() && empty.manualCleanup.empty());
+}
+
 void testActionInspectionProjectsRecordCapabilitiesWithoutMaterialization() {
   using replay::ReplayFileActionState;
   using replay::ReplayState;
@@ -806,6 +926,9 @@ int main() {
   testRestartReconciliationReleasesPathOnlyReservationWithoutDeletingOccupant();
   testRestartTombstoneCleanupPreservesReplacementBytes();
   testInteractiveDeletionPreservesReplacementAfterInspection();
+  testCleanupEvidenceIsCommittedWithTheDeletion();
+  testReopenedCleanupUsesTheObservedOccupant();
+  testCleanupDoesNotRetryUnverifiableOversizedFiles();
   testActionInspectionProjectsRecordCapabilitiesWithoutMaterialization();
   return 0;
 }

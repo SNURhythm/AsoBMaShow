@@ -22,6 +22,8 @@ isPrivateReplayTemporaryFilename(std::string_view filename) noexcept;
 [[nodiscard]] bool
 isPrivateReplayShareDirectoryName(std::string_view filename) noexcept;
 
+enum class ReplayCleanupCandidate { Absent, Present, Oversized };
+
 enum class ReplayFileState {
   Available,
   Missing,
@@ -130,13 +132,18 @@ public:
   [[nodiscard]] ReplayFileSnapshotOutcome
   stageVerifiedSnapshot(const ReplayFileMetadata &metadata) const;
 
+  // A cheap existence check for startup. Never authorizes deletion.
+  [[nodiscard]] ReplayCleanupCandidate
+  cleanupCandidate(const ReplayFileMetadata &metadata) const;
+
   bool removeIfMatches(const ReplayFileMetadata &metadata,
                        std::string &diagnostic) const;
 
   // Action-time inspection can prove a zero-byte corrupt regular file even
   // though zero is never valid persisted replay metadata.
   bool removeObservedIfMatches(const ReplayFileMetadata &metadata,
-                               std::string &diagnostic) const;
+                               std::string &diagnostic,
+                               bool *removed = nullptr) const;
 
   bool removeReferencedEntry(const ReplayFileMetadata &metadata,
                              std::string &diagnostic) const;

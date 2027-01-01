@@ -221,7 +221,8 @@ ReplayFileActionService::remove(const ReplayFileActionRequest &request) {
     return inspected;
   }
   const auto mutation = repository_.MarkModernReplayFileUserDeleted(
-      resolved->owner, resolved->attemptId, resolved->reference);
+      resolved->owner, resolved->attemptId, resolved->reference,
+      {.observed = observedMetadata, .manualOnly = !observedMetadata});
   switch (mutation.status) {
   case ModernReplayFileMutationStatus::Changed:
     outcome.changed = true;
@@ -243,14 +244,24 @@ ReplayFileActionService::remove(const ReplayFileActionRequest &request) {
     return outcome;
   }
 
+  // Repeated requests use the evidence recorded by the winning deletion,
+  // even if a different file now occupies the original path.
+  const auto &cleanup = mutation.cleanup;
+  const auto &metadata = cleanup.observed ? *cleanup.observed
+                                          : resolved->reference.metadata;
   std::string cleanupDiagnostic;
-  const bool removed =
-      observedMetadata.has_value() &&
-      store_.removeObservedIfMatches(*observedMetadata, cleanupDiagnostic);
-  if (!observedMetadata && cleanupDiagnostic.empty()) {
-    cleanupDiagnostic =
-        "Replay cleanup is pending because the selected occupant could not "
-        "be proven.";
+  bool removed = false;
+  const auto candidate = store_.cleanupCandidate(metadata);
+  if (candidate == ReplayCleanupCandidate::Absent) {
+    removed = true;
+  } else if (cleanup.manualOnly || candidate == ReplayCleanupCandidate::Oversized) {
+    outcome.manualCleanup = true;
+    cleanupDiagnostic = candidate == ReplayCleanupCandidate::Oversized
+        ? "Replay exceeds the size limit. Check manually: "
+        : "Replay could not be verified. Check manually: ";
+    cleanupDiagnostic += metadata.relativePath.generic_string();
+  } else {
+    removed = store_.removeObservedIfMatches(metadata, cleanupDiagnostic);
   }
   outcome.state = ReplayFileActionState::UserDeleted;
   outcome.cleanupPending = !removed;

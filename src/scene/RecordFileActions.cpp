@@ -53,8 +53,10 @@ RecordFileActions::remove(const replay::ReplayFileActionRequest &request) {
   replay::ReplayFileActionService actions(repository_);
   const auto removed = actions.remove(request);
   if (removed.state == replay::ReplayFileActionState::UserDeleted) {
+    if (removed.manualCleanup)
+      return {.message = "Replay hidden. " + removed.diagnostic, .reloadRecords = true};
     return {.message = removed.cleanupPending
-                ? "Replay hidden; file cleanup will retry at startup."
+                ? "Replay hidden. File cleanup will retry at startup."
                 : "Replay file deleted. Result history was kept.",
             .reloadRecords = true};
   }
