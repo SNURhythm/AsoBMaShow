@@ -1107,13 +1107,14 @@ void testIrPageReusesLookupStatements() {
     assert(mismatched.status == ir::IrUploadCandidateReadStatus::Loaded && mismatched.omittedRows == 1);
     const auto reconciled = repository.LoadIrReconciliationCandidates("tachi", "https://boku.tachi.ac");
     assert(reconciled.status == ir::IrReconciliationReadOutcome::Status::Loaded &&
-           reconciled.candidates.size() == 7 && !reconciled.diagnostic.empty());
+           reconciled.candidates.size() == 7 && reconciled.omittedRows == 1 && !reconciled.diagnostic.empty());
     for (const auto &candidate : reconciled.candidates)
       assert(candidate.attemptId != differentOwner.attemptId);
     exec(database.get(), "UPDATE ir_submission_snapshots SET payload_json='invalid' WHERE attempt_id='" +
          result(4).attemptId + "'");
     const auto afterCorruption = repository.ListIrUploadRecords("tachi", "https://boku.tachi.ac");
     assert(afterCorruption.records.size() == 6 && afterCorruption.omittedRows == 2);
+    assert(repository.LoadIrReconciliationCandidates("tachi", "https://boku.tachi.ac").omittedRows == 2);
     assert(afterCorruption.records.back().attemptId == result(1).attemptId);
 
   }

@@ -50,6 +50,7 @@ struct IrReconciliationReadOutcome {
   std::vector<IrLocalReceiptCandidate> candidates;
   // Exclusive keyset cursor for the next older page, when one exists.
   std::optional<int> nextBeforeModernChartResultId;
+  std::size_t omittedRows = 0;
   std::string diagnostic;
 };
 

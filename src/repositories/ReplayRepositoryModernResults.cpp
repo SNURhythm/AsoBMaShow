@@ -3566,16 +3566,16 @@ ReplayRepository::LoadIrReconciliationCandidates(
   ir::IrReconciliationReadOutcome outcome{
       .status = Status::Loaded,
       .nextBeforeModernChartResultId = loaded.nextBeforeModernChartResultId,
+      .omittedRows = loaded.omittedRows,
       .diagnostic = loaded.diagnostic};
   outcome.candidates.reserve(loaded.sources.size());
-  std::size_t omittedRows = loaded.omittedRows;
   for (auto &source : loaded.sources) {
     // Reconciliation does not use the Records/manual-upload projections, so
     // perform their same agreement check here before exposing receipt facts.
     std::string diagnostic;
     if (!ir::validateIrUploadCandidateSource(source, providerId, serverOrigin,
                                              diagnostic)) {
-      ++omittedRows;
+      ++outcome.omittedRows;
       continue;
     }
     ir::IrLocalReceiptCandidate candidate{
@@ -3600,8 +3600,8 @@ ReplayRepository::LoadIrReconciliationCandidates(
     return {.status = Status::StorageFailure,
             .diagnostic = "could not finish modern IR reconciliation read"};
   }
-  if (omittedRows != 0) {
-    outcome.diagnostic = std::to_string(omittedRows) +
+  if (outcome.omittedRows != 0) {
+    outcome.diagnostic = std::to_string(outcome.omittedRows) +
         " modern IR rows were omitted because durable facts disagreed.";
   }
   outcome.diagnostic = ir::sanitizeDiagnostic(outcome.diagnostic);
