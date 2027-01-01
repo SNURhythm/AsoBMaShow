@@ -144,6 +144,9 @@ public:
     }
     EntryProfileSettings reconciled =
         desired != nullptr ? *desired : EntryProfileSettings{};
+    if (desired && changedDeclaration) {
+      reconciled.options["New choice"] = 921;
+    }
     SkinEntryMetadataSnapshot metadata;
     metadata.displayName = "Controller Fixture";
     metadata.author = "AsoBMaShow tests";
@@ -164,6 +167,7 @@ public:
   }
 
   std::atomic_bool invalidConfiguration = false;
+  std::atomic_bool changedDeclaration = false;
   std::atomic_int skinType = 0;
 };
 
@@ -1513,6 +1517,14 @@ void testCollisionRejectRetainsSourceAndReplacePublishesAtomically() {
   const auto oldRevision =
       controller->snapshot().entries.front().revisionDigest;
 
+  const auto selected = controller->snapshot().entries.front().entry;
+  expect(controller->select(selected).accepted &&
+             pumpUntil(fixture, *controller, [&] {
+               return controller->snapshot().state == GameplaySkinSettingsState::Ready &&
+                      controller->snapshot().selected7KeyEntry == selected;
+             }),
+         "a selected skin can be replaced");
+  fixture.validator.changedDeclaration = true;
   fixture.folderResults.push_back(
       picked(replacement, "Collision", PlatformTemporaryPathKind::Directory));
   expect(controller->beginFolderImport().accepted,
@@ -1543,6 +1555,8 @@ void testCollisionRejectRetainsSourceAndReplacePublishesAtomically() {
                           oldRevision;
              }),
          "Replace publishes one complete new revision without merging trees");
+  expect(fixture.revalidationRequests == 1 && fixture.rescanRequests == 0,
+         "a replacement with changed choices schedules targeted activation");
 }
 
 void testInventoryRaceRetriesThenSucceedsAndCancelDisposesRetry() {

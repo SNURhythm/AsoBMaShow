@@ -686,6 +686,31 @@ struct GameplaySkinSettingsController::Impl {
       releaseDisposalReservation();
       projected.preparedName.reset();
       projected.collisionPackage.reset();
+      const auto profile = dependencies.profileOwner.snapshot(
+          dependencies.profileId, dependencies.orientation);
+      std::vector<SkinEntryId> queued;
+      for (const auto &[target, selected] : profile.settings.selectedSkinEntries) {
+        if (selected.package != result->package ||
+            std::ranges::find(queued, selected) != queued.end()) {
+          continue;
+        }
+        const auto &settings = profile.settings.entriesForTarget(target);
+        const auto desired = settings.find(selected);
+        if (desired != settings.end() &&
+            dependencies.operations.acquireValidatedActivation(
+                profile.profileId, selected, skinConfigurationDigest(desired->second),
+                profile.orientation).activation) {
+          continue;
+        }
+        // One request queues every selected mode sharing this entry. The
+        // lifecycle holds presentation readiness until their commits finish.
+        if (!dependencies.requestRevalidation ||
+            !dependencies.requestRevalidation(selected)) {
+          setError(i18n::message("settings.skins.revalidation_unavailable.message"));
+          return;
+        }
+        queued.push_back(selected);
+      }
       const auto current = catalog();
       const bool unavailable = current && std::ranges::none_of(
           current->entries, [&](const auto &row) {

@@ -339,7 +339,7 @@ public:
     const EntryProfileSettings &reportedSettings =
         desired != nullptr && configuredReconciledSettings
             ? *configuredReconciledSettings
-            : reconciledSettings;
+            : (desired && echoDesired ? *desired : reconciledSettings);
     const std::optional<std::string> &digestOverride =
         desired != nullptr && useConfiguredDigestOverride
             ? configuredReportedDigestOverride
@@ -373,6 +373,7 @@ public:
   bool cancelConfigured = false;
   std::size_t metadataDeclarations = 0;
   bool authoredOrder = false;
+  bool echoDesired = false;
   int skinType = 0;
   int calls = 0;
   std::function<void()> beforeFirstValidation;
@@ -2397,6 +2398,63 @@ void testConfiguredReplacementRejectsMismatchedValidatorDigest() {
          "catalog identity");
 }
 
+void testSelectedReplacementRebindsEveryMatchingConfiguration(bool live) {
+  TempDirectory temp;
+  auto roots = rootsBelow(temp.root());
+  roots.liveSources = live;
+  const auto package = *normalizePackageId("FixtureSkin").package;
+  const auto original = temp.root() / "original";
+  const auto edited = temp.root() / "edited";
+  writeOldTree(original);
+  writeNewTree(edited);
+  NoAliases aliases;
+  FakeProfileSnapshots profiles;
+  SelectableValidator validator;
+  validator.echoDesired = true;
+  SkinPackageCatalog catalog(roots.privateCatalog);
+  SkinPackageStore store(roots, catalog, aliases, profiles);
+  store.recoverBeforeServiceStart();
+  ProfileInventorySnapshot inventory{.inventoryGeneration = 1};
+  auto install = [&](const auto &folder) {
+    auto prepared = store.prepareFolder(folder, package, {}, {});
+    return store.publish(std::move(*prepared.prepared), PackageCollisionPolicy::Replace,
+                         inventory, validator, {}, {});
+  };
+  const auto initial = install(original);
+  if (!initial.published || initial.entries.empty()) {
+    expect(false, "replacement activation fixture installs");
+    return;
+  }
+  const auto entry = initial.entries.front();
+  for (const auto orientation : {PresentationOrientation::Landscape,
+                                 PresentationOrientation::Portrait}) {
+    VersionedSkinProfileSettings profile{
+        .profileId = {.opaque = "12345678-1234-1234-1234-123456789abc"},
+        .generation = 3, .orientation = orientation};
+    for (const int target : {0, -7}) {
+      profile.settings.selectedSkinEntries.emplace(target, entry);
+      profile.settings.entriesForTarget(target)[entry].options["Choice"] =
+          target + (orientation == PresentationOrientation::Portrait ? 20 : 10);
+    }
+    profile.settings.sanitize();
+    inventory.profiles.push_back(std::move(profile));
+  }
+  for (const auto &folder : {edited, edited}) {
+    expect(install(folder).published, "edited and identical replacements both publish");
+    for (const auto &profile : inventory.profiles) {
+      for (const int target : {0, -7}) {
+        const auto &settings = profile.settings.entriesForTarget(target).at(entry);
+        const auto ready = store.acquireValidatedActivation(
+            profile.profileId, entry, skinConfigurationDigest(settings), profile.orientation);
+        expect(ready.activation && ready.activation->reconciledSettings == settings &&
+                   ready.activation->revision.revision().lowercaseSha256 ==
+                       catalog.snapshot()->entries.front().revisionDigest,
+               "each orientation and mode can immediately acquire the new validated revision");
+      }
+    }
+  }
+}
+
 void testRescanAcceptsSharedOrientationConfiguration() {
   TempDirectory temp;
   const auto roots = rootsBelow(temp.root());
@@ -3418,6 +3476,8 @@ int main(int argc, char **argv) {
   testConfiguredValidationFailureAndCancellationPreserveOldPackage();
   testMismatchedValidatorDigestCannotPublishSelectableOrPrepareActivation();
   testConfiguredReplacementRejectsMismatchedValidatorDigest();
+  testSelectedReplacementRebindsEveryMatchingConfiguration(true);
+  testSelectedReplacementRebindsEveryMatchingConfiguration(false);
   testRescanDigestMismatchRetainsExactLastKnownGoodEntry();
   testRescanAcceptsSharedOrientationConfiguration();
   testTransactionFailureRetainsJournalForRestartRecovery();

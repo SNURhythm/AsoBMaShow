@@ -3051,6 +3051,13 @@ PublishPackageResult SkinPackageStore::publish(
     validatedEntries.push_back(std::move(catalogEntry));
   }
 
+  struct ReplacementSelection {
+    std::string key;
+    SkinEntryId entry;
+    EntryProfileSettings settings;
+    std::string digest;
+  };
+  std::vector<ReplacementSelection> unchanged;
   for (const VersionedSkinProfileSettings &profile : inventory.profiles) {
     for (const auto &[skinType, selected] : selectedGameplayEntriesInPackage(
              profile.settings, prepared.packageId())) {
@@ -3064,12 +3071,11 @@ PublishPackageResult SkinPackageStore::publish(
       }
       const auto &targetEntries = profile.settings.entriesForTarget(skinType);
       const auto settings = targetEntries.find(selected);
-      const EntryProfileSettings *desired =
-          settings == targetEntries.end() ? nullptr
-                                                     : &settings->second;
+      const auto *desired = settings == targetEntries.end() ? nullptr : &settings->second;
       auto validation = validator.validate(
           prepared.readView(), selected, desired, stop,
-          beatorajaSourceCompatibilityPolicy());
+          skinType == 5 ? beatorajaSourceCompatibilityPolicy()
+                        : SkinSafetyPolicy(profile.settings.safetyLevel));
       (void)failClosedMismatchedConfigurationDigest(selected, validation);
       result.diagnostics.insert(
           result.diagnostics.end(),
@@ -3091,6 +3097,14 @@ PublishPackageResult SkinPackageStore::publish(
           [&selected](const SkinCatalogEntrySnapshot &candidate) {
             return candidate.entry == selected;
           });
+      if (desired && *validation.reconciledSettings == *desired) {
+        unchanged.push_back({
+            .key = activationKey(profile.profileId, selected, validation.configurationDigest,
+                                 profile.orientation),
+            .entry = selected,
+            .settings = *desired,
+            .digest = validation.configurationDigest});
+      }
       if (catalogEntry != validatedEntries.end() &&
           std::ranges::find(catalogEntry->validatedConfigurationDigests,
                             validation.configurationDigest) ==
@@ -3480,7 +3494,16 @@ PublishPackageResult SkinPackageStore::publish(
   using RevisionPinNode = decltype(revisionPins_)::node_type;
   RevisionNode revisionNode;
   RevisionPinNode revisionPinNode;
+  ActivationMap replacementActivations;
   try {
+    for (auto &selection : unchanged) {
+      replacementActivations.emplace(
+          std::move(selection.key),
+          ValidatedSkinActivation{.revision = revisionLease->clone(),
+                                  .entry = std::move(selection.entry),
+                                  .reconciledSettings = std::move(selection.settings),
+                                  .configurationDigest = std::move(selection.digest)});
+    }
     const std::string key =
         revisionKey(revisionLease->revision().package,
                     revisionLease->revision().lowercaseSha256);
@@ -3524,6 +3547,7 @@ PublishPackageResult SkinPackageStore::publish(
       return item.second.entry.package.collisionKey ==
              prepared.packageId().collisionKey;
     });
+    activations_.merge(replacementActivations);
     stateCatalogGeneration_ = oldCatalog->catalogGeneration + 1;
     stateSourceGeneration_ = oldCatalog->sourceGeneration + 1;
     catalogMutationInFlight_ = false;
