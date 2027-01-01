@@ -5,6 +5,8 @@
 #include "../src/PlayerProfileManager.h"
 #include "../src/ProfileArchive.h"
 #include "../src/ProfileDatabaseTools.h"
+#include "../src/RAII.h"
+#include "../src/Utils.h"
 #include "../src/Uuid.h"
 #include "../src/ir/PendingIrCredentialCleanup.h"
 #include "../src/practice/PracticePresetStore.h"
@@ -25,6 +27,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -1531,6 +1534,122 @@ void testIrOperationalStateIsNotProfilePortable() {
              "imported profile file contains no credential bytes");
     }
   }
+}
+
+void testInactiveLegacySettingsAndInputRemainPortable() {
+  Fixture fixture;
+  ProfileArchiveService service(fixture.manager);
+  const auto source = fixture.manager.pathsFor(fixture.sourceId);
+  const auto settings = Json::parse(readFile(source.settingsJson));
+  const auto input = Json::parse(readFile(source.inputJson));
+  for (const auto [settingsVersion, inputVersion] :
+       {std::pair{7, 12}, std::pair{8, 11}, std::pair{7, 11}, std::pair{0, 0}}) {
+    auto legacySettings = settings;
+    auto legacyInput = input;
+    if (settingsVersion != 0) legacySettings["schemaVersion"] = settingsVersion;
+    else legacySettings.erase("schemaVersion");
+    legacyInput["schemaVersion"] = inputVersion;
+    writeFile(source.settingsJson, legacySettings.dump());
+    writeFile(source.inputJson, legacyInput.dump());
+    const auto expectedSettings = AppSettingsStore::Load(source.settingsJson);
+    const auto expectedInput = InputProfileStore::load(source.inputJson);
+    const auto mapping = fixture.exchange.path() / "expected-input.json";
+    std::string error;
+    expect(expectedSettings.status == AppSettingsLoadStatus::Loaded &&
+               expectedInput.status == InputProfileLoadStatus::Loaded &&
+               InputProfileStore::saveAtomic(mapping, expectedInput.profile, error),
+           "supported legacy settings and bindings are readable");
+    const auto archive = fixture.exchange.path() / "legacy-settings.asobprofile";
+    const auto exported = service.Export(fixture.sourceId, archive);
+    expect(exported.ok(), "legacy components export: " + exported.message);
+    if (!exported.ok()) continue;
+    auto members = readArchive(archive, error);
+    const auto *manifest = findMember(members, "manifest.json");
+    expect(manifest && Json::parse(manifest->contents)["settingsSchemaVersion"] ==
+                           settingsVersion &&
+               Json::parse(manifest->contents)["inputSchemaVersion"] == inputVersion,
+           "the manifest describes the actual staged JSON versions");
+    const auto imported = service.Import(archive);
+    expect(imported.ok() && imported.profile, "legacy components reimport: " + imported.message);
+    if (!imported.profile) continue;
+    const auto paths = fixture.manager.pathsFor(imported.profile->id);
+    expect(AppSettingsStore::Load(paths.settingsJson).settings.audioOffsetMs ==
+               expectedSettings.settings.audioOffsetMs &&
+               Json::parse(readFile(paths.inputJson)) == Json::parse(readFile(mapping)) &&
+               rowCount(paths.scoresDb, "scores") == 1 &&
+               rowCount(paths.replaysDb, "legacy_chart_result_summaries") == 1 &&
+               readFile(source.settingsJson) == legacySettings.dump() &&
+               readFile(source.inputJson) == legacyInput.dump(),
+           "round trip preserves settings, mappings, scores, replays and inactive source bytes");
+  }
+}
+
+void testPortableScoreDurationCanWaitForTheChartLibrary() {
+#if !TARGET_OS_WINDOWS && !TARGET_OS_ANDROID && !TARGET_OS_IOS && !TARGET_OS_SIMULATOR
+  TempDirectory home("deferred-chart-home");
+  const auto *old = std::getenv("HOME");
+  const auto previous = old ? std::optional<std::string>(old) : std::nullopt;
+  if (setenv("HOME", home.path().c_str(), 1) != 0) {
+    expect(false, "temporary chart library can be isolated");
+    return;
+  }
+  auto restore = makeScopeExit([&] {
+    if (previous) setenv("HOME", previous->c_str(), 1);
+    else unsetenv("HOME");
+  });
+  const auto chartPath = Utils::GetDocumentsPath("db") / "chart.db";
+  std::filesystem::create_directories(chartPath.parent_path());
+  auto charts = openDatabase(chartPath);
+  expect(charts && execute(charts.get(),
+                           "CREATE TABLE chart_meta(path TEXT,md5 TEXT,sha256 TEXT,"
+                           "length INTEGER,source_priority INTEGER,source_archive_size INTEGER);"
+                           "CREATE TABLE chart_meta_rebuild_state(required INTEGER);"
+                           "INSERT INTO chart_meta_rebuild_state VALUES(1);"
+                           "INSERT INTO chart_meta VALUES('portable.bms',"
+                           "'0123456789abcdef0123456789abcdef','" + std::string(64, 'a') +
+                           "',12000000,1,0)"),
+         "a synthetic library is rebuilding");
+  Fixture fixture;
+  const auto source = fixture.manager.pathsFor(fixture.sourceId);
+  setDatabaseVersion(source.scoresDb, 12, "duration waiting for chart rebuild");
+  expect(ScoreRepository(source.scoresDb).EnsureSchema() &&
+             fixture.manager.validateProfile(fixture.sourceId).ok(),
+         "required structural migrations finish during a chart rebuild");
+  const auto copy = fixture.manager.duplicateProfile(fixture.sourceId, "Deferred");
+  expect(copy.ok() && copy.profile && fixture.manager.listProfiles().size() == 4,
+         "deferred duplication publishes exactly one usable copy");
+  const auto archive = fixture.exchange.path() / "pending.asobprofile";
+  ProfileArchiveService service(fixture.manager);
+  const auto exported = service.Export(fixture.sourceId, archive);
+  expect(exported.ok(), "pending database exports with its true version: " + exported.message);
+  if (!exported.ok()) return;
+  const auto imported = service.Import(archive);
+  expect(imported.ok() && imported.profile, "pending database imports: " + imported.message);
+  if (!imported.profile) return;
+  const auto paths = fixture.manager.pathsFor(imported.profile->id);
+  std::string error;
+  expect(sqliteDatabaseUserVersion(paths.scoresDb, error) == 12 &&
+             fixture.manager.commitActiveProfile(imported.profile->id).ok(),
+         "a portable deferred profile can become active without losing its retry marker");
+  auto scores = openDatabase(paths.scoresDb);
+  expect(scores && execute(scores.get(),
+         "INSERT INTO scores(chart_path,chart_md5,chart_sha256,ln_mode,chart_title,score,"
+         "max_score,max_combo,combo_break,pgreat,great,good,bad,poor,kpoor,fast,slow,"
+         "final_gauge,clear_type,play_duration_seconds) SELECT chart_path,chart_md5,"
+         "chart_sha256,ln_mode,chart_title,150,max_score,max_combo,combo_break,pgreat,"
+         "great,good,bad,poor,kpoor,fast,slow,final_gauge,clear_type,33 FROM scores"),
+         "a new play can be recorded during the rebuild");
+  scores.reset();
+  PlayerProfileManager restart(fixture.temp.path());
+  expect(restart.Initialize().ok() && restart.activeProfile().id == imported.profile->id &&
+             execute(charts.get(), "UPDATE chart_meta_rebuild_state SET required=0") &&
+             ScoreRepository(paths.scoresDb).EnsureSchema() &&
+             sqliteDatabaseUserVersion(paths.scoresDb, error) == ScoreRepository::kCurrentSchemaVersion &&
+             scalarText(paths.scoresDb, "SELECT play_duration_seconds FROM scores WHERE score=123") == "12" &&
+             scalarText(paths.scoresDb, "SELECT play_duration_seconds FROM scores WHERE score=150") == "33" &&
+             rowCount(paths.replaysDb, "legacy_chart_result_summaries") == 1,
+         "after restart only missing durations are backfilled and recorded results survive");
+#endif
 }
 
 void testExportRejectsSupportedOlderSourceBeforeWritingArchive() {
@@ -3716,6 +3835,8 @@ void runPortableShard() {
   testReplayFilesRoundTripByVerifiedOwnership();
   testIrOperationalStateIsNotProfilePortable();
   testExportRejectsSupportedOlderSourceBeforeWritingArchive();
+  testInactiveLegacySettingsAndInputRemainPortable();
+  testPortableScoreDurationCanWaitForTheChartLibrary();
   testPresetStoreSidecarRemainsProfilePortable();
   testMalformedOptionalPracticeRemainsVisibleButCannotExport();
   testArchiveUsesNativeUnicodeFilesystemPaths();

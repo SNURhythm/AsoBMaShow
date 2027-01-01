@@ -779,6 +779,31 @@ std::optional<std::string> readMetadataFile(const std::filesystem::path &path,
   return contents;
 }
 
+std::optional<int> stagedJsonVersion(const std::filesystem::path &path,
+                                     int current, std::string &errorMessage) {
+  const auto encoded = readMetadataFile(path, errorMessage);
+  if (!encoded) return std::nullopt;
+  auto document = Json::parse(*encoded, nullptr, false);
+  if (document.is_object()) {
+    const auto version = document.find("schemaVersion");
+    if (version == document.end() && path.filename() == "settings.json") {
+      // Settings treat an omitted version as zero. Make it explicit only
+      // in the staged copy so older portable readers can check the manifest.
+      document["schemaVersion"] = 0;
+      if (!writeTextFile(path, document.dump() + "\n", errorMessage)) {
+        return std::nullopt;
+      }
+      return 0;
+    }
+    if (version != document.end() && version->is_number_integer() &&
+        *version >= 0 && *version <= current) {
+      return version->get<int>();
+    }
+  }
+  errorMessage = "invalid staged JSON schema version";
+  return std::nullopt;
+}
+
 bool copyFileStreaming(const std::filesystem::path &source,
                        const std::filesystem::path &destination,
                        std::string_view memberName, std::string &errorMessage) {
@@ -1745,17 +1770,29 @@ ProfileArchiveService::Export(std::string_view profileId,
     }
   }
 
+  const auto settingsVersion = stagedJsonVersion(
+      workspace / "settings.json", AppSettingsStore::kCurrentSchemaVersion, errorMessage);
+  if (!settingsVersion) return failure(ProfileError::IntegrityFailure, errorMessage);
+  const auto inputVersion = stagedJsonVersion(
+      workspace / "input.json", InputProfile::kSchemaVersion, errorMessage);
+  if (!inputVersion) return failure(ProfileError::IntegrityFailure, errorMessage);
+  // Removing account-scoped data can finish a pending schema migration in
+  // this snapshot, or leave the duration retry at its original version.
+  const auto scoreVersion = sqliteDatabaseUserVersion(workspace / "scores.db", errorMessage);
+  if (!scoreVersion) return failure(ProfileError::IntegrityFailure, errorMessage);
+  const auto replayVersion = sqliteDatabaseUserVersion(workspace / "replays.db", errorMessage);
+  if (!replayVersion) return failure(ProfileError::IntegrityFailure, errorMessage);
   ProfileArchiveManifest manifest;
   manifest.sourceApplicationVersion = std::string(kApplicationVersion);
   manifest.profileUuid = validated.profile->id;
   manifest.profileDisplayName = validated.profile->displayName;
   manifest.createdAt = validated.profile->createdAt;
   manifest.profileSchemaVersion = kPlayerProfileSchemaVersion;
-  manifest.settingsSchemaVersion = AppSettingsStore::kCurrentSchemaVersion;
-  manifest.inputSchemaVersion = InputProfile::kSchemaVersion;
+  manifest.settingsSchemaVersion = *settingsVersion;
+  manifest.inputSchemaVersion = *inputVersion;
   manifest.practiceSchemaVersion = 1;
-  manifest.scoreSchemaVersion = ScoreRepository::kCurrentSchemaVersion;
-  manifest.replaySchemaVersion = ReplayRepository::kCurrentSchemaVersion;
+  manifest.scoreSchemaVersion = *scoreVersion;
+  manifest.replaySchemaVersion = *replayVersion;
   if (!writeTextFile(workspace / "manifest.json",
                      manifestJson(manifest).dump(2) + "\n", errorMessage)) {
     return failure(ProfileError::IoFailure, errorMessage);
