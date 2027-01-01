@@ -387,10 +387,16 @@ void createVersion10ReceiptFixture(const std::filesystem::path &path) {
 
 struct DetailReadGuard {
   int readAttempts = 0;
+  int rawHeaderIndexBuilds = 0;
 };
 
-int denyDetailReads(void *raw, int action, const char *first, const char *,
+int denyDetailReads(void *raw, int action, const char *first, const char *second,
                     const char *, const char *) {
+  if (action == SQLITE_CREATE_INDEX && second != nullptr &&
+      (std::string_view(second) == "replays" ||
+       std::string_view(second) == "course_replays")) {
+    ++static_cast<DetailReadGuard *>(raw)->rawHeaderIndexBuilds;
+  }
   if (action != SQLITE_READ || first == nullptr) {
     return SQLITE_OK;
   }
@@ -418,6 +424,7 @@ void testHeaderOnlyCutover() {
          SQLITE_OK);
   assert(replay_repository_test::RunSchemaMigration(database.get()));
   assert(guard.readAttempts == 0);
+  assert(guard.rawHeaderIndexBuilds == 0);
   assert(queryInt(database.get(), "PRAGMA user_version") == ReplayRepository::kCurrentSchemaVersion);
 
   assert(queryInt(database.get(),
@@ -1717,7 +1724,7 @@ void testMigrationErrorMessageOwnership() {
       std::optional<test_support::FailAllocationAfter> failure;
       if (failAt) failure.emplace(*failAt);
       try {
-        assert(!replay_repository_legacy::migrateToSummarySchema(database.get(), 13));
+        assert(!replay_repository_legacy::migrateToSummarySchema(database.get(), 13, true));
         assert(denied);
       } catch (const std::bad_alloc &) {
         threw = true;

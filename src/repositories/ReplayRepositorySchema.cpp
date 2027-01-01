@@ -2111,41 +2111,15 @@ bool migrateReplayDatabaseSchema(sqlite3 *db) {
       !ensureReplayProvenanceColumns(db, "course_replays")) {
     return false;
   }
+  // The raw headers are retired in this transaction. Their missing course
+  // keys need the historical default, but no lookup on that new column.
   if (*version < 4 &&
-      (!ensureTableColumn(
-           db, "course_replays", "course_key",
-           "ALTER TABLE course_replays ADD COLUMN course_key TEXT NOT NULL "
-           "DEFAULT ''",
-           "adding course replay content key column") ||
-       !execSql(db,
-                "CREATE INDEX IF NOT EXISTS idx_course_replays_key_id ON "
-                "course_replays(course_key, id)",
-                "creating course replay content key index"))) {
+      !ensureTableColumn(
+          db, "course_replays", "course_key",
+          "ALTER TABLE course_replays ADD COLUMN course_key TEXT NOT NULL "
+          "DEFAULT ''",
+          "adding course replay content key column")) {
     return false;
-  }
-  if (*version < 5) {
-    ReplayResultOutboxSchemaState resultOutboxState{};
-    if (!inspectReplayResultOutboxSchema(db, resultOutboxState)) {
-      return false;
-    }
-    if (resultOutboxState == ReplayResultOutboxSchemaState::Malformed) {
-      SDL_Log("Refusing replay result outbox migration from a partial or "
-              "unexpected schema");
-      return false;
-    }
-    if (resultOutboxState == ReplayResultOutboxSchemaState::Absent &&
-        (!execSql(db, "ALTER TABLE replays ADD COLUMN attempt_id TEXT",
-                  "adding replay attempt ID column") ||
-         !execSql(db, "ALTER TABLE replays ADD COLUMN attempt_fingerprint TEXT",
-                  "adding replay attempt fingerprint column") ||
-         !execSql(db, kReplayAttemptIdIndexSql,
-                  "creating replay attempt ID index") ||
-         !execSql(db, kPendingChartScoreWritesTableSql,
-                  "creating pending chart score outbox") ||
-         !execSql(db, kPendingChartScoreRecoveryIndexSql,
-                  "creating pending chart score recovery index"))) {
-      return false;
-    }
   }
   if (*version < 6) {
     IrOutboxSchemaState irOutboxState{};
@@ -2338,7 +2312,9 @@ bool migrateReplayDatabaseSchema(sqlite3 *db) {
       !inspectIrOutboxSchema(db, legacyIrOutboxState) ||
       !inspectIrSubmissionReceiptsSchema(db, legacyReceiptState) ||
       !inspectIrRemoteScoresSchema(db, legacyRemoteScoresState) ||
-      legacyResultOutboxState != ReplayResultOutboxSchemaState::Exact ||
+      (legacyResultOutboxState != ReplayResultOutboxSchemaState::Exact &&
+       !(*version < 5 &&
+         legacyResultOutboxState == ReplayResultOutboxSchemaState::Absent)) ||
       legacyIrOutboxState != IrOutboxSchemaState::Exact ||
       legacyReceiptState != IrSubmissionReceiptsSchemaState::ReplayOwnedExact ||
       legacyRemoteScoresState != IrRemoteScoresSchemaState::Exact ||
@@ -2350,7 +2326,11 @@ bool migrateReplayDatabaseSchema(sqlite3 *db) {
             "13 schema");
     return false;
   }
-  if (!replay_repository_legacy::migrateToSummarySchema(db, *version)) {
+  // A pre-v5 database with no attempt columns or pending work cannot
+  // reference legacy attempts. Do not build and then drop an empty outbox.
+  if (!replay_repository_legacy::migrateToSummarySchema(
+          db, *version,
+          legacyResultOutboxState == ReplayResultOutboxSchemaState::Exact)) {
     return false;
   }
   if (!migrateModernCourseScoreOutbox(db) ||

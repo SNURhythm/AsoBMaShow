@@ -55,7 +55,8 @@ inline constexpr const char *kReceiptTableSql =
     "FOREIGN KEY(modern_chart_result_id) REFERENCES modern_chart_results(id) "
     "ON DELETE CASCADE)";
 
-[[nodiscard]] bool migrateToSummarySchema(sqlite3 *database, int sourceVersion);
+[[nodiscard]] bool migrateToSummarySchema(sqlite3 *database, int sourceVersion,
+                                          bool hasResultOutbox);
 [[nodiscard]] bool inspectCurrentSchema(sqlite3 *database);
 
 } // namespace replay_repository_legacy

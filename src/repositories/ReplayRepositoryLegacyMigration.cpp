@@ -520,7 +520,6 @@ bool retireLegacyWork(sqlite3 *database) {
 
 bool dropRawTables(sqlite3 *database) {
   constexpr std::array statements{
-      std::string_view("DROP TABLE pending_chart_score_writes"),
       std::string_view("DROP TABLE course_replay_stages"),
       std::string_view("DROP TABLE replay_events"),
       std::string_view("DROP TABLE replay_touch_samples"),
@@ -584,7 +583,8 @@ bool receiptReferencesSummary(sqlite3 *database) {
 
 } // namespace
 
-bool migrateToSummarySchema(sqlite3 *database, int sourceVersion) {
+bool migrateToSummarySchema(sqlite3 *database, int sourceVersion,
+                            bool hasResultOutbox) {
   if (database == nullptr || sourceVersion < 0 || sourceVersion >= 14 ||
       !validateSourceHeaders(database) ||
       !run(database, kChartSummaryTableSql, "creating chart summaries") ||
@@ -600,7 +600,11 @@ bool migrateToSummarySchema(sqlite3 *database, int sourceVersion) {
   sqlite3_int64 courseSourceCount = 0;
   if (!copyChartHeaders(database, sourceVersion, chartSourceCount) ||
       !copyCourseHeaders(database, sourceVersion, courseSourceCount) ||
-      !rebuildReceipts(database) || !retireLegacyWork(database) ||
+      !rebuildReceipts(database) ||
+      (hasResultOutbox &&
+       (!retireLegacyWork(database) ||
+        !run(database, "DROP TABLE pending_chart_score_writes",
+             "dropping legacy score outbox"))) ||
       !dropRawTables(database)) {
     return false;
   }
