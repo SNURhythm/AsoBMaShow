@@ -4545,16 +4545,19 @@ void ChartViewerScene::startListeningFromSelection() {
           const bool previousVisuals = context.jukebox.getVisualsEnabled();
           context.jukebox.stop();
           context.jukebox.setVisualsEnabled(false);
-          if (retainedListenResourcesForReload) {
-            context.jukebox.reloadChartResources(*chart, true, cancelled);
-          } else {
-            context.jukebox.loadChart(*chart, true, cancelled);
-          }
+          const auto loaded = retainedListenResourcesForReload
+              ? context.jukebox.reloadChartResources(*chart, true, cancelled)
+              : context.jukebox.loadChart(*chart, true, cancelled);
           context.jukebox.setVisualsEnabled(previousVisuals);
-          if (cancelled) {
+          if (!loaded.success || cancelled) {
+            retainedListenResourcesForReload = false;
+            listenEndMicros = 0;
             if (statusText != nullptr) {
-              statusText->setText(i18n::tr("chart_viewer.audio_load_cancelled.label"));
+              statusText->setText(cancelled
+                  ? i18n::tr("chart_viewer.audio_load_cancelled.label")
+                  : i18n::tr("gameplay.retry_audio_failed.message"));
             }
+            updateSelectionText();
             updateListenControls();
             return true;
           }
@@ -4567,11 +4570,18 @@ void ChartViewerScene::startListeningFromSelection() {
             chart_playback_duration::ChartTimelineEndMicros(*chart),
             context.jukebox.getScheduledAudioEndMicros());
 
-        context.jukebox.play();
-        context.jukebox.seek(std::max(0LL, selectedTime));
+        const auto start = std::max(0LL, selectedTime);
+        if (!context.jukebox.play(start).success) {
+          listenEndMicros = 0;
+          if (statusText != nullptr)
+            statusText->setText(i18n::tr("gameplay.retry_audio_failed.message"));
+          updateSelectionText();
+          updateListenControls();
+          return true;
+        }
         listenActive = true;
         canvasView->setPlaybackTime(
-            chart_timing::add(selectedTime,
+            chart_timing::add(start,
                 static_cast<long long>(context.settings.audioOffsetMs) *
                     1000LL),
             true);
@@ -4703,20 +4713,21 @@ void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
           return true;
         }
         context.jukebox.stop();
-        if (canReuseJukeboxResources) {
-          context.jukebox.reloadChartResources(*practiceChart, true,
-                                               parseCancelled);
-        } else {
-          context.jukebox.loadChart(*practiceChart, true, parseCancelled);
-        }
-        if (parseCancelled) {
+        const auto loaded = canReuseJukeboxResources
+            ? context.jukebox.reloadChartResources(*practiceChart, true, parseCancelled)
+            : context.jukebox.loadChart(*practiceChart, true, parseCancelled);
+        listenAudioLoaded = false;
+        if (!loaded.success || parseCancelled) {
+          retainedListenResourcesForReload = false;
+          listenEndMicros = 0;
           if (statusText != nullptr) {
-            statusText->setText(autoPlay ? i18n::tr("chart_viewer.auto_play_load_cancelled.label")
-                                         : i18n::tr("chart_viewer.practice_load_cancelled.label"));
+            statusText->setText(!loaded.success
+                ? i18n::tr("gameplay.retry_audio_failed.message")
+                : autoPlay ? i18n::tr("chart_viewer.auto_play_load_cancelled.label")
+                           : i18n::tr("chart_viewer.practice_load_cancelled.label"));
           }
           return true;
         }
-        listenAudioLoaded = false;
         retainedListenResourcesForReload = true;
         listenEndMicros = 0;
 

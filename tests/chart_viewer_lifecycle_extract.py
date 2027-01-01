@@ -18,7 +18,12 @@ def main():
         "void clearPostedDeferred()", "virtual void onApplicationBackgroundChanged(")))
     fixture = fixture.replace("VIEWER_METHODS", "\n".join(extract(scene, signature) for signature in (
         "ChartViewerScene::~ChartViewerScene()", "void ChartViewerScene::cleanupScene()",
-        "void ChartViewerScene::onPause()")))
+        "void ChartViewerScene::onPause()", "void ChartViewerScene::startListeningFromSelection()",
+        "bool ChartViewerScene::needsContinuousPresentation() const")))
+    practice = extract(scene, "void ChartViewerScene::startPracticeFromSelection(")
+    start = practice.index("        context.jukebox.stop();")
+    end = practice.index("        context.sceneManager->changeScene(", start)
+    fixture = fixture.replace("PRACTICE_AUDIO", practice[start:end])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(fixture)
 
