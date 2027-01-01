@@ -196,7 +196,8 @@ private:
   void updateRealtimeVisualTimeline(long long gameplayTimeMicros);
   void syncRealtimeGameplaySnapshot();
   [[nodiscard]] bool realtimeGameplayAuthorityActive() const noexcept;
-  void showPlaybackInitializationFailure(const std::string &message);
+  void showPlaybackInitializationFailure(const std::string &message,
+                                         bool allowRetry = false);
   void initializeStartPositionState();
   void applyTimelineBpm(const bms_parser::TimeLine *timeline);
   void initializePlayfieldVisualNoteSources();
@@ -273,7 +274,7 @@ private:
   preparationIndicatorActive(long long rawSongTimeMicros) const;
   [[nodiscard]] bool practiceCountInActive(long long rawSongTimeMicros) const;
   bool startCourseReplayChartAtCurrentIndex();
-  bool startCourseChartAtCurrentIndex();
+  bool startCourseChartAtCurrentIndex(bool restarting = false);
   bool startNextCourseChart();
   bool handleSkinTextInputEvent(SDL_Event &event);
   bool handleCoursePauseButtonEvent(SDL_Event &event);
@@ -319,6 +320,8 @@ private:
   View *pauseLayout = nullptr;
   View *pausePenaltyText = nullptr;
   View *playbackFailureLayout = nullptr;
+  Button *playbackRetryButton = nullptr;
+  TextView *playbackFailureMessage = nullptr;
   Button *pauseButton = nullptr;
   Button *practiceRestartButton = nullptr;
   View *practiceMenuControls = nullptr;

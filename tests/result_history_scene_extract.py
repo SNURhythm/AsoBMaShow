@@ -12,7 +12,7 @@ replay_start = source.index('void ResultScene::startCourseReplay() {')
 replay_end = source.index('void ResultScene::startCourseReplayStage(', replay_start)
 gameplay = (args.root / 'src/scene/play/GamePlayScene.cpp').read_text()
 restart_start = gameplay.index('  session->currentIndex = 0;',
-                               gameplay.index('bool GamePlayScene::restartCourseFromBeginning()'))
+                               gameplay.index('static void resetCourseForRestart('))
 restart_end = gameplay.index('  session->playOption.reset();', restart_start)
 args.output.write_text(source[start:end] + source[replay_start:replay_end] +
                       'void resetCourseForReplayRestart(CoursePlaySession *session) {\n' +

@@ -361,6 +361,7 @@ private:
   void showCourseExitConfirmation();
   void hideCourseExitConfirmation();
   [[nodiscard]] bool recordCourseStageRestTime();
+  void showRetryFailure(bool sourceUnavailable);
   void startRetry(bool samePattern);
   void startReplay();
   void practiceThisSection();
@@ -436,6 +437,7 @@ private:
   View *resultTouchControlsPanel = nullptr;
   Button *resultTouchControlsRestore = nullptr;
   View *resultSkinFailureNotice = nullptr;
+  TextView *retryFailureNotice = nullptr;
   bool resultTouchControlsHidden = false;
   bool resultTouchControlsDecisionRequired = false;
   bool resultSkinActivationFailed = false;

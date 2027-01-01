@@ -230,9 +230,6 @@ std::unique_ptr<bms_parser::Chart> PreparedViewerFixture::freshLaunchChart(bool 
     flip_methods += '\n' + extract(result_source, 'void ResultScene::startModernCourseRetrySame()').replace(
         'ResultScene::', 'RetrySameResultFixture::')
     restored_continue = extract(result_source, 'void ResultScene::continueCourse()')
-    resource_start = restored_continue.index('  context.jukebox.stop();')
-    resource_end = restored_continue.index('  StartOptions nextOptions =', resource_start)
-    restored_continue = restored_continue[:resource_start] + restored_continue[resource_end:]
     launch_start = restored_continue.index('  context.sceneManager->changeScene(')
     restored_continue = restored_continue[:launch_start] + '''
   launchedChart = std::move(nextChart);
@@ -279,11 +276,11 @@ std::unique_ptr<bms_parser::Chart> PreparedSelectorFixture::prepareCourse(const 
 '''
     for course_source, signature, condition in [
         (result_source, 'void ResultScene::continueCourse()', 'fromResult'),
-        (source, 'bool GamePlayScene::startCourseChartAtCurrentIndex()', '!fromResult'),
+        (source, 'bool GamePlayScene::startCourseChartAtCurrentIndex(', '!fromResult'),
     ]:
         course_method = extract(course_source, signature)
         start = course_method.index('  std::atomic_bool parseCancelled = false;')
-        end = course_method.index('  context.jukebox.stop();', start)
+        end = course_method.index('  StartOptions nextOptions =', start)
         prefix = course_method[start:end].replace(
             'std::unique_ptr<bms_parser::Chart> nextChart =', 'nextChart =')
         prefix = prefix.replace('return;', 'return false;')
@@ -293,6 +290,12 @@ std::unique_ptr<bms_parser::Chart> prepareNextDpCourse(
     const std::shared_ptr<CoursePlaySession> &session, const StartOptions &options, bool fromResult) {
   const auto *nextMeta = session->currentMeta();
   const auto showCourseResult = []() {};
+  const auto showRetryFailure = [](bool) {};
+  struct { bool courseTransitionStarted; } state{};
+  auto *local = &state;
+  struct { CourseMediaFixture jukebox; } context;
+  const bool restarting = false;
+  const auto resetCourseForRestart = [](CoursePlaySession *) {};
   std::unique_ptr<bms_parser::Chart> nextChart;
   const bool ready = [&]() {
 '''

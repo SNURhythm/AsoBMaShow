@@ -29,10 +29,20 @@ public:
 
 using PreparedLaneFact = std::tuple<int, long long, int, int, bool>;
 
+struct CourseMediaFixture {
+  bool failNext = false;
+  struct Load { bool success; };
+  void stop() {}
+  Load loadChart(bms_parser::Chart &, bool, std::atomic_bool &) {
+    return {!std::exchange(failNext, false)};
+  }
+};
+
 class RetrySameResultFixture {
 public:
   struct {
     ReplayRepository &replayRepository;
+    CourseMediaFixture jukebox;
     struct { bool inputKeysoundEnabled = true; } settings;
   } context;
   struct {
@@ -64,6 +74,7 @@ public:
   }
   void startModernCourseRetrySame();
   void continueCourse();
+  void showRetryFailure(bool) {}
 };
 
 void testCourseContinuationPreservesClubMode() {
@@ -91,6 +102,13 @@ void testCourseContinuationPreservesClubMode() {
       result.local.courseOptions.session = session;
       result.local.resultState.currentGauge = 80.0f;
       result.local.attemptProvenance.clubMode = clubMode;
+      const auto *prepared = session->preparedCourseCharts[1].get();
+      result.context.jukebox.failNext = true;
+      result.continueCourse();
+      require(!result.launchedChart && session->currentIndex == 0 &&
+                  !result.local.courseTransitionStarted &&
+                  session->preparedCourseCharts[1].get() == prepared,
+              "a failed course load keeps the same stage ready for another attempt");
       result.continueCourse();
       require(result.launchedChart && session->currentIndex == 1,
               "Club Beat course fixture advances to the second stage");

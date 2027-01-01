@@ -3385,6 +3385,31 @@ void ResultScene::setResultPhotoExportPresentation(
   }
 }
 
+void ResultScene::showRetryFailure(bool sourceUnavailable) {
+  if (rootLayout == nullptr) return;
+  if (retryFailureNotice == nullptr) {
+    retryFailureNotice = new TextView(app_theme::font, 20);
+    retryFailureNotice->setPositionType(YGPositionTypeAbsolute);
+    retryFailureNotice->setPosition(Edge::Left, 24.0F);
+    retryFailureNotice->setPosition(Edge::Right, 24.0F);
+    retryFailureNotice->setPosition(Edge::Top, 24.0F);
+    retryFailureNotice->setPadding(Edge::All, 16.0F);
+    retryFailureNotice->setAlign(TextView::CENTER);
+    retryFailureNotice->setWrap(true);
+    retryFailureNotice->setCornerRadius(app_theme::panelRadius());
+    retryFailureNotice->setThemedColor(app_theme::textPrimary);
+    retryFailureNotice->setBackgroundColor(app_theme::resultPanelStrong());
+    retryFailureNotice->setBorderColor(app_theme::withAlpha(app_theme::coral(), 210));
+    retryFailureNotice->setBorderWidth(1);
+    retryFailureNotice->setZIndex(2300);
+    rootLayout->addView(retryFailureNotice);
+  }
+  retryFailureNotice->setText(
+      sourceUnavailable ? i18n::tr("gameplay.retry_source_unavailable.message")
+                        : i18n::tr("gameplay.retry_audio_failed.message"));
+  rootLayout->applyYogaLayout();
+}
+
 void ResultScene::continueCourse() {
   auto *local = localSource();
   if (local == nullptr) {
@@ -3445,6 +3470,7 @@ void ResultScene::continueCourse() {
       session->courseRetrySameStageSetup(session->currentIndex);
   std::unique_ptr<bms_parser::Chart> nextChart =
       session->takePreparedCourseChart(session->currentIndex);
+  const bool prepared = nextChart != nullptr;
   if (nextChart == nullptr) {
     try {
       nextChart = retrySetup != nullptr
@@ -3466,6 +3492,17 @@ void ResultScene::continueCourse() {
     showCourseResult();
     return;
   }
+  // Keep the prepared chart and stage options intact until audio is ready.
+  context.jukebox.stop();
+  const auto media = context.jukebox.loadChart(*nextChart, true, parseCancelled);
+  if (!media.success || parseCancelled) {
+    if (prepared)
+      session->preparedCourseCharts[session->currentIndex] = std::move(nextChart);
+    --session->currentIndex;
+    local->courseTransitionStarted = false;
+    showRetryFailure(false);
+    return;
+  }
   play_options::PlayOptionReplayInfo playInfo;
   if (retrySetup != nullptr) {
     session->applyReplayStagePlayOptions(*retrySetup);
@@ -3483,13 +3520,6 @@ void ResultScene::continueCourse() {
     session->playOptionSeed = playInfo.seed;
     session->playOption2 = playInfo.option2;
     session->playOption2Seed = playInfo.seed2;
-  }
-
-  context.jukebox.stop();
-  context.jukebox.loadChart(*nextChart, true, parseCancelled);
-  if (parseCancelled) {
-    showCourseResult();
-    return;
   }
 
   StartOptions nextOptions =
@@ -4200,22 +4230,29 @@ void ResultScene::startModernCourseRetrySame() {
 
 void ResultScene::startModernCourseRetrySameStage(
     std::shared_ptr<CoursePlaySession> session) {
+  const auto failed = [this](bool sourceUnavailable) {
+    if (auto *local = localSource()) local->courseTransitionStarted = false;
+    showRetryFailure(sourceUnavailable);
+  };
   if (session == nullptr || !session->validCurrentIndex()) {
+    failed(true);
     return;
   }
   const ReplayData *setup =
       session->courseRetrySameStageSetup(session->currentIndex);
   auto chart = session->takePreparedCourseChart(session->currentIndex);
   if (setup == nullptr || chart == nullptr) {
+    failed(true);
+    return;
+  }
+  std::atomic_bool cancelled = false;
+  context.jukebox.stop();
+  const auto media = context.jukebox.loadChart(*chart, true, cancelled);
+  if (!media.success || cancelled) {
+    failed(false);
     return;
   }
   session->applyReplayStagePlayOptions(*setup);
-  std::atomic_bool cancelled = false;
-  context.jukebox.stop();
-  context.jukebox.loadChart(*chart, true, cancelled);
-  if (cancelled) {
-    return;
-  }
   StartOptions options =
       makeCourseRetrySameStageStartOptions(session, *setup);
   if (const auto *local = localSource(); local != nullptr) {
@@ -5112,6 +5149,7 @@ void ResultScene::cleanupScene() {
   resultTouchControlsRestore = nullptr;
   resultTouchExportPhotoText = nullptr;
   resultSkinFailureNotice = nullptr;
+  retryFailureNotice = nullptr;
   resultTouchControlsHidden = false;
   normalResultActions = nullptr;
   resultPersistenceStatus = nullptr;

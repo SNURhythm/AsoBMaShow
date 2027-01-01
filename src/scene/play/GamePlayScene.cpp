@@ -4801,7 +4801,8 @@ bool GamePlayScene::startPreparedAttempt() {
 }
 
 void GamePlayScene::showPlaybackInitializationFailure(
-    const std::string &message) {
+    const std::string &message, bool allowRetry) {
+  if (allowRetry) stopRealtimeGameplayAuthority(false);
   guidedAccessReminderPending = false;
   if (guidedAccessReminderLayout != nullptr) {
     guidedAccessReminderLayout->setVisible(false);
@@ -4831,6 +4832,8 @@ void GamePlayScene::showPlaybackInitializationFailure(
     skinResetLayoutButton->setVisible(false);
   }
   if (playbackFailureLayout != nullptr) {
+    if (playbackFailureMessage) playbackFailureMessage->setText(message);
+    if (playbackRetryButton) playbackRetryButton->setEnabled(allowRetry);
     return;
   }
 
@@ -4858,7 +4861,32 @@ void GamePlayScene::showPlaybackInitializationFailure(
   detail->setVAlign(TextView::MIDDLE);
   detail->setColor(app_theme::sdl(app_theme::textSecondary()));
   detail->setSize(820, 84);
+  playbackFailureMessage = detail;
   playbackFailureLayout->addView(detail);
+  if (allowRetry) {
+    playbackRetryButton = new Button();
+    auto *label = new TextView(app_theme::font, 24);
+    label->setText(i18n::tr("gameplay.retry.label"));
+    label->setAlign(TextView::CENTER);
+    label->setVAlign(TextView::MIDDLE);
+    label->setThemedColor(app_theme::textPrimary);
+    playbackRetryButton->setContentView(label);
+    playbackRetryButton->setSize(320, 64);
+    playbackRetryButton->setCornerRadius(app_theme::controlRadius());
+    playbackRetryButton->setBackgroundColors(app_theme::control(),
+                                             app_theme::controlHover(),
+                                             app_theme::controlPressed());
+    playbackRetryButton->setOnClickListener([this]() {
+      if (!playbackRetryButton->isEnabled()) return;
+      playbackRetryButton->setEnabled(false);
+      if (isCoursePlayback()) {
+        if (!restartCourseFromBeginning()) playbackRetryButton->setEnabled(true);
+      } else {
+        retryWithNewPattern();
+      }
+    });
+    playbackFailureLayout->addView(playbackRetryButton);
+  }
 
   auto *returnButton = new Button();
   auto *returnText = new TextView(app_theme::font, 24);
@@ -5370,21 +5398,7 @@ void GamePlayScene::restartCurrentPattern() {
       0, true);
 }
 
-bool GamePlayScene::restartCourseFromBeginning() {
-  auto session = options.courseSession;
-  if (session == nullptr || session->entries.empty()) {
-    return false;
-  }
-  if (context.requestImprovedFramePacing) context.requestImprovedFramePacing();
-
-  if (pauseLayout != nullptr) {
-    pauseLayout->setVisible(false);
-  }
-  if (pauseButton != nullptr) {
-    pauseButton->setVisible(true);
-  }
-  resetCoursePauseHold();
-
+static void resetCourseForRestart(CoursePlaySession *session) {
   session->currentIndex = 0;
   session->completedResults.clear();
   if (!session->courseReplayPlayback) {
@@ -5402,16 +5416,37 @@ bool GamePlayScene::restartCourseFromBeginning() {
   session->playOptionSeed.reset();
   session->playOption2.reset();
   session->playOption2Seed.reset();
+}
+
+bool GamePlayScene::restartCourseFromBeginning() {
+  auto session = options.courseSession;
+  if (session == nullptr || session->entries.empty()) {
+    return false;
+  }
+  if (context.requestImprovedFramePacing) context.requestImprovedFramePacing();
+
+  if (pauseLayout != nullptr) {
+    pauseLayout->setVisible(false);
+  }
+  if (pauseButton != nullptr) {
+    pauseButton->setVisible(true);
+  }
+  resetCoursePauseHold();
+
   context.jukebox.stop();
   defer(
-      [this]() {
-        const bool started = options.courseSession != nullptr &&
-                                     options.courseSession->courseReplayPlayback
-                                 ? startCourseReplayChartAtCurrentIndex()
-                                 : startCourseChartAtCurrentIndex();
-        if (!started) {
-          SDL_Log("Failed to restart course from the first chart.");
-          context.sceneManager->changeScene("MainMenu");
+      [this, session]() {
+        const auto previous = session->currentIndex;
+        session->currentIndex = 0;
+        if (session->courseReplayPlayback) {
+          resetCourseForRestart(session.get());
+          if (!startCourseReplayChartAtCurrentIndex())
+            context.sceneManager->changeScene("MainMenu");
+        } else if (!startCourseChartAtCurrentIndex(true)) {
+          session->currentIndex = previous;
+          showPlaybackInitializationFailure(
+              i18n::tr("gameplay.retry_audio_failed.message"), true);
+          return true;
         }
         return false;
       },
@@ -5443,14 +5478,16 @@ void GamePlayScene::retryWithNewPattern() {
                                                    context.chartRepository))) {
           SDL_Log("Failed to prepare retry chart for: %s",
                   chart->Meta.Title.c_str());
-          reset();
+          showPlaybackInitializationFailure(
+              i18n::tr("gameplay.retry_source_unavailable.message"), true);
           return true;
         }
 
-        context.jukebox.stop();
-        context.jukebox.reloadChartResources(*retryChart, true, parseCancelled);
-        if (parseCancelled) {
-          reset();
+        const auto media = context.jukebox.reloadChartResources(
+            *retryChart, true, parseCancelled);
+        if (!media.success || parseCancelled) {
+          showPlaybackInitializationFailure(
+              i18n::tr("gameplay.retry_audio_failed.message"), true);
           return true;
         }
 
@@ -6001,7 +6038,7 @@ bool GamePlayScene::startCourseReplayChartAtCurrentIndex() {
   return true;
 }
 
-bool GamePlayScene::startCourseChartAtCurrentIndex() {
+bool GamePlayScene::startCourseChartAtCurrentIndex(bool restarting) {
   auto session = options.courseSession;
   if (session == nullptr || !session->validCurrentIndex()) {
     return false;
@@ -6023,6 +6060,7 @@ bool GamePlayScene::startCourseChartAtCurrentIndex() {
       session->courseRetrySameStageSetup(session->currentIndex);
   std::unique_ptr<bms_parser::Chart> nextChart =
       session->takePreparedCourseChart(session->currentIndex);
+  const bool prepared = nextChart != nullptr;
   if (nextChart == nullptr) {
     try {
       nextChart = retrySetup != nullptr
@@ -6042,6 +6080,15 @@ bool GamePlayScene::startCourseChartAtCurrentIndex() {
   if (nextChart == nullptr || parseCancelled) {
     return false;
   }
+  // Keep the prepared chart and stage options intact until audio is ready.
+  context.jukebox.stop();
+  const auto media = context.jukebox.loadChart(*nextChart, true, parseCancelled);
+  if (!media.success || parseCancelled) {
+    if (prepared)
+      session->preparedCourseCharts[session->currentIndex] = std::move(nextChart);
+    return false;
+  }
+  if (restarting) resetCourseForRestart(session.get());
   play_options::PlayOptionReplayInfo playInfo;
   if (retrySetup != nullptr) {
     session->applyReplayStagePlayOptions(*retrySetup);
@@ -6059,12 +6106,6 @@ bool GamePlayScene::startCourseChartAtCurrentIndex() {
     session->playOptionSeed = playInfo.seed;
     session->playOption2 = playInfo.option2;
     session->playOption2Seed = playInfo.seed2;
-  }
-
-  context.jukebox.stop();
-  context.jukebox.loadChart(*nextChart, true, parseCancelled);
-  if (parseCancelled) {
-    return false;
   }
 
   StartOptions nextOptions =
@@ -6112,7 +6153,9 @@ bool GamePlayScene::startNextCourseChart() {
   }
 
   session->currentIndex++;
-  return startCourseChartAtCurrentIndex();
+  if (startCourseChartAtCurrentIndex()) return true;
+  --session->currentIndex;
+  return false;
 }
 
 void GamePlayScene::beginReplayRecording() {
@@ -8304,6 +8347,8 @@ void GamePlayScene::cleanupScene() {
   ownedChart.reset();
   chart = nullptr;
   playbackFailureLayout = nullptr;
+  playbackRetryButton = nullptr;
+  playbackFailureMessage = nullptr;
   guidedAccessReminderLayout = nullptr;
   guidedAccessReminderIcon = nullptr;
   guidedAccessReminderTitle = nullptr;
