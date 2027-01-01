@@ -1372,6 +1372,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
 
         add_executable(numeric_glyph_model_validator_tests
             tests/numeric_glyph_model_validator_tests.cpp
+            tests/support/AllocationFailure.cpp
             src/skin/beatoraja/NumericGlyphAtlas.cpp
             src/skin/beatoraja/SkinModelValidator.cpp
             src/skin/beatoraja/SkinNoteLaneGeometryNormalization.cpp

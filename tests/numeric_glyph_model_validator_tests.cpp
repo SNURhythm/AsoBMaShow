@@ -2,6 +2,7 @@
 #include "skin/beatoraja/NumericGlyphAtlas.h"
 #include "skin/beatoraja/SkinModelValidator.h"
 #include "lua_skin_binding_test_support.h"
+#include "support/AllocationFailure.h"
 
 #include <array>
 #include <cstddef>
@@ -14,6 +15,7 @@
 namespace {
 
 using namespace skin;
+namespace test_support = skin::test_support;
 
 int failures = 0;
 
@@ -327,6 +329,24 @@ void validatorRetainsGraphRangesThatUpstreamConstructs() {
          "directly to SkinGraph");
 }
 
+void validatorIndexesIntegerBindingsOnce() {
+  constexpr unsigned count = 512;
+  BeatorajaSkinModel model;
+  model.header.type = 0;
+  model.header.width = 1280;
+  model.header.height = 720;
+  for (unsigned i = 1; i <= count; ++i) {
+    model.integerProperties.push_back({.id = {i}});
+  }
+
+  ::test_support::AllocationSizeObserver allocations;
+  const auto result = SkinModelValidator{}.validate(std::move(model), {});
+  expect(result.model && result.model->model.integerProperties.size() == count,
+         "validator preserves the complete binding list");
+  // Allow fixed implementation overhead, but no second tree of IDs.
+  expect(allocations.count() < 2 * count, "validator avoids per-property index copies");
+}
+
 void validatorAcceptsDescendingIntegerRateRanges() {
   const auto result = test_support::validateWithAuthoredBuiltins(graphModel(
       {.value = SkinIntegerPropertyId{1}, .minimum = 100, .maximum = 0}));
@@ -343,6 +363,7 @@ int main() {
   validatorRetainsMalformedNumberObjectFormats();
   validatorRetainsMalformedFloatObjectFormats();
   validatorRetainsGraphRangesThatUpstreamConstructs();
+  validatorIndexesIntegerBindingsOnce();
   validatorAcceptsDescendingIntegerRateRanges();
   validatorDoesNotDiagnosePostDecodeObjectShapes();
   return failures == 0 ? 0 : 1;
