@@ -96,7 +96,16 @@ bool SceneNavigation::handleEvent(const SDL_Event &event) {
     const auto controls = roots();
     if (auto *editor = FocusNavigation::editingControl(controls)) {
       resetInput();
-      if (editor->hasComposition()) return false;
+      if (editor->hasComposition()) {
+        if (event.key.key != SDLK_ESCAPE) return false;
+        // Scene shortcuts may close the entire search or leave the page.
+        // Give the first Escape exclusively to the composing text field.
+        if (!event.key.repeat) {
+          auto cancel = event;
+          (void)editor->handleEvents(cancel);
+        }
+        return true;
+      }
       switch (event.key.key) {
       case SDLK_TAB:
       case SDLK_RETURN:

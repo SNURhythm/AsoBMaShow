@@ -257,6 +257,15 @@ struct Editor final : Button {
   bool editing = true;
   bool isEditingText() const override { return editing; }
   bool hasComposition() const override { return composing; }
+  int cancellations = 0;
+  bool handleEventsImpl(SDL_Event &event) override {
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE && composing) {
+      composing = false;
+      ++cancellations;
+      return false;
+    }
+    return true;
+  }
   bool navigate(NavigationAction action, int count) override {
     if (action != A::Back) return Button::navigate(action, count);
     editing = false;
@@ -278,7 +287,9 @@ void editorOwnsText() {
   });
   CHECK(!menu.key(SDLK_RETURN) && !menu.key(SDLK_TAB) && !menu.key(SDLK_3, SDL_KMOD_CTRL));
   CHECK(input.isEditingText());
-  input.composing = false;
+  CHECK(menu.key(SDLK_ESCAPE) && input.cancellations == 1 &&
+        !input.hasComposition() && input.isEditingText());
+  CHECK(menu.key(SDLK_ESCAPE, 0, true) && input.cancellations == 1 && input.isEditingText());
   CHECK(!menu.key(SDLK_S) && !menu.key(SDLK_SPACE) && !menu.key(SDLK_DOWN));
   CHECK(!menu.key(SDLK_LEFT, 0, true));
   menu.tap(button(0));
