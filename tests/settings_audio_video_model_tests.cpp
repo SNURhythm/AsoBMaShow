@@ -373,6 +373,36 @@ void testAudioModelKeepsUnknownLatencySeparateFromCallbackSize() {
           "callback duration remains unknown without a sample rate");
 }
 
+void testManagedOutputPreservesDesktopIntentWhileChangingBuffer() {
+  SessionFixture fixture;
+  auto &support = fixture.audioRuntime.exposedCapabilities;
+  support = fixedAudioCapabilities();
+  support.canSelectBufferFrames = true;
+  support.outputDevices.front().bufferFrames = {0, 64, 128, 256};
+  auto &saved = fixture.settings.audioVideo.audio;
+  saved.outputDeviceId = "desktop:imported";
+  saved.requestedSampleRate = 48000;
+  saved.requestedBufferFrames = 256;
+  const auto model = BuildAudioControlModel(saved, support, fixture.audioRuntime.state);
+  require(!model.devices.enabled && !model.sampleRates.enabled && model.bufferFrames.enabled &&
+              findOption(model.bufferFrames, "128") != nullptr,
+          "the system output supplies buffer choices for an imported desktop profile");
+  require(fixture.audioManager.apply(saved).status == audio::ApplyStatus::Applied &&
+              fixture.audioRuntime.state.request == audio::StreamRequest{.bufferFrames = 256},
+          "startup ignores the imported device and rate on a buffer-only platform");
+  player_settings::AudioSettings change;
+  change.requestedBufferFrames = 128;
+  const auto applied = fixture.session.applyStreamIntent(change);
+  require(applied.status == audio::ApplyStatus::Applied &&
+              applied.effective.request == audio::StreamRequest{.bufferFrames = 128} &&
+              saved.outputDeviceId == "desktop:imported" && saved.requestedSampleRate == 48000 &&
+              saved.requestedBufferFrames == 128 && fixture.saves == 1,
+          "editing the buffer leaves desktop output settings intact");
+  require(fixture.audioManager.apply(saved).status == audio::ApplyStatus::Applied &&
+              fixture.audioRuntime.state.request == audio::StreamRequest{.bufferFrames = 128},
+          "reapplying this profile uses the newly saved buffer");
+}
+
 void testAudioModelShowsFixedControlsDisabledWithExplanations() {
   player_settings::AudioSettings intent;
   intent.outputDeviceId = "desktop:imported";
@@ -938,6 +968,7 @@ int main() {
   testKoreanDeviceChoicesPreserveDeviceNamesAndIds();
   testAudioModelPreservesUnavailableStableIdAndFriendlyLabels();
   testAudioModelKeepsUnknownLatencySeparateFromCallbackSize();
+  testManagedOutputPreservesDesktopIntentWhileChangingBuffer();
   testAudioModelShowsFixedControlsDisabledWithExplanations();
   testDisplayModelUsesFriendlyLabelsAndShowsFixedFields();
   testVolumeChangesApplyAndPersistImmediatelyDespiteImportedStreamIntent();

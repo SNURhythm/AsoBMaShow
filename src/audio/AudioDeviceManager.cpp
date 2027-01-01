@@ -97,11 +97,19 @@ AudioDeviceManager::applyMixer(const player_settings::AudioSettings &candidate) 
 }
 
 ApplyResult
-AudioDeviceManager::apply(const player_settings::AudioSettings &candidate) {
-  const RuntimeState previousRuntime = applyMixer(candidate).effective;
+AudioDeviceManager::apply(const player_settings::AudioSettings &intent) {
+  const RuntimeState previousRuntime = applyMixer(intent).effective;
+  const auto capabilities = runtime_.capabilities();
+  auto candidate = intent;
+  // On iOS only the buffer is configurable. Imported desktop preferences
+  // stay in the profile and must not block startup or a profile switch.
+  if (capabilities.canSelectBufferFrames) {
+    if (!capabilities.canSelectOutputDevice) candidate.outputDeviceId.clear();
+    if (!capabilities.canSelectSampleRate) candidate.requestedSampleRate = 0;
+  }
   const StreamRequest request = requestFrom(candidate);
   i18n::Text validationMessage;
-  if (!validateRequest(request, runtime_.capabilities(), validationMessage)) {
+  if (!validateRequest(request, capabilities, validationMessage)) {
     return remember({.status = ApplyStatus::Unsupported,
                      .effective = previousRuntime,
                      .message = std::move(validationMessage)});

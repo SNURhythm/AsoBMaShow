@@ -158,8 +158,8 @@ BuildAudioControlModel(const player_settings::AudioSettings &intent,
     model.devices.explanation = i18n::message("settings.audio_video.no_output_available.message");
   }
 
-  const auto *selectedDevice =
-      findAudioDevice(capabilities, intent.outputDeviceId);
+  const auto *selectedDevice = findAudioDevice(
+      capabilities, capabilities.canSelectOutputDevice ? intent.outputDeviceId : std::string{});
   const std::vector<std::uint32_t> noValues;
   const auto &sampleRates =
       selectedDevice == nullptr ? noValues : selectedDevice->sampleRates;
@@ -414,9 +414,10 @@ audio::ApplyResult SettingsAudioVideoSession::applyMonoAudio(bool enabled) {
 audio::ApplyResult SettingsAudioVideoSession::applyStreamIntent(
     const player_settings::AudioSettings &candidateIntent) {
   auto candidate = settings_.audioVideo.audio;
-  candidate.outputDeviceId = candidateIntent.outputDeviceId;
-  candidate.requestedSampleRate = candidateIntent.requestedSampleRate;
-  candidate.requestedBufferFrames = candidateIntent.requestedBufferFrames;
+  const auto capabilities = audioManager_.capabilities();
+  if (capabilities.canSelectOutputDevice) candidate.outputDeviceId = candidateIntent.outputDeviceId;
+  if (capabilities.canSelectSampleRate) candidate.requestedSampleRate = candidateIntent.requestedSampleRate;
+  if (capabilities.canSelectBufferFrames) candidate.requestedBufferFrames = candidateIntent.requestedBufferFrames;
   audio::ApplyResult result = audioManager_.apply(candidate);
   if (result.status != audio::ApplyStatus::Applied) {
     return result;
