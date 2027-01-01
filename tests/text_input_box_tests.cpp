@@ -13,6 +13,7 @@
 #include <chrono>
 #include "rendering/UniformCache.h"
 #include "view/TextInputBox.h"
+#include "view/BlockingOverlayView.h"
 #include "view/TextView.h"
 #include "view/Button.h"
 #include "view/OverlayPortal.h"
@@ -108,6 +109,9 @@ struct ReminderUIFixture {
 int clearCompositionCalls = 0;
 int stringSizeCalls = 0;
 SDL_Rect nativeInputRect{};
+int pointerChangeCount = 0;
+int textCursorToken, arrowCursorToken, otherCursorToken;
+SDL_Cursor *testPointer = nullptr;
 
 void expect(bool condition, const char *message) {
   if (!condition) {
@@ -449,6 +453,64 @@ SDL_Event selectionPointer(bool touch, Uint32 type, int x, int y,
     event.button.y = y;
   }
   return event;
+}
+
+void testHoverCursorAcrossFieldsAndOverlays() {
+  View root(0, 0, 420, 210);
+  const auto addInput = [](View &parent, int x, int y) {
+    auto *input = new TextInputBox(app_theme::font, 18);
+    input->setSize(140, 50);
+    input->setPosition(x, y, YGPositionTypeAbsolute);
+    parent.addView(input);
+    return input;
+  };
+  addInput(root, 0, 0);
+  auto *second = addInput(root, 150, 0);
+  auto *scroll = new ScrollView(0, 60, 200, 60);
+  scroll->setPosition(0, 60, YGPositionTypeAbsolute);
+  auto *content = new View(0, 0, 200, 160);
+  addInput(*content, 0, 75);
+  scroll->setContentView(content);
+  root.addView(scroll);
+  root.applyYogaLayout();
+  const auto move = [&](int x, int y, bool touch = false) {
+    auto event = selectionPointer(false, SDL_EVENT_MOUSE_MOTION, x, y);
+    event.motion.state = 0;
+    if (touch) event.motion.which = SDL_TOUCH_MOUSEID;
+    root.handleEvents(event);
+  };
+  const auto textPointer = reinterpret_cast<SDL_Cursor *>(&textCursorToken);
+  const auto arrow = reinterpret_cast<SDL_Cursor *>(&arrowCursorToken);
+  TextInputBox::releaseCachedCursors();
+  testPointer = arrow;
+  pointerChangeCount = 0;
+  move(180, 20);
+  move(190, 25);
+  move(20, 25);
+  move(321, 25, true);
+  expect(testPointer == textPointer && pointerChangeCount == 1,
+         "siblings and synthetic touch motion cannot reset a hovered text cursor");
+  move(320, 25);
+  move(325, 25);
+  expect(testPointer == arrow && pointerChangeCount == 2,
+         "leaving all fields resets the cursor only once");
+  move(20, 150);
+  expect(testPointer == arrow, "a clipped text field cannot claim the cursor outside its scroll area");
+  move(180, 20);
+  auto *overlay = new BlockingOverlayView(0, 0, 420, 210);
+  overlay->setZIndex(10);
+  root.addView(overlay);
+  move(180, 20);
+  expect(testPointer == arrow, "the modal overlay suppresses covered text fields");
+  overlay->setVisible(false);
+  second->setPosition(0, 0, YGPositionTypeAbsolute);
+  root.applyYogaLayout();
+  move(20, 25);
+  expect(testPointer == textPointer, "overlapping inputs agree on the text cursor");
+  auto *other = reinterpret_cast<SDL_Cursor *>(&otherCursorToken);
+  testPointer = other;
+  move(330, 25);
+  expect(testPointer == other, "leaving a field preserves a cursor selected by another control");
 }
 
 void testConsumedReleaseEndsTextSelectionWithoutEndingEditing() {
@@ -1165,6 +1227,19 @@ void testDeferredWrappedTextKeepsRasterizedLineHeight() {
 
 } // namespace
 
+extern "C" SDL_Cursor *SDLCALL TextInputBoxTest_CreateSystemCursor(SDL_SystemCursor cursor) {
+  return reinterpret_cast<SDL_Cursor *>(cursor == SDL_SYSTEM_CURSOR_TEXT
+                                            ? &textCursorToken : &arrowCursorToken);
+}
+
+extern "C" void SDLCALL TextInputBoxTest_DestroyCursor(SDL_Cursor *) {}
+extern "C" SDL_Cursor *SDLCALL TextInputBoxTest_GetCursor() { return testPointer; }
+extern "C" bool SDLCALL TextInputBoxTest_SetCursor(SDL_Cursor *cursor) {
+  ++pointerChangeCount;
+  testPointer = cursor;
+  return true;
+}
+
 extern "C" bool SDLCALL TextInputBoxTest_ClearComposition(SDL_Window *) {
   ++clearCompositionCalls;
   return true;
@@ -1741,6 +1816,7 @@ int main() {
   testDefaultHorizontalPadding();
   testLayoutDraftRestoresCursorAndSelectionWithoutCommitting();
   testEditingGraphemesAndWordBoundaries();
+  testHoverCursorAcrossFieldsAndOverlays();
   testBorrowedSdl3TextIsCopied();
   testClearButtonVisibilityAndCallback();
   testEmptyInputHasNoClearHitTarget();

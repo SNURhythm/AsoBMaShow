@@ -270,6 +270,7 @@ bool ScrollView::handleEventsImpl(SDL_Event &event) {
     if (!eventToUi(event.motion, uiX, uiY)) {
       return true;
     }
+    TextHoverCursorScope clip(event, isInside(static_cast<float>(uiX), static_cast<float>(uiY)));
     if (mouseCapturedByContent) {
       contentView->handleEvents(event);
       return false;

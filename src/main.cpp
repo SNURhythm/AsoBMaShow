@@ -43,6 +43,7 @@
 #include "scene/SettingsScene.h"
 #include "scene/SceneManager.h"
 #include "view/TextInputBox.h"
+#include "view/TextHoverCursor.h"
 #include "view/FontCacheSession.h"
 #include "view/ImageView.h"
 #include "view/TextView.h"
@@ -1587,6 +1588,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
             (event.type < SDL_EVENT_WINDOW_FIRST || event.type > SDL_EVENT_WINDOW_LAST))) {
         // Custom scene controls can mutate drawing state outside View setters.
         ui::invalidate();
+        TextHoverCursorScope hover(event);
         auto result = sceneManager.handleEvents(event);
         if (result.quit) {
           context.quitFlag = true;

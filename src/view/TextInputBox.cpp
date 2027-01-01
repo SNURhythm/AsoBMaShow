@@ -28,9 +28,11 @@ SDL_Cursor *getCachedCursor(SDL_SystemCursor cursorType) {
 }
 
 void updateHoverCursor(bool useIBeam) {
+  SDL_Cursor *current = platform::sdlMain<SDL_GetCursor>();
+  if (!useIBeam && current != s_ibeamCursor) return;
   SDL_Cursor *target = getCachedCursor(useIBeam ? SDL_SYSTEM_CURSOR_TEXT
                                                 : SDL_SYSTEM_CURSOR_DEFAULT);
-  if (target != nullptr && platform::sdlMain<SDL_GetCursor>() != target) {
+  if (target != nullptr && current != target) {
     platform::sdlMain<SDL_SetCursor>(target);
   }
 }
@@ -115,6 +117,7 @@ void submitRect(RenderContext &context, bgfx::ProgramHandle program, int x,
 } // namespace
 
 void TextInputBox::releaseCachedCursors() {
+  TextHoverCursorScope::reset();
   if (s_ibeamCursor != nullptr) {
     platform::sdlMain<SDL_DestroyCursor>(s_ibeamCursor);
     s_ibeamCursor = nullptr;
@@ -480,6 +483,10 @@ bool TextInputBox::handleEventsImpl(SDL_Event &event) {
     int y = 0;
     rendering::screenToUi(screenX, screenY, x, y);
 
+    const bool overClear = isClearButtonVisible() && x >= clearButton->getX();
+    if (!overClear && isInsideTextInput(*this, x, y)) {
+      TextHoverCursorScope::request(updateHoverCursor);
+    }
     if (isSelected && isDraggingSelection &&
         (event.motion.state & SDL_BUTTON_LMASK)) {
       setCursor(posToCursor(x - getX(), y - getY()), true);
@@ -487,8 +494,6 @@ bool TextInputBox::handleEventsImpl(SDL_Event &event) {
       break;
     }
 
-    updateHoverCursor(x >= getX() && x <= getX() + getWidth() && y >= getY() &&
-                      y <= getY() + getHeight());
     break;
   }
   case SDL_EVENT_FINGER_DOWN: {

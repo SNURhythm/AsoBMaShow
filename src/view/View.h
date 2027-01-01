@@ -23,6 +23,7 @@
 #include "../RAII.h"
 #include "../ui/PresentationSchedule.h"
 #include "../input/NavigationAction.h"
+#include "TextHoverCursor.h"
 #include "bgfx/bgfx.h"
 #include "bgfx/defines.h"
 
@@ -542,6 +543,7 @@ public:
     if (selfIntersectsScissor && hasKeyboardFocus()) renderFocus(context, *this);
   }
   bool handleEvents(SDL_Event &event) {
+    TextHoverCursorScope hover(event);
     if (!isVisible) {
       return true;
     }
