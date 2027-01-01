@@ -206,33 +206,54 @@ int main() {
         source = (ROOT / "src/scene/SettingsSceneControls.cpp").read_text()
         controls = extract(source, "void SettingsScene::appendScratchlessModeSettings(")
         mode_callback = extract(controls, "[this, keyMode](const std::string &id)")
-        table_callback = extract(controls, "[this, keyMode, url = table.sourceUrl, button, content]()")
+        # Exercise the production registration loop, shared refresh and click
+        # callbacks. Substitute only the construction of graphical widgets.
+        begin = controls.index("struct TableControl {")
+        widgets = controls.index("auto *content = new ToggleButtonContent(", begin)
+        register = controls.index("controls->push_back(", widgets)
+        end = controls.index("if (difficultyTables.empty())", register)
+        table_callbacks = (controls[begin:widgets] +
+                           "auto *button = table.button; auto *content = &button->content;\n" +
+                           controls[register:end])
         fixture = r'''
 #include "AppSettings.h"
+#include "settings/ScratchlessTables.h"
 #include <algorithm>
 #include <cassert>
 #include <functional>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
-struct Checkbox {
+struct ToggleButtonContent {
   bool value = false;
   void setChecked(bool next) { value = next; }
   bool checked() const { return value; }
 };
-struct Button {};
-namespace toggle_button { void style(Button *, bool) {} }
-struct Table { std::string sourceUrl; };
+struct Button {
+  ToggleButtonContent content;
+  bool enabled = false, selectedStyle = false;
+  std::function<void()> click;
+  void setOnClickListener(std::function<void()> listener) { click = std::move(listener); }
+  void setEnabled(bool value) { enabled = value; }
+  bool checked() const { assert(selectedStyle == content.checked()); return content.checked(); }
+};
+namespace toggle_button {
+void style(Button *button, bool selected) { button->selectedStyle = selected; }
+}
+struct Table { std::string sourceUrl; Button *button; };
 struct SettingsScene {
   struct { AppSettings settings; } context;
   int lastLayoutWidth = 100;
   int saves = 0;
   void persistSettings() { ++saves; }
-  std::function<void(const std::string &)> modeCallback(int keyMode) {
+  std::function<bool(const std::string &)> modeCallback(int keyMode) {
     return MODE_CALLBACK;
   }
-  std::function<void()> tableCallback(int keyMode, const Table &table, Checkbox *content) {
-    Button *button = nullptr;
-    return TABLE_CALLBACK;
+  void bindTables(int keyMode, const std::vector<Table> &difficultyTables, bool enabled = true) {
+    struct Parent { void addView(Button *) {} } parent;
+    auto *scratchlessControls = &parent;
+    TABLE_CALLBACKS
   }
 };
 int main() {
@@ -248,26 +269,47 @@ int main() {
   assert(scene.lastLayoutWidth == -1);
   mode5("2");
   assert(scene.context.settings.scratchless7K.mode == AppSettings::ScratchlessMode::Enabled);
-  Checkbox add7To5, extra5, remove7;
-  auto add7 = scene.tableCallback(-5, {original7.tableUrls.front()}, &add7To5);
-  auto addExtra = scene.tableCallback(-5, {"https://example.com/another.json"}, &extra5);
-  auto toggle7 = scene.tableCallback(-7, {original7.tableUrls.front()}, &remove7);
-  add7();
-  addExtra();
+  mode7("2");
+  assert(scene.context.settings.scratchless5K.mode == AppSettings::ScratchlessMode::SelectedTables);
+  assert(scene.context.settings.scratchless7K.mode == AppSettings::ScratchlessMode::SelectedTables);
+  Button add7To5, extra5, remove7;
+  scene.bindTables(-5, {{original7.tableUrls.front(), &add7To5},
+                         {"https://example.com/another.json", &extra5}});
+  scene.bindTables(-7, {{original7.tableUrls.front(), &remove7}});
+  assert(!add7To5.checked() && !extra5.checked() && remove7.checked());
+  add7To5.click();
+  extra5.click();
   assert(add7To5.checked() && extra5.checked());
   assert(scene.context.settings.scratchless5K.tableUrls.size() == 3);
   assert(scene.context.settings.scratchless7K.tableUrls == original7.tableUrls);
-  toggle7();
+  remove7.click();
   assert(!remove7.checked() && scene.context.settings.scratchless7K.tableUrls.empty());
   assert(scene.context.settings.scratchless5K.tableUrls.size() == 3);
-  add7();
+  add7To5.click();
   assert(!add7To5.checked() && extra5.checked());
   assert(scene.context.settings.scratchless5K.tableUrls ==
          (std::vector<std::string>{original5.tableUrls.front(), "https://example.com/another.json"}));
-  assert(scene.saves == 7);
+  assert(scene.saves == 8);
+
+  auto &urls = scene.context.settings.scratchless5K.tableUrls;
+  while (urls.size() < 256) urls.push_back("table-" + std::to_string(urls.size()));
+  Button existing, pending, other, locked;
+  scene.bindTables(-5, {{urls.front(), &existing}, {"pending", &pending}, {"other", &other}});
+  scene.bindTables(-5, {{urls.front(), &locked}}, false);
+  assert(existing.checked() && existing.enabled && !pending.enabled && !other.enabled);
+  assert(locked.checked() && !locked.enabled);
+  const auto full = urls;
+  pending.click(); // A stale click must still be rejected by the callback.
+  assert(urls == full && !pending.checked() && !pending.enabled && scene.saves == 8);
+  existing.click();
+  assert(urls.size() == 255 && !existing.checked() && pending.enabled && other.enabled);
+  pending.click();
+  assert(urls.size() == 256 && urls.back() == "pending" && pending.checked() && pending.enabled);
+  assert(!existing.enabled && !other.enabled && !other.checked() && scene.saves == 10);
+  assert(scene.context.settings.scratchless7K.tableUrls.empty() && remove7.enabled);
 }
 '''
-        fixture = fixture.replace("MODE_CALLBACK", mode_callback).replace("TABLE_CALLBACK", table_callback)
+        fixture = fixture.replace("MODE_CALLBACK", mode_callback).replace("TABLE_CALLBACKS", table_callbacks)
         compiler = FixtureCompiler.from_environment(shared_headers=True)
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
