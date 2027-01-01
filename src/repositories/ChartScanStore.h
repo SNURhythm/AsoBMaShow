@@ -95,6 +95,14 @@ enum class ChartScanSnapshotLoad {
   Reconcile,
 };
 
+struct ChartScanFileState {
+  int parserGeneration = 0;
+  std::int64_t size = -1;
+  std::int64_t mtimeNs = 0;
+  bool explicitPreview = false;
+  bool operator==(const ChartScanFileState &) const = default;
+};
+
 // The reconcile pass compares stored identities and ordinary-file flags
 // without materializing full chart metadata for the whole library.
 struct ChartScanReconcileIdentity {
@@ -105,4 +113,5 @@ struct ChartScanReconcileIdentity {
   // Applies only to ordinary files. Archive preferences are updated by batch.
   bool needsSourcePreferenceRefresh = false;
   std::string preview;
+  ChartScanFileState file;
 };

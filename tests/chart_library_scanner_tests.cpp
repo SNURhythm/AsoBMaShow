@@ -762,6 +762,69 @@ void testFolderPreviewFallbackMatchesBeatorajaPerFolderScan() {
   assert(records.records.size() == 2);
   assert(fspath_to_utf8(records.records[0].meta.Preview) == "preview.ogg");
   assert(fspath_to_utf8(records.records[1].meta.Preview) == "custom.wav");
+  std::filesystem::remove(chartFolder / "preview.ogg");
+  assert(scanner.Scan(*session, {root}) == 1);
+  assert(session->SelectChartMetaByPaths(paths).records[0].meta.Preview.empty());
+  std::ofstream(chartFolder / "preview-new.ogg") << "preview";
+  assert(scanner.Scan(*session, {root}) == 1);
+  const auto updated = session->SelectChartMetaByPaths(paths).records;
+  assert(updated[0].meta.Preview == "preview-new.ogg");
+  assert(updated[1].meta.Preview == "custom.wav");
+  assert(scanner.Scan(*session, {root}) == 0);
+}
+
+void testRefreshDetectsReplacementAndRevalidatesParserGeneration() {
+  TempDirectory temporary;
+  const auto root = temporary.path() / "library";
+  const auto path = writeChart(root, "known", "Initial");
+  const auto archive = writeZip(root / "packed.zip", {{"inside.bms", chartText("Packed")}});
+  const std::array paths{path, archive_file::makeVirtualPath(archive, "inside.bms")};
+  const auto dbPath = temporary.path() / "chart.db";
+  ChartLibraryScanner scanner;
+  {
+    TestChartRepository repository(dbPath);
+    auto session = repository.OpenSession();
+    assert(session && session->InsertEntry(root));
+    assert(scanner.ScanWithResult(*session, {root}).completed && session->CountAllChartMeta() == 2);
+    const auto initial = session->SelectChartMetaByPaths(paths).records[0].meta;
+    writeChart(root, "known", "Replacement");
+    std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() +
+                                          std::chrono::seconds(2));
+    assert(scanner.Scan(*session, {root}) == 1);
+    const auto replaced = session->SelectChartMetaByPaths(paths).records[0].meta;
+    assert(replaced.Title == "Replacement" && replaced.SHA256 != initial.SHA256);
+    assert(scanner.Scan(*session, {root}) == 0);
+  }
+  // Simulate an older app which had no file or parser-generation evidence.
+  sqlite3 *database = nullptr;
+  assert(sqlite3_open(dbPath.string().c_str(), &database) == SQLITE_OK);
+  assert(sqlite3_exec(database,
+      "UPDATE chart_meta SET bpm=999, add_date=12345;"
+      "ALTER TABLE chart_meta DROP COLUMN parser_generation;"
+      "ALTER TABLE chart_meta DROP COLUMN source_file_size;"
+      "ALTER TABLE chart_meta DROP COLUMN source_mtime_ns;"
+      "ALTER TABLE chart_meta DROP COLUMN explicit_preview;"
+      "PRAGMA user_version=18;", nullptr, nullptr, nullptr) == SQLITE_OK);
+  assert(sqlite3_close(database) == SQLITE_OK);
+  TestChartRepository upgraded(dbPath);
+  auto session = upgraded.OpenSession();
+  assert(session && session->CountAllChartMeta() == 2);
+  std::filesystem::rename(root, temporary.path() / "offline");
+  assert(!scanner.ScanWithResult(*session, {root}).completed);
+  assert(session->CountAllChartMeta() == 2);
+  std::filesystem::rename(temporary.path() / "offline", root);
+  assert(scanner.ScanWithResult(*session, {root}).completed);
+  const auto refreshed = session->SelectChartMetaByPaths(paths).records;
+  assert(refreshed.size() == 2);
+  for (const auto &record : refreshed) {
+    assert(record.meta.Bpm != 999 && record.addDateSeconds == 12345);
+  }
+  assert(scanner.Scan(*session, {root}) == 0);
+  const auto logs = archive_file::debugLogLines();
+  const auto worker = std::ranges::find_if(logs.rbegin(), logs.rend(), [](const auto &line) {
+    return line.find("Chart scan worker stages:") != std::string::npos;
+  });
+  assert(worker != logs.rend() && worker->find("charts=0 inputReadUs=0") != std::string::npos);
 }
 
 void testScopedRefreshUpdatesSameArchivePathAndPreview() {
@@ -3820,6 +3883,7 @@ int main(int argc, char **argv) {
   testScanMetadataMatchesFullParsingForFilesAndArchives();
   testUnicodeArchiveInnerPathSurvivesScanning();
   testFolderPreviewFallbackMatchesBeatorajaPerFolderScan();
+  testRefreshDetectsReplacementAndRevalidatesParserGeneration();
   testArchiveFolderPreviewFallbackMatchesBeatorajaPerFolderScan();
   testScopedRefreshUpdatesSameArchivePathAndPreview();
   testFolderRecordsMatchBeatorajaFolderTraversal();

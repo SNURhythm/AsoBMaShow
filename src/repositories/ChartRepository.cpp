@@ -32,7 +32,7 @@
 #endif
 
 namespace {
-constexpr int kChartDatabaseSchemaVersion = 18;
+constexpr int kChartDatabaseSchemaVersion = 19;
 
 std::string columnString(sqlite3_stmt *stmt, int idx);
 
@@ -177,7 +177,11 @@ bool createChartMetaTableSchema(sqlite3 *db) {
       "most_prevalent_bpm REAL NOT NULL DEFAULT 0,"
       "has_bga INTEGER NOT NULL DEFAULT 0,"
       "source_priority INTEGER,"
-      "source_archive_size INTEGER"
+      "source_archive_size INTEGER,"
+      "parser_generation INTEGER NOT NULL DEFAULT 0,"
+      "source_file_size INTEGER NOT NULL DEFAULT -1,"
+      "source_mtime_ns INTEGER NOT NULL DEFAULT 0,"
+      "explicit_preview INTEGER NOT NULL DEFAULT 0"
       ")";
   return execSql(db, query, "creating chart meta table");
 }
@@ -843,6 +847,24 @@ bool migrateChartDatabaseSchema(sqlite3 *db) {
       {18, "stabilize iOS Documents keys", [](sqlite3 *db, bool &completed) {
          completed = !(TARGET_OS_IOS || TARGET_OS_SIMULATOR) ||
                      chart_repository_detail::MigrateIOSDocumentsPaths(db);
+         return completed;
+       }},
+      {19, "track chart parser and source evidence", [](sqlite3 *db, bool &completed) {
+         // Keep historical metadata available until the actual file can be
+         // read. A generation of zero never authorizes a cache hit.
+         std::string error;
+         SqliteTransactionHandle transaction(db, "BEGIN", error);
+         if (!transaction.active()) return false;
+         for (const auto &[column, initial] :
+              {std::pair{"parser_generation", 0}, {"source_file_size", -1},
+               {"source_mtime_ns", 0}, {"explicit_preview", 0}}) {
+           bool exists = false;
+           if (querySqliteTableHasColumn(db, "chart_meta", column, exists)) return false;
+           const std::string sql = "ALTER TABLE chart_meta ADD COLUMN " +
+               std::string(column) + " INTEGER NOT NULL DEFAULT " + std::to_string(initial);
+           if (!exists && !execSql(db, sql.c_str(), "adding chart scan evidence")) return false;
+         }
+         completed = transaction.commit(error);
          return completed;
        }},
   };

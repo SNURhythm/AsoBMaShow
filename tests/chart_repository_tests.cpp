@@ -38,7 +38,7 @@
 
 namespace {
 
-constexpr int kExpectedChartSchemaVersion = 18;
+constexpr int kExpectedChartSchemaVersion = 19;
 
 static_assert(std::is_move_constructible_v<ChartRepository::Session>);
 static_assert(std::is_move_assignable_v<ChartRepository::Session>);

@@ -301,9 +301,10 @@ public:
           const bms_parser::ChartMeta &meta,
           std::optional<ChartSourcePreference> sourcePreference,
           bool hasDocument = false,
-          ChartSequenceFeatures sequenceFeatures = {});
-      bool UpdateChartHasDocument(const std::filesystem::path &path,
-                                  bool hasDocument);
+          ChartSequenceFeatures sequenceFeatures = {},
+          ChartScanFileState file = {});
+      bool UpdateChartFolderMetadata(const std::filesystem::path &path,
+                                     bool hasDocument, std::string_view preview);
       bool DeleteChart(const std::filesystem::path &path);
       bool DeleteCharts(std::span<const std::filesystem::path> paths);
       bool DeleteChartsInArchive(const std::filesystem::path &path);

@@ -163,7 +163,8 @@ const char *insertChartMetaSql() {
          "has_bga,"
          "source_priority,"
          "source_archive_size,"
-         "rank_type,total_is_relative,bmson_mode_hint"
+         "rank_type,total_is_relative,bmson_mode_hint,"
+         "parser_generation,source_file_size,source_mtime_ns,explicit_preview"
          ") VALUES("
          "@path,"
          "@md5,"
@@ -204,7 +205,8 @@ const char *insertChartMetaSql() {
          "@has_bga,"
          "@source_priority,"
          "@source_archive_size,"
-         "@rank_type,@total_is_relative,@bmson_mode_hint"
+         "@rank_type,@total_is_relative,@bmson_mode_hint,"
+         "@parser_generation,@source_file_size,@source_mtime_ns,@explicit_preview"
          ") ON CONFLICT(path) DO UPDATE SET "
          "md5=excluded.md5,"
          "sha256=excluded.sha256,"
@@ -245,7 +247,11 @@ const char *insertChartMetaSql() {
          "most_prevalent_bpm=excluded.most_prevalent_bpm,"
          "has_bga=excluded.has_bga,"
          "source_priority=excluded.source_priority,"
-         "source_archive_size=excluded.source_archive_size";
+         "source_archive_size=excluded.source_archive_size,"
+         "parser_generation=excluded.parser_generation,"
+         "source_file_size=excluded.source_file_size,"
+         "source_mtime_ns=excluded.source_mtime_ns,"
+         "explicit_preview=excluded.explicit_preview";
 }
 
 bool bindAndInsertChartMeta(
@@ -253,7 +259,7 @@ bool bindAndInsertChartMeta(
     const bms_parser::ChartMeta &chartMeta,
     const std::optional<ChartSourcePreference> &sourcePreferenceHint,
     bool hasDocument, ChartSequenceFeatures sequenceFeatures,
-    std::int64_t addDateSeconds) {
+    std::int64_t addDateSeconds, ChartScanFileState file = {}) {
   if (statement == nullptr) {
     logSdlSqlErrorText("inserting a chart", "statement is not prepared");
     return false;
@@ -318,6 +324,10 @@ bool bindAndInsertChartMeta(
   sqlite3_bind_int(statement, 41, chartMeta.TotalIsRelative ? 1 : 0);
   const auto modeHint = chartMeta.Values.find("bmson.mode_hint");
   bindSqliteText(statement, 42, modeHint == chartMeta.Values.end() ? "" : modeHint->second);
+  sqlite3_bind_int(statement, 43, file.parserGeneration);
+  sqlite3_bind_int64(statement, 44, file.size);
+  sqlite3_bind_int64(statement, 45, file.mtimeNs);
+  sqlite3_bind_int(statement, 46, file.explicitPreview);
   if (sqlite3_step(statement) != SQLITE_DONE) {
     logSdlSqlError("inserting a chart", database);
     return false;
@@ -704,21 +714,21 @@ struct ChartRepository::Session::ScanBatch::Impl {
     return chartInsertStatementReady;
   }
 
-  bool ensureChartHasDocumentUpdateStatement() {
-    if (chartHasDocumentUpdateStatementReady) {
+  bool ensureChartFolderMetadataUpdateStatement() {
+    if (chartFolderMetadataUpdateStatementReady) {
       return true;
     }
-    if (chartHasDocumentUpdateStatementAttempted) {
+    if (chartFolderMetadataUpdateStatementAttempted) {
       return false;
     }
-    chartHasDocumentUpdateStatementAttempted = true;
-    chartHasDocumentUpdateStatementReady = prepareSqliteStatementLogged(
+    chartFolderMetadataUpdateStatementAttempted = true;
+    chartFolderMetadataUpdateStatementReady = prepareSqliteStatementLogged(
         database(),
-        "UPDATE chart_meta SET has_document = @has_document "
-        "WHERE path = @path AND has_document != @has_document",
-        chartHasDocumentUpdateStatement,
-        "preparing chart document flag update", logSdlSqlErrorText);
-    return chartHasDocumentUpdateStatementReady;
+        "UPDATE chart_meta SET has_document = ?1, preview = ?3 "
+        "WHERE path = ?2 AND (has_document IS NOT ?1 OR preview IS NOT ?3)",
+        chartFolderMetadataUpdateStatement,
+        "preparing chart folder metadata update", logSdlSqlErrorText);
+    return chartFolderMetadataUpdateStatementReady;
   }
 
   bool ensureSourcePreferenceUpdateStatement() {
@@ -742,7 +752,7 @@ struct ChartRepository::Session::ScanBatch::Impl {
   std::shared_ptr<ChartSessionStorage> storage;
   std::unique_ptr<SqliteTransactionHandle> transaction;
   SqliteStatementHandle chartInsertStatement;
-  SqliteStatementHandle chartHasDocumentUpdateStatement;
+  SqliteStatementHandle chartFolderMetadataUpdateStatement;
   SqliteStatementHandle sourcePreferenceUpdateStatement;
   const std::int64_t addDateSeconds;
   int changedCount = 0;
@@ -752,8 +762,8 @@ struct ChartRepository::Session::ScanBatch::Impl {
   bool committed = false;
   bool chartInsertStatementAttempted = false;
   bool chartInsertStatementReady = false;
-  bool chartHasDocumentUpdateStatementAttempted = false;
-  bool chartHasDocumentUpdateStatementReady = false;
+  bool chartFolderMetadataUpdateStatementAttempted = false;
+  bool chartFolderMetadataUpdateStatementReady = false;
   bool sourcePreferenceUpdateStatementAttempted = false;
   bool sourcePreferenceUpdateStatementReady = false;
 };
@@ -769,7 +779,7 @@ ChartRepository::Session::ScanBatch::operator=(ScanBatch &&) noexcept = default;
 bool ChartRepository::Session::ScanBatch::UpsertChart(
     const bms_parser::ChartMeta &meta,
     std::optional<ChartSourcePreference> sourcePreference, bool hasDocument,
-    ChartSequenceFeatures sequenceFeatures) {
+    ChartSequenceFeatures sequenceFeatures, ChartScanFileState file) {
   if (impl_ == nullptr || !impl_->ready || impl_->committed) {
     return false;
   }
@@ -781,30 +791,32 @@ bool ChartRepository::Session::ScanBatch::UpsertChart(
   if (!bindAndInsertChartMeta(impl_->database(),
                               impl_->chartInsertStatement.get(), meta,
                               sourcePreference, hasDocument,
-                              sequenceFeatures, impl_->addDateSeconds)) {
+                              sequenceFeatures, impl_->addDateSeconds, file)) {
     return false;
   }
   impl_->noteChanged(meta.Folder.empty() ? meta.BmsPath.parent_path() : meta.Folder);
   return true;
 }
 
-bool ChartRepository::Session::ScanBatch::UpdateChartHasDocument(
-    const std::filesystem::path &path, bool hasDocument) {
+bool ChartRepository::Session::ScanBatch::UpdateChartFolderMetadata(
+    const std::filesystem::path &path, bool hasDocument, std::string_view preview) {
   if (impl_ == nullptr || !impl_->ready || impl_->committed) {
     return false;
   }
-  if (!impl_->ensureChartHasDocumentUpdateStatement()) {
+  if (!impl_->ensureChartFolderMetadataUpdateStatement()) {
     return false;
   }
-  sqlite3_reset(impl_->chartHasDocumentUpdateStatement.get());
-  sqlite3_clear_bindings(impl_->chartHasDocumentUpdateStatement.get());
-  sqlite3_bind_int(impl_->chartHasDocumentUpdateStatement.get(), 1,
+  sqlite3_reset(impl_->chartFolderMetadataUpdateStatement.get());
+  sqlite3_clear_bindings(impl_->chartFolderMetadataUpdateStatement.get());
+  sqlite3_bind_int(impl_->chartFolderMetadataUpdateStatement.get(), 1,
                    hasDocument ? 1 : 0);
-  bindSqliteText(impl_->chartHasDocumentUpdateStatement.get(), 2,
-                 chart_storage_identity::StoredPathText(path));
-  if (sqlite3_step(impl_->chartHasDocumentUpdateStatement.get()) !=
+  if (!bindSqliteText(impl_->chartFolderMetadataUpdateStatement.get(), 2,
+                      chart_storage_identity::StoredPathText(path)) ||
+      !bindSqliteText(impl_->chartFolderMetadataUpdateStatement.get(), 3,
+                      std::string(preview))) return false;
+  if (sqlite3_step(impl_->chartFolderMetadataUpdateStatement.get()) !=
       SQLITE_DONE) {
-    logSqlError("updating chart document flag", impl_->database());
+    logSqlError("updating chart folder metadata", impl_->database());
     return false;
   }
   if (sqlite3_changes(impl_->database()) > 0) {
@@ -1456,7 +1468,8 @@ ChartRepository::Session::LoadScanReconcileIdentities(const std::vector<std::fil
   // ensureSourcePreferenceUpdateStatement's conditional update.
   visitScopedRows(impl_->database(),
       "SELECT path, md5, sha256, has_document, "
-      "source_priority IS NOT 0 OR source_archive_size IS NOT 0, preview FROM chart_meta",
+      "source_priority IS NOT 0 OR source_archive_size IS NOT 0, preview, "
+      "parser_generation, source_file_size, source_mtime_ns, explicit_preview FROM chart_meta",
       roots, [&](sqlite3_stmt *row) {
         identities.push_back({
             .path = storedPathFromDatabase(sqliteColumnString(row, 0)),
@@ -1464,7 +1477,11 @@ ChartRepository::Session::LoadScanReconcileIdentities(const std::vector<std::fil
             .sha256 = normalizedHash(sqliteColumnString(row, 2)),
             .hasDocument = sqlite3_column_int(row, 3) != 0,
             .needsSourcePreferenceRefresh = sqlite3_column_int(row, 4) != 0,
-            .preview = roots.empty() ? std::string{} : sqliteColumnString(row, 5),
+            .preview = sqliteColumnString(row, 5),
+            .file = {.parserGeneration = sqlite3_column_int(row, 6),
+                     .size = sqlite3_column_int64(row, 7),
+                     .mtimeNs = sqlite3_column_int64(row, 8),
+                     .explicitPreview = sqlite3_column_int(row, 9) != 0},
         });
       });
   return identities;

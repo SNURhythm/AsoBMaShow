@@ -65,6 +65,9 @@ constexpr int kArchiveParseCheckpointInterval = 100;
 // modes in unchanged archives. Only missing charts are read: known metadata
 // must never be rebuilt by a recognition upgrade.
 constexpr int kArchiveChartRecognitionVersion = 2;
+// Advance independently of discovery when parsing already indexed charts
+// changes (BOM, levels, BPM and meter metadata in this generation).
+constexpr int kChartParserGeneration = 1;
 constexpr std::size_t kMaxPendingOrdinaryCharts = 512;
 constexpr std::size_t kDeleteChunkSize = 512;
 constexpr std::size_t kArchiveParseMaxInFlightFiles = 12;
@@ -347,6 +350,23 @@ std::int64_t fileTimeToSqlNs(std::filesystem::file_time_type time) {
     return std::numeric_limits<std::int64_t>::min();
   }
   return static_cast<std::int64_t>(nanos);
+}
+
+ChartScanFileState ordinaryChartFileState(const std::filesystem::path &path) {
+  ChartScanFileState file{.parserGeneration = kChartParserGeneration};
+#if TARGET_OS_ANDROID
+  // Providers can omit or cache timestamps. Re-read these files on refresh.
+  if (IsAndroidTreePath(path)) return file;
+#endif
+  std::error_code error;
+  const auto size = std::filesystem::file_size(path, error);
+  if (error) return file;
+  const auto mtime = std::filesystem::last_write_time(path, error);
+  if (!error) {
+    file.size = clampScanInteger(size);
+    file.mtimeNs = fileTimeToSqlNs(mtime);
+  }
+  return file;
 }
 
 std::int64_t fileTimeToUnixSeconds(std::filesystem::file_time_type time) {
@@ -659,15 +679,15 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   std::unordered_map<path_t, int> recognitionUpgradeChartCounts;
   std::vector<std::filesystem::path> liveArchivePaths;
   std::unordered_set<path_t> knownArchiveCharts;
+  std::unordered_set<path_t> outdatedArchiveCharts;
+  std::unordered_map<path_t, int> outdatedChartCounts;
   std::unordered_map<path_t, int> knownArchiveChartCounts;
   std::unordered_map<path_t, int> storedArchiveChartCounts;
   std::unordered_set<path_t> scannedArchivePaths;
   // Folder path (ordinary filesystem folder or archive inner folder) -> preview
   // filename, mirroring beatoraja's per-folder preview fallback: the first
   // preview* audio file in a folder is used for any chart there lacking
-  // #PREVIEW. Populated during folder traversal and archive scans; applied when
-  // a chart is inserted (new/refreshed charts; legacy rows without #PREVIEW
-  // stay empty until the user refreshes them).
+  // #PREVIEW. Reconcile fallback changes without rereading chart payloads.
   std::unordered_map<path_t, path_t> folderPreviews;
   ordinaryCharts.reserve(storedChartIdentities.size());
   cachedSourcePreferenceUpdates.reserve(scanSnapshot.archiveCache.size());
@@ -747,13 +767,18 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         const auto &archiveState = archiveStateForPath(archivePath);
         const auto archiveKey = scanKey(archivePath);
         ++knownArchiveChartCounts[archiveKey];
+        if (identity.file.parserGeneration != kChartParserGeneration)
+          ++outdatedChartCounts[archiveKey];
         if (archiveState.fileAvailable && archiveState.cacheFound &&
             archiveState.cache.archiveSize == archiveState.archiveSize &&
             archiveState.cache.mtimeNs == archiveState.mtimeNs &&
             archiveState.cache.chartCount >= 0) {
-          if (!archiveState.cache.solid &&
-              archiveState.cache.recognitionVersion < kArchiveChartRecognitionVersion) {
-            knownArchiveCharts.insert(scanKey(identity.path));
+          if (!archiveState.cache.solid) {
+            if (identity.file.parserGeneration != kChartParserGeneration) {
+              outdatedArchiveCharts.insert(scanKey(identity.path));
+            } else if (archiveState.cache.recognitionVersion < kArchiveChartRecognitionVersion) {
+              knownArchiveCharts.insert(scanKey(identity.path));
+            }
           }
           cachedSourcePreferenceUpdates[archiveKey] = {
               .archivePath = archivePath,
@@ -766,8 +791,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       }
     }
 
-    // Discovery proves presence for most ordinary rows. Only stat the rows
-    // missing from their completed directory (or outside the traversed roots).
+    // Folder discovery supplies the document and fallback preview evidence.
     ordinaryCharts.emplace(scanKey(identity.path), &identity);
     storedByFolder[fspath_to_path_t(identity.path.parent_path().lexically_normal())]
         .push_back(&identity);
@@ -1360,20 +1384,24 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   };
   auto insertChart = [&](ParsedChartMetadata &parsed, bool hasDocument,
                          std::optional<ChartSourcePreference> preference,
-                         const Identity *original = nullptr) {
+                         const Identity *original = nullptr,
+                         ChartScanFileState file = {}) {
     if (!ensureBatch()) return false;
+    file.parserGeneration = kChartParserGeneration;
+    file.explicitPreview = !parsed.meta.Preview.empty();
     if (parsed.meta.Preview.empty()) {
       const auto folder = fspath_to_path_t(parsed.meta.Folder.lexically_normal());
       if (const auto it = folderPreviews.find(folder); it != folderPreviews.end()) {
         parsed.meta.Preview = it->second;
       }
     }
-    if (original && original->path == parsed.meta.BmsPath && original->hasDocument == hasDocument &&
+    if (original && original->file == file &&
+        original->path == parsed.meta.BmsPath && original->hasDocument == hasDocument &&
         original->md5 == normalizedHash(parsed.meta.MD5) && original->sha256 == normalizedHash(parsed.meta.SHA256) &&
         original->preview == fspath_to_utf8(parsed.meta.Preview)) return true;
     const auto start = ScanClock::now();
     const bool inserted = scanBatch->UpsertChart(
-        parsed.meta, preference, hasDocument, parsed.sequenceFeatures);
+        parsed.meta, preference, hasDocument, parsed.sequenceFeatures, file);
     chartUpsertNanoseconds += static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             ScanClock::now() - start).count());
@@ -1413,6 +1441,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     std::future<std::optional<ParsedChartMetadata>> result;
     bool hasDocument;
     std::optional<Identity> original;
+    ChartScanFileState file;
   };
   std::deque<PendingChart> pendingCharts;
   std::filesystem::path lastIndividualPath;
@@ -1432,7 +1461,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       }
       if (auto parsed = next.result.get()) {
         insertChart(*parsed, next.hasDocument, ChartSourcePreference{},
-                    next.original ? &*next.original : nullptr);
+                    next.original ? &*next.original : nullptr, next.file);
       }
       pendingCharts.pop_front();
       if (waitForOne) break;
@@ -1455,11 +1484,19 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
                                        fspath_to_utf8(path));
       return;
     }
+    const auto file = ordinaryChartFileState(path);
     if (stored) {
       refreshSourcePreference(*stored);
-      if (!rebuild && reconcileMode != ReconcileMode::Scoped) {
-        if (stored->hasDocument != hasDocument && ensureBatch()) {
-          recordStorageResult(scanBatch->UpdateChartHasDocument(path, hasDocument));
+      if (reconcileMode == ReconcileMode::Full && file.size >= 0 &&
+          file.parserGeneration == stored->file.parserGeneration &&
+          file.size == stored->file.size && file.mtimeNs == stored->file.mtimeNs) {
+        auto preview = stored->preview;
+        if (!stored->file.explicitPreview) {
+          const auto found = folderPreviews.find(scanKey(path.parent_path()));
+          preview = found == folderPreviews.end() ? "" : path_t_to_utf8(found->second);
+        }
+        if ((stored->hasDocument != hasDocument || stored->preview != preview) && ensureBatch()) {
+          recordStorageResult(scanBatch->UpdateChartFolderMetadata(path, hasDocument, preview));
         }
         return;
       }
@@ -1468,10 +1505,14 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     if (!discoveryRunning()) return;
     // Archive checkpoints never cover loose files. On resume they use the
     // same queue, with already durable rows filtered by the snapshot above.
-    pendingCharts.push_back({submit([&, path] {
+    pendingCharts.push_back({submit([&, path, file] {
       if (shouldStop()) return std::optional<ParsedChartMetadata>{};
-      return parseChartMeta(path, nullptr, path);
-    }), hasDocument, unzipOutputs && stored ? std::optional{*stored} : std::nullopt});
+      auto parsed = parseChartMeta(path, nullptr, path);
+      // Do not install metadata stamped with another revision of the file.
+      if (parsed && file.size >= 0 && ordinaryChartFileState(path) != file)
+        parsed.reset();
+      return parsed;
+    }), hasDocument, unzipOutputs && stored ? std::optional{*stored} : std::nullopt, file});
     lastIndividualPath = path;
     ++ordinaryCount;
   };
@@ -1566,7 +1607,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         cache != nullptr && !cache->solid &&
         cache->archiveSize == archiveSize && cache->mtimeNs == mtimeNs &&
         cache->chartCount >= 0 &&
-        (rebuild || cache->recognitionVersion < kArchiveChartRecognitionVersion);
+        (rebuild || cache->recognitionVersion < kArchiveChartRecognitionVersion ||
+         outdatedChartCounts.contains(archiveKey));
     if (cache != nullptr && cache->archiveSize == archiveSize &&
         cache->mtimeNs == mtimeNs && cache->chartCount >= 0 &&
         !recognitionUpgrade && !rebuild) {
@@ -1606,7 +1648,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     }
 
     archiveIndexes.push_back(submit(
-        [&, archivePath, archiveSize, mtimeNs, recognitionUpgrade] {
+        [&, archivePath, archiveSize, mtimeNs, recognitionUpgrade, cache] {
           if (shouldStop()) return PreparedArchive{};
           PreparedArchive prepared{
               .path = archivePath,
@@ -1616,14 +1658,20 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
               .scan = scanArchiveForChartsOrSolid(archivePath, pauseCallback),
           };
           if (!rebuild && recognitionUpgrade && prepared.scan->readable && !prepared.scan->solid) {
-            const auto known = knownArchiveChartCounts.find(scanKey(archivePath));
+            const auto key = scanKey(archivePath);
+            const auto known = knownArchiveChartCounts.find(key);
             if (known != knownArchiveChartCounts.end()) {
               prepared.retainedChartCount = known->second;
             }
-            // A recognition upgrade needs only previously missing payloads.
+            if (const auto stale = outdatedChartCounts.find(key); stale != outdatedChartCounts.end())
+              prepared.retainedChartCount -= stale->second;
+            // Reuse the index. Recognition changes need missing entries too,
+            // whereas parser changes need only previously indexed stale rows.
             std::erase_if(prepared.scan->innerPaths, [&](const auto &path) {
-              return knownArchiveCharts.contains(
-                  scanKey(archive_file::makeVirtualPath(archivePath, path)));
+              const auto chart = scanKey(archive_file::makeVirtualPath(archivePath, path));
+              return cache->recognitionVersion < kArchiveChartRecognitionVersion
+                         ? knownArchiveCharts.contains(chart)
+                         : !outdatedArchiveCharts.contains(chart);
             });
           }
           prepareArchiveCharts(prepared);
@@ -2109,7 +2157,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     const path_t archiveKey = scanKey(archivePath);
     // A completion marker from an older recognizer says nothing about the
     // newly supported entries. Missing paths are reconciled even on resume.
-    if (recognitionUpgradeChartCounts.contains(archiveKey)) {
+    if (recognitionUpgradeChartCounts.contains(archiveKey) || outdatedChartCounts.contains(archiveKey)) {
       return false;
     }
     if (const auto cached = completedArchiveCache.find(archiveKey);
@@ -2190,8 +2238,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         std::int64_t mtimeNs = 0;
         // Additive discovery already filtered every durable chart, so the old
         // checkpoint's subIndex no longer addresses this missing-path list.
-        if (!recognitionUpgradeChartCounts.contains(
-                archiveBatchOrder[resumeStart]) &&
+        if (!recognitionUpgradeChartCounts.contains(archiveBatchOrder[resumeStart]) &&
+            !outdatedChartCounts.contains(archiveBatchOrder[resumeStart]) &&
             archivePathsMatch && subIndex > 0 &&
             subIndex <= batch.innerPaths.size() &&
             archiveFileState(batch.archivePath, archiveSize, mtimeNs) &&
