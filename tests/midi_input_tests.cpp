@@ -3,6 +3,7 @@
 #include "input/NativeCallbackLifetime.h"
 #include "input/QueuedMidiInputBackend.h"
 #include "input/Utf16ToUtf8.h"
+#include "input/WinMidiDeviceIdentity.h"
 
 #include <array>
 #include <atomic>
@@ -679,6 +680,26 @@ void testBackendQueuesDisconnectBehindPendingActivation() {
   backend.stop();
 }
 
+void testWinMidiDeviceIdsKeepLiveHandlesAndLegacyOrdinals() {
+  using Port = input::WinMidiDeviceDescriptor;
+  std::array ports{Port{0, "A"}, Port{1, "A"}};
+  input::assignWinMidiDeviceIds(ports, {});
+  require(ports[0].stableId == "A:1" && ports[1].stableId == "A:2",
+          "simultaneous identical WinMM devices keep legacy startup IDs");
+  input::assignWinMidiDeviceIds(ports, {{0, "A"}});
+  require(ports[0].stableId == "A" && ports[1].stableId == "A:2",
+          "a second port cannot rename the first live device");
+  input::assignWinMidiDeviceIds(ports, {{1, "A:1"}});
+  require(ports[1].stableId == "A:1" && ports[0].stableId == "A:2",
+          "new devices cannot steal a shifted live port's ordinal");
+  input::assignWinMidiDeviceIds(std::span(ports).first(1), {{0, "A:2"}});
+  require(ports[0].stableId == "A:2",
+          "the last surviving port retains its original ordinal");
+  input::assignWinMidiDeviceIds(std::span(ports).first(1), {{0, "B"}});
+  require(ports[0].stableId == "A",
+          "a reused WinMM number cannot transfer IDs between models");
+}
+
 void testLiveMidiDeviceIdsStayUniqueAcrossIdenticalDeviceReadd() {
   LiveMidiDeviceIdAllocator ids;
   require(ids.claim(1, "midi:core:base") == "midi:core:base",
@@ -785,6 +806,7 @@ int main() {
   testBackendPublishesConnectBeforeSynchronousActivationPacket();
   testBackendRollsBackFailedActivationBeforeLaterPackets();
   testBackendQueuesDisconnectBehindPendingActivation();
+  testWinMidiDeviceIdsKeepLiveHandlesAndLegacyOrdinals();
   testLiveMidiDeviceIdsStayUniqueAcrossIdenticalDeviceReadd();
   testLiveMidiRefreshReleasesReplacementBeforeNewClaims();
   testUtf16MidiNamesConvertToCanonicalUtf8();

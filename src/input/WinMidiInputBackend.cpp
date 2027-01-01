@@ -5,6 +5,7 @@
 #include "../StableHash.h"
 #include "NativeCallbackLifetime.h"
 #include "QueuedMidiInputBackend.h"
+#include "WinMidiDeviceIdentity.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
@@ -40,12 +41,6 @@ struct WinMidiConnection {
   std::string displayName;
   std::uint64_t startedAtMicros = 0;
   std::atomic_bool connected = true;
-};
-
-struct WinMidiDeviceDescriptor {
-  UINT deviceId = 0;
-  std::string stableId;
-  std::string displayName;
 };
 
 std::uint64_t monotonicMicros() {
@@ -93,14 +88,8 @@ std::size_t shortMessageLength(std::uint8_t status) {
   }
 }
 
-std::vector<WinMidiDeviceDescriptor> enumerateDevices() {
-  struct Candidate {
-    UINT deviceId = 0;
-    std::string fingerprint;
-    std::string displayName;
-  };
-
-  std::vector<Candidate> candidates;
+std::vector<input::WinMidiDeviceDescriptor> enumerateDevices() {
+  std::vector<input::WinMidiDeviceDescriptor> candidates;
   const UINT deviceCount = midiInGetNumDevs();
   candidates.reserve(deviceCount);
   for (UINT deviceId = 0; deviceId < deviceCount; ++deviceId) {
@@ -117,30 +106,12 @@ std::vector<WinMidiDeviceDescriptor> enumerateDevices() {
                               std::to_string(capabilities.wPid) + ":" +
                               std::to_string(capabilities.vDriverVersion) +
                               ":" + displayName;
-    candidates.push_back({.deviceId = deviceId,
-                          .fingerprint = std::move(fingerprint),
-                          .displayName = std::move(displayName)});
+    candidates.push_back({
+        .deviceId = deviceId,
+        .baseId = "midi:winmm:" + stable_hash::hex64(stable_hash::fnv1a64(fingerprint)),
+        .displayName = std::move(displayName)});
   }
-
-  std::map<std::string, std::size_t> totals;
-  for (const auto &candidate : candidates) {
-    ++totals[candidate.fingerprint];
-  }
-  std::map<std::string, std::size_t> ordinals;
-  std::vector<WinMidiDeviceDescriptor> result;
-  result.reserve(candidates.size());
-  for (auto &candidate : candidates) {
-    const std::size_t ordinal = ordinals[candidate.fingerprint]++;
-    std::string stableId = "midi:winmm:" +
-        stable_hash::hex64(stable_hash::fnv1a64(candidate.fingerprint));
-    if (totals[candidate.fingerprint] > 1U) {
-      stableId += ":" + std::to_string(ordinal + 1U);
-    }
-    result.push_back({.deviceId = candidate.deviceId,
-                      .stableId = std::move(stableId),
-                      .displayName = std::move(candidate.displayName)});
-  }
-  return result;
+  return candidates;
 }
 
 class WinMidiInputBackend final : public QueuedMidiInputBackend {
@@ -242,7 +213,17 @@ private:
   }
 
   void refreshDevices() {
-    const auto devices = enumerateDevices();
+    auto devices = enumerateDevices();
+    std::map<unsigned, std::string> liveIds;
+    for (const auto &[stableId, connection] : connections_) {
+      if (!connection->connected.load()) continue;
+      UINT deviceId = 0;
+      if (midiInGetID(connection->handle, &deviceId) == MMSYSERR_NOERROR) {
+        connection->deviceId = deviceId;
+      }
+      liveIds.emplace(connection->deviceId, stableId);
+    }
+    input::assignWinMidiDeviceIds(devices, liveIds);
     std::set<std::string> currentStableIds;
     for (const auto &device : devices) {
       currentStableIds.insert(device.stableId);
