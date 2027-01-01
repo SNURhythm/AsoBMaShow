@@ -495,7 +495,7 @@ int main() { return 0; }
             self.assertNotIn("private-device", result.stdout + result.stderr)
 
     def test_skin_acceptance_direct_install_rechecks_checkout_after_build(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as scratch:
             fixture = Path(temporary)
             scripts = fixture / "scripts"
             fake_bin = fixture / "fake-bin"
@@ -513,6 +513,9 @@ int main() { return 0; }
             )
             (fake_bin / "xcodebuild").write_text(
                 "#!/usr/bin/env bash\nset -euo pipefail\n"
+                '[[ "$1" == "-workspace" && "$2" == */AsoBMaShow.xcworkspace ]] || exit 73\n'
+                '[[ "$3" == "-scheme" && "$4" == "AsoBMaShow" ]] || exit 74\n'
+                'if [[ "${FAIL_BUILD:-}" == 1 ]]; then echo "Pod link error $*" >&2; exit 1; fi\n'
                 'printf "changed during build\\n" > "${FAKE_REPO_ROOT}/tracked.txt"\n'
                 'derived=""\n'
                 'while [ "$#" -gt 0 ]; do\n'
@@ -561,15 +564,26 @@ int main() { return 0; }
                 **os.environ,
                 "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
                 "FAKE_REPO_ROOT": str(fixture),
+                "TMPDIR": scratch,
             }
+            command = [
+                str(scripts / SKIN_ACCEPTANCE_INSTALL.name),
+                "--commit", head,
+                "--configuration", "Release",
+                "--device-id", "private-device",
+                "--development-team", "TEAM123",
+            ]
+            failed = subprocess.run(command, cwd=fixture, text=True, capture_output=True,
+                                    env={**environment, "FAIL_BUILD": "1"})
+            self.assertNotEqual(0, failed.returncode)
+            self.assertNotIn("private-device", failed.stdout + failed.stderr)
+            logs = list(Path(scratch).glob("AsoBMaShow-skin-build.*"))
+            self.assertEqual(1, len(logs))
+            self.assertIn(str(logs[0]), failed.stderr)
+            self.assertEqual(0, logs[0].stat().st_mode & 0o077)
+            self.assertIn("Pod link error", logs[0].read_text())
             result = subprocess.run(
-                [
-                    str(scripts / SKIN_ACCEPTANCE_INSTALL.name),
-                    "--commit", head,
-                    "--configuration", "Release",
-                    "--device-id", "private-device",
-                    "--development-team", "TEAM123",
-                ],
+                command,
                 cwd=fixture,
                 text=True,
                 capture_output=True,

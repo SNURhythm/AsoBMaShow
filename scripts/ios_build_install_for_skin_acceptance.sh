@@ -84,10 +84,12 @@ require_exact_clean_checkout "checkout changed during iOS initialization"
 ROOT_HASH="$(printf '%s' "${ROOT_DIR}" | shasum -a 256 | awk '{ print substr($1, 1, 12) }')"
 [ -n "${ROOT_HASH}" ] || fail "unable to derive checkout build path"
 DERIVED_DATA_PATH="${TMPDIR:-/tmp}/AsoBMaShow-SkinAcceptance-${ROOT_HASH}"
-PROJECT="${ROOT_DIR}/ios/Xcode/AsoBMaShow/AsoBMaShow.xcodeproj"
+WORKSPACE="${ROOT_DIR}/ios/Xcode/AsoBMaShow/AsoBMaShow.xcworkspace"
+# xcodebuild's command line contains the private device identifier.
+BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/AsoBMaShow-skin-build.XXXXXX")"
 
 if ! xcodebuild \
-  -project "${PROJECT}" \
+  -workspace "${WORKSPACE}" \
   -scheme AsoBMaShow \
   -configuration "${CONFIGURATION}" \
   -destination "id=${DEVICE_ID}" \
@@ -97,9 +99,10 @@ if ! xcodebuild \
   DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM}" \
   CODE_SIGN_STYLE=Automatic \
   SDL_PREPROCESSOR_DEFINITIONS=SDL_CAMERA_DISABLED=1 \
-  build >/dev/null 2>&1; then
-  fail "development-signed iOS build failed"
+  build >"${BUILD_LOG}" 2>&1; then
+  fail "development-signed iOS build failed. Private build log at ${BUILD_LOG}"
 fi
+rm -f "${BUILD_LOG}"
 
 require_exact_clean_checkout "checkout changed during iOS build"
 
