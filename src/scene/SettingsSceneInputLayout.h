@@ -50,9 +50,14 @@ constexpr int inputBindingEditorControlCount(
 }
 
 constexpr InputBindingEditorCapabilities
-inputBindingEditorCapabilities(input::ControlKind kind) {
+inputBindingEditorCapabilities(
+    input::ControlKind kind,
+    input::DeviceClass deviceClass = input::DeviceClass::Joystick) {
   switch (kind) {
   case input::ControlKind::Axis:
+    if (deviceClass == input::DeviceClass::Gyroscope) {
+      return {.inversion = true};
+    }
     return {.deadZone = true,
             .activationThreshold = true,
             .releaseThreshold = true,

@@ -362,7 +362,8 @@ void SettingsScene::updateInputSettingsState() {
   if (!inputLastViewSignature.empty() && signature != inputLastViewSignature) {
     inputViewRebuildGate.noticeStateChange();
   }
-  if (inputViewRebuildGate.consume(inputPointerTransactionActive())) {
+  if (inputViewRebuildGate.consume(
+          [this] { return inputPointerTransactionActive(); })) {
     inputLastViewSignature.clear();
     lastLayoutWidth = -1;
   }
@@ -1077,7 +1078,8 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
       editor->setGap(static_cast<float>(layout.selectorGap));
       editor->setAlignItems(YGAlignStretch);
       const auto editorCapabilities =
-          settings_scene::inputBindingEditorCapabilities(binding.control.kind);
+          settings_scene::inputBindingEditorCapabilities(
+              binding.control.kind, binding.control.deviceClass);
       const int editorControlWidth =
           settings_scene::resolveInputBindingEditorControlWidth(
               layout, editorCapabilities);

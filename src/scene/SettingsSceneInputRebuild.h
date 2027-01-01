@@ -31,8 +31,9 @@ public:
     eligible_ = true;
   }
 
-  [[nodiscard]] bool consume(bool pointerTransactionActive) {
-    if (!requested_ || !eligible_ || pointerTransactionActive) {
+  template <typename PointerActive>
+  [[nodiscard]] bool consume(PointerActive pointerTransactionActive) {
+    if (!requested_ || !eligible_ || pointerTransactionActive()) {
       return false;
     }
     requested_ = false;

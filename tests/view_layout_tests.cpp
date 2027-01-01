@@ -1107,6 +1107,12 @@ void testInputBindingEditorCapabilitiesMatchControlSemantics() {
   assert(settings_scene::resolveInputBindingEditorControlWidth(wideLayout,
                                                                axis) == 223);
 
+  const auto gyro = settings_scene::inputBindingEditorCapabilities(
+      input::ControlKind::Axis, input::DeviceClass::Gyroscope);
+  assert(!gyro.deadZone && !gyro.activationThreshold &&
+         !gyro.releaseThreshold && gyro.inversion);
+  assert(settings_scene::inputBindingEditorControlCount(gyro) == 2);
+
   const auto midiNote = settings_scene::inputBindingEditorCapabilities(
       input::ControlKind::MidiNote);
   assert(!midiNote.deadZone && midiNote.activationThreshold &&
@@ -1365,23 +1371,33 @@ void testGyroscopeSettingsLayoutAndPresentation() {
 
 void testInputSettingsRebuildWaitsForPointerTransaction() {
   settings_scene::InputSettingsRebuildGate gate;
+  int queries = 0;
+  auto consume = [&](bool active) {
+    return gate.consume([&] { ++queries; return active; });
+  };
+  for (int frame = 0; frame < 100; ++frame) {
+    assert(!consume(false));
+  }
   assert(gate.request());
+  assert(!consume(false));
+  assert(queries == 0);
   assert(!gate.request());
   gate.markEventComplete();
-  assert(!gate.consume(true));
+  assert(!consume(true));
   assert(!gate.request());
-  assert(gate.consume(false));
-  assert(!gate.consume(false));
+  assert(consume(false));
+  assert(!consume(false));
+  assert(queries == 2);
 
   assert(gate.request());
   gate.markEventComplete();
   gate.noticeStateChange();
-  assert(gate.consume(false));
+  assert(consume(false));
 
   gate.reset();
   gate.prepareForProfileReplacement();
-  assert(!gate.consume(true));
-  assert(gate.consume(false));
+  assert(!consume(true));
+  assert(consume(false));
 }
 
 void testProfileInlineEditorStaysBoundToItsCard() {
