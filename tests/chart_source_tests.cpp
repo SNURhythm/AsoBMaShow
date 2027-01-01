@@ -1,7 +1,44 @@
 #include "scene/ChartSourceDocument.h"
+#include "scene/ChartViewerNotes.h"
 #include <atomic>
 #include <cassert>
 #include <memory>
+
+void testVisibleMines() {
+  for (const bool bmson : {false, true}) {
+    const std::string source = bmson
+        ? R"({"version":"1.0.0","info":{"init_bpm":120},
+              "sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":0}]}],
+              "mine_channels":[{"name":"b.wav","notes":[{"x":1,"y":0,"damage":5},
+                                                         {"x":2,"y":480,"damage":10}]}]})"
+        : "#BPM 120\n#00011:01\n#000D2:000A\n";
+    bms_parser::Parser parser;
+    bms_parser::Chart *raw = nullptr;
+    std::atomic_bool cancelled = false;
+    parser.Parse(std::vector<unsigned char>(source.begin(), source.end()), &raw,
+                 false, false, cancelled, bmson ? "demo.bmson" : "demo.bms");
+    std::unique_ptr<bms_parser::Chart> chart(raw);
+    assert(chart && chart->Meta.TotalNotes == 1 && chart->Meta.TotalLandmineNotes == 1);
+    int mines = 0;
+    for (const auto *measure : chart->Measures) {
+      for (auto *timeline : measure->TimeLines) {
+        for (int lane : chart->Meta.GetTotalLaneIndices()) {
+          const auto *note = chart_viewer_notes::visibleLaneNote(*timeline, lane);
+          if (const auto *mine = dynamic_cast<const bms_parser::LandmineNote *>(note)) {
+            ++mines;
+            assert(lane == 1 && timeline->Timing == 1'000'000 && mine->Damage == 10);
+            if (bmson) {
+              timeline->Notes[lane] = timeline->LandmineNotes[lane];
+              assert(chart_viewer_notes::visibleLaneNote(*timeline, lane) == mine);
+              timeline->Notes[lane] = nullptr;
+            }
+          }
+        }
+      }
+    }
+    assert(mines == 1);
+  }
+}
 
 void testViewerTimelineBoundaries() {
   using namespace chart_viewer_timing;
@@ -140,6 +177,7 @@ void testRandomChoicePositionsAndEncodings() {
 }
 
 int main() {
+  testVisibleMines();
   testViewerTimelineBoundaries();
   testRestAtMarkerBoundary();
   testRandomChoicePositionsAndEncodings();

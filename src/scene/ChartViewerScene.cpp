@@ -4,6 +4,7 @@
 #include "ChartViewerScene.h"
 #include "play/StartLaneIndicatorGeometry.h"
 #include "ChartViewerNoteGeometry.h"
+#include "ChartViewerNotes.h"
 #include "ChartViewerTiming.h"
 #include "ChartListenStart.h"
 #include "ChartSourceDocument.h"
@@ -1663,12 +1664,7 @@ private:
           continue;
         }
         for (int lane : laneOrder) {
-          if (lane < 0 ||
-              lane >= static_cast<int>(timeline->Notes.size())) {
-            continue;
-          }
-          const auto *note = timeline->Notes[static_cast<size_t>(lane)];
-          if (note != nullptr) {
+          if (const auto *note = chart_viewer_notes::visibleLaneNote(*timeline, lane)) {
             fn(lane, note, timeline);
           }
         }
