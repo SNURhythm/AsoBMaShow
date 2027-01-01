@@ -115,6 +115,18 @@ std::filesystem::path resolveFolderEntryPath(const ChartEntry &entry) {
 #endif
 }
 
+std::optional<std::filesystem::path> selectInitialDesktopFolder() {
+#if !TARGET_OS_IOS && !TARGET_OS_SIMULATOR && !TARGET_OS_ANDROID
+  std::lock_guard dialogLock(platform_native_dialog::operationMutex());
+  const char *selected = tinyfd_selectFolderDialog("Select Folder", nullptr);
+  if (selected && *selected) {
+    auto path = utf8_to_path_t(selected);
+    if (!path.empty()) return std::filesystem::path(std::move(path));
+  }
+#endif
+  return std::nullopt;
+}
+
 struct FolderActionService::Impl {
   ChartRepository *repository = nullptr;
   chart_library_tasks::ChartLibraryTaskService *tasks = nullptr;

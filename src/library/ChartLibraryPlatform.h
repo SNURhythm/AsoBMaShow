@@ -14,6 +14,7 @@ class ChartLibraryTaskService;
 
 namespace chart_library_platform {
 
+std::optional<std::filesystem::path> selectInitialDesktopFolder();
 void clearFolderAccess();
 void removeFolderAccess(const ChartEntry &entry);
 void refreshFolderAccess(const std::vector<ChartEntry> &entries);

@@ -1322,8 +1322,14 @@ void testDesktopFolderPickingRegistersAndQueuesScan() {
       [](const auto &, const auto &, auto, auto) {
         return chart_library_tasks::TaskRunResult{};
       });
-  desktopPickerResult = (temp.path() / "BMS songs").string();
-  std::filesystem::create_directory(desktopPickerResult);
+  const auto folder = temp.path() / std::filesystem::path(u8"한글 日本語");
+  std::filesystem::create_directory(folder);
+  desktopPickerResult.clear();
+  expect(!chart_library_platform::selectInitialDesktopFolder(),
+         "cancelling the initial folder dialog returns without a console prompt");
+  desktopPickerResult = fspath_to_utf8(folder);
+  expect(chart_library_platform::selectInitialDesktopFolder() == folder,
+         "the startup dialog preserves the original Unicode path");
   {
     chart_library_platform::FolderActionService picker(repository, tasks);
     picker.requestAddFolder();
@@ -1335,9 +1341,9 @@ void testDesktopFolderPickingRegistersAndQueuesScan() {
     picker.poll();
     auto session = repository.OpenSession();
     const auto entries = session->SelectEffectiveEntries();
-    expect(std::ranges::any_of(entries, [](const ChartEntry &entry) {
-      return std::filesystem::path(entry.path) == std::filesystem::path(desktopPickerResult);
-    }), "selected desktop folder is registered in the library");
+    expect(std::ranges::any_of(entries, [&](const ChartEntry &entry) {
+      return std::filesystem::path(entry.path) == folder;
+    }), "the menu dialog registers the same Unicode path as the startup dialog");
     expect(tasks.snapshot().tasks.size() == 1, "folder selection queues a scan");
     desktopPickerResult.clear();
     picker.requestAddFolder();
