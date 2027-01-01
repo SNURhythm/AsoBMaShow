@@ -3587,6 +3587,29 @@ ScanPackagesResult SkinPackageStore::rescanVisibleSources(
   std::vector<VisibleInventoryEntry> visibleInventory;
   std::map<std::string, std::size_t, std::less<>> collisionCounts;
   const auto oldCatalog = catalog_.snapshot();
+  // A live lease points at the edited path itself. Only a private revision
+  // can still supply the bytes that passed the previous validation.
+  const auto rejectEntry = [&](SkinCatalogEntrySnapshot &row) {
+    row.validatedConfigurationDigests.clear();
+    if (row.validation == SkinValidationDisposition::SelectableGameplay) {
+      row.validation = SkinValidationDisposition::Invalid;
+    }
+    if (roots_.liveSources) {
+      return;
+    }
+    const auto previous = std::ranges::find(
+        oldCatalog->entries, row.entry, &SkinCatalogEntrySnapshot::entry);
+    if (previous != oldCatalog->entries.end() &&
+        previous->validation == SkinValidationDisposition::SelectableGameplay) {
+      auto current = std::move(row.diagnostics);
+      row = *previous;
+      row.diagnostics.clear();
+      row.diagnostics.push_back(storeDiagnostic(
+          "skin_package_last_known_good_retained",
+          "an invalid visible edit retained the last validated revision"));
+      row.appendDiagnostics(current);
+    }
+  };
   std::error_code iteratorError;
   if (!ensureDirectoryNoFollow(roots_.visiblePackages)) {
     iteratorError = std::make_error_code(std::errc::io_error);
@@ -3689,6 +3712,7 @@ ScanPackagesResult SkinPackageStore::rescanVisibleSources(
       scanned.push_back(std::move(work));
       continue;
     }
+    std::set<std::string, std::less<>> rejected;
     for (const SkinEntryId &entry : *entries) {
       auto validation = validator.validate(
           snapshot.prepared->readView(), entry, nullptr, stop,
@@ -3698,41 +3722,21 @@ ScanPackagesResult SkinPackageStore::rescanVisibleSources(
         result.cancelled = true;
         return result;
       }
-      if (validation.disposition !=
-          SkinValidationDisposition::SelectableGameplay) {
-        const auto previous = std::ranges::find_if(
-            oldCatalog->entries,
-            [&](const SkinCatalogEntrySnapshot &candidate) {
-              return candidate.entry == entry &&
-                     candidate.validation ==
-                         SkinValidationDisposition::SelectableGameplay;
-            });
-        if (previous != oldCatalog->entries.end()) {
-          SkinCatalogEntrySnapshot retained = *previous;
-          retained.diagnostics.insert(
-              retained.diagnostics.end(),
-              std::make_move_iterator(validation.diagnostics.begin()),
-              std::make_move_iterator(validation.diagnostics.end()));
-          retained.diagnostics.push_back(storeDiagnostic(
-              "skin_package_last_known_good_retained",
-              "an invalid visible edit retained the last validated revision"));
-          work.entries.push_back(std::move(retained));
-          result.discoveredEntries.push_back(entry);
-          continue;
-        }
-      }
       SkinCatalogEntrySnapshot catalogEntry{
           .entry = entry,
           .revisionDigest = snapshot.prepared->revision().lowercaseSha256,
           .validation = validation.disposition,
-          .metadata = std::move(validation.metadata),
-          .diagnostics = std::move(validation.diagnostics)};
+          .metadata = std::move(validation.metadata)};
+      catalogEntry.appendDiagnostics(validation.diagnostics);
       if (validation.disposition ==
               SkinValidationDisposition::SelectableGameplay &&
           validation.reconciledSettings &&
           lowercaseSha256(validation.configurationDigest)) {
         catalogEntry.validatedConfigurationDigests.push_back(
             std::move(validation.configurationDigest));
+      } else {
+        rejectEntry(catalogEntry);
+        rejected.insert(entry.collisionKey);
       }
       work.entries.push_back(std::move(catalogEntry));
       result.discoveredEntries.push_back(entry);
@@ -3752,6 +3756,9 @@ ScanPackagesResult SkinPackageStore::rescanVisibleSources(
               "a selected skin entry is absent from the visible package"));
           continue;
         }
+        if (rejected.contains(selected.collisionKey)) {
+          continue;
+        }
         const auto &targetEntries = profile.settings.entriesForTarget(skinType);
         const auto desired = targetEntries.find(selected);
         auto validation = validator.validate(
@@ -3764,10 +3771,7 @@ ScanPackagesResult SkinPackageStore::rescanVisibleSources(
           result.cancelled = true;
           return result;
         }
-        selectedEntry->diagnostics.insert(
-            selectedEntry->diagnostics.end(),
-            std::make_move_iterator(validation.diagnostics.begin()),
-            std::make_move_iterator(validation.diagnostics.end()));
+        selectedEntry->appendDiagnostics(validation.diagnostics);
         if (validatesGameplayTrait(validation, skinType) &&
             validation.reconciledSettings &&
             lowercaseSha256(validation.configurationDigest)) {
@@ -3778,24 +3782,8 @@ ScanPackagesResult SkinPackageStore::rescanVisibleSources(
                 std::move(validation.configurationDigest));
           }
         } else {
-          const auto previous = std::ranges::find_if(
-              oldCatalog->entries,
-              [&](const SkinCatalogEntrySnapshot &candidate) {
-                return candidate.entry == selected &&
-                       candidate.validation ==
-                           SkinValidationDisposition::SelectableGameplay;
-              });
-          if (previous != oldCatalog->entries.end()) {
-            SkinCatalogEntrySnapshot retained = *previous;
-            retained.diagnostics.insert(retained.diagnostics.end(),
-                                        selectedEntry->diagnostics.begin(),
-                                        selectedEntry->diagnostics.end());
-            retained.diagnostics.push_back(storeDiagnostic(
-                "skin_package_last_known_good_retained",
-                "an invalid selected configuration retained the last validated "
-                "revision"));
-            *selectedEntry = std::move(retained);
-          }
+          rejectEntry(*selectedEntry);
+          rejected.insert(selected.collisionKey);
         }
       }
     }
@@ -3817,9 +3805,9 @@ ScanPackagesResult SkinPackageStore::rescanVisibleSources(
           continue;
         }
         SkinCatalogEntrySnapshot retained = oldEntry;
-        retained.diagnostics.insert(retained.diagnostics.end(),
-                                    work.diagnostics.begin(),
-                                    work.diagnostics.end());
+        retained.diagnostics.clear();
+        retained.appendDiagnostics(work.diagnostics);
+        rejectEntry(retained);
         next.entries.push_back(std::move(retained));
       }
     }
@@ -3980,6 +3968,12 @@ PrepareActivationResult SkinPackageStore::prepareActivation(
     result.diagnostics.push_back(storeDiagnostic(
         "skin_activation_entry_missing",
         "the requested skin entry is not present in the current catalog"));
+    return result;
+  }
+  if (catalogEntry->validation != SkinValidationDisposition::SelectableGameplay) {
+    result.diagnostics = catalogEntry->diagnostics;
+    result.diagnostics.push_back(storeDiagnostic(
+        "skin_activation_entry_invalid", "the requested skin needs a successful rescan"));
     return result;
   }
 

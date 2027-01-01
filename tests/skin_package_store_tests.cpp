@@ -318,7 +318,8 @@ public:
               .cancelled = cancelNow};
     }
     if (disposition != SkinValidationDisposition::Selectable7Key) {
-      return {.disposition = disposition};
+      return {.disposition = disposition,
+              .diagnostics = {{.code = "invalid_edit", .message = "invalid file"}}};
     }
     SkinEntryMetadataSnapshot metadata;
     metadata.displayName = "Synthetic Play";
@@ -2798,9 +2799,10 @@ void testGarbageCollectionNeverUnlinksAnExchangedQuarantinePath() {
 #endif
 }
 
-void testManualInvalidEditRetainsActivationButDeleteHidesIt() {
+void testManualInvalidEditRequiresAnImmutableLastKnownGood(bool live) {
   TempDirectory temp;
-  const SkinStorageRoots roots = rootsBelow(temp.root());
+  auto roots = rootsBelow(temp.root());
+  roots.liveSources = live;
   const auto package = normalizePackageId("FixtureSkin");
   if (!package.package) {
     expect(false, "manual-edit fixture package ID is valid");
@@ -2847,12 +2849,32 @@ void testManualInvalidEditRetainsActivationButDeleteHidesIt() {
   writeText(roots.visiblePackages / "FixtureSkin/play/play7.luaskin",
             "return invalid manual edit");
   validator.disposition = SkinValidationDisposition::Invalid;
-  const auto invalidScan = store.rescanVisibleSources(
-      {}, {}, ProfileInventorySnapshot{.inventoryGeneration = 2}, validator);
-  expect(!invalidScan.cancelled &&
-             store.acquireValidatedActivation(profile, entry, activatedDigest)
-                 .activation.has_value(),
-         "invalid manual edit retains the exact last-known-good activation");
+  for (int attempt = 0; attempt < 24; ++attempt) {
+    if (attempt == 6) {
+      writeOldTree(roots.visiblePackages / "OtherSkin");
+    }
+    const auto invalidScan = store.rescanVisibleSources(
+        {}, {}, ProfileInventorySnapshot{.inventoryGeneration = 2, .profiles = {base}}, validator);
+    const auto current = catalog.snapshot();
+    const auto row = std::ranges::find(current->entries, entry, &SkinCatalogEntrySnapshot::entry);
+    if (!invalidScan.sourceGeneration || row == current->entries.end() ||
+        (attempt >= 6 && current->packages.size() != 2)) {
+      expect(false, "repeated invalid rescans still publish unrelated packages");
+      break;
+    }
+    if (row->diagnostics.size() != (live ? 1 : 2) ||
+        !hasDiagnostic(row->diagnostics, "invalid_edit") ||
+        hasDiagnostic(row->diagnostics, "skin_package_last_known_good_retained") == live) {
+      expect(false, "rescan diagnostics are fresh, deduplicated and accurate about retained bytes");
+      break;
+    }
+    expect((row->validation == SkinValidationDisposition::Invalid) == live &&
+               row->validatedConfigurationDigests.empty() == live,
+           "only immutable revisions can keep their validation after an invalid edit");
+  }
+  expect(store.acquireValidatedActivation(profile, entry, activatedDigest)
+             .activation.has_value() != live,
+         "invalid manual edits keep only an immutable last-known-good activation");
   expect(readText(roots.visiblePackages / "FixtureSkin/play/play7.luaskin") ==
              "return invalid manual edit",
          "invalid manual edit remains user-visible and diagnosed");
@@ -3401,7 +3423,8 @@ int main(int argc, char **argv) {
   testTransactionFailureRetainsJournalForRestartRecovery();
   testGarbageCollectionRejectsLinksAndRetriesQuarantine();
   testGarbageCollectionNeverUnlinksAnExchangedQuarantinePath();
-  testManualInvalidEditRetainsActivationButDeleteHidesIt();
+  testManualInvalidEditRequiresAnImmutableLastKnownGood(false);
+  testManualInvalidEditRequiresAnImmutableLastKnownGood(true);
   testReplacementPublishesExactlyTheNewWholePackage();
   testActivationCommitRemovalAndLeaseAwareGarbageCollection();
   testBoundedActivationCatalogPreservesSelectedConfigurations();

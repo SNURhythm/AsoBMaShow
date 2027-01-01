@@ -503,7 +503,6 @@ bool validateDiagnostic(const SkinDiagnostic &diagnostic) {
 }
 
 bool validateAndCanonicalize(SkinPackageCatalogSnapshot &snapshot) {
-  constexpr std::size_t maximumDeclarations = 256;
   if (snapshot.catalogGeneration == std::numeric_limits<std::uint64_t>::max() ||
       snapshot.sourceGeneration == std::numeric_limits<std::uint64_t>::max() ||
       snapshot.packages.size() > SkinPackagePolicy::maxFiles ||
@@ -531,7 +530,7 @@ bool validateAndCanonicalize(SkinPackageCatalogSnapshot &snapshot) {
         !lowercaseSha256(entry.revisionDigest) ||
         !uniqueBoundedStrings(entry.validatedConfigurationDigests,
                               SkinCatalogEntrySnapshot::maxConfigurations, true) ||
-        entry.diagnostics.size() > maximumDeclarations ||
+        entry.diagnostics.size() > SkinCatalogEntrySnapshot::maxDiagnostics ||
         (entry.metadata && !validateMetadata(*entry.metadata)) ||
         !std::ranges::all_of(entry.diagnostics, validateDiagnostic)) {
       return false;
@@ -1017,6 +1016,30 @@ bool writeDiagnosticHistoryFile(const fs::path &path, const std::string &encoded
 }
 
 } // namespace
+
+void SkinCatalogEntrySnapshot::appendDiagnostics(
+    std::span<const SkinDiagnostic> current) {
+  for (const auto &value : current) {
+    if (diagnostics.size() >= maxDiagnostics) {
+      break;
+    }
+    if (!validateDiagnostic(value)) {
+      continue;
+    }
+    if (std::ranges::none_of(diagnostics, [&](const auto &previous) {
+          return previous.code == value.code && previous.message == value.message &&
+                 previous.severity == value.severity &&
+                 previous.virtualPath == value.virtualPath &&
+                 previous.source.has_value() == value.source.has_value() &&
+                 (!value.source ||
+                  (previous.source->virtualPath == value.source->virtualPath &&
+                   previous.source->line == value.source->line &&
+                   previous.source->column == value.source->column));
+        })) {
+      diagnostics.push_back(value);
+    }
+  }
+}
 
 struct SkinPackageCatalog::Impl {
   struct WriteCompletion {

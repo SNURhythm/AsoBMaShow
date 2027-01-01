@@ -18,12 +18,15 @@ class SkinPackageStore;
 
 struct SkinCatalogEntrySnapshot {
   static constexpr std::size_t maxConfigurations = 256;
+  static constexpr std::size_t maxDiagnostics = 256;
   SkinEntryId entry;
   std::string revisionDigest;
   SkinValidationDisposition validation = SkinValidationDisposition::Invalid;
   std::optional<SkinEntryMetadataSnapshot> metadata;
   std::vector<std::string> validatedConfigurationDigests;
   std::vector<SkinDiagnostic> diagnostics;
+
+  void appendDiagnostics(std::span<const SkinDiagnostic> current);
 };
 
 struct SkinPackageCatalogSnapshot {
