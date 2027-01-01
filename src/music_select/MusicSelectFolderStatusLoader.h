@@ -4,7 +4,9 @@
 
 #include <condition_variable>
 #include <chrono>
+#include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -45,7 +47,7 @@ public:
 
 private:
   struct Request {
-    std::vector<MusicSelectBar> bars;
+    std::deque<MusicSelectBar> bars;
     std::shared_ptr<Processor> process;
     std::uint64_t generation = 0;
   };
@@ -54,7 +56,7 @@ private:
   std::optional<std::stop_source> prioritizeLocked(const MusicSelectBarId &);
   std::mutex mutex_;
   std::condition_variable_any condition_;
-  std::optional<Request> pending_;
+  std::unique_ptr<Request> pending_;
   std::vector<Result> results_;
   std::uint64_t generation_ = 0;
   std::vector<MusicSelectBarId> rows_;
@@ -65,7 +67,7 @@ private:
   std::uint64_t activeGeneration_ = 0;
   MusicSelectBarId priority_;
   std::unordered_set<std::string> completed_;
-  std::vector<MusicSelectBar> failedBars_;
+  bool retryNeeded_ = false;
   std::optional<std::chrono::steady_clock::time_point> retryAt_;
   std::jthread worker_;
 };

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <string_view>
 #include <utility>
 
 MusicSelectFolderStatusLoader::~MusicSelectFolderStatusLoader() {
@@ -16,8 +17,16 @@ bool MusicSelectFolderStatusLoader::request(std::vector<MusicSelectBar> bars,
                                            MusicSelectBarId priority) {
   std::vector<MusicSelectBarId> rows;
   rows.reserve(bars.size());
-  for (const auto &bar : bars) rows.push_back(bar.id);
-  std::shared_ptr<Processor> sharedProcess;
+  // These views reference rows, whose storage stays fixed until the request
+  // is committed. A parent can also appear among the visible folder rows.
+  std::unordered_set<std::string_view> included;
+  included.reserve(bars.size());
+  std::erase_if(bars, [&](const auto &bar) {
+    if (included.contains(bar.id.value)) return true;
+    rows.push_back(bar.id);
+    included.insert(rows.back().value);
+    return false;
+  });
   std::unique_lock lock(mutex_);
   const bool sameConfiguration = modeFilter == modeFilter_ &&
                                  longNoteMode == longNoteMode_;
@@ -30,45 +39,45 @@ bool MusicSelectFolderStatusLoader::request(std::vector<MusicSelectBar> bars,
     condition_.notify_all();
     return false;
   }
-  // Prepare throwing resources before committing rows used for deduplication.
-  sharedProcess = std::make_shared<Processor>(std::move(process));
+  const bool preserveActive = sameConfiguration && activeId_ &&
+      activeGeneration_ == generation_ && included.contains(activeId_->value) &&
+      !activeStop_.stop_requested();
+  // Prepare all allocations before committing deduplication or retry state.
+  // On retry, completed_ already excludes every row that needs another try.
+  auto next = std::make_unique<Request>();
+  next->process = std::make_shared<Processor>(std::move(process));
+  bool preemptActive = false;
+  for (auto &bar : bars) {
+    if ((sameConfiguration && completed_.contains(bar.id.value)) ||
+        (preserveActive && bar.id == *activeId_)) continue;
+    if (bar.id == priority) {
+      next->bars.push_front(std::move(bar));
+      preemptActive = preserveActive;
+    } else {
+      next->bars.push_back(std::move(bar));
+    }
+  }
   if (!worker_.joinable()) {
     worker_ = std::jthread([this](std::stop_token stop) { run(stop); });
   }
-  if (sameRequest) bars = std::move(failedBars_);
-  const auto included = [&](const MusicSelectBarId &id) {
-    return std::ranges::find(rows, id) != rows.end();
-  };
-  const bool preserveActive = sameConfiguration && activeId_ &&
-      activeGeneration_ == generation_ && included(*activeId_) &&
-      !activeStop_.stop_requested();
   std::erase_if(completed_, [&](const auto &id) {
-    return !sameConfiguration || !included({id});
+    return !sameConfiguration || !included.contains(id);
   });
   std::erase_if(results_, [&](const auto &result) {
-    return !sameConfiguration || !included(result.id);
+    return !sameConfiguration || !included.contains(result.id.value);
   });
-  std::erase_if(bars, [&](const auto &bar) {
-    return completed_.contains(bar.id.value) ||
-           (preserveActive && bar.id == *activeId_);
-  });
-  priority_ = priority;
-  const auto first = std::ranges::find(bars, priority_, &MusicSelectBar::id);
-  if (first != bars.end()) std::rotate(bars.begin(), first, std::next(first));
+  priority_ = std::move(priority);
   retryAt_.reset();
-  failedBars_.clear();
+  retryNeeded_ = false;
   auto previousStop = activeStop_;
   if (!preserveActive) ++generation_;
   rows_ = std::move(rows);
   modeFilter_ = std::move(modeFilter);
   longNoteMode_ = longNoteMode;
-  std::optional<Request> discarded;
-  pending_.swap(discarded);
-  pending_ = Request{std::move(bars), std::move(sharedProcess), generation_};
-  auto priorityStop = prioritizeLocked(priority);
+  next->generation = generation_;
+  pending_.swap(next);
   lock.unlock();
-  if (!preserveActive) previousStop.request_stop();
-  if (priorityStop) priorityStop->request_stop();
+  if (!preserveActive || preemptActive) previousStop.request_stop();
   condition_.notify_all();
   return true;
 }
@@ -93,7 +102,7 @@ std::optional<std::stop_source> MusicSelectFolderStatusLoader::prioritizeLocked(
 }
 
 void MusicSelectFolderStatusLoader::cancel() {
-  std::optional<Request> discarded;
+  std::unique_ptr<Request> discarded;
   std::unique_lock lock(mutex_);
   auto previousStop = activeStop_;
   ++generation_;
@@ -104,7 +113,7 @@ void MusicSelectFolderStatusLoader::cancel() {
   priority_ = {};
   modeFilter_.clear();
   longNoteMode_ = -1;
-  failedBars_.clear();
+  retryNeeded_ = false;
   retryAt_.reset();
   lock.unlock();
   previousStop.request_stop();
@@ -136,7 +145,7 @@ void MusicSelectFolderStatusLoader::run(std::stop_token stop) {
         return;
       }
       bar = std::move(pending_->bars.front());
-      pending_->bars.erase(pending_->bars.begin());
+      pending_->bars.pop_front();
       process = pending_->process;
       generation = pending_->generation;
       activeId_ = bar.id;
@@ -167,14 +176,14 @@ void MusicSelectFolderStatusLoader::run(std::stop_token stop) {
     activeId_.reset();
     if (stop.stop_requested() || generation != generation_) continue;
     if (operationStop.stop_requested()) {
-      if (bar.id == priority_) pending_->bars.insert(pending_->bars.begin(), std::move(bar));
+      if (bar.id == priority_) pending_->bars.push_front(std::move(bar));
       else pending_->bars.push_back(std::move(bar));
       continue;
     }
-    if (!result.error.empty()) failedBars_.push_back(bar);
+    if (!result.error.empty()) retryNeeded_ = true;
     else completed_.insert(bar.id.value);
     results_.push_back(std::move(result));
-    if (pending_->bars.empty() && !failedBars_.empty()) {
+    if (pending_->bars.empty() && retryNeeded_) {
       retryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     }
   }

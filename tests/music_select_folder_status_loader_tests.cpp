@@ -134,6 +134,30 @@ void testTeardownInterruptsActiveProcessor() {
   assert(destroyed.wait_for(2s) == std::future_status::ready);
 }
 
+void testLargeRequestPreservesOrderAndReusesCompletedRows() {
+  MusicSelectFolderStatusLoader loader;
+  std::vector<MusicSelectBar> rows;
+  for (int index = 0; index < 4000; ++index) rows.push_back(folder(std::to_string(index)));
+  rows.push_back(folder("1200"));
+  std::atomic_int calls = 0;
+  const auto process = [&](const MusicSelectBar &) {
+    ++calls;
+    return skin::MusicSelectBarFrame{};
+  };
+  assert(loader.request(rows, "ALL", 1, process, {"3999"}));
+  const auto results = waitForResults(loader, 4000);
+  assert(results.front().id.value == "3999");
+  for (std::size_t i = 1; i < results.size(); ++i) {
+    assert(results[i].id.value == std::to_string(i - 1));
+  }
+  rows.erase(rows.begin(), rows.begin() + 2000);
+  rows.push_back(folder("new"));
+  assert(loader.request(std::move(rows), "ALL", 1, process, {"new"}));
+  const auto added = waitForResults(loader, 1);
+  assert(added.front().id.value == "new" && calls == 4001);
+  loader.cancel();
+}
+
 void testTransientFailureRetriesWithoutLosingSuccessfulRows() {
   MusicSelectFolderStatusLoader loader;
   std::atomic<int> successfulCalls{0};
@@ -219,6 +243,7 @@ int main() {
   }
   testSupersessionInterruptsActiveProcessor();
   testTeardownInterruptsActiveProcessor();
+  testLargeRequestPreservesOrderAndReusesCompletedRows();
   testTransientFailureRetriesWithoutLosingSuccessfulRows();
   testPersistentFailureIsBoundedAndSameDirectoryCanRetryLater();
 }
