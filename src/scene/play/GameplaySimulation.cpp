@@ -618,13 +618,15 @@ GameplayInputResult GameplaySimulation::commitAutomaticRelease(
   tailState.played = true;
   tailState.playedTimeMicros = songTimeMicros;
   const std::int64_t releaseTime = releaseJudge
-      ? chart_timing::add(tail.timingMicros, releaseJudge->Diff) : songTimeMicros;
+      ? chart_timing::add(tail.timingMicros, releaseJudge->Diff)
+      : config_.attempt.autoPlay && tail.longNoteRule != LongNoteRule::Classic
+          ? tail.timingMicros : songTimeMicros;
   tailState.releaseTimeMicros = releaseTime;
   clearPairHolding(tailId);
   updateQuickRetryHellCharge(tailId, songTimeMicros);
 
   const JudgeResult tailJudge = config_.judge.judgeAt(
-      judgeRoleFor(tail), tail.timingMicros, songTimeMicros);
+      judgeRoleFor(tail), tail.timingMicros, releaseTime);
   JudgeResult applied = releaseJudge.value_or(normalizeLongNoteReleaseJudge(tailJudge));
   if (!releaseJudge && tail.longNoteRule == LongNoteRule::Classic) {
     applied = normalizeLongNoteReleaseJudge(headState.acceptedHeadJudge);
@@ -1047,7 +1049,10 @@ void GameplaySimulation::beginLr2Update(std::int64_t songTimeMicros,
     // JudgeManager's passing interval excludes its previous sample, initially
     // zero. Input can still judge a head at zero without activating its HCN.
     const auto &note = definition_.note(id);
-    if (note.timingMicros > lastAdvancedMicros_) {
+    const bool autoplayStart = config_.attempt.autoPlay &&
+        note.timingMicros == lastAdvancedMicros_ &&
+        (note.kind == NoteKind::Normal || note.kind == NoteKind::LongHead);
+    if (note.timingMicros > lastAdvancedMicros_ || autoplayStart) {
       passingUpdateNotes_.push_back(id);
     } else if (config_.trackQuickRetry && note.kind == NoteKind::LongHead &&
                note.longNoteRule == LongNoteRule::HellCharge) {
@@ -1075,6 +1080,20 @@ void GameplaySimulation::beginLr2Update(std::int64_t songTimeMicros,
     const auto &note = definition_.note(id);
     ++lastAdvanceStats_.notesExamined;
     if (!note.inActiveSlot || !noteAllowed(id)) continue;
+    if (config_.attempt.autoPlay && note.kind == NoteKind::LongHead) {
+      // A late update can cross several holds on one lane. Resolve the old
+      // classic tail before replacing its direct processing pointer.
+      const auto *lane = findLane(note.lane);
+      const auto tailId = lane ? lane->heldTailId : kInvalidNoteId;
+      if (tailId != kInvalidNoteId && !noteStates_[tailId].played &&
+          definition_.note(tailId).longNoteRule == LongNoteRule::Classic &&
+          definition_.note(tailId).timingMicros <= note.timingMicros) {
+        recordAutomaticResult(commitAutomaticRelease(tailId, songTimeMicros,
+                                                       visualTimeMicros));
+        finishTransaction(songTimeMicros);
+        if (terminal()) return;
+      }
+    }
     if (note.longNoteRule == LongNoteRule::HellCharge) {
       if (auto *lane = findLane(note.lane)) {
         if (note.kind == NoteKind::LongHead) {

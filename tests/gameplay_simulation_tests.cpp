@@ -3564,6 +3564,60 @@ void testLr2ChargeAndHellChargeCommitHeadAndTailSeparately() {
   }
 }
 
+void testLr2AutoplayStartsAndDelayedUpdates() {
+  for (const auto start : {0LL, 1'000'000LL}) {
+    for (const auto type : {bms_parser::LongNoteType::LongNote,
+                            bms_parser::LongNoteType::ChargeNote,
+                            bms_parser::LongNoteType::HellChargeNote}) {
+      bms_parser::Chart chart;
+      chart.Meta.KeyMode = 7;
+      const bool classic = type == bms_parser::LongNoteType::LongNote;
+      chart.Meta.TotalNotes = classic ? 4 : 5;
+      auto *measure = new bms_parser::Measure();
+      addTimeline(*measure, start - 1)->SetNote(0, new bms_parser::Note(1));
+      addTimeline(*measure, start)->SetNote(0, new bms_parser::Note(1));
+      addLongNote(*measure, start, start + 1'000'000, 1, type);
+      addTimeline(*measure, start + 1)->SetNote(2, new bms_parser::Note(1));
+      chart.Measures.push_back(measure);
+      const auto definition = gameplay::buildGameplayDefinition(chart, 0);
+      gameplay::GameplaySimulation autoplay(definition, {
+          .judge = lr2Judge(),
+          .allowedNoteRange = gameplay::GameplayTimeRange{start, start + 2'000'000},
+          .attempt = {.autoPlay = true}});
+      autoplay.advanceTo(start, start);
+      autoplay.advanceTo(start + 1'100'001, start + 1'100'001);
+      autoplay.advanceTo(start + 1'800'000, start + 1'800'000);
+      const auto snapshot = autoplay.snapshot();
+      require(snapshot.judgeCounts[PGreat] == (classic ? 3 : 4) &&
+                  snapshot.judgeCounts[Poor] == 0 && snapshot.judgeCounts[Bad] == 0,
+              "LR2 autoplay includes the first microsecond and judges delayed tails on time");
+      if (!classic) {
+        const auto tail = std::ranges::find(autoplay.replayEvents(),
+            gameplay::GameplayReplayAction::Release, &gameplay::GameplayReplayEvent::action);
+        require(tail != autoplay.replayEvents().end() && tail->diffMicros == 0 &&
+                    tail->judgeTimeMicros == start + 1'000'000,
+                "only autoplay uses the authored CN/HCN tail as release time");
+      }
+    }
+  }
+  bms_parser::Chart chart;
+  chart.Meta.KeyMode = 7;
+  chart.Meta.TotalNotes = 2;
+  auto *measure = new bms_parser::Measure();
+  addLongNote(*measure, 1'000'000, 1'100'000, 0, bms_parser::LongNoteType::LongNote);
+  addLongNote(*measure, 1'130'000, 1'230'000, 0, bms_parser::LongNoteType::LongNote);
+  chart.Measures.push_back(measure);
+  const auto definition = gameplay::buildGameplayDefinition(chart, 0);
+  for (const auto intermediate : {0LL, 1'100'000LL, 1'110'000LL}) {
+    gameplay::GameplaySimulation autoplay(
+        definition, {.judge = lr2Judge(), .attempt = {.autoPlay = true}});
+    if (intermediate) autoplay.advanceTo(intermediate, intermediate);
+    autoplay.advanceTo(1'500'000, 1'500'000);
+    require(autoplay.snapshot().score == 4 && autoplay.snapshot().stagePassedNotes == 2,
+            "adjacent classic autoplay holds each finish once even in one LR2 update");
+  }
+}
+
 void testLr2AutoplayAndReplayStyleLongNoteSequences() {
   bms_parser::Chart chart;
   chart.Meta.KeyMode = 7;
@@ -3931,6 +3985,7 @@ int main(int argc, char **argv) {
   testLr2ScratchCandidatesUseScratchTimingEdges();
   testLr2ClassicBadReleaseReportsReleaseTiming();
   testLr2ChargeAndHellChargeCommitHeadAndTailSeparately();
+  testLr2AutoplayStartsAndDelayedUpdates();
   testLr2AutoplayAndReplayStyleLongNoteSequences();
   testAutoplayNormalReleaseCarriesSourceTimeWithoutReplay();
   return 0;
