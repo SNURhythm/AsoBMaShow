@@ -165,7 +165,9 @@ public:
       ProfileInventorySnapshot inventory, SkinDeferredCleanup cleanup = {});
   [[nodiscard]] SkinPackageOperationHandle
   submitRescan(ProfileInventorySnapshot inventory);
-  [[nodiscard]] SkinPackageOperationHandle submitRemove(SkinPackageId package);
+  [[nodiscard]] SkinPackageOperationHandle submitRemove(
+      SkinPackageId package,
+      std::optional<ProfileInventoryCommitFence> fence = std::nullopt);
   [[nodiscard]] SkinPackageOperationHandle
   submitPrepareActivation(VersionedSkinProfileSettings base, SkinEntryId entry,
                           SkinProfileSettings candidate, std::optional<int> targetSkinType = std::nullopt);

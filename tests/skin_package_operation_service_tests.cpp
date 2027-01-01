@@ -1542,6 +1542,10 @@ void testRecoveredServiceForwardsSerializedStoreOperations() {
          "catalog snapshot forwarding observes the serialized removal");
 
   const auto collected = service.submitGarbageCollection();
+  expect(prepared.progress && published.progress && rescanned.progress &&
+             !activation.progress && !reconciled.progress &&
+             !removed.progress && !collected.progress,
+         "only package operations reporting progress allocate mailboxes");
   auto collectionCompletion = waitFor(service, collected.ticket);
   expect(collectionCompletion &&
              std::holds_alternative<GarbageCollectionResult>(

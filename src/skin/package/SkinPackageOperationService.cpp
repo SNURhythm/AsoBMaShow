@@ -212,6 +212,7 @@ struct SkinPackageOperationService::Impl {
   };
   struct RemoveRequest {
     SkinPackageId package;
+    std::optional<ProfileInventoryCommitFence> fence;
   };
   struct PrepareActivationRequest {
     VersionedSkinProfileSettings base;
@@ -463,9 +464,14 @@ struct SkinPackageOperationService::Impl {
     std::shared_ptr<SkinPackageProgressMailbox> mailbox;
     std::optional<std::stop_source> operationStop;
     try {
-      mailbox = std::shared_ptr<SkinPackageProgressMailbox>(
-          new SkinPackageProgressMailbox(
-              std::make_shared<SkinPackageProgressMailbox::State>()));
+      if (std::holds_alternative<PrepareArchiveRequest>(payload) ||
+          std::holds_alternative<PrepareFolderRequest>(payload) ||
+          std::holds_alternative<PublishRequest>(payload) ||
+          std::holds_alternative<RescanRequest>(payload)) {
+        mailbox = std::shared_ptr<SkinPackageProgressMailbox>(
+            new SkinPackageProgressMailbox(
+                std::make_shared<SkinPackageProgressMailbox::State>()));
+      }
       operationStop.emplace();
     } catch (...) {
       return reject(payload);
@@ -853,6 +859,11 @@ struct SkinPackageOperationService::Impl {
       }
 #endif
       auto result = executeOperation(slot);
+      // Release the inventory gate on the worker, including cancellation.
+      // The UI can synchronously save settings before polling this result.
+      if (auto *remove = std::get_if<RemoveRequest>(&*slot.request)) {
+        remove->fence.reset();
+      }
 #if defined(ASOBMASHOW_SKIN_OPERATION_SERVICE_TESTING)
       if (observer) {
         observer->beforeCompletion(operationTicket);
@@ -1082,9 +1093,10 @@ SkinPackageOperationService::submitRescan(ProfileInventorySnapshot inventory) {
 }
 
 SkinPackageOperationHandle
-SkinPackageOperationService::submitRemove(SkinPackageId package) {
-  return impl_->enqueue(
-      Impl::RequestPayload(Impl::RemoveRequest{.package = std::move(package)}));
+SkinPackageOperationService::submitRemove(
+    SkinPackageId package, std::optional<ProfileInventoryCommitFence> fence) {
+  return impl_->enqueue(Impl::RequestPayload(Impl::RemoveRequest{
+      .package = std::move(package), .fence = std::move(fence)}));
 }
 
 SkinPackageOperationHandle SkinPackageOperationService::submitPrepareActivation(

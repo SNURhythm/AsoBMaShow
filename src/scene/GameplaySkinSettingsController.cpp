@@ -141,7 +141,6 @@ struct GameplaySkinSettingsController::Impl {
   std::shared_ptr<const SkinPackageProgressMailbox> progress;
   std::uint64_t inventoryTicket = 0;
   std::optional<SkinPackageId> removalPackage;
-  std::optional<ProfileInventoryCommitFence> removalFence;
   std::shared_ptr<const SkinPackageCatalogSnapshot> projectedCatalog;
   std::string projectedProfileId;
   std::uint64_t projectedProfileGeneration = 0;
@@ -631,13 +630,12 @@ struct GameplaySkinSettingsController::Impl {
       return;
     }
 
-    auto handle = dependencies.operations.submitRemove(*removalPackage);
+    auto handle = dependencies.operations.submitRemove(*removalPackage, std::move(fence));
     if (handle.ticket == 0) {
       removalPackage.reset();
       setError(i18n::message("settings.skins.skin_package_removal_failed_queued.message"));
       return;
     }
-    removalFence.emplace(std::move(*fence));
     removalPackage.reset();
     operationTicket = handle.ticket;
     progress = std::move(handle.progress);
@@ -722,7 +720,6 @@ struct GameplaySkinSettingsController::Impl {
   }
 
   void pollRemove(SkinPackageOperationCompletion completion) {
-    removalFence.reset();
     removalPackage.reset();
     auto *result = std::get_if<RemovePackageResult>(&completion.payload);
     if (result && result->removed) {
@@ -963,7 +960,7 @@ struct GameplaySkinSettingsController::Impl {
     }
     operationTicket = handle.ticket;
     progress = std::move(handle.progress);
-    projected.hasPackageProgress = true;
+    projected.hasPackageProgress = static_cast<bool>(progress);
     phase = Phase::PreparingActivation;
     setBusy(std::move(message));
     return accepted(i18n::message("settings.skins.activation_preparation_started.message"));
@@ -1012,7 +1009,6 @@ struct GameplaySkinSettingsController::Impl {
             inventoryTicket);
         inventoryTicket = 0;
       }
-      removalFence.reset();
       removalPackage.reset();
       if (preparedPackage) {
         disposeLocalPrepared();
@@ -1050,7 +1046,6 @@ struct GameplaySkinSettingsController::Impl {
             inventoryTicket);
         inventoryTicket = 0;
       }
-      removalFence.reset();
       removalPackage.reset();
       if (preparedPackage) {
         disposeLocalPrepared();

@@ -279,7 +279,8 @@ public:
       }
       return std::nullopt;
     }
-    return makeInventoryCommitFence([] {});
+    ++activeFences;
+    return makeInventoryCommitFence([this] { --activeFences; });
   }
 
   ProfileInventoryMutationBarrier beginInventoryMutation() override {
@@ -296,6 +297,7 @@ public:
   bool commitsReady = true;
   bool rejectNextCommitGeneration = false;
   int inventoryFenceRejections = 0;
+  std::atomic_int activeFences = 0;
   int inventorySnapshotsStarted = 0;
   int acknowledgedCommits = 0;
 
@@ -1868,6 +1870,17 @@ void testLifecycleCallbacksCustomViewportAndRemoval() {
                  .status == SkinProfileCommitResult::Status::Pending &&
              controller->requestRemoval(entry.package).accepted,
          "removal retries after every profile has cleared the package");
+  controller->poll();
+  const auto barrier = fixture.operations->submitGarbageCollection();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!fixture.operations->poll(barrier.ticket) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  expect(controller->snapshot().state == GameplaySkinSettingsState::Busy &&
+             fixture.operations->catalogSnapshot()->packages.empty() &&
+             fixture.owner.activeFences == 0,
+         "a synchronous settings save can proceed before the UI polls removal");
   expect(pumpUntil(
              fixture, *controller,
              [&] {
