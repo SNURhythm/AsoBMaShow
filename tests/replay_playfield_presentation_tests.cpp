@@ -1820,12 +1820,14 @@ void testClassicLongHeadSuppressesJudgeHudAndBgaMissClock() {
   expect(created.presentation->scoreProjection().pendingClassicJudgements[Great] == 0,
          "Score minus removes deferred loss once the tail is scored");
   const auto completed = created.presentation->captureVisualStateForTesting({});
-  expect(completed.lanes.at(1).pressed,
+  const auto laneOrder = chart.Meta.GetTotalLaneIndices();
+  const auto laneIndex = std::ranges::find(laneOrder, event.lane) - laneOrder.begin();
+  expect(completed.lanes.at(laneIndex).pressed,
          "a completed hold keeps the lane pressed until the physical lift");
   (void)created.presentation->applyReplayEvent(
       {.action = ReplayEventAction::Release, .lane = 1},
       {.songTimeMicros = 2'100, .visualTimeMicros = 2'100}, false);
-  expect(!created.presentation->captureVisualStateForTesting({}).lanes.at(1).pressed,
+  expect(!created.presentation->captureVisualStateForTesting({}).lanes.at(laneIndex).pressed,
          "a legacy release without physical evidence still lifts the lane");
   expect(completed.judgementIndicatorSampleCount == 1 && completed.combo == 1 &&
              completed.score == 1,
