@@ -285,6 +285,8 @@ final class DocumentsProviderInstrumentationChecks {
                     ROOT_DOCUMENT_ID + name + "/Copied/Album/chart.bms");
             ChartImportCopyControl control = new ChartImportCopyControl(() -> 1, () -> false);
             java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+            byte[] lateBytes = {23, 29, 31};
+            File sourceAlbum = new File(fixture, "Source/Album");
             try (DocumentsMutationGuard.Reservation reservation = DocumentsMutationGuard.reserveNewDestination(output)) {
                 requireRejected(() -> {
                     if (DocumentsContract.createDocument(resolver, parent, Document.MIME_TYPE_DIR, "Copied") == null)
@@ -314,7 +316,12 @@ final class DocumentsProviderInstrumentationChecks {
                         }, "Files added entries inside a reserved destination");
                         require(Arrays.equals(bytes, read(resolver.openInputStream(copiedChart))),
                                 "Reserved copy changed or became unreadable");
-                        checks.incrementAndGet();
+                        if (checks.incrementAndGet() == 2) {
+                            // The album has passed its final listing. A provider may
+                            // add a new file there before the parent move finishes.
+                            require(!new File(sourceAlbum, "chart.bms").exists(), "Original chart still present");
+                            write(resolver, create(resolver, album, "application/octet-stream", "late.bin"), lateBytes);
+                        }
                     } catch (Exception error) { throw new RuntimeException(error); }
                 };
                 Uri tree = DocumentsContract.buildTreeDocumentUri(authority, DocumentsContract.getDocumentId(source));
@@ -322,8 +329,10 @@ final class DocumentsProviderInstrumentationChecks {
                         new SafChartFolderSource(resolver, tree, control), reservation.canonicalOutput,
                         true, control, (files, total, copiedBytes, totalBytes, current, phase) -> {},
                         verify, AsoBMaShowDocumentsProvider.DOCUMENT_MUTATION_LOCK);
-                require(result.complete && checks.get() == 2 && !new File(fixture, "Source").exists(),
-                        "Reserved SAF Move failed: " + result.error);
+                require(result.complete && checks.get() == 2, "Reserved SAF Move failed: " + result.error);
+                require(Arrays.equals(lateBytes, read(new FileInputStream(new File(sourceAlbum, "late.bin"))))
+                                && !new File(output, "Album/late.bin").exists(),
+                        "Move discarded or transferred a file outside the original selection");
                 require(Arrays.equals(bytes, read(new FileInputStream(new File(output, "Album/chart.bms")))),
                         "Reserved SAF Move lost copied data");
             }
@@ -494,8 +503,13 @@ final class DocumentsProviderInstrumentationChecks {
             ChartFolderImport.Result move = ChartFolderImport.run(
                     new SafChartFolderSource(resolver, tree, control), moved, true, control,
                     progress, deletionSteps::incrementAndGet);
-            require(move.complete && !sourceFile.exists() && deletionSteps.get() == 3 && completedFiles.get() == 2,
-                    "SAF Move did not delete the completed subfolders and root: " + move.error);
+            require(move.complete && deletionSteps.get() == 3 && completedFiles.get() == 2,
+                    "SAF Move did not process both files and all folders: " + move.error);
+            for (String album : new String[]{"Album One", "Album Two"}) {
+                String[] remaining = new File(sourceFile, album).list();
+                require(remaining != null && remaining.length == 0,
+                        "SAF Move must remove only the copied files and retain the source folders");
+            }
             require(Arrays.equals(firstBytes, read(new FileInputStream(new File(moved, "Album One/chart.bms"))))
                     && Arrays.equals(secondBytes, read(new FileInputStream(new File(moved, "Album Two/audio.wav")))),
                     "SAF Move did not preserve both subfolders");
