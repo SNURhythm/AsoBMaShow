@@ -13,6 +13,19 @@ std::vector<Output> devices;
 int previousCount = -1;
 int primary = 0, selected = -1, scans = 0, checks = 0, aborts = 0, closes = 0;
 bool detached = false, opened = false, started = false, reverse = false, identified = true;
+bool simulateFallback = false, fallbackRunning = false;
+ma_context fallbackContext{};
+std::optional<bool> processRoute;
+std::vector<bool> refreshRequests;
+ma_result initializeFallback(ma_context *context, const ma_device_config *config, ma_device *device) {
+  if (!simulateFallback) return ma_device_init(context, config, device);
+  device->pContext = &fallbackContext;
+  device->sampleRate = 44100;
+  return MA_SUCCESS;
+}
+void releaseFallback(ma_device *device) {
+  if (device->pContext != &fallbackContext) ma_device_uninit(device);
+}
 const PaDeviceInfo *device(int i) {
   static PaDeviceInfo info{};
   info.name = devices.at(i).name;
@@ -82,11 +95,25 @@ std::string streamIdentifier(PaStream *) {
 #define Pa_StopStream(...) (fixture::started = false, paNoError)
 #define Pa_GetStreamTime(...) 1.0
 #define Pa_GetErrorText(...) "fixture"
+#define ma_device_init fixture::initializeFallback
+#define ma_device_uninit fixture::releaseFallback
+#define ma_device_start(...) (fixture::fallbackRunning = true, MA_SUCCESS)
+#define ma_device_stop(...) (fixture::fallbackRunning = false, MA_SUCCESS)
+#define ma_device_get_state(...) (fixture::fallbackRunning ? ma_device_state_started : ma_device_state_stopped)
+#if TARGET_OS_OSX
+// Exercise the process route used on Linux and Windows, keeping the Mac
+// endpoint checks above. The process probe below uses no platform API.
+#undef TARGET_OS_LINUX
+#define TARGET_OS_LINUX 1
+#endif
 #include "audio/AudioBackend.cpp"
 
 namespace audio {
 std::optional<bool> desktopOutputIsBluetooth(void *, bool) { return std::nullopt; }
-std::optional<bool> desktopProcessOutputIsBluetooth(bool) { return std::nullopt; }
+std::optional<bool> desktopProcessOutputIsBluetooth(bool refresh) {
+  fixture::refreshRequests.push_back(refresh);
+  return fixture::processRoute;
+}
 }
 
 int main() {
@@ -108,8 +135,13 @@ int main() {
     previousCount = -1;
     detached = true;
     CHECK_FIXTURE(output.reopen({}, error) && output.start(error));
-    detached = false;
     CHECK_FIXTURE(selected == 1 && aborts == 1 && closes == 1);
+    // Even a persistent status failure must drain and close each previous
+    // stream before opening the next one. The open stub checks exclusivity.
+    primary = 0;
+    CHECK_FIXTURE(output.reopen({}, error) && output.start(error));
+    CHECK_FIXTURE(selected == 0 && aborts == 2 && closes == 2);
+    detached = false;
     devices.pop_back();
     CHECK_FIXTURE(output.capabilities().outputDevices.size() == 2);
   }
@@ -151,4 +183,19 @@ int main() {
   devices.clear();
   audio::DesktopAudioFactory fallback;
   CHECK_FIXTURE(!fallback.open({}, nullptr, nullptr, error) && !error.empty());
+  CHECK_FIXTURE(refreshRequests.empty());
+  simulateFallback = true;
+  fallbackContext.backend = ma_backend_pulseaudio;
+  auto output = fallback.open({}, nullptr, nullptr, error);
+  CHECK_FIXTURE(output && !output->outputIsBluetooth(true) && refreshRequests.empty());
+  CHECK_FIXTURE(output->start(error));
+  CHECK_FIXTURE(!output->outputIsBluetooth(true)); // Unknown or mixed.
+  processRoute = false;
+  CHECK_FIXTURE(output->outputIsBluetooth(false) == false);
+  processRoute = true;
+  CHECK_FIXTURE(output->outputIsBluetooth(true) == true);
+  processRoute.reset();
+  CHECK_FIXTURE(!output->outputIsBluetooth(true)); // Do not reuse the last known Bluetooth result.
+  CHECK_FIXTURE(output->stop(error) && !output->outputIsBluetooth(true));
+  CHECK_FIXTURE((refreshRequests == std::vector<bool>{true, false, true, true}));
 }
