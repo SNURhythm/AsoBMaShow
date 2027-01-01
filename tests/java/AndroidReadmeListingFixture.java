@@ -4,8 +4,7 @@ import java.util.*;
 
 public final class AndroidReadmeListingFixture {
     private static final String ERROR_PREFIX = "__ERROR__:";
-    private final Object resourceDirectoryCache = new Object();
-    private final Map<String, String> transientDocumentIdCache = new HashMap<>();
+    private final ResourceDirectoryCache resourceDirectoryCache = new ResourceDirectoryCache();
     private final Resolver resolver = new Resolver();
     private String parentId = "song-id";
     private String queriedDirectory;
@@ -61,7 +60,7 @@ public final class AndroidReadmeListingFixture {
         check(fixture.listTreeTextFiles("tree", "song").equals("names"), "Listing succeeds");
         check(JsonNames.last.equals(List.of("Artist.TXT", "日本語\nnotes.txt")), "Only immediate non-directory text names, case insensitive");
         check(fixture.queriedDirectory.equals("song") && fixture.resolver.queried.value.equals("tree/song-id"), "Query resolves the selected chart directory");
-        check(fixture.transientDocumentIdCache.get("tree:song/日本語\nnotes.txt").equals("two"), "Selected file can reuse its document ID");
+        check(fixture.resourceDirectoryCache.alias("tree:song/日本語\nnotes.txt").equals("two"), "Selected file can reuse its document ID");
         check(cursor.closed, "Cursor closes");
         cursor = new Cursor();
         for (int i = 0; i < 1100; ++i) cursor.add("id" + i, i + ".txt", "text/plain");

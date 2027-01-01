@@ -20,10 +20,10 @@ class AndroidResourcePathTests(unittest.TestCase):
         java = str(Path(home) / "bin/java") if home else "java"
         activity = (JAVA / "AsoBMaShowActivity.java").read_text()
         signatures = ["private String resolveDocumentId(", "private String findChildDocumentId(",
-                      "private int cacheDirectChildren(", "public String clearTransientTreeFileCache(",
+                      "static void requireChartFilesCursor(", "public String clearTransientTreeFileCache(",
                       "private String normalizeRelativePath(", "public String listTreeTextFiles(",
                       "public String cacheTreeDirectory("]
-        for optional in ["private ResourceDirectoryCache.Directory readResourceDirectory("]:
+        for optional in ["private String readResourceDirectory("]:
             if optional in activity:
                 signatures.append(optional)
         methods = "\n".join(method(activity, signature) for signature in signatures).replace("org.json.JSONArray", "JsonNames")

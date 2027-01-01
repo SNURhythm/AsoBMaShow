@@ -69,7 +69,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -293,7 +292,6 @@ public class AsoBMaShowActivity extends SDLActivity {
     private PendingImportRequest activePendingImportRequest;
     // Guarded by resourceDirectoryCache, including lookups on parser workers.
     private final Map<String, Map<String, String>> chartIdsByTree = new HashMap<>();
-    private final ConcurrentHashMap<String, String> transientDocumentIdCache = new ConcurrentHashMap<>();
     private final ResourceDirectoryCache resourceDirectoryCache = new ResourceDirectoryCache();
     private final Object nativeMusicLock = new Object();
     private final Object midiInputLock = new Object();
@@ -890,7 +888,6 @@ public class AsoBMaShowActivity extends SDLActivity {
 
     public String clearTransientTreeFileCache() {
         synchronized (resourceDirectoryCache) {
-            transientDocumentIdCache.clear();
             resourceDirectoryCache.clear();
         }
         return "OK";
@@ -906,6 +903,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                 Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId);
                 String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE};
                 org.json.JSONArray names = new org.json.JSONArray();
+                Map<String, String> listed = new HashMap<>();
                 try (Cursor cursor = getContentResolver().query(children, columns, null, null, null)) {
                     requireChartFilesCursor(cursor);
                     while (cursor.moveToNext()) {
@@ -914,12 +912,14 @@ public class AsoBMaShowActivity extends SDLActivity {
                                 || !name.toLowerCase(Locale.ROOT).endsWith(".txt")) continue;
                         if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) continue;
                         String relative = directory.isEmpty() ? name : directory + "/" + name;
-                        transientDocumentIdCache.put(cacheKey(treeUri, relative), cursor.getString(0));
+                        listed.put(cacheKey(treeUri, relative), cursor.getString(0));
                         names.put(name);
                         // One overflow item lets the reader report its explicit file limit.
                         if (names.length() > 1024) break;
                     }
+                    requireChartFilesCursor(cursor);
                 }
+                if (names.length() <= 1024) listed.forEach(resourceDirectoryCache::rememberAlias);
                 return names.toString();
             } catch (Exception e) {
                 return ERROR_PREFIX + e.getMessage();
@@ -927,17 +927,21 @@ public class AsoBMaShowActivity extends SDLActivity {
         }
     }
 
-    public String cacheTreeDirectory(String treeUriText, String relativeDir) {
+    public String cacheTreeDirectory(String treeUriText, String encoded) {
         synchronized (resourceDirectoryCache) {
             try {
                 Uri treeUri = Uri.parse(treeUriText);
-                String normalizedDir = normalizeRelativePath(relativeDir);
+                org.json.JSONArray paths = new org.json.JSONArray(encoded);
+                String normalizedDir = normalizeRelativePath(paths.getString(0));
                 String parentDocumentId = resolveDocumentId(treeUri, normalizedDir);
                 if (parentDocumentId == null) {
                     return ERROR_PREFIX + "Directory not found: " + normalizedDir;
                 }
-                return Integer.toString(cacheDirectChildren(treeUri, parentDocumentId,
-                        normalizedDir, transientDocumentIdCache));
+                ResourceDirectoryCache.Directory directory = new ResourceDirectoryCache.Directory(null);
+                for (int i = 1; i < paths.length(); ++i) directory.request(paths.getString(i));
+                String key = readResourceDirectory(treeUri, parentDocumentId, directory);
+                resourceDirectoryCache.remember(key, directory);
+                return Integer.toString(directory.scanned());
             } catch (Exception e) {
                 return ERROR_PREFIX + e.getMessage();
             }
@@ -3000,17 +3004,15 @@ public class AsoBMaShowActivity extends SDLActivity {
                 if (folder.parent == null) {
                     // Only replace the cache after a complete root query. A
                     // miss during discovery falls back to the live provider.
-                    String prefix = cacheKey(treeUri, "");
                     synchronized (resourceDirectoryCache) {
                         chartIdsByTree.put(treeUriText, chartIds);
-                        transientDocumentIdCache.keySet().removeIf(key -> key.startsWith(prefix));
                         resourceDirectoryCache.clear();
                     }
                 }
                 for (ChartTreeEntry entry : entries.values()) {
                     if (cancelled.getAsBoolean()) return ERROR_PREFIX + "Scan cancelled.";
                     synchronized (resourceDirectoryCache) {
-                        transientDocumentIdCache.remove(cacheKey(treeUri, entry.path));
+                        resourceDirectoryCache.forgetAlias(cacheKey(treeUri, entry.path));
                         chartIds.put(entry.path, entry.id);
                     }
                     if (entry.directory) {
@@ -3087,7 +3089,7 @@ public class AsoBMaShowActivity extends SDLActivity {
             if (relativePath == null || relativePath.isEmpty()) {
                 return DocumentsContract.getTreeDocumentId(treeUri);
             }
-            String cached = transientDocumentIdCache.get(cacheKey(treeUri, relativePath));
+            String cached = resourceDirectoryCache.alias(cacheKey(treeUri, relativePath));
             if (cached != null) {
                 return cached;
             }
@@ -3112,61 +3114,34 @@ public class AsoBMaShowActivity extends SDLActivity {
                     currentPath.append('/');
                 }
                 currentPath.append(part);
-                transientDocumentIdCache.put(cacheKey(treeUri, currentPath.toString()), nextDocumentId);
+                resourceDirectoryCache.rememberAlias(cacheKey(treeUri, currentPath.toString()), nextDocumentId);
                 currentDocumentId = nextDocumentId;
             }
             return currentDocumentId;
         }
     }
 
-    private int cacheDirectChildren(Uri treeUri, String parentDocumentId,
-                                    String relativeDir,
-                                    ConcurrentHashMap<String, String> targetCache) {
-        synchronized (resourceDirectoryCache) {
-            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId);
-            String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME};
-            ResourceDirectoryCache.Directory directory = new ResourceDirectoryCache.Directory(null);
-            int count = 0;
-            try (Cursor cursor = getContentResolver().query(childrenUri, columns, null, null, null)) {
-                if (cursor == null) return 0;
-                int idColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID);
-                int nameColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME);
-                while (cursor.moveToNext()) {
-                    String documentId = cursor.getString(idColumn);
-                    String name = cursor.getString(nameColumn);
-                    if (name == null || name.isEmpty()) continue;
-                    String relativePath = relativeDir.isEmpty() ? name : relativeDir + "/" + name;
-                    targetCache.put(cacheKey(treeUri, relativePath), documentId);
-                    directory.add(name, documentId);
-                    count++;
-                }
-            }
-            resourceDirectoryCache.remember(childrenUri.toString(), directory);
-            return count;
-        }
-    }
-
-    private ResourceDirectoryCache.Directory readResourceDirectory(
-            Uri treeUri, String parentDocumentId, String requested) {
+    private String readResourceDirectory(Uri treeUri, String parentDocumentId,
+                                         ResourceDirectoryCache.Directory directory) {
         Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId);
         String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME};
-        ResourceDirectoryCache.Directory directory = new ResourceDirectoryCache.Directory(requested);
         try (Cursor cursor = getContentResolver().query(childrenUri, columns, null, null, null)) {
-            if (cursor == null) return null;
+            requireChartFilesCursor(cursor);
             int idColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID);
             int nameColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME);
             while (cursor.moveToNext()) directory.add(cursor.getString(nameColumn), cursor.getString(idColumn));
+            requireChartFilesCursor(cursor);
         }
-        return directory;
+        return childrenUri.toString();
     }
 
     private String findChildDocumentId(Uri treeUri, String parentDocumentId, String childName) {
         synchronized (resourceDirectoryCache) {
             String key = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId).toString();
             ResourceDirectoryCache.Directory directory = resourceDirectoryCache.get(key);
-            if (directory == null) {
-                directory = readResourceDirectory(treeUri, parentDocumentId, childName);
-                if (directory == null) return null;
+            if (directory == null || !directory.covers(childName)) {
+                directory = new ResourceDirectoryCache.Directory(childName);
+                readResourceDirectory(treeUri, parentDocumentId, directory);
                 resourceDirectoryCache.remember(key, directory);
             }
             return directory.find(childName);

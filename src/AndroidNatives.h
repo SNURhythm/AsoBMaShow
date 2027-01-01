@@ -134,6 +134,7 @@ bool ListAndroidTreeTextFiles(const std::filesystem::path &directoryPath,
                               std::string &errorMessage);
 bool ClearAndroidTreeTransientFileCache(std::string &errorMessage);
 bool CacheAndroidTreeDirectory(const std::filesystem::path &directoryPath,
+                               const std::vector<std::string> &requestedNames,
                                std::string &errorMessage);
 bool ReadAndroidTreeFile(const std::filesystem::path &path,
                          std::vector<unsigned char> &bytes,

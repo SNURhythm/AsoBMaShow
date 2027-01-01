@@ -2099,6 +2099,7 @@ bool ClearAndroidTreeTransientFileCache(std::string &errorMessage) {
 }
 
 bool CacheAndroidTreeDirectory(const std::filesystem::path &directoryPath,
+                               const std::vector<std::string> &requestedNames,
                                std::string &errorMessage) {
   std::string treeId;
   std::filesystem::path relativePath;
@@ -2112,10 +2113,13 @@ bool CacheAndroidTreeDirectory(const std::filesystem::path &directoryPath,
     return false;
   }
 
+  auto paths = nlohmann::json::array({relativePath.generic_string()});
+  for (const auto &name : requestedNames) paths.push_back(name);
+  const auto encoded = paths.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
   std::string callError;
   const std::string result = callActivityStringMethod2(
       "cacheTreeDirectory", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-      treeUri->c_str(), relativePath.generic_string().c_str(), callError);
+      treeUri->c_str(), encoded.c_str(), callError);
   if (!callError.empty()) {
     errorMessage = callError;
     return false;

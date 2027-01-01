@@ -476,23 +476,23 @@ normalizedAndroidAssetReference(const std::filesystem::path &assetPath) {
   return relativePath;
 }
 
+using AndroidAssetRequests = std::unordered_map<path_t, std::vector<std::string>>;
+
 void addAndroidAssetDirectory(
     const std::filesystem::path &chartFolder,
     const std::filesystem::path &assetPath,
     std::vector<std::filesystem::path> &directories,
-    std::unordered_set<path_t> &directoryKeys) {
+    AndroidAssetRequests &requested) {
   const auto relativePath = normalizedAndroidAssetReference(assetPath);
-  if (!relativePath.has_value()) {
-    return;
-  }
-  std::filesystem::path directory =
-      (chartFolder / *relativePath).parent_path().lexically_normal();
-  if (!IsAndroidTreePath(directory)) {
-    return;
-  }
-  const path_t key = fspath_to_path_t(directory);
-  if (directoryKeys.insert(key).second) {
-    directories.push_back(std::move(directory));
+  if (!relativePath.has_value()) return;
+  // Include intermediate directories so differently cased subfolder names
+  // can also be resolved from the parent's single provider query.
+  auto directory = chartFolder;
+  for (const auto &component : *relativePath) {
+    auto [entry, inserted] = requested.try_emplace(fspath_to_path_t(directory));
+    if (inserted) directories.push_back(directory);
+    entry->second.push_back(fspath_to_utf8(component));
+    directory /= component;
   }
 }
 
@@ -508,19 +508,15 @@ void prepareAndroidChartAssetDirectoryCache(bms_parser::Chart &chart,
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
   std::vector<std::filesystem::path> directories;
-  std::unordered_set<path_t> directoryKeys;
-  std::filesystem::path chartFolder = chart.Meta.Folder.lexically_normal();
-  const path_t chartFolderKey = fspath_to_path_t(chartFolder);
-  directoryKeys.insert(chartFolderKey);
-  directories.push_back(chartFolder);
+  AndroidAssetRequests requested;
+  const auto chartFolder = chart.Meta.Folder.lexically_normal();
 
   for (const auto &[id, wavPath] : wavTable) {
     (void)id;
     if (isCancelled) {
       return;
     }
-    addAndroidAssetDirectory(chartFolder, wavPath, directories,
-                             directoryKeys);
+    addAndroidAssetDirectory(chartFolder, wavPath, directories, requested);
   }
   if (loadVisualAssets) {
     for (const auto &[id, bmpPath] : bmpTable) {
@@ -528,8 +524,7 @@ void prepareAndroidChartAssetDirectoryCache(bms_parser::Chart &chart,
       if (isCancelled) {
         return;
       }
-      addAndroidAssetDirectory(chartFolder, bmpPath, directories,
-                               directoryKeys);
+      addAndroidAssetDirectory(chartFolder, bmpPath, directories, requested);
     }
   }
 
@@ -545,7 +540,10 @@ void prepareAndroidChartAssetDirectoryCache(bms_parser::Chart &chart,
       return;
     }
     errorMessage.clear();
-    if (!CacheAndroidTreeDirectory(directory, errorMessage)) {
+    auto &names = requested.at(fspath_to_path_t(directory));
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    if (!CacheAndroidTreeDirectory(directory, names, errorMessage)) {
       SDL_Log("Failed to cache Android SAF directory %s: %s",
               fspath_to_utf8(directory).c_str(),
               errorMessage.c_str());

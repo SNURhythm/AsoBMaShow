@@ -120,7 +120,7 @@ public final class AndroidFolderPickerActivityFixture {
                 {"fresh", "first.bms", "file"}, {"text", "README.TXT", "file"}
             };
             provider.childRows = new String[][] {{"second", "song.bmson", "file"}};
-            activity.transientDocumentIdCache.put("content://tree\nfirst.bms", "stale");
+            activity.resourceDirectoryCache.rememberAlias("content://tree\nfirst.bms", "stale");
             activity.chartIdsByTree.put("content://tree", Map.of("removed.bms", "old"));
             activity.chartIdsByTree.put("content://other", Map.of("other.bms", "keep"));
             ArrayList<String> seen = new ArrayList<>();
@@ -432,8 +432,7 @@ class PickerActivity extends FakeSdlActivity {
     void showFolderPermissionNotice() { copyNotice = true; }
     Dummy getContentResolver() { return resolver; }
     final Map<String, Map<String, String>> chartIdsByTree = new HashMap<>();
-    final Map<String, String> transientDocumentIdCache = new HashMap<>();
-    final Map<String, String> resourceDirectoryCache = new HashMap<>();
+    final ResourceDirectoryCache resourceDirectoryCache = new ResourceDirectoryCache();
     String cachedDocumentId(String path) { return resolveDocumentId(Uri.parse("content://tree"), path); }
     String findChildDocumentId(Uri tree, String parent, String name) {
         throw new AssertionError("Missing cached ID for " + name);

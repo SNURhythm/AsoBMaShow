@@ -73,7 +73,8 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
         archive = Path(cls.output.name) / "AndroidArchiveMetadataFixture.java"
         archive.write_text(fixture.replace("ARCHIVE_IMPORT_METADATA", metadata[metadata.index("final class "):]))
         subprocess.run([javac, "-d", cls.output.name, str(generated), str(kombo), str(archive),
-                        str(JAVA_ROOT / "ChartImportCopyControl.java"), *sources], check=True)
+                        str(JAVA_ROOT / "ChartImportCopyControl.java"), str(JAVA_ROOT / "ResourceDirectoryCache.java"),
+                        *sources], check=True)
 
     @classmethod
     def tearDownClass(cls):
