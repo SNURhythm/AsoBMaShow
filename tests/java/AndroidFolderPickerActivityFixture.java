@@ -21,6 +21,16 @@ public final class AndroidFolderPickerActivityFixture {
     public static void main(String[] arguments) throws Exception {
         String scenario = arguments[0];
         PickerActivity activity = new PickerActivity();
+        if (scenario.startsWith("library-")) {
+            activity.nativeReady = scenario.equals("library-ready");
+            activity.onResume();
+            activity.onPause();
+            activity.onDestroy();
+            if (activity.sdlCallbacks != 3 || activity.sensorCallbacks != (scenario.equals("library-ready") ? 3 : 0)) {
+                throw new AssertionError("SDL lifecycle must run without JNI after library load failure");
+            }
+            return;
+        }
         if (scenario.startsWith("import-")) {
             boolean tree = !scenario.equals("import-archive");
             Intent returned = new Intent("result");
@@ -309,10 +319,12 @@ public final class AndroidFolderPickerActivityFixture {
 class FakeSdlActivity {
     Thread nativeWorker;
     Intent getIntent() { return new Intent("fixture"); }
-    protected void onResume() {}
-    protected void onPause() {}
+    int sdlCallbacks;
+    protected void onResume() { ++sdlCallbacks; }
+    protected void onPause() { ++sdlCallbacks; }
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {}
     protected void onDestroy() {
+        ++sdlCallbacks;
         if (nativeWorker == null) return;
         try {
             nativeWorker.join(2000);
@@ -344,6 +356,8 @@ class PickerActivity extends FakeSdlActivity {
     final Object gyroscopeTurntableLock = new Object(), documentHandoffLock = new Object();
     final Object nativeMusicLock = new Object();
     boolean gyroscopeActivityResumed, documentHandoffDestroyed;
+    boolean nativeReady = true;
+    int sensorCallbacks;
     Dummy gyroscopeTurntableManager;
     boolean nativeDocumentDestroyed;
     Dummy nativeDocumentView, readmeTranslator;
@@ -353,8 +367,8 @@ class PickerActivity extends FakeSdlActivity {
     void startActivityForResult(Intent intent, int code) { launches++; lastCode = code; }
     String getPackageName() { return "fixture"; }
     void setRequestedOrientation(int orientation) {}
-    void nativeGyroscopeActivityResumed() {}
-    void nativeGyroscopeActivityPaused() {}
+    void nativeGyroscopeActivityResumed() { ++sensorCallbacks; }
+    void nativeGyroscopeActivityPaused() { ++sensorCallbacks; }
     final DocumentHandoffRequestCodeAllocator DOCUMENT_HANDOFF_REQUEST_CODES =
             new DocumentHandoffRequestCodeAllocator(0x5300, 0xffff);
     static final int REQUEST_OPEN_ARCHIVE = 3, REQUEST_OPEN_IMPORT_FOLDER = 4;
@@ -378,7 +392,7 @@ class PickerActivity extends FakeSdlActivity {
     boolean isSupportedArchiveUri(Uri uri, String name) { return true; }
     void finishArchivePicker() {}
     void cancelPendingChartImports() {}
-    void nativeGyroscopeActivityDestroyed() {}
+    void nativeGyroscopeActivityDestroyed() { ++sensorCallbacks; }
     void cancelDocumentHandoffLocked(DocumentHandoffOperation operation) {}
     void interruptDocumentHandoffIo(DocumentHandoffOperation operation) {}
     void dismissDocumentHandoffPicker(DocumentHandoffOperation operation) {}

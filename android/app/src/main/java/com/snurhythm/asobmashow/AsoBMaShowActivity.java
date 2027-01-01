@@ -222,6 +222,7 @@ public class AsoBMaShowActivity extends SDLActivity {
     private static final int MAX_TEXT_DOWNLOAD_BYTES = 16 * 1024 * 1024;
     private static final long NATIVE_MUSIC_UNKNOWN_QUEUE_ID = -1L;
     private boolean notificationPermissionRequestStarted;
+    private boolean nativeReady;
     private final Handler documentsRefreshHandler = new Handler(Looper.getMainLooper());
     private long documentsRefreshTask;
     private long documentsRefreshRevision;
@@ -415,7 +416,10 @@ public class AsoBMaShowActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (!requireDocumentsStorage()) return;
+        // SDL returns after showing its loader error dialog. This Activity must
+        // still forward lifecycle events to SDL without calling into main.
+        nativeReady = !mBrokenLibraries && requireDocumentsStorage();
+        if (!nativeReady) return;
         // SDL queues a windowed-style command during onCreate. Restore immersive
         // mode after that command, without its blocking native resize handshake.
         getWindow().getDecorView().post(this::restoreImmersiveMode);
@@ -444,7 +448,7 @@ public class AsoBMaShowActivity extends SDLActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
+        if (nativeReady && hasFocus) {
             restoreImmersiveMode();
             AndroidDisplayRefreshRate.requestHighestRefreshRate(getWindow(), getNativeSurface());
         }
@@ -453,6 +457,7 @@ public class AsoBMaShowActivity extends SDLActivity {
     @Override
     public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        if (!nativeReady) return;
         AndroidDisplayRefreshRate.requestHighestRefreshRate(getWindow(), getNativeSurface());
     }
 
@@ -480,8 +485,9 @@ public class AsoBMaShowActivity extends SDLActivity {
 
     @Override
     protected void onResume() {
-        KomboNotifications.returned(this, getIntent());
+        if (nativeReady) KomboNotifications.returned(this, getIntent());
         super.onResume();
+        if (!nativeReady) return;
         synchronized (gyroscopeTurntableLock) {
             gyroscopeActivityResumed = true;
             if (gyroscopeTurntableManager != null) {
@@ -495,6 +501,10 @@ public class AsoBMaShowActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        if (!nativeReady) {
+            super.onPause();
+            return;
+        }
         KomboNotifications.paused();
         stopDocumentsLibraryRefresh();
         folderPickerRequests.onPause();
@@ -511,6 +521,7 @@ public class AsoBMaShowActivity extends SDLActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (!nativeReady) return;
         setIntent(intent);
         KomboNotifications.acceptTap(intent);
         BmsDownloads.acceptTap(intent);
@@ -519,6 +530,11 @@ public class AsoBMaShowActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (!nativeReady) {
+            super.onDestroy();
+            return;
+        }
+        nativeReady = false;
         nativeDocumentDestroyed = true;
         if (nativeDocumentView != null) nativeDocumentView.activityDestroyed();
         if (readmeTranslator != null) readmeTranslator.cancel(0);
@@ -801,6 +817,10 @@ public class AsoBMaShowActivity extends SDLActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (!nativeReady) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
         synchronized (documentHandoffLock) {
             if (DOCUMENT_HANDOFF_REQUEST_CODES.wasIssued(requestCode)) {
                 DocumentHandoffOperation operation = documentHandoffOperation;

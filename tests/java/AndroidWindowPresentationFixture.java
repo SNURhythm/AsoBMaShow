@@ -2,6 +2,13 @@ import java.util.ArrayDeque;
 
 public final class AndroidWindowPresentationFixture {
     public static void main(String[] args) {
+        Activity broken = new Activity();
+        broken.mBrokenLibraries = true;
+        broken.onCreate(new Bundle());
+        broken.onWindowFocusChanged(true);
+        if (broken.nativeReady || broken.storageChecked || broken.imports != 0) {
+            throw new AssertionError("A failed SDL load must skip application startup");
+        }
         for (int sdk : new int[] {28, 30, 36}) {
             Build.VERSION.SDK_INT = sdk;
             Activity activity = new Activity();
@@ -39,9 +46,13 @@ public final class AndroidWindowPresentationFixture {
 
 class Activity extends SDLActivity {
     ACTIVITY_METHODS
-    void handleArchiveImportIntent(Object intent) {}
+    boolean nativeReady, storageChecked;
+    int imports;
+    boolean requireDocumentsStorage() { storageChecked = true; return true; }
+    void handleArchiveImportIntent(Object intent) { ++imports; }
 }
 class SDLActivity {
+    protected boolean mBrokenLibraries;
     protected static boolean mFullscreenModeActive;
     protected static SDLSurface mSurface = new SDLSurface();
     final Window window = new Window();

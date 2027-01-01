@@ -67,6 +67,10 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
                         "com.snurhythm.asobmashow.AndroidFolderPickerActivityFixture",
                         scenario], check=True, timeout=15)
 
+    def test_failed_library_load_retains_sdl_lifecycle_without_jni(self):
+        self.run_scenario("library-broken")
+        self.run_scenario("library-ready")
+
     def test_destroy_releases_folder_before_sdl_join(self):
         self.run_scenario("folder-wait")
 
