@@ -485,6 +485,65 @@ void testHeaderOnlyCutover() {
   }
 }
 
+void testArchivedRowsSurviveWalOnlyUpdateAndSecondOpen() {
+  for (const int version : {2, 13}) {
+    TemporaryDirectory temporary;
+    const auto path = temporary.path / "replay.db";
+    const auto expected = temporary.path / "before.db";
+    if (version == 2) createVersion2Fixture(path);
+    else createVersion13Fixture(path);
+    {
+      auto source = openDatabase(path);
+      assert(queryText(source.get(), "PRAGMA journal_mode=WAL") == "wal");
+      exec(source.get(), "PRAGMA wal_autocheckpoint=0");
+      assert(sqlite3_db_config(source.get(), SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                               1, nullptr) == SQLITE_OK);
+      exec(source.get(), "UPDATE replays SET chart_title='Final WAL title' WHERE id=11");
+      assert(sqlite3_changes(source.get()) == 1);
+      auto saved = openDatabase(expected);
+      auto *backup = sqlite3_backup_init(saved.get(), "main", source.get(), "main");
+      assert(backup != nullptr);
+      assert(sqlite3_backup_step(backup, -1) == SQLITE_DONE);
+      assert(sqlite3_backup_finish(backup) == SQLITE_OK);
+    }
+    assert(std::filesystem::file_size(path.string() + "-wal") > 0);
+    for (int pass = 0; pass < 2; ++pass) {
+      ReplayRepository repository(path);
+      assert(repository.EnsureSchema());
+      repository.Shutdown();
+
+      auto database = openDatabase(path);
+      auto *db = database.get();
+      {
+        SqliteStatementHandle attach;
+        assert(prepareSqliteStatement(db, "ATTACH DATABASE ? AS before", attach) == SQLITE_OK);
+        assert(sqlite3_bind_text(attach.get(), 1, expected.string().c_str(), -1,
+                                 SQLITE_TRANSIENT) == SQLITE_OK);
+        assert(sqlite3_step(attach.get()) == SQLITE_DONE);
+      }
+      assert(queryText(db, "PRAGMA main.integrity_check") == "ok");
+      assert(queryInt(db, "SELECT COUNT(*) FROM pragma_foreign_key_check") == 0);
+      assert(queryText(db, "SELECT chart_title FROM legacy_chart_result_summaries "
+                           "WHERE legacy_replay_id=11") == "Final WAL title");
+      // Include the primary key. Preserve noncanonical values and NULLs even
+      // when the active summary has to mark the result as partial.
+      for (const std::string table : {"replays", "replay_events", "replay_touch_samples",
+                                      "replay_lane_cover_events", "course_replays",
+                                      "course_replay_stages"}) {
+        const auto columns = queryText(db, "SELECT group_concat(printf('\"%w\"',name)) "
+                                           "FROM pragma_table_info('" + table + "','before')");
+        assert(!columns.empty());
+        const auto original = "SELECT " + columns + " FROM before." + table;
+        const auto archived = "SELECT " + columns + " FROM main.legacy_raw_" + table;
+        for (const auto &delta : {original + " EXCEPT " + archived,
+                                  archived + " EXCEPT " + original}) {
+          assert(queryInt(db, "SELECT COUNT(*) FROM (" + delta + ")") == 0);
+        }
+      }
+    }
+  }
+}
+
 void testArchiveNameCollisionPreservesBothSources() {
   TemporaryDirectory temporary;
   const auto path = temporary.path / "collision.db";
@@ -1848,6 +1907,7 @@ int main(int argc, char **argv) {
   if (argc > 1 && std::strcmp(argv[1], "--error-ownership") == 0) return 0;
   static_assert(ReplayRepository::kCurrentSchemaVersion == 21);
   testHeaderOnlyCutover();
+  testArchivedRowsSurviveWalOnlyUpdateAndSecondOpen();
   testArchiveNameCollisionPreservesBothSources();
   testSchema10LegacySummaryBoundaryIsHeaderOnly();
   testVersion10MigrationPreservesLegacyReceiptOwnership();
