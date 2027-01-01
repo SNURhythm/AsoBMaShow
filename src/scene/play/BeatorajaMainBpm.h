@@ -53,8 +53,11 @@ struct ChartBpmCalculation {
         // count a second endpoint, using the effective type of the head.
         if (!note || dynamic_cast<const bms_parser::LandmineNote *>(note)) continue;
         const auto *hold = dynamic_cast<const bms_parser::LongNote *>(note);
-        if (hold && hold->IsTail() && bms_parser::ResolveLongNoteType(
-                hold->Head->Type, mode) == bms_parser::LongNoteType::LongNote) continue;
+        if (hold && hold->IsTail()) {
+          const auto type = bms_parser::ResolveLongNoteType(hold->Head->Type, mode);
+          if (type != bms_parser::LongNoteType::ChargeNote &&
+              type != bms_parser::LongNoteType::HellChargeNote) continue;
+        }
         ++entry.count;
       }
     }

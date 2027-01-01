@@ -286,7 +286,10 @@ bool testExactBeatorajaChartPropertyMetadata() {
     chart.Measures.push_back(measure);
 
     const auto model = buildPlayfieldChartVisualModel(chart, 2);
-    if (model.staticMetadata.mainBpm != 120.0) {
+    if (buildPlayfieldChartVisualModel(chart, 0).staticMetadata.mainBpm != 180.0 ||
+        buildPlayfieldChartVisualModel(chart, 1).staticMetadata.mainBpm != 180.0 ||
+        buildPlayfieldChartVisualModel(chart, 3).staticMetadata.mainBpm != 120.0 ||
+        model.staticMetadata.mainBpm != 120.0) {
       std::cerr << "effective undefined-CN BPM note weighting failed\n";
       return false;
     }
