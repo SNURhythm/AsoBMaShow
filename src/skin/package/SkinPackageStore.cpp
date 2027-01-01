@@ -2155,6 +2155,108 @@ std::string activationKey(const SkinProfileId &profile,
   return result;
 }
 
+// A replacement may remove option declarations. Keep only their configuration
+// maps, scoped to the original profile, orientation, target and entry. Viewport
+// and judgement display preferences continue to come from the current profile.
+constexpr std::size_t maxChoiceRevisions = 4;
+
+fs::path revisionChoicePath(const SkinStorageRoots &roots,
+                            const VersionedSkinProfileSettings &profile,
+                            int target, const SkinEntryId &entry) {
+  const auto scope = activationKey(profile.profileId, entry, std::to_string(target),
+                                   profile.orientation);
+  return roots.privateCatalog / ("choices-" + file_checksum::sha256(scope) + ".json");
+}
+
+Json readRevisionChoices(const fs::path &path) {
+  bool missing = false;
+  const auto bytes = package_metadata::readFile(path, &missing);
+  if (!bytes) {
+    return missing ? Json::array() : Json(nullptr);
+  }
+  Json document = Json::parse(*bytes, nullptr, false);
+  if (!package_metadata::hasSchemaVersion(document, 1) ||
+      !document["records"].is_array() ||
+      document["records"].size() > maxChoiceRevisions) {
+    return nullptr;
+  }
+  return std::move(document["records"]);
+}
+
+std::optional<EntryProfileSettings> previousRevisionChoices(
+    const fs::path &path, const SkinEntryId &entry, std::string_view revision,
+    const EntryProfileSettings &current) {
+  try {
+    const auto records = readRevisionChoices(path);
+    for (const auto &record : records) {
+      if (record.at("revision") != revision ||
+          record.at("replacementDigest") != skinConfigurationDigest(current)) {
+        continue;
+      }
+      EntryProfileSettings restored = current;
+      restored.options = record.at("options").get<decltype(restored.options)>();
+      restored.filePaths = record.at("filePaths").get<decltype(restored.filePaths)>();
+      restored.offsets.clear();
+      for (const auto &[name, offset] : record.at("offsets").items()) {
+        const auto values = offset.get<std::array<int, 6>>();
+        restored.offsets.emplace(name, ConfigOffset{
+            values[0], values[1], values[2], values[3], values[4], values[5]});
+      }
+      SkinProfileSettings checked;
+      checked.entries.emplace(entry, restored);
+      checked.sanitize();
+      if (checked.entries.contains(entry) && checked.entries.at(entry) == restored &&
+          record.at("digest") == skinConfigurationDigest(restored)) {
+        return restored;
+      }
+    }
+  } catch (const Json::exception &) {
+    // Damaged auxiliary metadata must not replace the user's current settings.
+  }
+  return std::nullopt;
+}
+
+struct RevisionChoiceBackup {
+  fs::path path;
+  std::string revision;
+  EntryProfileSettings settings;
+  std::string replacementDigest;
+};
+
+bool saveRevisionChoices(const RevisionChoiceBackup &backup) {
+  try {
+    auto records = readRevisionChoices(backup.path);
+    if (!records.is_array()) {
+      return false;
+    }
+    Json offsets = Json::object();
+    for (const auto &[name, value] : backup.settings.offsets) {
+      offsets[name] = {value.x, value.y, value.w, value.h, value.r, value.a};
+    }
+    const auto digest = skinConfigurationDigest(backup.settings);
+    Json next = Json::array();
+    next.push_back({{"revision", backup.revision},
+                    {"digest", digest},
+                    {"replacementDigest", backup.replacementDigest},
+                    {"options", backup.settings.options},
+                    {"filePaths", backup.settings.filePaths},
+                    {"offsets", std::move(offsets)}});
+    for (auto &record : records) {
+      if (record.at("revision") != backup.revision && next.size() < maxChoiceRevisions) {
+        next.push_back(std::move(record));
+      }
+    }
+    const auto bytes = Json{{"schemaVersion", 1}, {"records", std::move(next)}}.dump();
+    auto operations = atomic_file::privateFileOperations();
+    std::string error;
+    return bytes.size() <= package_metadata::maximumBytes &&
+           atomic_file::writeWithBackup(backup.path, std::as_bytes(std::span(bytes)),
+                                        error, &operations);
+  } catch (const Json::exception &) {
+    return false;
+  }
+}
+
 class LockedFlagReset {
 public:
   LockedFlagReset(std::mutex &mutex, bool &flag) noexcept
@@ -3058,6 +3160,8 @@ PublishPackageResult SkinPackageStore::publish(
     std::string digest;
   };
   std::vector<ReplacementSelection> unchanged;
+  const auto oldCatalog = catalog_.snapshot();
+  std::vector<RevisionChoiceBackup> choiceBackups;
   for (const VersionedSkinProfileSettings &profile : inventory.profiles) {
     for (const auto &[skinType, selected] : selectedGameplayEntriesInPackage(
              profile.settings, prepared.packageId())) {
@@ -3072,8 +3176,13 @@ PublishPackageResult SkinPackageStore::publish(
       const auto &targetEntries = profile.settings.entriesForTarget(skinType);
       const auto settings = targetEntries.find(selected);
       const auto *desired = settings == targetEntries.end() ? nullptr : &settings->second;
+      const auto choicePath = revisionChoicePath(roots_, profile, skinType, selected);
+      const auto restored = desired
+          ? previousRevisionChoices(choicePath, selected,
+                                    prepared.candidateRevision().lowercaseSha256, *desired)
+          : std::nullopt;
       auto validation = validator.validate(
-          prepared.readView(), selected, desired, stop,
+          prepared.readView(), selected, restored ? &*restored : desired, stop,
           skinType == 5 ? beatorajaSourceCompatibilityPolicy()
                         : SkinSafetyPolicy(profile.settings.safetyLevel));
       (void)failClosedMismatchedConfigurationDigest(selected, validation);
@@ -3104,6 +3213,14 @@ PublishPackageResult SkinPackageStore::publish(
             .entry = selected,
             .settings = *desired,
             .digest = validation.configurationDigest});
+      } else if (desired && skinConfigurationDigest(*desired) != validation.configurationDigest) {
+        const auto previous = std::ranges::find(
+            oldCatalog->entries, selected, &SkinCatalogEntrySnapshot::entry);
+        if (previous != oldCatalog->entries.end() &&
+            previous->revisionDigest != prepared.candidateRevision().lowercaseSha256) {
+          choiceBackups.push_back({choicePath, previous->revisionDigest, *desired,
+                                   validation.configurationDigest});
+        }
       }
       if (catalogEntry != validatedEntries.end() &&
           std::ranges::find(catalogEntry->validatedConfigurationDigests,
@@ -3182,7 +3299,6 @@ PublishPackageResult SkinPackageStore::publish(
   }
   const bool destinationExists = !physicalCollisions.empty();
 
-  auto oldCatalog = catalog_.snapshot();
   SkinPackageCatalogSnapshot newCatalog = *oldCatalog;
   ++newCatalog.catalogGeneration;
   ++newCatalog.sourceGeneration;
@@ -3323,6 +3439,16 @@ PublishPackageResult SkinPackageStore::publish(
         storeDiagnostic("skin_package_publication_storage_failed",
                         "skin package publication storage cannot be prepared"));
     return result;
+  }
+  // No replacement may become visible until its superseded preferences
+  // are durable. A rollback still has its original profile digest.
+  for (const auto &choice : choiceBackups) {
+    if (!saveRevisionChoices(choice)) {
+      clearMutation();
+      result.diagnostics.push_back(storeDiagnostic(
+          "skin_package_choice_backup_failed", "Unable to preserve the previous skin choices"));
+      return result;
+    }
   }
   if (!writeJournal(journalPath, journal, result.diagnostics)) {
     clearMutation();
@@ -4035,6 +4161,13 @@ PrepareActivationResult SkinPackageStore::prepareActivation(
   }
   auto &targetEntries = candidateProfileSettings.entriesForTarget(target);
   const auto desired = targetEntries.find(entry);
+  if (desired != targetEntries.end() && candidateProfileSettings == base.settings) {
+    if (auto restored = previousRevisionChoices(
+            revisionChoicePath(roots_, base, target, entry), entry,
+            catalogEntry->revisionDigest, desired->second)) {
+      desired->second = std::move(*restored);
+    }
+  }
   const SkinSafetyPolicy validationPolicy =
       catalogEntry->metadata && catalogEntry->metadata->skinType == 5
           ? beatorajaSourceCompatibilityPolicy()

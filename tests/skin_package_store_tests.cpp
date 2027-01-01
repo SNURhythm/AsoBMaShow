@@ -2455,6 +2455,122 @@ void testSelectedReplacementRebindsEveryMatchingConfiguration(bool live) {
   }
 }
 
+void testReplacementChoiceRecoveryAfterInterruption() {
+  TempDirectory temp;
+  auto roots = rootsBelow(temp.root());
+  roots.liveSources = true;
+  const auto package = *normalizePackageId("FixtureSkin").package;
+  const auto original = temp.root() / "full";
+  const auto reduced = temp.root() / "reduced";
+  writeOldTree(original);
+  writeNewTree(reduced);
+  NoAliases aliases;
+  FakeProfileSnapshots profiles;
+  SelectableValidator validator;
+  validator.echoDesired = true;
+  ProfileInventorySnapshot inventory{.inventoryGeneration = 1};
+  SkinEntryId entry;
+  auto choices = [](int target, PresentationOrientation orientation) {
+    const int number = target + (orientation == PresentationOrientation::Landscape ? 10 : 20);
+    EntryProfileSettings value;
+    value.options["Removed"] = number;
+    value.filePaths["Art"] = "image" + std::to_string(number) + ".png";
+    value.offsets["Position"] = {.x = number, .y = -number, .a = 31};
+    return value;
+  };
+  auto publish = [&](const auto &folder) {
+    SkinPackageCatalog catalog(roots.privateCatalog);
+    SkinPackageStore store(roots, catalog, aliases, profiles);
+    store.recoverBeforeServiceStart();
+    auto prepared = store.prepareFolder(folder, package, {}, {});
+    return store.publish(std::move(*prepared.prepared), PackageCollisionPolicy::Replace,
+                         inventory, validator, {}, {});
+  };
+  auto initial = publish(original);
+  if (!initial.published || initial.entries.empty()) {
+    expect(false, "revision-choice fixture installs");
+    return;
+  }
+  entry = initial.entries.front();
+  for (const auto orientation : {PresentationOrientation::Landscape,
+                                 PresentationOrientation::Portrait}) {
+    VersionedSkinProfileSettings profile{
+        .profileId = {.opaque = "12345678-1234-1234-1234-123456789abc"},
+        .generation = 4, .orientation = orientation};
+    for (const int target : {0, -7}) {
+      profile.settings.selectedSkinEntries.emplace(target, entry);
+      profile.settings.entriesForTarget(target)[entry] = choices(target, orientation);
+    }
+    profile.settings.sanitize();
+    inventory.profiles.push_back(std::move(profile));
+  }
+  validator.configuredReconciledSettings = EntryProfileSettings{};
+  expect(publish(reduced).published, "replacement can remove options");
+  std::vector<fs::path> backups;
+  for (const auto &file : fs::directory_iterator(roots.privateCatalog)) {
+    if (file.path().filename().string().starts_with("choices-") &&
+        file.path().extension() == ".json") {
+      backups.push_back(file.path());
+    }
+  }
+  expect(backups.size() == 4, "each scope has a distinct private choice backup");
+  for (const auto &path : backups) {
+    const auto bytes = readText(path);
+    expect(bytes.find("viewport") == std::string::npos &&
+               bytes.find(inventory.profiles.front().profileId.opaque) == std::string::npos,
+           "choice backup excludes layout and raw profile identity");
+    fs::rename(path, path.string() + ".saved");
+    fs::create_directory(path);
+  }
+  if (!backups.empty()) {
+    const auto blocked = publish(original);
+    expect(!blocked.published &&
+               hasDiagnostic(blocked.diagnostics, "skin_package_choice_backup_failed") &&
+               treeIsNew(roots.visiblePackages / "FixtureSkin"),
+           "a backup write failure preserves the complete installed package");
+  }
+  for (const auto &path : backups) {
+    fs::remove(path);
+    fs::rename(path.string() + ".saved", path);
+  }
+  // A later profile save kept the reduced configuration and changed layout.
+  for (auto &profile : inventory.profiles) {
+    for (const int target : {0, -7}) {
+      auto &value = profile.settings.entriesForTarget(target).at(entry);
+      value = {};
+      value.viewport.playAreaZoom = 1.25F;
+    }
+  }
+  validator.configuredReconciledSettings.reset();
+  expect(publish(original).published, "the exact original revision can be reinstalled");
+  // The process stops before activation can update the profile.
+  SkinPackageCatalog restartedCatalog(roots.privateCatalog);
+  SkinPackageStore restarted(roots, restartedCatalog, aliases, profiles);
+  restarted.recoverBeforeServiceStart();
+  for (const auto &profile : inventory.profiles) {
+    for (const int target : {0, -7}) {
+      const auto activation = restarted.prepareActivation(
+          profile, entry, profile.settings, validator, {}, target);
+      auto expected = choices(target, profile.orientation);
+      expected.viewport.playAreaZoom = 1.25F;
+      expect(activation.prepared && activation.prepared->activation.reconciledSettings == expected,
+             "restart restores only the matching revision and mode's choices, retaining current layout");
+    }
+  }
+  auto other = inventory.profiles.front();
+  other.profileId.opaque = "12345678-1234-1234-1234-123456789abd";
+  const auto independent = restarted.prepareActivation(other, entry, other.settings, validator, {}, 0);
+  expect(independent.prepared && independent.prepared->activation.reconciledSettings.options.empty(),
+         "revision preferences never cross profile boundaries");
+  const auto &base = inventory.profiles.front();
+  auto edited = base.settings;
+  edited.entries.at(entry).options["Removed"] = 99;
+  const auto intentional = restarted.prepareActivation(base, entry, edited, validator, {}, 0);
+  expect(intentional.prepared &&
+             intentional.prepared->activation.reconciledSettings == edited.entries.at(entry),
+         "an explicit edit takes precedence over a saved revision preference");
+}
+
 void testRescanAcceptsSharedOrientationConfiguration() {
   TempDirectory temp;
   const auto roots = rootsBelow(temp.root());
@@ -3478,6 +3594,7 @@ int main(int argc, char **argv) {
   testConfiguredReplacementRejectsMismatchedValidatorDigest();
   testSelectedReplacementRebindsEveryMatchingConfiguration(true);
   testSelectedReplacementRebindsEveryMatchingConfiguration(false);
+  testReplacementChoiceRecoveryAfterInterruption();
   testRescanDigestMismatchRetainsExactLastKnownGoodEntry();
   testRescanAcceptsSharedOrientationConfiguration();
   testTransactionFailureRetainsJournalForRestartRecovery();
