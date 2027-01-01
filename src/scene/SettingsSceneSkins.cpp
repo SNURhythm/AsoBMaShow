@@ -1375,44 +1375,46 @@ View *SettingsScene::buildGameplaySkinsTab(const LayoutMetrics &metrics) {
       auto *management = new View();
       management->setFlexDirection(FlexDirection::Column);
       management->setGap(metrics.compact ? 10.0f : 12.0f);
-      for (const auto *row : managementRows) {
+      for (const auto &group : managementRows) {
         auto *entryBody = new View();
         entryBody->setFlexDirection(FlexDirection::Column);
         entryBody->setGap(metrics.compact ? 6.0f : 8.0f);
-        const std::string title = row->metadata.displayName.empty()
-                                      ? row->entry.packageRelativePath
-                                      : row->metadata.displayName;
         entryBody->addView(makeWrappedText(
-            i18n::message("settings.skins.validation.summary",
-                          {{"title", title}, {"validation", validationLabel(row->validation)}}),
-            metrics.bodyTextSize, app_theme::coral()));
-        entryBody->addView(makeWrappedText(
-            i18n::message("settings.skins.package.entry",
+            i18n::message("settings.skins.package.summary",
                           {{"prefix", i18n::message("settings.skins.package.prefix")},
-                           {"package", row->entry.package.directoryName},
-                           {"entry", row->entry.packageRelativePath}}),
-            metrics.smallTextSize, app_theme::textMuted()));
-        for (const auto &diagnostic : row->diagnostics) {
-          entryBody->addView(makeWrappedText(diagnosticPresentation(diagnostic),
-                                             metrics.smallTextSize,
-                                             app_theme::textSecondary()));
+                           {"name", group.package.directoryName}, {"details", ""}}),
+            metrics.bodyTextSize, app_theme::textPrimary()));
+        for (const auto *row : group.unavailable) {
+          const auto title = row->metadata.displayName.empty()
+                                 ? row->entry.packageRelativePath
+                                 : row->metadata.displayName + " • " + row->entry.packageRelativePath;
+          entryBody->addView(makeWrappedText(
+              i18n::message("settings.skins.validation.summary",
+                            {{"title", title}, {"validation", validationLabel(row->validation)}}),
+              metrics.smallTextSize, app_theme::coral()));
+          for (const auto &diagnostic : row->diagnostics) {
+            entryBody->addView(makeWrappedText(diagnosticPresentation(diagnostic),
+                                               metrics.smallTextSize,
+                                               app_theme::textSecondary()));
+          }
         }
         auto *actions = new View();
         actions->setFlexDirection(FlexDirection::Row);
         actions->setFlexWrap(YGWrapWrap);
         actions->setGap(metrics.compact ? 8.0f : 10.0f);
-        actions->addView(makeGameplaySkinAction(
-            metrics, i18n::message("settings.skins.revalidate.label"), ordinaryActionsEnabled,
-            [this, entry = row->entry]() {
-              handleGameplaySkinActionResult(
-                  gameplaySkinSettingsController->requestRevalidation(entry));
-            }));
+        if (!group.unavailable.empty()) {
+          actions->addView(makeGameplaySkinAction(
+              metrics, i18n::message("settings.skins.rescan.label"), ordinaryActionsEnabled,
+              [this]() {
+                handleGameplaySkinActionResult(gameplaySkinSettingsController->requestRescan());
+              }));
+        }
         const bool confirmingRemoval =
-            gameplaySkinRemovalConfirmationKey == row->entry.package.collisionKey;
+            gameplaySkinRemovalConfirmationKey == group.package.collisionKey;
         actions->addView(makeGameplaySkinAction(
             metrics, confirmingRemoval ? i18n::message("settings.skins.confirm_remove.label") : i18n::message("settings.skins.remove.label"),
             ordinaryActionsEnabled,
-            [this, package = row->entry.package, confirmingRemoval]() {
+            [this, package = group.package, confirmingRemoval]() {
               if (!confirmingRemoval) {
                 gameplaySkinRemovalConfirmationKey = package.collisionKey;
                 gameplaySkinUiMessage =
@@ -1429,8 +1431,8 @@ View *SettingsScene::buildGameplaySkinsTab(const LayoutMetrics &metrics) {
         management->addView(entryBody);
       }
       column->addView(makeCard(
-          metrics, i18n::message("settings.skins.unavailable_installed_skins.label"),
-          i18n::message("settings.skins.review_validation_details_then_revalidate_remove_entry.message"),
+          metrics, i18n::message("settings.skins.installed_skins.label"),
+          i18n::message("settings.skins.remove_skin_from_every_profile_before_deleting.message"),
           management, metrics.modeCardHeight, metrics.cardsWidth));
     }
 

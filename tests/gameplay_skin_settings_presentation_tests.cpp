@@ -486,6 +486,16 @@ void testDecideChoicesAreIndependentOfSixKeyGameplay() {
 
 void testNonSelectableEntriesRemainInManagementProjection() {
   auto snapshot = snapshotWithEntry();
+  require(skin::gameplaySkinManagementEntries(snapshot).size() == 1,
+          "a selected package with a single working skin remains manageable");
+  snapshot.selectedSkinEntries.clear();
+  snapshot.selected7KeyEntry.reset();
+  auto second = entryRow();
+  second.entry.packageRelativePath = "play/other.luaskin";
+  second.entry.collisionKey = "entry-key-second";
+  snapshot.entries.push_back(second);
+  require(skin::gameplaySkinManagementEntries(snapshot).size() == 1,
+          "a deselected normal package has one removal action for all its entries");
   auto invalid = entryRow();
   invalid.entry = entryId("-invalid");
   invalid.validation = skin::SkinValidationDisposition::Invalid;
@@ -494,16 +504,19 @@ void testNonSelectableEntriesRemainInManagementProjection() {
   unavailable.validation = skin::SkinValidationDisposition::UnavailableType;
   snapshot.entries.push_back(std::move(invalid));
   snapshot.entries.push_back(std::move(unavailable));
+  auto mixed = entryRow();
+  mixed.entry = entryId("-broken");
+  mixed.entry.package = entryId().package;
+  mixed.validation = skin::SkinValidationDisposition::Invalid;
+  snapshot.entries.push_back(std::move(mixed));
 
   const auto management = skin::gameplaySkinManagementEntries(snapshot);
-  require(management.size() == 2,
-          "invalid and unavailable entries remain reachable for management");
-  if (management.size() != 2) {
-    return;
-  }
-  require(management[0]->entry == entryId("-invalid") &&
-              management[1]->entry == entryId("-unavailable"),
-          "management projection preserves catalog order for unavailable entries");
+  require(management.size() == 3 && management[0].package == entryId().package &&
+              management[0].unavailable.size() == 1 &&
+              management[0].unavailable.front() == &snapshot.entries.back() &&
+              management[1].package == entryId("-invalid").package &&
+              management[2].package == entryId("-unavailable").package,
+          "mixed, invalid and unavailable packages retain their diagnostics and catalog order");
 }
 
 void testSkinPackageProgressUsesMeasuredWork() {

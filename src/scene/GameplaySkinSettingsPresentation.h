@@ -83,9 +83,14 @@ gameplaySkinSettingsCatalogItems(const SkinEntryMetadataSnapshot &metadata);
 [[nodiscard]] const GameplaySkinEntryRow *gameplaySkinSettingsEntryForKeyMode(
     const GameplaySkinSettingsSnapshot &snapshot, int keyMode) noexcept;
 
-// Invalid and unavailable entries are not selectable gameplay skins, but they
-// must remain reachable for revalidation and removal.
-[[nodiscard]] std::vector<const GameplaySkinEntryRow *>
+// Removal applies to the package. Keep every failed entry visible within
+// that one row, including in packages with other playable entries.
+struct GameplaySkinManagementPackage {
+  SkinPackageId package;
+  std::vector<const GameplaySkinEntryRow *> unavailable;
+};
+
+[[nodiscard]] std::vector<GameplaySkinManagementPackage>
 gameplaySkinManagementEntries(const GameplaySkinSettingsSnapshot &snapshot);
 
 [[nodiscard]] bool gameplaySkinEntrySelectableForTarget(

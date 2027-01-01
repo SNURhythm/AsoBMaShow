@@ -432,12 +432,18 @@ gameplaySkinSettingsCatalogItems(const SkinEntryMetadataSnapshot &metadata) {
   return result;
 }
 
-std::vector<const GameplaySkinEntryRow *>
+std::vector<GameplaySkinManagementPackage>
 gameplaySkinManagementEntries(const GameplaySkinSettingsSnapshot &snapshot) {
-  std::vector<const GameplaySkinEntryRow *> result;
+  std::vector<GameplaySkinManagementPackage> result;
+  std::unordered_map<std::string_view, std::size_t> positions;
   for (const auto &entry : snapshot.entries) {
+    const auto &package = entry.entry.package;
+    const auto [position, inserted] = positions.try_emplace(package.collisionKey, result.size());
+    if (inserted) {
+      result.push_back({.package = package});
+    }
     if (entry.validation != SkinValidationDisposition::SelectableGameplay) {
-      result.push_back(&entry);
+      result[position->second].unavailable.push_back(&entry);
     }
   }
   return result;
