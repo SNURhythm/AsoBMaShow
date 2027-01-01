@@ -81,6 +81,8 @@ audio_start = source.index('sf_count_t replayAudioFramesForMicros(')
 audio_end = source.index('\nColor resultGaugeLineColor', audio_start)
 audio_fixture = r'''
 #include <algorithm>
+#include <optional>
+#include <limits>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -91,21 +93,25 @@ audio_fixture = r'''
 #include <type_traits>
 #include <vector>
 using sf_count_t = long long;
-constexpr int kExportChannels = 2, kExportSampleRate = 48000;
+constexpr int kExportChannels = 2, kExportSampleRate = 44100;
 constexpr int SFM_READ = 1, SFM_WRITE = 2, SF_FORMAT_WAV = 4, SF_FORMAT_PCM_16 = 8;
 struct SF_INFO { int channels = 0, samplerate = 0, format = 0; };
 struct SNDFILE {};
 std::stop_source nativeStop;
 int writes = 0, reads = 0, opens = 0, cancelAtWrite = 0;
+sf_count_t copied = 0, totalFrames = 0;
+int sf_close(SNDFILE *output) { delete output; return 0; }
 namespace asobmashow::audio {
-std::unique_ptr<SNDFILE> openSoundFileHandle(const std::filesystem::path &, int, SF_INFO &info) {
-  ++opens; info.channels = 2; info.samplerate = 48000;
+using SoundFileHandle = std::unique_ptr<SNDFILE>;
+SoundFileHandle openSoundFileHandle(const std::filesystem::path &, int, SF_INFO &info) {
+  ++opens; info.channels = 2; info.samplerate = kExportSampleRate;
   return std::make_unique<SNDFILE>();
 }
 }
 const char *sf_strerror(SNDFILE *) { return "I/O failure"; }
-sf_count_t sf_readf_short(SNDFILE *, short *, sf_count_t frames) { ++reads; return frames; }
+sf_count_t sf_readf_short(SNDFILE *, short *, sf_count_t frames) { ++reads; copied += frames; return frames; }
 sf_count_t sf_writef_short(SNDFILE *, const short *, sf_count_t frames) {
+  totalFrames += frames;
   if (++writes == cancelAtWrite) {
     std::thread native([] { nativeStop.request_stop(); });
     native.join();
@@ -147,16 +153,62 @@ int main(int argc, char **argv) {
             "aligned replay padding ignored native cancellation");
   } else {
     const bool padding = scenario == "pad";
-    std::vector<CourseReplayAudioSegment> segments{{"input.wav", 600000000LL,
-                                                   padding ? 0LL : 600000000LL}};
-    const auto result = invokeWithStop(writeCourseReplayAudioTrack, segments,
-                                       output, static_cast<ReplayVideoExportLog *>(nullptr));
+    CourseReplayAudioWriter writer;
+    std::string error;
+    const auto stop = nativeStop.get_token();
+    const auto timing = courseReplayTiming(0, 600000000LL, 0,
+        padding ? 0LL : 600000000LL, std::nullopt, 0);
+    const bool success = writer.open(output, stop, error) &&
+        writer.append("input.wav", *timing, stop, error) && writer.finish(error);
     if (scenario == "success") {
-      require(result.success && result.durationMicros == 600000000LL,
+      require(success && writer.endMicros() == 600000000LL &&
+                  totalFrames == 600LL * kExportSampleRate,
               "uncancelled course audio duration changed");
+      for (const bool final : {false, true}) {
+        for (const bool failed : {false, true}) {
+          for (const bool results : {false, true}) {
+            CourseReplayAudioWriter fixture;
+            const auto tail = final ? std::optional(results ? 4000000LL : 0LL)
+                                    : std::nullopt;
+            const auto clip = failed ? std::optional(900000LL) : std::nullopt;
+            const auto segment = courseReplayTiming(0, 1000000, results ? 100000 : 0,
+                                                    2000000, clip, tail);
+            copied = totalFrames = 0;
+            require(segment && fixture.open(output, stop, error) &&
+                        fixture.append("input.wav", *segment, stop, error) &&
+                        fixture.finish(error), "course tail fixture writes");
+            const long long audible = failed ? 900000 : final ? 2000000 :
+                                               results ? 1100000 : 1000000;
+            require(copied == courseReplayFrameBoundary(audible, kExportSampleRate),
+                    "final audio survives and middle or failed stages stop at cutoff");
+          }
+        }
+      }
+      for (const int fps : {60, 120}) {
+        CourseReplayAudioWriter repeated;
+        require(repeated.open(output, stop, error), "open multi-stage track");
+        copied = totalFrames = 0;
+        long long frame = 0;
+        for (int i = 1; i <= 30; ++i) {
+          const auto segment = courseReplayTiming(repeated.endMicros(), 120000000,
+                                                  1001000, 0, {}, {});
+          require(segment && repeated.append("stage.wav", *segment, stop, error),
+                  "append repeated segments");
+          const auto resultFrame = courseReplayFrameBoundary(segment->resultStartMicros, fps);
+          frame += resultFrame - courseReplayFrameBoundary(segment->startMicros, fps);
+          frame += courseReplayFrameBoundary(segment->resultEndMicros, fps) - resultFrame;
+          const auto end = i * 121001000LL;
+          require(frame == (end * fps + 999999) / 1000000 &&
+                      totalFrames == (end * kExportSampleRate + 999999) / 1000000,
+                  "stage boundary rounding never accumulates");
+        }
+        require(repeated.finish(error), "finish repeated track");
+      }
+      require(!courseReplayTiming(std::numeric_limits<long long>::max(), 1, 0, 0, {}, {}),
+              "invalid durations cannot wrap course time");
       return 0;
     }
-    require(!result.success && result.message.find("cancel") != std::string::npos,
+    require(!success && error.find("cancel") != std::string::npos,
             "course audio ignored native cancellation");
   }
   if (scenario == "pre-cancel") require(opens == 0, "cancelled export opened WAV files");
@@ -411,3 +463,89 @@ with tempfile.TemporaryDirectory(prefix='replay-foreground-cancellation-') as di
     compiler.build([cpp], binary, directory)
     subprocess.run([str(binary)], check=True)
 print('Inactive export pause/resume and cancellation passed')
+
+workspace_fixture = r'''
+#include "replay/ReplayExportWorkspace.h"
+#include <cstdlib>
+#include <fstream>
+#include <stdexcept>
+
+using replay_video_export::ExportWorkspace;
+namespace fs = std::filesystem;
+std::string read(const fs::path &path) {
+  std::string value;
+  std::ifstream(path) >> value;
+  return value;
+}
+int main(int argc, char **) {
+  fs::create_directory("cache");
+  fs::create_directory("exports");
+  std::string error;
+  const auto begin = [&](ExportWorkspace &workspace) {
+    if (!workspace.begin("cache", "exports", "replay", error))
+      throw std::runtime_error(error);
+  };
+  if (argc > 1) {
+    ExportWorkspace abandoned;
+    begin(abandoned);
+    std::ofstream(abandoned.directory() / "audio.wav") << "abandoned";
+    std::ofstream("interrupted") << abandoned.directory().string();
+    std::_Exit(0);
+  }
+  const auto interrupted = fs::path(read("interrupted"));
+  if (!fs::exists(interrupted / "audio.wav")) return 1;
+  fs::create_directory("exports/replay_tmp");
+  std::ofstream("exports/replay_tmp/prior.txt") << "unrelated";
+  std::ofstream("exports/replay.mp4") << "previous";
+  std::ofstream("exports/replay_1.log") << "previous";
+  fs::path published, work, cancelled, failed;
+  {
+    ExportWorkspace first;
+    begin(first);
+    if (fs::exists(interrupted)) return 2;
+    work = first.directory();
+    published = first.outputPath();
+    std::ofstream(first.moviePath()) << "movie";
+    std::ofstream(work / "audio.wav") << "audio";
+    try {
+      ExportWorkspace second;
+      begin(second);
+      cancelled = second.directory();
+      if (cancelled == work || first.outputPath() == second.outputPath() ||
+          first.logPath() == second.logPath()) return 3;
+      std::ofstream(cancelled / "stage.wav") << "stage";
+      throw 1;
+    } catch (int) {}
+    if (fs::exists(cancelled) || !fs::exists(work / "audio.wav")) return 4;
+    {
+      ExportWorkspace other;
+      begin(other);
+      failed = other.directory();
+      std::ofstream(other.moviePath()) << "failed";
+      std::ofstream(other.outputPath()) << "new";
+      if (other.publish(error) || read(other.outputPath()) != "new") return 5;
+    }
+    if (!first.publish(error) || fs::exists(work / "audio.wav")) return 6;
+  }
+  if (fs::exists(work) || fs::exists(failed) || read(published) != "movie") return 7;
+  if (read("exports/replay.mp4") != "previous" ||
+      read("exports/replay_1.log") != "previous" ||
+      read("exports/replay_tmp/prior.txt") != "unrelated") return 8;
+  {
+    ExportWorkspace cleanup;
+    begin(cleanup);
+    work = cleanup.directory();
+    std::ofstream(work / "foreign") << "keep";
+  }
+  return read(work / "foreign") == "keep" ? 0 : 9;
+}
+'''
+with tempfile.TemporaryDirectory(prefix='replay-export-workspace-') as directory:
+    cpp = Path(directory) / 'workspace.cpp'
+    binary = Path(directory) / ('workspace' + compiler.executable_suffix)
+    cpp.write_text(workspace_fixture)
+    compiler.build([cpp, root / 'src/AtomicFile.cpp', root / 'src/Uuid.cpp'],
+                   binary, directory, includes=[root / 'src'])
+    subprocess.run([str(binary), 'interrupt'], check=True, cwd=directory)
+    subprocess.run([str(binary)], check=True, cwd=directory)
+print('Replay export workspace ownership and recovery passed')

@@ -9,6 +9,7 @@
 #include "replay/ReplayOption.h"
 #include "replay/ReplayPixelConverter.h"
 #include "replay/ReplayFrameQueue.h"
+#include "replay/ReplayExportWorkspace.h"
 #include "rendering/BgfxRAII.h"
 
 #include "BeatorajaScoreMetrics.h"
@@ -59,6 +60,7 @@
 #include "view/View.h"
 #include "targets.h"
 #if TARGET_OS_ANDROID
+#include "AndroidNatives.h"
 #include "replay/AndroidReplaySurface.h"
 #include <SDL3/SDL_system.h>
 #include <jni.h>
@@ -480,19 +482,13 @@ ensureReplayExportDirectoryError(const std::filesystem::path &path,
          fspath_to_utf8(path) + "): " + error.message();
 }
 
-void removeReplayExportOutputFile(const std::filesystem::path &outputPath) {
+std::filesystem::path replayExportCacheDirectory() {
+#if TARGET_OS_ANDROID
+  return std::filesystem::path(GetAndroidCacheDir());
+#else
   std::error_code error;
-  std::filesystem::remove(outputPath, error);
-}
-
-void removeReplayExportWorkDirectory(const std::filesystem::path &tempDir,
-                                     ReplayVideoExportLog *log = nullptr) {
-  std::error_code error;
-  std::filesystem::remove_all(tempDir, error);
-  if (error && log != nullptr) {
-    replayExportLog(log, "Replay export could not clean work directory: %s",
-                    fspath_to_utf8(tempDir).c_str());
-  }
+  return std::filesystem::temp_directory_path(error);
+#endif
 }
 
 int makeEvenExportDimension(int value) { return std::max(2, value & ~1); }
@@ -701,7 +697,7 @@ class ReplayVideoExportLog {
 public:
   explicit ReplayVideoExportLog(const std::filesystem::path &path)
       : startedAt(std::chrono::steady_clock::now()), path(path) {
-    file.open(path, std::ios::out | std::ios::trunc);
+    file.open(path, std::ios::out | std::ios::app);
     if (!file.is_open()) {
       SDL_Log("Replay export could not open log file: %s",
               fspath_to_utf8(path).c_str());
@@ -1089,15 +1085,6 @@ sf_count_t replayAudioFramesForMicros(long long durationMicros) {
                 static_cast<long double>(kExportSampleRate) / 1000000.0L));
 }
 
-long long replayAudioMicrosForFrames(sf_count_t frames) {
-  if (frames <= 0) {
-    return 0;
-  }
-  return static_cast<long long>(
-      std::llround(static_cast<long double>(frames) * 1000000.0L /
-                   static_cast<long double>(kExportSampleRate)));
-}
-
 bool writeSilentAudioFrames(SNDFILE *output, sf_count_t frames,
                              std::stop_token stop) {
   if (output == nullptr || frames <= 0) {
@@ -1119,11 +1106,45 @@ bool writeSilentAudioFrames(SNDFILE *output, sf_count_t frames,
   return !stop.stop_requested();
 }
 
-struct CourseReplayAudioSegment {
-  std::filesystem::path wavPath;
-  long long durationMicros = 0;
-  long long contentDurationMicros = 0;
+// All boundaries are absolute. Round each boundary once at the destination
+// rate instead of rounding and accumulating every game and result duration.
+long long courseReplayFrameBoundary(long long micros, int rate) {
+  return micros / 1'000'000 * rate +
+         (micros % 1'000'000 * rate + 999'999) / 1'000'000;
+}
+
+struct CourseReplayTiming {
+  long long startMicros = 0;
+  long long resultStartMicros = 0;
+  long long resultEndMicros = 0;
+  long long endMicros = 0;
+  long long contentEndMicros = 0;
 };
+
+std::optional<CourseReplayTiming> courseReplayTiming(
+    long long start, long long gameplay, long long result, long long audio,
+    std::optional<long long> failure, std::optional<long long> finalTail) {
+  constexpr auto maximum = std::numeric_limits<long long>::max();
+  if (start < 0 || gameplay < 0 || result < 0 || audio < 0 ||
+      finalTail.value_or(0) < 0 || gameplay > maximum - start ||
+      result > maximum - start - gameplay ||
+      finalTail.value_or(0) > maximum - start - gameplay - result ||
+      audio > maximum - start) {
+    return std::nullopt;
+  }
+  CourseReplayTiming timing{.startMicros = start,
+                            .resultStartMicros = start + gameplay,
+                            .resultEndMicros = start + gameplay + result};
+  timing.endMicros = timing.resultEndMicros + finalTail.value_or(0);
+  if (failure) {
+    audio = std::clamp(*failure, 0LL, audio);
+  } else if (finalTail) {
+    // Preserve the last song's decay even with the result screens disabled.
+    timing.endMicros = std::max(timing.endMicros, start + audio);
+  }
+  timing.contentEndMicros = std::min(timing.endMicros, start + audio);
+  return timing;
+}
 
 bool appendReplayAudioFile(SNDFILE *output, const std::filesystem::path &path,
                            sf_count_t maxFrames, sf_count_t &writtenFrames,
@@ -1226,73 +1247,66 @@ bool writeReplayAudioFileAtDuration(const std::filesystem::path &inputPath,
   return true;
 }
 
-ReplayAudioTrackResult writeCourseReplayAudioTrack(
-    const std::vector<CourseReplayAudioSegment> &segments,
-    const std::filesystem::path &path, ReplayVideoExportLog *log,
-    std::stop_token stop) {
-  if (stop.stop_requested()) {
-    return {.success = false, .outputPath = path,
-            .message = "Replay export cancelled"};
-  }
-  if (segments.empty()) {
-    return {.success = false, .message = "No course replay audio"};
-  }
-
-  SF_INFO outputInfo{};
-  outputInfo.channels = kExportChannels;
-  outputInfo.samplerate = kExportSampleRate;
-  outputInfo.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
-  auto outputHandle =
-      asobmashow::audio::openSoundFileHandle(path, SFM_WRITE, outputInfo);
-  if (outputHandle == nullptr) {
-    return {.success = false,
-            .outputPath = path,
-            .message = std::string("Failed to create course replay audio: ") +
-                       sf_strerror(nullptr)};
-  }
-
-  sf_count_t writtenFrames = 0;
-  for (const auto &segment : segments) {
-    const sf_count_t segmentFrames =
-        replayAudioFramesForMicros(segment.durationMicros);
-    const sf_count_t contentFrames = replayAudioFramesForMicros(
-        std::min(segment.durationMicros, segment.contentDurationMicros));
-    std::string errorMessage;
-    const sf_count_t writtenFramesBeforeSegment = writtenFrames;
-    if (!appendReplayAudioFile(outputHandle.get(), segment.wavPath,
-                               contentFrames, writtenFrames, errorMessage, stop)) {
-      return {.success = false, .outputPath = path, .message = errorMessage};
+class CourseReplayAudioWriter {
+public:
+  bool open(const std::filesystem::path &path, std::stop_token stop,
+            std::string &error) {
+    if (stop.stop_requested()) {
+      error = "Replay export cancelled";
+      return false;
     }
-    const sf_count_t segmentWrittenFrames =
-        writtenFrames - writtenFramesBeforeSegment;
-
-    const sf_count_t silenceFrames =
-        std::max<sf_count_t>(0, segmentFrames - segmentWrittenFrames);
-    if (silenceFrames > 0) {
-      if (!writeSilentAudioFrames(outputHandle.get(), silenceFrames, stop)) {
-        return {.success = false,
-                .outputPath = path,
-                .message = stop.stop_requested()
-                               ? "Replay export cancelled"
-                               : std::string("Failed to write course replay silence: ") +
-                                     sf_strerror(outputHandle.get())};
-      }
-      writtenFrames += silenceFrames;
+    SF_INFO info{};
+    info.channels = kExportChannels;
+    info.samplerate = kExportSampleRate;
+    info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
+    output_ = asobmashow::audio::openSoundFileHandle(path, SFM_WRITE, info);
+    if (!output_) {
+      error = std::string("Failed to create course replay audio: ") +
+              sf_strerror(nullptr);
+      return false;
     }
+    return true;
   }
 
-  if (log != nullptr) {
-    log->write("Replay export course audio duration: " +
-               std::to_string(static_cast<double>(
-                                  replayAudioMicrosForFrames(writtenFrames)) /
-                              1000000.0) +
-               "s");
+  [[nodiscard]] long long endMicros() const { return endMicros_; }
+
+  bool append(const std::filesystem::path &stagePath,
+              const CourseReplayTiming &timing, std::stop_token stop,
+              std::string &error) {
+    const auto endFrame =
+        courseReplayFrameBoundary(timing.endMicros, kExportSampleRate);
+    const auto contentFrames =
+        courseReplayFrameBoundary(timing.contentEndMicros, kExportSampleRate) -
+        writtenFrames_;
+    if (!appendReplayAudioFile(output_.get(), stagePath, contentFrames,
+                               writtenFrames_, error, stop)) {
+      return false;
+    }
+    if (!writeSilentAudioFrames(output_.get(), endFrame - writtenFrames_, stop)) {
+      error = stop.stop_requested()
+                  ? "Replay export cancelled"
+                  : std::string("Failed to write course replay silence: ") +
+                        sf_strerror(output_.get());
+      return false;
+    }
+    writtenFrames_ = endFrame;
+    endMicros_ = timing.endMicros;
+    return true;
   }
-  return {.success = true,
-          .outputPath = path,
-          .message = "Course audio exported",
-          .durationMicros = replayAudioMicrosForFrames(writtenFrames)};
-}
+
+  bool finish(std::string &error) {
+    if (sf_close(output_.release()) != 0) {
+      error = "Failed to finalize course replay audio";
+      return false;
+    }
+    return true;
+  }
+
+private:
+  asobmashow::audio::SoundFileHandle output_;
+  sf_count_t writtenFrames_ = 0;
+  long long endMicros_ = 0;
+};
 
 Color resultGaugeLineColor(float value) {
   if (value > 80.0f) {
@@ -1397,7 +1411,7 @@ struct CourseReplayVideoStage {
   std::optional<long long> failureMicros;
   long long gameplayDurationMicros = 0;
   long long resultDurationMicros = 0;
-  long long audioDurationMicros = 0;
+  CourseReplayTiming timing;
 
   CourseReplayVideoStage(std::unique_ptr<bms_parser::Chart> chart,
                          ReplayData replay,
@@ -1408,8 +1422,7 @@ struct CourseReplayVideoStage {
                          SkinGameplayGraphState gameplayGraph,
                          std::optional<long long> failureMicros,
                          long long gameplayDurationMicros,
-                         long long resultDurationMicros,
-                         long long audioDurationMicros)
+                         long long resultDurationMicros)
       : chart(std::move(chart)), replay(std::move(replay)),
         constraints(std::move(constraints)),
         preparationPlan(std::move(preparationPlan)),
@@ -1417,8 +1430,7 @@ struct CourseReplayVideoStage {
         resultState(std::move(resultState)),
         gameplayGraph(std::move(gameplayGraph)), failureMicros(failureMicros),
         gameplayDurationMicros(gameplayDurationMicros),
-        resultDurationMicros(resultDurationMicros),
-        audioDurationMicros(audioDurationMicros) {}
+        resultDurationMicros(resultDurationMicros) {}
 };
 
 std::vector<std::string>
@@ -1507,22 +1519,6 @@ preflightCourseReplayGameplayPresentations(
                     result->message.c_str());
   }
   return result;
-}
-
-long long courseResultDurationMicrosForReplayVideo(
-    const std::vector<CourseReplayVideoStage> &stages, bool includeResultScreen) {
-  long long finalAudioTailMicros = 0;
-  if (!stages.empty()) {
-    const CourseReplayVideoStage &finalStage = stages.back();
-    finalAudioTailMicros =
-        std::max(0LL, finalStage.audioDurationMicros -
-                          finalStage.gameplayDurationMicros -
-                          finalStage.resultDurationMicros);
-  }
-  return includeResultScreen
-             ? std::max(replay_video_export::kReplayResultScreenTailMicros,
-                        finalAudioTailMicros)
-             : finalAudioTailMicros;
 }
 
 bms_parser::ChartMeta courseResultMetaForReplayVideo(
@@ -3667,30 +3663,13 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
   }
 
   auto framesForMicros = [fps](long long micros) -> size_t {
-    if (micros <= 0) {
-      return 0;
-    }
-    return static_cast<size_t>(
-        std::ceil(static_cast<long double>(micros) *
-                  static_cast<long double>(fps) / 1000000.0L));
+    return static_cast<size_t>(courseReplayFrameBoundary(micros, fps));
   };
-
-  size_t frameCount = 0;
-  long long totalDurationMicros = 0;
-  for (const auto &stage : stages) {
-    frameCount += framesForMicros(stage.gameplayDurationMicros);
-    frameCount += framesForMicros(stage.resultDurationMicros);
-    totalDurationMicros +=
-        std::max(0LL, stage.gameplayDurationMicros) +
-        std::max(0LL, stage.resultDurationMicros);
-  }
-  const long long courseResultDurationMicros =
-      courseResultDurationMicrosForReplayVideo(
-          stages, resolvedOptions.includeResultScreen);
+  const auto &lastTiming = stages.back().timing;
+  const long long totalDurationMicros = lastTiming.endMicros;
+  const size_t frameCount = framesForMicros(totalDurationMicros);
   const size_t courseResultFrameCount =
-      framesForMicros(courseResultDurationMicros);
-  frameCount += courseResultFrameCount;
-  totalDurationMicros += courseResultDurationMicros;
+      frameCount - framesForMicros(lastTiming.resultEndMicros);
 
   ReplayRenderTarget target(context, width, height, settings);
   if (!target.supported()) {
@@ -3915,10 +3894,12 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
     const auto replayPlayerScoreHistory = replayExportPlayerScoreHistory(context);
     const long long visualOffsetMicros =
         static_cast<long long>(settings.visualOffsetMs) * 1000LL;
+    const auto &timing = stage.timing;
+    const auto resultFrame = framesForMicros(timing.resultStartMicros);
     const size_t gameplayFrameCount =
-        framesForMicros(stage.gameplayDurationMicros);
+        resultFrame - framesForMicros(timing.startMicros);
     const size_t resultFrameCount =
-        framesForMicros(stage.resultDurationMicros);
+        framesForMicros(timing.resultEndMicros) - resultFrame;
     size_t replayCursor = 0;
     replay_video_export::ReplayJudgementAuthorityPlayback
         replayJudgementAuthority;
@@ -3978,8 +3959,8 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
     }
 
     for (size_t frame = 0; frame < gameplayFrameCount; ++frame) {
-      const long long stageRealTimeMicros = static_cast<long long>(
-          (static_cast<long double>(frame) * 1000000.0L) / fps);
+      const long long stageRealTimeMicros =
+          globalVideoTimeMicros - timing.startMicros;
       const long long rawSongTimeMicros =
           stage.preparationPlan.chartTimeAtRealTime(stageRealTimeMicros);
       const auto frameTiming = gameplay_timing::frameTiming(
@@ -4163,8 +4144,8 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
     }
 
     for (size_t frame = 0; frame < resultFrameCount; ++frame) {
-      const long long resultOffsetMicros = static_cast<long long>(
-          (static_cast<long double>(frame) * 1000000.0L) / fps);
+      const long long resultOffsetMicros =
+          globalVideoTimeMicros - timing.resultStartMicros;
       const long long stageVideoMicros =
           stage.gameplayDurationMicros + resultOffsetMicros;
       const long long stageChartTimeMicros =
@@ -4238,8 +4219,8 @@ ReplayVideoExportResult renderCourseReplayVideoToMp4(
   }
 
   for (size_t frame = 0; frame < courseResultFrameCount; ++frame) {
-    const long long resultOffsetMicros = static_cast<long long>(
-        (static_cast<long double>(frame) * 1000000.0L) / fps);
+    const long long resultOffsetMicros =
+        globalVideoTimeMicros - lastTiming.resultEndMicros;
     const long long stageVideoMicros =
         finalStageVisualBaseMicros + resultOffsetMicros;
     const long long stageChartTimeMicros =
@@ -4379,8 +4360,14 @@ ReplayVideoExporter::Export(ApplicationContext &context,
 
   const std::string baseName =
       sanitizeFileNamePart(chart->Meta.Title) + "_" + makeTimestamp();
-  const auto tempDir = outputDir / (baseName + "_tmp");
-  const auto logPath = outputDir / (baseName + ".log");
+  replay_video_export::ExportWorkspace workspace;
+  std::string workspaceError;
+  if (!workspace.begin(replayExportCacheDirectory(), outputDir, baseName,
+                       workspaceError)) {
+    return {.success = false, .message = workspaceError};
+  }
+  const auto &tempDir = workspace.directory();
+  const auto &logPath = workspace.logPath();
   ReplayVideoExportLog exportLogFile(logPath);
   ReplayVideoExportLog *exportLog = &exportLogFile;
   replayExportLog(exportLog, "Replay export log: %s",
@@ -4413,15 +4400,8 @@ ReplayVideoExporter::Export(ApplicationContext &context,
   }
   const auto totalStart = std::chrono::steady_clock::now();
 
-  if (const auto error = ensureReplayExportDirectoryError(
-          tempDir, "Failed to create replay export work directory")) {
-    replayExportLog(exportLog, "Replay export failed to create work directory: %s",
-                    error->c_str());
-    return {.success = false, .message = *error};
-  }
-
   const auto wavPath = tempDir / "audio.wav";
-  const auto outputPath = outputDir / (baseName + ".mp4");
+  const auto outputPath = workspace.moviePath();
   const long long audioOffsetMicros =
       static_cast<long long>(context.settings.audioOffsetMs) * 1000LL;
   const auto failureMicros = replay_result::FindGaugeFailureMicros(
@@ -4443,10 +4423,7 @@ ReplayVideoExporter::Export(ApplicationContext &context,
   if (!audioResult.success) {
     replayExportLog(exportLog, "Replay export audio failed: %s",
                     audioResult.message.c_str());
-    removeReplayExportWorkDirectory(tempDir);
-    return {.success = false,
-            .outputPath = audioResult.outputPath,
-            .message = audioResult.message};
+    return {.success = false, .message = audioResult.message};
   }
   replayExportLog(exportLog, "Replay export audio finished in %.2fs",
                   static_cast<double>(elapsedMicros(audioStart)) / 1000000.0);
@@ -4483,14 +4460,19 @@ ReplayVideoExporter::Export(ApplicationContext &context,
   if (!muxResult.success) {
     replayExportLog(exportLog, "Replay export MP4 failed: %s",
                     muxResult.message.c_str());
-    removeReplayExportOutputFile(outputPath);
-    removeReplayExportWorkDirectory(tempDir);
+    muxResult.outputPath.clear();
     return muxResult;
   }
   replayExportLog(exportLog, "Replay export MP4 finished in %.2fs",
                   static_cast<double>(elapsedMicros(videoStart)) / 1000000.0);
 
-  removeReplayExportWorkDirectory(tempDir, exportLog);
+  if (resolvedOptions.stop.stop_requested()) {
+    return {.success = false, .message = "Replay export cancelled"};
+  }
+  if (!workspace.publish(workspaceError)) {
+    return {.success = false, .message = workspaceError};
+  }
+  muxResult.outputPath = workspace.outputPath();
 
   reportReplayExportProgress(resolvedOptions, 0.99, "Saving video");
   auto platformSaveResult = saveReplayVideoToPlatformLibrary(muxResult,
@@ -4641,7 +4623,7 @@ ReplayVideoExportResult exportCourseReplayImpl(
         std::move(stagePreparationPlan),
         initialGaugeState.gaugeSnapshot(), std::move(resultState),
         std::move(gameplayGraph),
-        failureMicros, 0, resultDurationMicros, 0);
+        failureMicros, 0, resultDurationMicros);
   }
 
   if (const auto failure = preflightCourseReplayGameplayPresentations(
@@ -4681,10 +4663,16 @@ ReplayVideoExportResult exportCourseReplayImpl(
       sanitizeFileNamePart(replay.courseName.empty() ? "Course Replay"
                                                      : replay.courseName) +
       "_" + makeTimestamp();
-  const auto tempDir = outputDir / (baseName + "_tmp");
+  replay_video_export::ExportWorkspace workspace;
+  std::string workspaceError;
+  if (!workspace.begin(replayExportCacheDirectory(), outputDir, baseName,
+                       workspaceError)) {
+    return {.success = false, .message = workspaceError};
+  }
+  const auto &tempDir = workspace.directory();
   const auto wavPath = tempDir / "audio.wav";
-  const auto outputPath = outputDir / (baseName + ".mp4");
-  const auto logPath = outputDir / (baseName + ".log");
+  const auto outputPath = workspace.moviePath();
+  const auto &logPath = workspace.logPath();
   ReplayVideoExportLog exportLogFile(logPath);
   ReplayVideoExportLog *exportLog = &exportLogFile;
   replayExportLog(exportLog, "Course replay export log: %s",
@@ -4695,17 +4683,16 @@ ReplayVideoExportResult exportCourseReplayImpl(
                   replay.stages.size());
   const auto totalStart = std::chrono::steady_clock::now();
 
-  if (const auto error = ensureReplayExportDirectoryError(
-          tempDir, "Failed to create replay export work directory")) {
-    return {.success = false, .message = *error};
+  reportReplayExportProgress(resolvedOptions, 0.05, "Building course audio");
+  const auto audioStart = std::chrono::steady_clock::now();
+  CourseReplayAudioWriter audio;
+  std::string audioError;
+  if (!audio.open(wavPath, resolvedOptions.stop, audioError)) {
+    return {.success = false, .message = audioError};
   }
-
-  std::vector<CourseReplayAudioSegment> audioSegments;
-  audioSegments.reserve(stages.size());
+  const auto stageWavPath = tempDir / "stage.wav";
   for (size_t i = 0; i < stages.size(); ++i) {
     auto &stage = stages[i];
-    const auto stageWavPath =
-        tempDir / ("stage_" + std::to_string(i + 1) + ".wav");
     const auto rawFailureMicros =
         gameplay_timing::rawSongTimeFromGameplayTime(stage.failureMicros,
                                                       audioOffsetMicros);
@@ -4717,10 +4704,7 @@ ReplayVideoExportResult exportCourseReplayImpl(
         *stage.chart, stage.replay, stage.preparationPlan, audioOffsetMicros,
         playbackEventDeadlineMicros, stageWavPath, exportLog, resolvedOptions.autoKeySound, resolvedOptions.stop);
     if (!audioResult.success) {
-      removeReplayExportWorkDirectory(tempDir);
-      return {.success = false,
-              .outputPath = audioResult.outputPath,
-              .message = audioResult.message};
+      return {.success = false, .message = audioResult.message};
     }
     const long long normalGameplayDurationMicros =
         replay_video_export::replayGameplayTransitionDurationMicros(
@@ -4741,39 +4725,32 @@ ReplayVideoExportResult exportCourseReplayImpl(
             audioOffsetMicros, resolvedOptions.fps,
             stage.gameplayDurationMicros, stage.failureMicros.has_value(),
             stage.selectedSkinTiming);
-    const long long audioContentDurationMicros =
-        stage.failureMicros.has_value()
-            ? std::min(audioResult.durationMicros,
-                       stage.preparationPlan.realTimeAtChartTime(
-                           *rawFailureMicros))
-            : stage.gameplayDurationMicros + stage.resultDurationMicros;
-    stage.audioDurationMicros = stage.failureMicros.has_value()
-                                    ? audioContentDurationMicros
-                                    : audioResult.durationMicros;
-    audioSegments.push_back(CourseReplayAudioSegment{
-        .wavPath = stageWavPath,
-        .durationMicros = stage.gameplayDurationMicros +
-                          stage.resultDurationMicros,
-        .contentDurationMicros = audioContentDurationMicros,
-    });
+    const std::optional<long long> failureTime = rawFailureMicros
+        ? std::optional(stage.preparationPlan.realTimeAtChartTime(*rawFailureMicros))
+        : std::nullopt;
+    std::optional<long long> finalTail;
+    if (i + 1 == stages.size()) {
+      finalTail = resolvedOptions.includeResultScreen
+                      ? replay_video_export::kReplayResultScreenTailMicros
+                      : 0LL;
+    }
+    const auto timing = courseReplayTiming(
+        audio.endMicros(), stage.gameplayDurationMicros, stage.resultDurationMicros,
+        audioResult.durationMicros, failureTime, finalTail);
+    if (!timing) {
+      return {.success = false, .message = "Invalid course replay duration"};
+    }
+    stage.timing = *timing;
+    if (!audio.append(stageWavPath, *timing, resolvedOptions.stop, audioError)) {
+      return {.success = false, .message = audioError};
+    }
+    std::error_code removeError;
+    if (!std::filesystem::remove(stageWavPath, removeError)) {
+      return {.success = false, .message = "Could not remove course stage audio"};
+    }
   }
-
-  if (!audioSegments.empty()) {
-    audioSegments.back().durationMicros +=
-        courseResultDurationMicrosForReplayVideo(
-            stages, resolvedOptions.includeResultScreen);
-  }
-
-  reportReplayExportProgress(resolvedOptions, 0.05, "Building course audio");
-  const auto audioStart = std::chrono::steady_clock::now();
-  const auto courseAudioResult =
-      writeCourseReplayAudioTrack(audioSegments, wavPath, exportLog,
-                                  resolvedOptions.stop);
-  if (!courseAudioResult.success) {
-    removeReplayExportWorkDirectory(tempDir);
-    return {.success = false,
-            .outputPath = courseAudioResult.outputPath,
-            .message = courseAudioResult.message};
+  if (!audio.finish(audioError)) {
+    return {.success = false, .message = audioError};
   }
   replayExportLog(exportLog, "Course replay export audio finished in %.2fs",
                   static_cast<double>(elapsedMicros(audioStart)) / 1000000.0);
@@ -4790,14 +4767,19 @@ ReplayVideoExportResult exportCourseReplayImpl(
   if (!muxResult.success) {
     replayExportLog(exportLog, "Course replay export MP4 failed: %s",
                     muxResult.message.c_str());
-    removeReplayExportOutputFile(outputPath);
-    removeReplayExportWorkDirectory(tempDir);
+    muxResult.outputPath.clear();
     return muxResult;
   }
   replayExportLog(exportLog, "Course replay export MP4 finished in %.2fs",
                   static_cast<double>(elapsedMicros(videoStart)) / 1000000.0);
 
-  removeReplayExportWorkDirectory(tempDir, exportLog);
+  if (resolvedOptions.stop.stop_requested()) {
+    return {.success = false, .message = "Replay export cancelled"};
+  }
+  if (!workspace.publish(workspaceError)) {
+    return {.success = false, .message = workspaceError};
+  }
+  muxResult.outputPath = workspace.outputPath();
 
   reportReplayExportProgress(resolvedOptions, 0.99, "Saving video");
   auto platformSaveResult = saveReplayVideoToPlatformLibrary(muxResult,
