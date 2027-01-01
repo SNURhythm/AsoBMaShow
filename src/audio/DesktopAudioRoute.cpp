@@ -124,7 +124,9 @@ class ProcessRouteMonitor {
 public:
   ProcessRouteMonitor() : worker_([this] {
     std::unique_lock lock(mutex_);
-    while (!stopping_) {
+    for (;;) {
+      wake_.wait(lock, [this] { return stopping_ || requested_ != completed_; });
+      if (stopping_) return;
       const auto request = requested_;
       lock.unlock();
       try {
@@ -135,9 +137,8 @@ public:
       }
       lock.lock();
       completed_ = request;
+      sampledAt_ = std::chrono::steady_clock::now();
       wake_.notify_all();
-      wake_.wait_for(lock, std::chrono::milliseconds(500),
-                     [this] { return stopping_ || requested_ != completed_; });
     }
   }) {}
   ~ProcessRouteMonitor() {
@@ -146,14 +147,22 @@ public:
     worker_.join();
   }
   std::optional<bool> value(bool refresh) {
-    if (refresh) {
-      std::unique_lock lock(mutex_);
-      const auto request = ++requested_;
+    std::unique_lock lock(mutex_);
+    const auto age = std::chrono::steady_clock::now() - sampledAt_;
+    // Routine menu polls consume a recent sample without blocking. There is
+    // no work while gameplay has deferred timing-profile selection.
+    if (refresh || (requested_ == completed_ && age >= std::chrono::milliseconds(500))) {
+      ++requested_;
       wake_.notify_all();
+    }
+    if (refresh) {
+      const auto request = requested_;
       // Only launch/attempt boundaries request a fresh sample. Never use a
       // pre-request result after a route changed during the previous song.
       if (!wake_.wait_for(lock, std::chrono::milliseconds(300),
                           [this, request] { return completed_ >= request; })) return std::nullopt;
+    } else if (age > std::chrono::seconds(2)) {
+      return std::nullopt;
     }
     const int value = value_.load();
     return value < 0 ? std::nullopt : std::optional<bool>(value != 0);
@@ -162,6 +171,7 @@ private:
   std::atomic<int> value_{-1};
   std::mutex mutex_;
   std::condition_variable wake_;
+  std::chrono::steady_clock::time_point sampledAt_{};
   bool stopping_ = false;
   unsigned long long requested_ = 0, completed_ = 0;
   std::thread worker_;
@@ -187,8 +197,6 @@ std::optional<bool> desktopOutputIsBluetooth(void *stream, bool refresh) {
   return transport == kAudioDeviceTransportTypeBluetooth ||
          transport == kAudioDeviceTransportTypeBluetoothLE;
 #elif TARGET_OS_WINDOWS || TARGET_OS_LINUX
-  // Keep observing while gameplay defers selection, so the next song does
-  // not consume a stale pre-song query. Routine polling never blocks the UI.
   static ProcessRouteMonitor monitor;
   return monitor.value(refresh);
 #else

@@ -17,6 +17,7 @@ namespace audio {
 namespace {
 struct Object {
   std::string type;
+  bool *changed = nullptr;
   std::map<std::string, std::string> properties;
   pw_proxy *proxy = nullptr;
   spa_hook listener{};
@@ -25,8 +26,12 @@ struct Object {
     if (!props) return;
     const spa_dict_item *item;
     spa_dict_for_each(item, props) {
-      if (item->value) properties[item->key] = item->value;
-      else properties.erase(item->key);
+      const auto previous = properties.find(item->key);
+      if (item->value) {
+        if (previous != properties.end() && previous->second == item->value) continue;
+        properties[item->key] = item->value;
+      } else if (!properties.erase(item->key)) continue;
+      *changed = true;
     }
   }
   std::string get(const char *key) const {
@@ -42,7 +47,8 @@ struct Graph {
   spa_hook registryListener{}, coreListener{};
   std::map<uint32_t, std::unique_ptr<Object>> objects;
   int completed = -1;
-  bool failed = false;
+  bool failed = false, changed = true, boundObjects = false;
+  std::optional<bool> cached;
   ~Graph() {
     for (auto &[id, object] : objects) if (object->proxy) pw_proxy_destroy(object->proxy);
     if (registry) pw_proxy_destroy(reinterpret_cast<pw_proxy *>(registry));
@@ -60,6 +66,8 @@ const pw_client_events clientEvents{.version = PW_VERSION_CLIENT_EVENTS,
 const pw_link_events linkEvents{.version = PW_VERSION_LINK_EVENTS,
     .info = [](void *data, const pw_link_info *info) {
       auto &object = *static_cast<Object *>(data);
+      if (object.input != info->input_node_id || object.output != info->output_node_id)
+        *object.changed = true;
       object.input = info->input_node_id;
       object.output = info->output_node_id;
     }};
@@ -75,6 +83,8 @@ const pw_registry_events registryEvents{.version = PW_VERSION_REGISTRY_EVENTS,
       else if (kind == PW_TYPE_INTERFACE_Link) bindVersion = PW_VERSION_LINK;
       else return;
       auto object = std::make_unique<Object>();
+      graph.changed = graph.boundObjects = true;
+      object->changed = &graph.changed;
       object->type = kind;
       object->update(props);
       object->proxy = static_cast<pw_proxy *>(pw_registry_bind(
@@ -90,40 +100,49 @@ const pw_registry_events registryEvents{.version = PW_VERSION_REGISTRY_EVENTS,
         pw_link_add_listener(reinterpret_cast<pw_link *>(object->proxy), &object->listener, &linkEvents, object.get());
       graph.objects[id] = std::move(object);
     },
-    .global_remove = [](void *data, uint32_t) { static_cast<Graph *>(data)->failed = true; }};
+    .global_remove = [](void *data, uint32_t id) {
+      auto &graph = *static_cast<Graph *>(data);
+      const auto found = graph.objects.find(id);
+      if (found == graph.objects.end()) return;
+      if (found->second->proxy) pw_proxy_destroy(found->second->proxy);
+      graph.objects.erase(found);
+      graph.changed = true;
+    }};
 const pw_core_events coreEvents{.version = PW_VERSION_CORE_EVENTS,
     .done = [](void *data, uint32_t, int seq) { static_cast<Graph *>(data)->completed = seq; },
     .error = [](void *data, uint32_t, int, int, const char *) { static_cast<Graph *>(data)->failed = true; }};
-}
 
-std::optional<bool> linuxProcessOutputIsBluetooth() {
-  // Query PipeWire's native graph: JACK clients are not Pulse sink inputs.
-  // Follow actual links from this process and use device.api/device.bus,
-  // never a friendly name or the system's default-but-unused output.
-  static std::once_flag initialized;
-  std::call_once(initialized, [] { pw_init(nullptr, nullptr); });
-  Graph graph;
+bool connectGraph(Graph &graph) {
   graph.loop = pw_main_loop_new(nullptr);
-  if (!graph.loop) return std::nullopt;
+  if (!graph.loop) return false;
   graph.context = pw_context_new(pw_main_loop_get_loop(graph.loop), nullptr, 0);
-  if (!graph.context) return std::nullopt;
+  if (!graph.context) return false;
   graph.core = pw_context_connect(graph.context, nullptr, 0);
-  if (!graph.core) return std::nullopt;
+  if (!graph.core) return false;
   pw_core_add_listener(graph.core, &graph.coreListener, &coreEvents, &graph);
   graph.registry = pw_core_get_registry(graph.core, PW_VERSION_REGISTRY, 0);
-  if (!graph.registry) return std::nullopt;
+  if (!graph.registry) return false;
   pw_registry_add_listener(graph.registry, &graph.registryListener, &registryEvents, &graph);
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-  // First round trip discovers globals; the second receives bound-object info.
-  for (int round = 0; round < 2; ++round) {
+  return true;
+}
+
+bool synchronize(Graph &graph, std::chrono::steady_clock::time_point deadline) {
+  // Drain pending registry events up to a fresh server sequence. Only newly
+  // bound objects need a second round trip for their initial properties.
+  do {
+    graph.boundObjects = false;
     const int seq = pw_core_sync(graph.core, PW_ID_CORE, 0);
-    if (seq < 0) return std::nullopt;
+    if (seq < 0) return false;
     while (!graph.failed && graph.completed != seq) {
       if (std::chrono::steady_clock::now() >= deadline ||
-          pw_loop_iterate(pw_main_loop_get_loop(graph.loop), 10) < 0) return std::nullopt;
+          pw_loop_iterate(pw_main_loop_get_loop(graph.loop), 10) < 0) return false;
     }
-    if (graph.failed) return std::nullopt;
-  }
+    if (graph.failed) return false;
+  } while (graph.boundObjects);
+  return true;
+}
+
+std::optional<bool> resolve(const Graph &graph) {
   const auto pid = std::to_string(getpid());
   std::set<std::string> clients;
   std::map<std::string, const Object *> devices;
@@ -152,6 +171,36 @@ std::optional<bool> linuxProcessOutputIsBluetooth() {
     nodes.push_back(route);
   }
   return routeGraphBluetooth(nodes, links);
+}
+}
+
+std::optional<bool> linuxProcessOutputIsBluetooth() {
+  // Keep the loop, registry and bound proxies on the monitor's worker. A
+  // server restart invalidates every ID, so never use its last route after
+  // a failed synchronization. Try a new connection within the same deadline.
+  static std::once_flag initialized;
+  std::call_once(initialized, [] { pw_init(nullptr, nullptr); });
+  thread_local std::unique_ptr<Graph> current;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+  for (int attempt = 0; attempt < 2 && std::chrono::steady_clock::now() < deadline; ++attempt) {
+    if (!current) {
+      current = std::make_unique<Graph>();
+      if (!connectGraph(*current)) {
+        current.reset();
+        return std::nullopt;
+      }
+    }
+    if (!synchronize(*current, deadline)) {
+      current.reset();
+      continue;
+    }
+    if (current->changed) {
+      current->cached = resolve(*current);
+      current->changed = false;
+    }
+    return current->cached;
+  }
+  return std::nullopt;
 }
 }
 #endif
