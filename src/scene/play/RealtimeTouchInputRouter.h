@@ -308,6 +308,7 @@ private:
     bool tapScratch = false;
     bool invertFlickScratchDirection = false;
     int scratchDirection = 0;
+    std::optional<replay::LogicalControl> regionControl;
     std::optional<replay::LogicalControl> replayControl;
     float lastX = 0.0F;
     float lastY = 0.0F;

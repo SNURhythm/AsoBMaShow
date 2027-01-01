@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <numbers>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -1051,6 +1052,58 @@ void testDragModeChangesLaneWithoutWaitingForAFrame() {
           "drag movement serializes release before the next press");
 }
 
+void testDragThroughOccupiedLaneKeepsOtherTouches() {
+  using Phase = gameplay::RealtimeTouchPhase;
+  using Edge = gameplay::RealtimeGameplayInputType;
+  InputCapture capture;
+  gameplay::RealtimeTouchInputRouter router(
+      7, makeLayout(true), {.context = &capture, .emit = &InputCapture::emit});
+  require(router.consume({1, Phase::Down, 0.25F, 0.5F, 10}) &&
+              router.consume({2, Phase::Down, 0.39F, 0.5F, 20}) &&
+              router.consume({3, Phase::Down, 0.61F, 0.5F, 30}) &&
+              router.consume({3, Phase::Move, 0.25F, 0.5F, 40}) &&
+              router.consume({3, Phase::Move, 0.61F, 0.5F, 50}),
+          "an occupied drag destination is not a delivery failure");
+  require(capture.events.size() == 5 && capture.events[3].lane == 2 &&
+              capture.events[3].type == Edge::Release && capture.events[4].lane == 2 &&
+              capture.events[4].type == Edge::Press,
+          "the dragging finger can return to a free lane without releasing other fingers");
+}
+
+void testSpinScratchUsesPlatterCoordinatesInDragMode() {
+  using Phase = gameplay::RealtimeTouchPhase;
+  for (float radiusX : {0.15F, 0.25F, 0.40F}) {
+    for (int from : {0, 90}) {
+      for (int step : {-4, 4}) {
+        gameplay::RealtimeTouchLayout layout;
+        layout.keyMode = 7;
+        layout.dragMode = true;
+        layout.laneRegions = {{
+            .lane = 7, .scratch = true, .spinScratch = true, .requiresInside = true,
+            .circle = gameplay::RealtimeTouchCircle{
+                .center = {0.5F, 0.5F}, .radiusX = radiusX, .radiusY = 0.25F}}};
+        InputCapture capture;
+        gameplay::RealtimeTouchInputRouter router(
+            96, std::move(layout), {.context = &capture, .emit = &InputCapture::emit,
+                                     .emitAnalogScratchTicks = &InputCapture::emitAnalogScratchTicks});
+        for (int i = 0; i <= 2; ++i) {
+          const float angle = (from + i * step) * std::numbers::pi_v<float> / 180;
+          require(router.consume({1, i == 0 ? Phase::Down : Phase::Move,
+                                  0.5F + 0.75F * radiusX * std::cos(angle),
+                                  0.5F + 0.75F * 0.25F * std::sin(angle), 10 + i}),
+                  "a continuous platter movement stays on its region");
+        }
+        requireNear(router.spinScratchRotationDegrees(), 2.0F * step,
+                    "screen aspect and starting point do not alter platter angle");
+        require(capture.events.size() == 1 && capture.analogScratchTicks.size() == 2 &&
+                    capture.analogScratchTicks.front().ticks == 1 &&
+                    capture.analogScratchTicks.back().ticks == 1,
+                "each four-degree step produces one tick and no second hit");
+      }
+    }
+  }
+}
+
 void testTapScratchAndSideTapPolicies() {
   for (const bool tap : {false, true}) {
     auto layout = makeLayout();
@@ -1927,6 +1980,7 @@ void testVirtualSystemControlHasOneTouchOwner() {
   gameplay::RealtimeTouchLayout layout;
   layout.revision = 86;
   layout.keyMode = 7;
+  layout.dragMode = true;
   layout.laneRegions = {
       {.bottomLeft = {0.0F, 1.0F},
        .bottomRight = {0.45F, 1.0F},
@@ -1981,6 +2035,16 @@ void testVirtualSystemControlHasOneTouchOwner() {
               capture.events.back().replayControl.kind ==
                   replay::LogicalControlKind::Start,
           "a second Start contact cannot release the first held virtual control");
+  using Phase = gameplay::RealtimeTouchPhase;
+  capture.events.clear();
+  require(router.consume({403, Phase::Down, 0.2F, 0.5F, 5}) &&
+              router.consume({403, Phase::Move, 0.5F, 0.5F, 6}) &&
+              router.consume({404, Phase::Down, 0.2F, 0.5F, 7}) &&
+              router.consume({404, Phase::Up, 0.2F, 0.5F, 8}) &&
+              router.consume({403, Phase::Move, 0.2F, 0.5F, 9}) &&
+              capture.events.size() == 5 &&
+              capture.events.back().type == gameplay::RealtimeGameplayInputType::Press,
+          "leaving Start clears its owner so another finger and the returning finger can press");
 }
 
 void testCancelledTouchUsesGraceAndContinuationCancelsExpiry() {
@@ -3014,6 +3078,7 @@ void testVirtualControllerFlickOnePlayerUpwardIsCounterClockwise() {
   gameplay::RealtimeTouchLayout layout;
   layout.revision = 1;
   layout.keyMode = 7;
+  layout.dragMode = true;
   layout.touchConfig = {.tapToScratch = true, .sideTapMode = input::SideTapMode::Ignore};
   layout.laneRegions = gameplay::makeVirtualControllerTouchRegions(
       controller, {.renderWidth = 1000,
@@ -3044,6 +3109,10 @@ void testVirtualControllerFlickOnePlayerUpwardIsCounterClockwise() {
               capture.events.front().replayControl.kind ==
                   replay::LogicalControlKind::ScratchCounterClockwise,
           "on the left 1P platter, an upward flick is counter-clockwise");
+  require(router.consume({301, gameplay::RealtimeTouchPhase::Move, centerX, centerY - 0.05F, 12}) &&
+              router.consume({301, gameplay::RealtimeTouchPhase::Up, centerX, centerY - 0.05F, 13}) &&
+              capture.events.size() == 2 && capture.events.back().steadyTimestampMicros == 13,
+          "a continued counter-clockwise drag releases only on lift");
 }
 
 } // namespace
@@ -3077,6 +3146,8 @@ int main() {
   testLegacyLayoutAdapterKeepsItsRightSharedEdgeOwner();
   testLegacyLayoutAdapterStillClampsOutsideTheTrapezoid();
   testDragModeChangesLaneWithoutWaitingForAFrame();
+  testDragThroughOccupiedLaneKeepsOtherTouches();
+  testSpinScratchUsesPlatterCoordinatesInDragMode();
   testTapScratchAndSideTapPolicies();
   testTapScratchOwnershipAndDoublePlaySides();
   testDragBetweenTapScratchAndVirtualPlatter();

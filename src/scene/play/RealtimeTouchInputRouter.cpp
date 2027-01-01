@@ -668,7 +668,11 @@ bool RealtimeTouchInputRouter::beginLane(
   const int lane = region.lane;
   const auto replayControl = replayControlFor(region);
   if (laneOccupied(lane, replayControl, finger.fingerId)) {
-    return false;
+    // A drag already released its previous lane. Keep tracking the contact
+    // without taking another finger's lane or requesting input recovery.
+    finger.lastX = sample.normalizedX;
+    finger.lastY = sample.normalizedY;
+    return true;
   }
   finger.lane = lane;
   finger.scratch = region.scratch;
@@ -678,6 +682,7 @@ bool RealtimeTouchInputRouter::beginLane(
                        region.circle.has_value();
   finger.invertFlickScratchDirection = region.scratch && !finger.spinScratch &&
                                        region.invertFlickScratchDirection;
+  finger.regionControl = replayControl;
   finger.replayControl = replayControl;
   finger.pressed = false;
   finger.scratchDirection = 0;
@@ -692,8 +697,8 @@ bool RealtimeTouchInputRouter::beginLane(
         sample.normalizedX, sample.normalizedY);
     if (finger.spinAngleInitialized) {
       finger.spinPreviousAngleRadians = std::atan2(
-          sample.normalizedY - finger.spinCenter.y,
-          sample.normalizedX - finger.spinCenter.x);
+          (sample.normalizedY - finger.spinCenter.y) / finger.spinRadiusY,
+          (sample.normalizedX - finger.spinCenter.x) / finger.spinRadiusX);
     }
   }
   finger.cancelDeadlineMicros = 0;
@@ -722,6 +727,8 @@ bool RealtimeTouchInputRouter::releaseLane(FingerState &finger,
     return false;
   }
   finger.lane = -1;
+  finger.regionControl.reset();
+  finger.replayControl.reset();
   finger.pressed = false;
   finger.scratch = false;
   finger.spinScratch = false;
@@ -795,8 +802,9 @@ bool RealtimeTouchInputRouter::handleSpinScratchMove(
     finger.lastY = sample.normalizedY;
     return true;
   }
-  const float currentAngle = std::atan2(sample.normalizedY - finger.spinCenter.y,
-                                        sample.normalizedX - finger.spinCenter.x);
+  const float currentAngle = std::atan2(
+      (sample.normalizedY - finger.spinCenter.y) / finger.spinRadiusY,
+      (sample.normalizedX - finger.spinCenter.x) / finger.spinRadiusX);
   if (!std::isfinite(currentAngle)) {
     return true;
   }
@@ -1005,16 +1013,11 @@ bool RealtimeTouchInputRouter::consumeImpl(
     }
     const auto &nextRegion = layout_.laneRegions[*lane];
     const int nextLane = nextRegion.lane;
-    const auto nextReplayControl =
-        nextRegion.replayControl.has_value()
-            ? nextRegion.replayControl
-            : replay::logicalControlForChartLane(layout_.keyMode, nextLane,
-                                                 nextRegion.scratch);
     const bool nextTapScratch = nextRegion.scratch && (nextRegion.touchScratch ||
         (!nextRegion.requiresInside && layout_.touchConfig.tapToScratch));
     if (finger->lane == nextLane && finger->scratch == nextRegion.scratch &&
         finger->tapScratch == nextTapScratch &&
-        finger->replayControl == nextReplayControl) {
+        finger->regionControl == replayControlFor(nextRegion)) {
       if (finger->scratch) {
         return handleScratchMove(*finger, sample);
       }
