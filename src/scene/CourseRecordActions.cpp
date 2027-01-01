@@ -69,7 +69,13 @@ PreparedCourseResult prepareCourseResult(
     auto view = std::move(*recalled.value);
     std::shared_ptr<CourseReplayData> resultBrowseReplayData;
     std::vector<std::shared_ptr<bms_parser::Chart>> resultBrowseReplayCharts;
-    if (exact.record->replayFile) {
+    const bool countChanged = std::any_of(
+        view.completedStages.begin(), view.completedStages.end(), [](const auto &stage) {
+          return stage.chart->Meta.TotalNotes != stage.result.score.maxScore / 2;
+        });
+    // A different denominator can also change the gauge carried to later
+    // stages. Keep Watch separate from the saved course's timing graphs.
+    if (exact.record->replayFile && !countChanged) {
       auto consumer =
           replay::makeRuntimeCourseReplayConsumer(repository);
       auto replay = consumer.load(*exact.record,
@@ -115,13 +121,14 @@ PreparedCourseResult prepareCourseResult(
       const ReplayData *stageReplay = session->resultBrowseStageReplay(index);
       bms_parser::Chart *replayChart =
           session->resultBrowseReplayChart(index);
-      session->completedResults.emplace_back(
-          stage.chart->Meta, stage.state,
-          stageReplay != nullptr && replayChart != nullptr
-              ? replay_result::BuildSkinGameplayGraphState(
-                    *replayChart, *stageReplay, stage.state)
-              : replay_result::BuildSkinGameplayChartGraphState(
-                    *stage.chart, stage.state));
+      auto meta = result_recall::displayMetaForSavedResult(*stage.chart, stage.result.score);
+      SkinGameplayGraphState graph;
+      if (meta.TotalNotes == stage.chart->Meta.TotalNotes) {
+        graph = stageReplay != nullptr && replayChart != nullptr
+            ? replay_result::BuildSkinGameplayGraphState(*replayChart, *stageReplay, stage.state)
+            : replay_result::BuildSkinGameplayChartGraphState(*stage.chart, stage.state);
+      }
+      session->completedResults.emplace_back(std::move(meta), stage.state, std::move(graph));
       session->ownedResultBrowseCharts.push_back(stage.chart);
       session->stageProvenance[index] = stage.result.score.provenance;
       session->modernCourseChartPaths.push_back(stage.chart->Meta.BmsPath);
@@ -143,7 +150,7 @@ PreparedCourseResult prepareCourseResult(
     }
     session->restoreFinalClearTypeForResult(replay_clear_mark::effectiveClearRank(view.result));
     session->modernCourseRetrySameAllowed =
-        retrySameAllowed && currentSelection->completeCourse;
+        retrySameAllowed && currentSelection->completeCourse && !countChanged;
     session->gaugeType = view.result.initialGaugeType;
     session->gaugeProfile = view.result.gaugeProfile;
     session->gaugeAutoShift = view.result.gaugeAutoShift;

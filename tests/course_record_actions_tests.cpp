@@ -30,7 +30,7 @@ struct Fixture {
   std::vector<ChartMetaRecord> records;
   result_persistence::ModernCourseResult result;
 
-  Fixture() {
+  explicit Fixture(bool historicalExtraNote = false) {
     directory = std::filesystem::temp_directory_path() /
         ("asobmashow-course-record-actions-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -59,11 +59,12 @@ struct Fixture {
         output << "#PLAYER 1\n#TITLE Stage " << index
                << "\n#ARTIST Test\n#BPM 120\n#PLAYLEVEL 1\n#RANK 2\n"
                   "#TOTAL 200\n#WAV01 test.wav\n#00111:0101010101\n";
+        if (historicalExtraNote && index == 1) output << "#00112:01\n";
       }
       std::atomic_bool cancelled{false};
       auto chart = play_options::parseChart(path, cancelled, "course records test");
-      require(chart != nullptr && chart->Meta.TotalNotes == 5,
-              "disk fixture must contain five playable notes");
+      require(chart && chart->Meta.TotalNotes == (historicalExtraNote && index == 1 ? 6 : 5),
+              "disk fixture has the expected current note count");
       records.push_back({.meta = chart->Meta});
       capture.entryFacts.push_back({.totalNotes = 5,
                                     .playLengthMicros = chart->Meta.PlayLength});
@@ -401,6 +402,37 @@ void testVerifiedReplayOwnershipAndMissingFileFallback(bool mismatchedReplay = f
           "an absent optional replay preserves saved result state and chart graphs");
 }
 
+void testCourseKeepsHistoricalDenominatorsSeparateFromPlayableCharts() {
+  Fixture fixture(true);
+  --fixture.result.provenance.ruleset.version;
+  for (auto &stage : fixture.result.stages) --stage.score.provenance.ruleset.version;
+  fixture.result.resultFingerprint = result_persistence::modernResultFingerprint(fixture.result);
+  ReplayRepository repository(fixture.directory / "replay.db");
+  require(repository.EnsureSchema(), "historical course schema initializes");
+  const auto saved = repository.StageModernCourseResult(fixture.result, std::nullopt);
+  require(saved.status == ModernCourseStageStatus::Staged, "stage archived course: " + saved.diagnostic);
+  const auto before = repository.LoadModernCourseResultByAttempt(fixture.result.attemptId);
+  require(before.record && before.record->result.resultId > 0,
+          "the archived course receives a local database ID at import");
+  auto imported = fixture.result;
+  imported.resultId = before.record->result.resultId;
+  require(before.record->result == imported, "import preserves every saved course fact");
+  std::atomic_bool cancelled{false};
+  auto prepared = course_records::prepareCourseResult(
+      repository, fixture.result.attemptId, fixture.selection(), true, cancelled);
+  require(prepared.session != nullptr, "recall historical course: " + prepared.diagnostic);
+  const auto &session = *prepared.session;
+  const auto &changed = session.completedResults.at(1);
+  require(session.ownedResultBrowseCharts.at(1)->Meta.TotalNotes == 6 &&
+              changed.meta.TotalNotes == 5 && changed.state.gaugeRules().totalNotes == 5 &&
+              changed.state.getScore() == 7 && !changed.gameplayGraph.chart &&
+              !session.modernCourseRetrySameAllowed && session.entries.at(1).meta.TotalNotes == 5,
+          "the stored stage and course totals hold without reusing a changed chart graph");
+  const auto stored = repository.LoadModernCourseResultByAttempt(fixture.result.attemptId);
+  require(stored.record == before.record,
+          "historical stage display never rewrites the course result");
+}
+
 void testHistoricalPartialCoursePreservesDisplayedBadPoints() {
   Fixture fixture;
   --fixture.result.provenance.ruleset.version;
@@ -508,6 +540,7 @@ int main() {
     testCompletedPrefixValidation();
     testPartialCourseRetryAndOwnedState();
     testRecallPreservesSavedFullCourseFacts();
+    testCourseKeepsHistoricalDenominatorsSeparateFromPlayableCharts();
     testHistoricalPartialCoursePreservesDisplayedBadPoints();
     testExactPartialCourseIncludesFailedStageRemainderInBadPoints();
     testFailureAndCancellation();
