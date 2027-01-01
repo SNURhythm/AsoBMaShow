@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
+#include <future>
+#include <semaphore>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -3099,6 +3101,50 @@ void testPauseCancelsAQueuedReconciliationBeforeAnyApply() {
          "paused queued reconciliation performs no fetch or repository apply");
 }
 
+void testReconciliationDoesNotBlockStatusWhileApplying() {
+  static std::binary_semaphore writing{0}, resume{0};
+  const auto traceWrites = +[](sqlite3 *db, char **, const sqlite3_api_routines *) {
+    return sqlite3_trace_v2(db, SQLITE_TRACE_STMT, [](unsigned, void *, void *, void *sql) {
+      if (std::string_view(static_cast<const char *>(sql)).starts_with(
+              "INSERT OR REPLACE INTO ir_remote_scores(")) {
+        writing.release();
+        resume.acquire();
+      }
+      return 0;
+    }, nullptr);
+  };
+  expect(sqlite3_auto_extension(reinterpret_cast<void (*)()>(traceWrites)) == SQLITE_OK,
+         "observe the active SQLite transaction");
+  Harness harness({.scoreSubmission = true, .deferredSubmission = true,
+                   .scoreReconciliation = true});
+  sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(traceWrites));
+  harness.setCredential("record-sync-key");
+  harness.driver->pushReconciliation({
+      .status = ir::IrUserScoreSnapshotStatus::Succeeded,
+      .snapshot = ir::IrUserScoreSnapshot{.scores = {remoteScore()}},
+  });
+  harness.driver->releaseReconciliationStage(2);
+  harness.service->start(profile(true, true, "https://boku.tachi.ac"));
+  expect(harness.service->requestUserScoreReconciliation("fake") ==
+             ir::IrReconciliationRequestStatus::Accepted,
+         "synchronization accepted while testing progress reads");
+  const bool reachedWrite = writing.try_acquire_for(3s);
+  expect(reachedWrite, "worker holds the mirror write transaction");
+  auto read = std::async(std::launch::async, [&] {
+    (void)harness.service->counts("fake");
+    return harness.service->reconciliationStatus("fake").phase;
+  });
+  expect(read.wait_for(500ms) == std::future_status::ready,
+         "reading status must not wait for the write transaction");
+  auto pause = std::async(std::launch::async, [&] { harness.service->pauseAndCancel(); });
+  expect(pause.wait_for(25ms) == std::future_status::timeout,
+         "a profile transition still waits for the writing worker");
+  resume.release();
+  expect(read.get() == ir::IrReconciliationPhase::Applying,
+         "the last published phase is readable while applying");
+  pause.get();
+}
+
 void testSuccessfulReconciliationReportsAllOmittedRows() {
   Harness harness({.scoreSubmission = true, .deferredSubmission = true,
                    .scoreReconciliation = true});
@@ -3952,6 +3998,7 @@ int main() {
   testReconciliationPublishesEverySuccessfulWorkerPhase();
   testQueuedReconciliationRejectsAChangedCredentialGeneration();
   testPauseCancelsAQueuedReconciliationBeforeAnyApply();
+  testReconciliationDoesNotBlockStatusWhileApplying();
   testSuccessfulReconciliationReportsAllOmittedRows();
   testPauseCancelsReconciliationBetweenLocalCandidatePages();
   testReconciliationCoalescesAndSerializesNewOutboxDelivery();

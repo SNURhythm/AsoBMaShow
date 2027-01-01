@@ -725,16 +725,10 @@ struct IrSubmissionService::Impl {
         .purgedSucceededOutboxRowIds =
             std::move(plan.purgedSucceededOutboxRowIds),
     };
-    IrRemoteSnapshotApplyOutcome applied;
-    bool applyAttempted = false;
-    {
-      std::lock_guard lock(mutex);
-      if (reconciliationIsCurrentLocked(command)) {
-        applyAttempted = true;
-        applied = repository.ReplaceIrRemoteScoreMirror(mutation);
-      }
-    }
-    if (!applyAttempted) {
+    // workerBusy spans this command. Profile changes wait on that barrier
+    // while progress readers only take the short-lived service mutex.
+    auto applied = repository.ReplaceIrRemoteScoreMirror(mutation);
+    if (reconciliationCancelled()) {
       failReconciliation(command, "IR reconciliation was cancelled");
       return;
     }
@@ -767,20 +761,12 @@ struct IrSubmissionService::Impl {
       }
     }
 
-    IrRemoteSnapshotApplyOutcome finalized;
-    bool finalizeAttempted = false;
-    {
-      std::lock_guard lock(mutex);
-      if (reconciliationIsCurrentLocked(command)) {
-        finalizeAttempted = true;
-        finalized = repository.FinalizeIrRemoteSnapshot(
-            mutation, applied.syncGeneration);
-      }
-    }
-    if (!finalizeAttempted) {
+    if (reconciliationCancelled()) {
       failReconciliation(command, "IR reconciliation was cancelled");
       return;
     }
+    const auto finalized = repository.FinalizeIrRemoteSnapshot(
+        mutation, applied.syncGeneration);
     if (finalized.status != IrRemoteSnapshotApplyOutcome::Status::Applied) {
       failReconciliation(command,
                          finalized.diagnostic.empty()
