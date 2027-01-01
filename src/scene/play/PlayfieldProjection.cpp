@@ -167,15 +167,24 @@ struct PmsPoorTimelineDescent {
   double yDisplacement = 0.0;
 };
 
+double pmsTravelFrom(const ChartVisualTimeline &timeline, long long timeMicros) {
+  const auto start = chart_timing::add(timeline.timeMicros, timeline.stopMicros);
+  return timeMicros <= start ? 0.0 :
+      static_cast<double>(chart_timing::subtract(timeMicros, start)) * timeline.bpm / 240'000'000.0;
+}
+
 std::vector<PmsPoorTimelineDescent> pmsPoorTimelineDescents(
     std::span<const ChartVisualTimeline *const> orderedTimelines,
-    std::size_t cursor, long long timeMicros, long long badTimeMicros,
+    std::span<const ChartVisualTimeline *const> normalTimelines,
+    std::span<const double> travel, long long timeMicros, long long badTimeMicros,
     const PmsPoorDestinationGeometry &geometry, bool liftEnabled,
-    float liftRatio) {
+    float liftRatio
+#if defined(ASOBMASHOW_PLAYFIELD_PROJECTION_TESTING)
+    , PlayfieldProjectionWorkStats &workStats
+#endif
+    ) {
   std::vector<PmsPoorTimelineDescent> result;
-  if (orderedTimelines.empty()) {
-    return result;
-  }
+  if (normalTimelines.empty()) return result;
 
   const double originY =
       geometry.laneOriginY +
@@ -194,71 +203,32 @@ std::vector<PmsPoorTimelineDescent> pmsPoorTimelineDescents(
     lowerY = originY;
   }
 
-  std::size_t nowPosition = orderedTimelines.size() - 1U;
-  for (std::size_t index = cursor; index < orderedTimelines.size(); ++index) {
-    if (orderedTimelines[index]->timeMicros >= timeMicros) {
-      nowPosition = index;
-      break;
-    }
-  }
-
-  constexpr double kQuarterNoteMicros = 240'000'000.0;
-  for (std::size_t index = nowPosition;; --index) {
-    const auto *timeline = orderedTimelines[index];
-    double y = originY;
-    const double releaseTime =
-        static_cast<double>(timeline->timeMicros) +
-        static_cast<double>(timeline->stopMicros) +
-        static_cast<double>(badTimeMicros);
-    if (index + 1U < orderedTimelines.size()) {
-      std::size_t segment = index;
-      while (segment + 1U < orderedTimelines.size() &&
-             orderedTimelines[segment + 1U]->timeMicros < timeMicros) {
-        const auto *next = orderedTimelines[segment + 1U];
-        if (static_cast<double>(next->timeMicros) > releaseTime) {
-          const auto *current = orderedTimelines[segment];
-          const double stopTime = std::max(
-              releaseTime - static_cast<double>(current->timeMicros) -
-                  static_cast<double>(current->stopMicros),
-              0.0);
-          y -= (static_cast<double>(next->timeMicros) -
-                static_cast<double>(current->timeMicros) -
-                static_cast<double>(current->stopMicros) - stopTime) *
-               descentHeight * current->bpm / kQuarterNoteMicros;
-        }
-        ++segment;
-      }
-      const auto *current = orderedTimelines[segment];
-      if (chart_timing::add(current->timeMicros, current->stopMicros) < timeMicros &&
-          static_cast<double>(timeMicros) > releaseTime) {
-        const double stopTime = std::max(
-            releaseTime - static_cast<double>(current->timeMicros) -
-                static_cast<double>(current->stopMicros),
-            0.0);
-        y -= (static_cast<double>(timeMicros) -
-              static_cast<double>(current->timeMicros) -
-              static_cast<double>(current->stopMicros) - stopTime) *
-             descentHeight * current->bpm / kQuarterNoteMicros;
-      }
-    } else if (chart_timing::add(timeline->timeMicros, timeline->stopMicros) < timeMicros &&
-               static_cast<double>(timeMicros) > releaseTime) {
-      const double stopTime = std::max(
-          releaseTime - static_cast<double>(timeline->timeMicros) -
-              static_cast<double>(timeline->stopMicros),
-          0.0);
-      y -= (static_cast<double>(timeMicros) -
-            static_cast<double>(timeline->timeMicros) -
-            static_cast<double>(timeline->stopMicros) - stopTime) *
-           descentHeight * timeline->bpm / kQuarterNoteMicros;
-    }
-    if (y < lowerY) {
-      break;
-    }
-    result.push_back({.timelineId = timeline->id,
-                      .yDisplacement = y - originY});
-    if (index == 0U) {
-      break;
-    }
+  // The fall ignores SCROLL and Hi-Speed. Integrate BPM over elapsed time
+  // outside STOPs once, then sample that distance at each release and now.
+  const auto before = [](const ChartVisualTimeline *row, long long time) {
+    return row->timeMicros < time;
+  };
+  const auto distanceAt = [&](long long time) {
+    const auto next = std::lower_bound(orderedTimelines.begin(), orderedTimelines.end(),
+                                       time, before);
+    if (next == orderedTimelines.begin()) return 0.0;
+    const auto index = static_cast<std::size_t>(next - orderedTimelines.begin() - 1);
+    return travel[index] + pmsTravelFrom(*orderedTimelines[index], time);
+  };
+  const double now = distanceAt(timeMicros);
+  auto candidate = std::lower_bound(normalTimelines.begin(), normalTimelines.end(),
+                                    timeMicros, before);
+  while (candidate != normalTimelines.begin()) {
+#if defined(ASOBMASHOW_PLAYFIELD_PROJECTION_TESTING)
+    ++workStats.pmsDescentRowsExamined;
+#endif
+    const auto *timeline = *--candidate;
+    const auto release = chart_timing::add(
+        chart_timing::add(timeline->timeMicros, timeline->stopMicros), badTimeMicros);
+    const double displacement = timeMicros <= release
+        ? 0.0 : (distanceAt(release) - now) * descentHeight;
+    if (originY + displacement < lowerY) break;
+    result.push_back({.timelineId = timeline->id, .yDisplacement = displacement});
   }
   return result;
 }
@@ -1206,11 +1176,31 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
 #if defined(ASOBMASHOW_PLAYFIELD_PROJECTION_TESTING)
     workStats.pmsPoorCursor = pmsPoorCursor_;
 #endif
+    if (index_.pmsTravel.empty()) {
+      index_.pmsTravel.reserve(orderedTimelines.size());
+      double travel = 0.0;
+      const ChartVisualTimeline *previous = nullptr;
+      for (const auto *timeline : orderedTimelines) {
+        if (previous) travel += pmsTravelFrom(*previous, timeline->timeMicros);
+        index_.pmsTravel.push_back(travel);
+        previous = timeline;
+        const auto row = notesByTimeline.find(timeline->id);
+        if (row != notesByTimeline.end() && std::ranges::any_of(row->second,
+                [](const auto *note) { return isPmsPoorEligibleNormal(
+                    *note, effectiveSource(*note), nullptr); })) {
+          index_.pmsNormalTimelines.push_back(timeline);
+        }
+      }
+    }
     const auto descents = pmsPoorTimelineDescents(
-        orderedTimelines, pmsPoorCursor_, timeMicros,
+        orderedTimelines, index_.pmsNormalTimelines, index_.pmsTravel, timeMicros,
         std::max<std::int64_t>(0, request.latePoorTimingMicros),
         *request.pmsPoorDestination, state.authority.liftEnabled,
-        state.authority.liftRatio);
+        state.authority.liftRatio
+#if defined(ASOBMASHOW_PLAYFIELD_PROJECTION_TESTING)
+        , workStats
+#endif
+        );
     for (const auto &descent : descents) {
       const auto row = notesByTimeline.find(descent.timelineId);
       const auto timeline = timelines.find(descent.timelineId);

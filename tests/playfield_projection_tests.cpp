@@ -440,6 +440,35 @@ bool testPmsDst2CursorBoundariesReleaseRewindAndReset() {
          projection.lastWorkStatsForTesting().pmsPoorCursorRowsExamined == 2U;
 }
 
+bool testPmsDescentSkipsBackgroundRowsAcrossTempoAndStop() {
+  for (const int step : {100'000, 500}) {
+    PlayfieldChartVisualModel model;
+    model.laneOrder = {0};
+    for (int time = 0; time <= 1'000'000; time += step) {
+      if (time > 400'000 && time < 500'000) continue;
+      const auto ordinal = static_cast<std::uint32_t>(model.timelines.size());
+      model.timelines.push_back({.id = ordinal + 1, .timeMicros = time,
+          .bpm = time < 400'000 ? 120.0 : 240.0,
+          .stopMicros = time == 400'000 ? 100'000 : 0,
+          .bgaOnly = time != 0, .retainedForProjection = time == 0,
+          .authoredOrdinal = ordinal, .retainedOrdinal = 0});
+    }
+    model.notes = {{.id = 1, .timelineId = 1, .lane = 0}};
+    auto request = pmsCursorRequest();
+    request.latePoorTimingMicros = 200'000;
+    PlayfieldProjection projection;
+    PlayfieldVisualState state;
+    state.clock.visualTimeMicros = 1'000'000;
+    (void)projection.project(model, state, request);
+    const auto result = projection.project(model, state, request);
+    // 0.2 s at 120 BPM, then 0.5 s at 240 BPM, excluding the 0.1 s STOP.
+    if (result.notes.size() != 1 || !result.notes.front().pmsPoorYDisplacement ||
+        !closeTo(*result.notes.front().pmsPoorYDisplacement, -60.0) ||
+        projection.lastWorkStatsForTesting().pmsDescentRowsExamined != 1) return false;
+  }
+  return true;
+}
+
 bool testPmsDst2DescentInheritsTheLastConstantFade() {
   // LaneRenderer resets the sprite to white before its primary note pass.
   // Its subsequent dst2 pass does not reset that color, so a past missed POOR
@@ -1204,6 +1233,10 @@ int main() {
   if (!testPmsDst2CursorWorkStopsAtFutureAndRetainedRows() ||
       !testPmsDst2CursorBoundariesReleaseRewindAndReset()) {
     std::cerr << "PMS dst2 cursor must preserve boundaries with bounded work\n";
+    return EXIT_FAILURE;
+  }
+  if (!testPmsDescentSkipsBackgroundRowsAcrossTempoAndStop()) {
+    std::cerr << "PMS descent must integrate BPM and STOP without rescanning BGA rows\n";
     return EXIT_FAILURE;
   }
   if (!testPmsDst2DescentInheritsTheLastConstantFade()) {

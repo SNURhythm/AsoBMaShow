@@ -257,6 +257,7 @@ struct PlayfieldProjectionWorkStats {
   std::size_t noteDescriptorsExamined = 0;
   std::size_t longHeadsExamined = 0;
   std::size_t pmsPoorCursorRowsExamined = 0;
+  std::size_t pmsDescentRowsExamined = 0;
   std::size_t pmsPoorCursor = 0;
 };
 #endif
@@ -292,6 +293,8 @@ private:
     std::vector<const ChartVisualTimeline *> orderedTimelines;
     std::vector<const ChartVisualTimeline *> retainedTimelines;
     std::vector<const ChartVisualNote *> orderedNotes;
+    std::vector<double> pmsTravel;
+    std::vector<const ChartVisualTimeline *> pmsNormalTimelines;
     std::vector<gameplay_scroll_geometry::ScrollPositionTimeline>
         scrollTimelines;
   };
