@@ -133,3 +133,29 @@
 [전환 처리](../../../src/ProfileSessionCoordinator.cpp#L348)는 먼저 B를 활성 사용자로 저장하고 [서비스를 활성화](../../../src/context.h#L905)한다. 서비스 활성화가 실패하면 [롤백](../../../src/ProfileSessionCoordinator.cpp#L198)을 호출한다. 이때 A를 활성으로 다시 저장하는 작업까지 실패하면 오류 문구만 추가하고 DB, 입력, 설정은 A로 되돌린다. [매니저](../../../src/PlayerProfileManager.cpp#L2059)는 B로 남는다. [같은 사용자 전환의 조기 반환](../../../src/ProfileSessionCoordinator.cpp#L115) 때문에 B 재선택도 불일치를 해소하지 않는다.
 
 [profile_switch.cpp](probes/profile_switch.cpp)에서 두 합성 계정과 실제 저장소를 만들고 서비스 활성화 실패를 주입했다. 롤백 중 `WriteBootstrap`까지 실패하게 하자 매니저의 활성 계정은 B, 점수와 리플레이 경로는 모두 A였다. B로 재시도하면 서비스 활성화 호출 없이 성공했고 불일치가 유지됐다. 활성화만 실패한 대조군은 모두 A였다. 이중 실패 시 저장을 중단하고 매니저·두 저장소·서비스의 일치를 다시 확인한 후에만 복귀한다. 실제 외부 서비스 오류를 유발하지 않았다.
+
+## R26 · P2 · 재현 · 날짜가 뒤로 바뀌면 Kombo가 다음 날의 진행 상황을 표시하고 오늘 과제의 변경을 거부한다
+
+[calendar.cpp](probes/calendar.cpp)로 2026년 5월 31일 일요일에 루틴을 설정했다. 대조군은 같은 날 한 곡을 완료했다. 비교군은 6월 1일로 진행했다가 5월 31일로 돌아와 같은 곡을 완료했다. 시스템 시계를 바꾸지 않고 모델에 현지 날짜를 전달했다. 두 경우 모두 5월 31일에 10점을 받았다. 대조군은 일·주·월 10점, 비교군은 6월 1일 기준 모두 0점이었다. 과제 수정은 비교군에서만 `Only today's assignments can be adjusted.`로 실패했다.
+
+[날짜 진행](../../../src/kombo/KomboModel.cpp#L259)은 이미 생성된 미래 날짜를 보존하고 [기록](../../../src/kombo/KomboModel.cpp#L350)은 해당 플레이의 날짜로 들어간다. [선곡](../../../src/scene/MusicSelectScene.cpp#L714)은 오늘을 찾지만 [Kombo 일일 카드](../../../src/scene/KomboScene.cpp#L393)와 [주·월 합산](../../../src/kombo/KomboModel.cpp#L482), [수정 허용 검사](../../../src/kombo/KomboModel.cpp#L294)는 가장 늦은 날짜를 오늘로 본다. 같은 화면의 [활동 달력](../../../src/scene/KomboScene.cpp#L422)도 날짜를 별도 인자로 받는다. 시차 이동·시계 정정 후 적용할 기준일을 하나로 정하고, 실제 일자별 기록을 보존한 채 표시와 편집에 공유한다.
+
+## R27 · P2 · 측정 · 한 곡의 추천 목표만 열어도 프로필 전체의 점수 등급을 두 번 계산한다
+
+[점수 추천 후보](../../../src/goals/GoalRecommendationQuery.h#L12)는 모든 최고 기록의 다음 등급을 `AS MATERIALIZED` 테이블로 만든다. 단일 채보 필터는 이 결과를 읽는 [건수 조회](../../../src/repositories/ChartRepositoryQueries.cpp#L3887)와 [페이지 조회](../../../src/goals/GoalRecommendationQuery.h#L50)에서 뒤늦게 적용된다. [곡별 추천 화면](../../../src/scene/ChartGoalsScene.cpp#L294)이 점수 그룹을 열면 두 작업을 모두 수행한다.
+
+[recommendations.cpp](probes/recommendations.cpp)로 라이브러리에는 한 곡만 두고 서로 다른 채보에 177/200점을 기록했다. 예열 후 SQLite의 해당 쿼리에서 실행한 명령 수다. 한 곡의 24/27 등급 추천은 항상 1건, 없는 해시의 추천은 0건이었다.
+
+| 기록 수 | 해당 곡 추천 건수 | 해당 곡 첫 페이지 | 없는 곡 추천 건수 |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 67,101 | 69,211 | 67,044 |
+| 10,000 | 670,101 | 690,211 | 670,044 |
+| 50,000 | 3,350,101 | 3,450,211 | 3,350,044 |
+
+단일 곡일 때는 등급을 계산하기 전 최고 기록 인덱스에 채보 해시 조건을 적용한다. 5만 건에서 최종 카드 하나를 위한 두 쿼리의 명령 수는 6,800,312개였다. 무관한 기록을 늘렸을 때 이 비용이 거의 일정한지 검사한다.
+
+## R28 · P2 · 코드 · 진행 중인 목표를 열어도 추천 집계를 실행하고 추천 탭으로 돌아오면 같은 페이지를 두 번 읽는다
+
+[목표 초기화](../../../src/scene/ChartGoalsScene.cpp#L304)가 [새로고침](../../../src/scene/ChartGoalsScene.cpp#L326)을 먼저 호출한다. 이때 진행 중·달성 탭도 모든 등급의 추천 개수를 조회한다. R27의 동일한 5만 건 환경에서 전체 점수 추천 집계 하나는 3,400,096개 명령을 실행했다. 반대로 추천만 볼 때도 [저장된 목표 전 페이지](../../../src/scene/ChartGoalsScene.cpp#L359)를 읽는다.
+
+추천 탭에서 등급을 선택한 채 [폴더 목표를 경유해 돌아오면](../../../src/scene/FolderGoalsScene.cpp#L102) [저장한 탭과 등급](../../../src/scene/ChartGoalsScene.cpp#L953)이 [생성자에서 복원](../../../src/scene/ChartGoalsScene.cpp#L258)된다. 후보가 남아 있으면 [새로고침 안에서](../../../src/scene/ChartGoalsScene.cpp#L351) 페이지를 읽고 [초기화 직후](../../../src/scene/ChartGoalsScene.cpp#L306) 동일한 등급·위치로 한 번 더 읽는다. [각 호출](../../../src/scene/ChartGoalsScene.cpp#L387)이 별도 세션에서 추천·메타데이터를 읽는다. 화면에 필요한 탭의 데이터만 지연해서 읽고, 초기화 시 한 곳에서만 페이지를 요청한다. 단일 쿼리 비용 R27과 별개로 탭별 호출 횟수를 검사한다.

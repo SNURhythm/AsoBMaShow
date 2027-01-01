@@ -23,3 +23,5 @@
 ## L05 · P3 · 코드 · 보관 파일 안의 곡 수에 비례해 같은 파일 여부를 UI 스레드에서 반복 확인한다
 
 [그룹 로드](../../../src/scene/StorageManagementScene.cpp#L345)가 곡마다 가상 경로를 분해한다. 곧이어 [RequestFor](../../../src/scene/StorageManagementScene.cpp#L315)가 절대 경로의 보관 파일이면 같은 경로를 두 번 더 검사하고, [측정 시작](../../../src/scene/StorageManagementScene.cpp#L390)에서도 이를 되풀이한다. [splitVirtualPath](../../../src/ArchiveFile.cpp#L8779)는 일반 로컬 ZIP·TAR 경계에서 파일 시스템에 질의한다. 상위 파일이 하나라도 곡 수에 비례하는 일이다. 경로와 분류를 한 번만 정하고 [측정기의 경계 캐시](../../../src/storage/StorageArchiveMeasurement.cpp#L25)처럼 같은 배치에서 판별을 공유한다. 쓰기 직전의 원본 재검사는 유지한다.
+
+백그라운드에서도 [그룹별 측정](../../../src/storage/StorageMeasurement.cpp#L53)이 경계 판별 뒤 매번 [캐시 키 생성](../../../src/ArchiveFile.cpp#L10203)을 요청한다. 이 함수는 [원본 크기와 수정 시각](../../../src/ArchiveFile.cpp#L492)을 다시 얻는다. 그룹을 보관 파일별로 합치기 전에 발생하는 비용이라 내부 색인만 공유해도 이 메타데이터 조회는 남는다.
