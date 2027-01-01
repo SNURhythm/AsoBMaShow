@@ -93,6 +93,9 @@ struct InputTransition {
   LogicalControl control;
   bool pressed = false;
   bool replayOnly = false;
+  // One-based position in the observed LR2 worker updates. Keep the raw
+  // timestamp and carry this association through input normalization.
+  std::uint32_t lr2UpdateIndex = 0;
 
   bool operator==(const InputTransition &) const = default;
 };
@@ -125,11 +128,23 @@ struct ReplayLaneCoverEvent {
   bool operator==(const ReplayLaneCoverEvent &) const = default;
 };
 
+struct ReplayJudgementTimeline {
+  // Null explicitly means no preparation gate. A missing timeline denotes
+  // an older recording whose preparation status cannot be inferred.
+  std::optional<std::int64_t> activationSongTimeMicros;
+  // Every scoring clock advance and input batch, in observed order. Repeated
+  // timestamps can drain HCN balance and must remain distinct.
+  std::vector<std::int64_t> lr2Updates;
+
+  bool operator==(const ReplayJudgementTimeline &) const = default;
+};
+
 struct ReplayPlaybackData {
   ReplaySetup setup;
   std::vector<InputTransition> input;
   std::vector<ReplayTouchSample> touchSamples;
   std::vector<ReplayLaneCoverEvent> laneCoverEvents;
+  std::optional<ReplayJudgementTimeline> judgementTimeline;
 
   bool operator==(const ReplayPlaybackData &) const = default;
 };
@@ -163,6 +178,7 @@ enum class ReplayPlaybackIssue : std::uint8_t {
   CourseStageCount,
   CourseShape,
   CourseRest,
+  JudgementTimeline,
 };
 
 struct ReplayPlaybackValidation {

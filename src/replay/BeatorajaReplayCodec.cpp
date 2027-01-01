@@ -33,6 +33,7 @@ using Bytes = std::vector<std::byte>;
 
 constexpr int kAsoSchemaVersion = BeatorajaReplayCodec::kCodecVersion;
 constexpr int kAsoTerminalSchemaVersion = 4;
+constexpr int kAsoJudgementSchemaVersion = 5;
 constexpr std::size_t kKeyRecordSize = 9;
 
 bool fail(std::string &diagnostic, std::string message) {
@@ -649,6 +650,8 @@ Json encodeInput(std::span<const InputTransition> input) {
         {"pressed", transition.pressed},
         {"replayOnly", transition.replayOnly},
     });
+    if (transition.lr2UpdateIndex != 0)
+      output.back()["lr2UpdateIndex"] = transition.lr2UpdateIndex;
   }
   return output;
 }
@@ -708,6 +711,10 @@ bool decodeInput(const Json &source, std::vector<InputTransition> &output,
       return fail(diagnostic, "Replay extension input kind is invalid");
     }
     transition.control.kind = static_cast<LogicalControlKind>(kind);
+    if (item.contains("lr2UpdateIndex") &&
+        (!readRequired(item, "lr2UpdateIndex", transition.lr2UpdateIndex, diagnostic) ||
+         transition.lr2UpdateIndex == 0))
+      return fail(diagnostic, "Replay input update index is invalid");
     output.push_back(transition);
   }
   return true;
@@ -1016,7 +1023,8 @@ encodeStage(const ReplayPlaybackData &playback, ReplayTimeBounds timeBounds,
   }
 
   Json extension{
-      {"schemaVersion", timeBounds.aborted.has_value()
+      {"schemaVersion", playback.judgementTimeline ? kAsoJudgementSchemaVersion
+                          : timeBounds.aborted.has_value()
                             ? kAsoTerminalSchemaVersion : kAsoSchemaVersion},
       {"envelope", envelope},
       {"stageIndex", stageIndex},
@@ -1030,6 +1038,10 @@ encodeStage(const ReplayPlaybackData &playback, ReplayTimeBounds timeBounds,
   };
   if (timeBounds.aborted.has_value()) {
     extension["aborted"] = *timeBounds.aborted;
+  }
+  if (const auto &timing = playback.judgementTimeline) {
+    extension["activationSongTimeMicros"] = optionalJson(timing->activationSongTimeMicros);
+    extension["lr2Updates"] = timing->lr2Updates;
   }
   const auto covers = playback.setup.coverState.value_or(lane_cover::State{
       .laneCoverPercent = static_cast<float>(playback.setup.initialLaneCoverPercent),
@@ -1112,7 +1124,8 @@ bool decodeStage(const Json &stage, bool course, std::size_t expectedIndex,
     return false;
   }
   if (schemaVersion != kAsoSchemaVersion &&
-      schemaVersion != kAsoTerminalSchemaVersion) {
+      schemaVersion != kAsoTerminalSchemaVersion &&
+      schemaVersion != kAsoJudgementSchemaVersion) {
     output.unsupportedExtension = true;
     if (!expectedTimeBounds.has_value()) {
       return fail(diagnostic,
@@ -1158,7 +1171,26 @@ bool decodeStage(const Json &stage, bool course, std::size_t expectedIndex,
     return false;
   }
   output.timeBounds = {.completionSongTimeMicros = completion};
-  if (schemaVersion == kAsoTerminalSchemaVersion) {
+  if (schemaVersion == kAsoJudgementSchemaVersion) {
+    auto &timing = output.playback.judgementTimeline.emplace();
+    const auto updates = extension->find("lr2Updates");
+    if (!readOptional(*extension, "activationSongTimeMicros",
+                      timing.activationSongTimeMicros, diagnostic) ||
+        updates == extension->end() || !updates->is_array() ||
+        updates->size() > limits.maxJudgementUpdates) {
+      return fail(diagnostic, "Replay judgment timeline is invalid");
+    }
+    timing.lr2Updates.reserve(updates->size());
+    for (const auto &time : *updates) {
+      if (!validWireNumber<std::int64_t>(time))
+        return fail(diagnostic, "Replay judgment update time is invalid");
+      timing.lr2Updates.push_back(time.get<std::int64_t>());
+    }
+  } else if (extension->contains("activationSongTimeMicros") ||
+             extension->contains("lr2Updates")) {
+    return fail(diagnostic, "Judgment timing requires the timing replay schema");
+  }
+  if (schemaVersion >= kAsoTerminalSchemaVersion) {
     bool aborted = false;
     if (!readRequired(*extension, "aborted", aborted, diagnostic)) {
       return false;
@@ -1209,12 +1241,16 @@ bool addWithin(std::size_t &total, std::size_t count,
 
 struct AggregateCounts {
   std::size_t input = 0;
+  std::size_t updates = 0;
   std::size_t touch = 0;
   std::size_t cover = 0;
 
   bool include(const ReplayPlaybackData &stage, const ReplayLimits &limits,
                std::string &diagnostic) {
     if (!addWithin(input, stage.input.size(), limits.maxInputTransitions) ||
+        (stage.judgementTimeline &&
+         !addWithin(updates, stage.judgementTimeline->lr2Updates.size(),
+                    limits.maxJudgementUpdates)) ||
         !addWithin(touch, stage.touchSamples.size(), limits.maxTouchSamples) ||
         !addWithin(cover, stage.laneCoverEvents.size(),
                    limits.maxLaneCoverEvents)) {

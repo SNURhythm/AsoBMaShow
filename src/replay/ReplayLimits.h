@@ -14,6 +14,7 @@ struct ReplayLimits {
   std::size_t maxJsonBytes = 256U * 1024U * 1024U;
   std::size_t maxKeyInputBytes = 9U * 1'000'000U;
   std::size_t maxInputTransitions = 1'000'000U;
+  std::size_t maxJudgementUpdates = 2'000'000U;
   std::size_t maxTouchSamples = 1'000'000U;
   std::size_t maxLaneCoverEvents = 100'000U;
   std::size_t maxRandomValues = 100'000U;
@@ -28,6 +29,7 @@ struct ReplayLimits {
     return maxCompressedBytes > 0 && maxJsonBytes > 0 &&
            maxCompressedBytes <= maxJsonBytes && maxKeyInputBytes > 0 &&
            maxKeyInputBytes <= maxJsonBytes && maxInputTransitions > 0 &&
+           maxJudgementUpdates > 0 &&
            maxTouchSamples > 0 && maxLaneCoverEvents > 0 &&
            maxRandomValues > 0 && maxCourseStages > 0 && maxJsonDepth > 0 &&
            maxStringBytes > 0 && maxFilenameBytes > 0 &&

@@ -619,6 +619,68 @@ void testEmptyCompletedReplayAndInclusivePreRoll() {
          "timestamp before shared pre-roll boundary is rejected");
 }
 
+void testJudgementTimelineRoundTripAndLimits() {
+  replay::BeatorajaReplayCodec codec;
+  auto source = chartDocument();
+  source.playback.setup.ruleset = RulesetDescriptor::For(GameplayRuleset::LR2);
+  source.timeBounds.aborted = false;
+  source.playback.judgementTimeline = replay::ReplayJudgementTimeline{
+      .activationSongTimeMicros = -500'000,
+      .lr2Updates = {-2'000'000, 0, 1'000, 1'000, 2'000, 2'500, 4'000'000}};
+  const std::array<std::uint32_t, 4> batches{1, 3, 5, 6};
+  for (std::size_t i = 0; i < batches.size(); ++i)
+    source.playback.input[i].lr2UpdateIndex = batches[i];
+  std::string diagnostic;
+  const auto encoded = codec.encodeChart(source, 1, diagnostic);
+  expect(encoded.has_value(), "timed LR2 recording encodes");
+  if (!encoded) return;
+  const auto payload = outerJson(*encoded);
+  expect(payload["asobmashow"]["schemaVersion"] == 5 &&
+             codec.decode(*encoded, context(source)).chart == source,
+         "signed activation, input batches and repeated automatic updates round-trip");
+  for (const auto field : {"aborted", "activationSongTimeMicros", "lr2Updates"}) {
+    auto changed = payload;
+    changed["asobmashow"].erase(field);
+    expect(!codec.decode(encodeJson(changed), context(source)).chart,
+           "timed recording requires all timing and completion evidence");
+  }
+  for (const auto &[path, value] : std::vector<std::pair<const char *, Json>>{
+           {"/schemaVersion", 4}, {"/activationSongTimeMicros", -100.75},
+           {"/lr2Updates/1", 1.2}, {"/lr2Updates/2", 1'001},
+           {"/lr2Updates/6", 8'000'001}, {"/input/0/lr2UpdateIndex", 0},
+           {"/input/0/lr2UpdateIndex", 8}, {"/input/1/lr2UpdateIndex", 1},
+           {"/input/2/lr2UpdateIndex", 4'294'967'301LL}}) {
+    auto changed = payload;
+    changed["asobmashow"][Json::json_pointer(path)] = value;
+    expect(!codec.decode(encodeJson(changed), context(source)).chart,
+           std::string("timed recording rejects inconsistent evidence at ") + path);
+  }
+
+  auto beatoraja = chartDocument();
+  beatoraja.timeBounds.aborted = false;
+  beatoraja.playback.setup.ruleset = RulesetDescriptor::For(GameplayRuleset::Beatoraja);
+  beatoraja.playback.judgementTimeline.emplace();
+  replay::ReplayCourseDocument course{
+      .playback = {.stages = {source.playback, beatoraja.playback, source.playback},
+                   .restMicrosAfterStage = {0, 0, 0}},
+      .timeBounds = {source.timeBounds, beatoraja.timeBounds, source.timeBounds}};
+  const auto courseBytes = codec.encodeCourse(course, 1, diagnostic);
+  const replay::ReplayDecodeContext courseContext{
+      .stageKeyModes = {7, 7, 7}, .stageTimeBounds = course.timeBounds};
+  expect(courseBytes && codec.decode(*courseBytes, courseContext).course == course,
+         "courses preserve each stage's timing, including explicitly disabled preparation");
+  auto limits = replay::kReplayLimits;
+  limits.maxJudgementUpdates = 7;
+  replay::BeatorajaReplayCodec restricted(limits);
+  expect(restricted.decode(*encoded, context(source)).chart == source &&
+             !restricted.encodeCourse(course, 1, diagnostic) && courseBytes &&
+             !restricted.decode(*courseBytes, courseContext).course,
+         "update limits apply to all stages combined on both encode and decode");
+  limits.maxJudgementUpdates = 6;
+  expect(!replay::BeatorajaReplayCodec(limits).decode(*encoded, context(source)).chart,
+         "a single oversized judgment timeline is rejected");
+}
+
 void testCourseRoundTripAndAggregateLimits() {
   replay::BeatorajaReplayCodec codec;
   const auto first = chartDocument();
@@ -1145,6 +1207,7 @@ int main() {
   testStockKeyEncodingMatchesIndependentJavaBytes();
   testManualAssignmentUsesStockNormalAndExactExtension();
   testEmptyCompletedReplayAndInclusivePreRoll();
+  testJudgementTimelineRoundTripAndLimits();
   testCourseRoundTripAndAggregateLimits();
   testDoublePlayAndKeyMapping();
   testNonStockChartProjectsBeatorajaKeyInput();

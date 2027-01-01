@@ -54,6 +54,45 @@ struct PendingScratchHandoff {
   bool active = false;
 };
 
+bool validJudgementTimeline(const ReplayPlaybackData &data, ReplaySetupSource source,
+                             ReplayTimeBounds bounds, const ReplayLimits &limits) {
+  if (!data.judgementTimeline) {
+    return std::ranges::none_of(data.input, [](const InputTransition &input) {
+      return input.lr2UpdateIndex != 0;
+    });
+  }
+  const auto &timeline = *data.judgementTimeline;
+  const bool lr2 = gameplayRulesetFromId(data.setup.ruleset.id) == GameplayRuleset::LR2;
+  const auto activation = timeline.activationSongTimeMicros;
+  if (source == ReplaySetupSource::StockBeatoraja || !bounds.aborted.has_value() ||
+      timeline.lr2Updates.size() > limits.maxJudgementUpdates ||
+      (!lr2 && !timeline.lr2Updates.empty()) ||
+      (activation && (*activation < limits.minimumSongTimeMicros ||
+                      (!*bounds.aborted && *activation > bounds.completionSongTimeMicros))))
+    return false;
+
+  enum class Phase : std::uint8_t { Automatic, Preparation, Active };
+  std::vector<Phase> phases(timeline.lr2Updates.size(), Phase::Automatic);
+  for (const auto &input : data.input) {
+    if (lr2 != (input.lr2UpdateIndex != 0) || input.lr2UpdateIndex > phases.size())
+      return false;
+    if (!lr2) continue;
+    const auto index = input.lr2UpdateIndex - 1;
+    if (timeline.lr2Updates[index] > input.songTimeMicros) return false;
+    const auto phase = activation && input.songTimeMicros < *activation
+                           ? Phase::Preparation : Phase::Active;
+    if (phases[index] != Phase::Automatic && phases[index] != phase) return false;
+    phases[index] = phase;
+  }
+  for (std::size_t index = 0; index < phases.size(); ++index) {
+    const auto time = timeline.lr2Updates[index];
+    if (!bounds.contains(time, limits) ||
+        (phases[index] == Phase::Automatic && activation && time < *activation))
+      return false;
+  }
+  return true;
+}
+
 ReplayPlaybackIssue validateInput(std::span<const InputTransition> input,
                                   int keyMode, ReplayTimeBounds bounds,
                                   const ReplayLimits &limits) noexcept {
@@ -278,6 +317,8 @@ ReplayPlaybackValidation validateReplayPlayback(const ReplayPlaybackData &data,
       issue != ReplayPlaybackIssue::None) {
     return invalid(issue);
   }
+  if (!validJudgementTimeline(data, source, timeBounds, limits))
+    return invalid(ReplayPlaybackIssue::JudgementTimeline);
   if (const auto issue = validateTouch(data.touchSamples, timeBounds, limits);
       issue != ReplayPlaybackIssue::None) {
     return invalid(issue);
