@@ -103,6 +103,8 @@ struct RealtimeGameplayWorkerConfig {
   bool publishQuickRetryProjection = false;
   std::size_t maximumReplayInputTransitions =
       replay::kReplayLimits.maxInputTransitions;
+  // Zero disables supplemental recording. Raw replay input remains independent.
+  std::size_t maximumReplayJudgementUpdates = 0;
   std::optional<std::int64_t> activationSongTimeMicros;
   std::optional<std::int64_t> practiceCompletionSongTimeMicros;
 };
@@ -258,6 +260,8 @@ public:
   copyReplayEventsWhileQuiescent() const;
   [[nodiscard]] std::optional<std::vector<replay::InputTransition>>
   copyAcceptedReplayInputWhileQuiescent() const;
+  [[nodiscard]] std::optional<replay::ReplayJudgementTimeline>
+  copyJudgementTimelineWhileQuiescent() const;
   [[nodiscard]] std::vector<float> copyGaugeHistoryWhileQuiescent() const;
   [[nodiscard]] GaugeHistoryCollection copyGaugeHistoriesWhileQuiescent() const;
 
@@ -318,6 +322,7 @@ private:
       bool sharedUpdate = false);
   void recordAcceptedReplayInput(const RealtimeGameplayInput &,
                                  std::int64_t songTimeMicros) noexcept;
+  void recordLr2Update(std::int64_t songTimeMicros) noexcept;
   bool advanceAutomatic();
   bool advanceScoringClock(std::int64_t songTimeMicros);
   bool finishPracticeBeforeInput(const RealtimeGameplayInput &input,
@@ -356,6 +361,8 @@ private:
   GameplayInputResult latestTransaction_;
   std::vector<replay::InputTransition> acceptedReplayInput_;
   bool replayCaptureValid_ = true;
+  replay::ReplayJudgementTimeline judgementTimeline_;
+  bool judgementTimelineValid_ = false;
   std::array<RealtimeGameplayTransaction,
              kRealtimeGameplayTransactionHistorySize>
       transactionHistory_{};

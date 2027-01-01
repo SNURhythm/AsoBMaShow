@@ -1668,6 +1668,63 @@ void testLr2SimultaneousInputsUseLaneOrderAndOneUpdate() {
   }
 }
 
+void testWorkerCapturesObservedJudgementTimeline() {
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    for (const bool overflow : {false, true}) {
+      FakeClock clock;
+      FakeAudio audio;
+      auto config = makeConfig(clock, audio);
+      config.simulation.judge = gameplay::CompiledGameplayJudge::from(
+          gameplay::compileGameplayJudgeRules(ruleset, 2));
+      config.activationSongTimeMicros = 1'000'000;
+      config.maximumReplayJudgementUpdates = overflow ? 1 : 100'000;
+      clock.nowMicros.store(1'050'000);
+      gameplay::RealtimeGameplayWorker worker(makeRapidDefinition(), config);
+      const auto send = [&](bool pressed, std::int64_t time, std::int64_t delay = 0) {
+        require(worker.enqueueInput({.epoch = 7,
+            .type = pressed ? gameplay::RealtimeGameplayInputType::Press
+                            : gameplay::RealtimeGameplayInputType::Release,
+            .lane = 1, .compensateLane = 1, .steadyTimestampMicros = time,
+            .inputDelayMicros = delay, .hasReplayControl = true, .replayControl = {.lane = 1}}),
+            "timed input enqueues");
+      };
+      send(true, -10'000);
+      send(false, -5'000);
+      send(true, 1'003'000, 3'000);
+      require(worker.start() && waitUntil([&] {
+                return worker.acquireLatestSnapshot()->attempt.score == 2;
+              }), "guide inputs leave the note for the first active press");
+      require(!worker.copyJudgementTimelineWhileQuiescent(),
+              "an active worker does not expose the mutable timeline");
+      require(worker.suspend(), "timeline worker suspends");
+      const auto raw = worker.copyAcceptedReplayInputWhileQuiescent();
+      const auto timeline = worker.copyJudgementTimelineWhileQuiescent();
+      worker.stop();
+      require(raw && raw->size() == 3 && raw->back().songTimeMicros == 1'003'000 &&
+                  worker.fault() == gameplay::RealtimeGameplayFault::None,
+              "supplemental evidence never replaces or invalidates raw controls");
+      if (ruleset == GameplayRuleset::LR2 && !overflow) {
+        require(timeline && timeline->activationSongTimeMicros == 1'000'000 &&
+                    timeline->lr2Updates.size() >= 4 &&
+                    timeline->lr2Updates[0] == -10'000 && timeline->lr2Updates[1] == -5'000 &&
+                    timeline->lr2Updates[2] == 1'000'000 && timeline->lr2Updates[3] == 1'050'000 &&
+                    raw->front().lr2UpdateIndex == 1 && raw->back().lr2UpdateIndex == 3,
+                "raw LR2 inputs reference effective updates before the automatic clock");
+      } else {
+        require(std::ranges::all_of(*raw, [](const auto &edge) {
+                  return edge.lr2UpdateIndex == 0;
+                }), "no detached update indices survive outside a complete LR2 timeline");
+        if (ruleset == GameplayRuleset::LR2) {
+          require(!timeline, "timeline overflow preserves the legacy input-only path");
+        } else {
+          require(timeline && timeline->activationSongTimeMicros == 1'000'000 &&
+                      timeline->lr2Updates.empty(), "Beatoraja retains only the guide boundary");
+        }
+      }
+    }
+  }
+}
+
 void testWorkerTransfersAcceptedRawReplayInputInOrder() {
   FakeClock clock;
   FakeAudio audio;
@@ -4240,6 +4297,7 @@ int main() {
   testRapidInputsCommitStateAndSoundWithoutFramePump();
   testRealtimeSnapshotPublishesFlatGaugeSamplesWithoutInput();
   testRealtimeWorkerJudgesPhysicalLanesBeyondLegacyCapacity();
+  testWorkerCapturesObservedJudgementTimeline();
   testWorkerTransfersAcceptedRawReplayInputInOrder();
   testWorkerRetainsAcceptedReplayInputWithInterleavedTimestamps();
   testRealtimeIngressCoalescesTouchAndHardwareLaneOwnership();

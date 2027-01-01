@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <new>
 #include <tuple>
 #include <utility>
 
@@ -100,6 +101,20 @@ RealtimeGameplayWorker::RealtimeGameplayWorker(
   sampledInputStates_.reserve(laneStorageSize);
   latestInputOwners_.resize(laneStorageSize * 3);
   scratchInputStates_.resize(laneStorageSize);
+  if (config_.maximumReplayJudgementUpdates != 0) {
+    judgementTimeline_.activationSongTimeMicros = config_.activationSongTimeMicros;
+    try {
+      if (config_.simulation.judge.rules().ruleset == GameplayRuleset::LR2) {
+        // The 1 ms scoring loop must never grow or free this buffer.
+        config_.maximumReplayJudgementUpdates = std::min(
+            config_.maximumReplayJudgementUpdates, replay::kReplayLimits.maxJudgementUpdates);
+        judgementTimeline_.lr2Updates.reserve(config_.maximumReplayJudgementUpdates);
+      }
+      judgementTimelineValid_ = true;
+    } catch (const std::bad_alloc &) {
+      // Optional timing evidence cannot prevent play or discard raw controls.
+    }
+  }
   for (auto &buffer : snapshots_) {
     buffer.snapshot.noteStates.resize(definition_.noteCount());
     buffer.snapshot.noteChanges.revision = 0;
@@ -274,7 +289,18 @@ RealtimeGameplayWorker::copyAcceptedReplayInputWhileQuiescent() const {
   if ((running() && !suspended_.load(std::memory_order_acquire)) || !replayCaptureValid_) {
     return std::nullopt;
   }
-  return acceptedReplayInput_;
+  auto input = acceptedReplayInput_;
+  if (!judgementTimelineValid_) {
+    for (auto &edge : input) edge.lr2UpdateIndex = 0;
+  }
+  return input;
+}
+
+std::optional<replay::ReplayJudgementTimeline>
+RealtimeGameplayWorker::copyJudgementTimelineWhileQuiescent() const {
+  if ((running() && !suspended_.load(std::memory_order_acquire)) ||
+      !replayCaptureValid_ || !judgementTimelineValid_) return std::nullopt;
+  return judgementTimeline_;
 }
 
 std::vector<float>
@@ -544,6 +570,9 @@ void RealtimeGameplayWorker::processInputBatch(std::span<const QueuedInput> inpu
     if (!preparation && fault() == RealtimeGameplayFault::None) {
       (void)commitAutomaticTransactions(simulation_.finishInputUpdate(context).transactions);
     }
+  }
+  if (!completed && !replayInputWork_.empty()) {
+    recordLr2Update(chart_timing::subtract(context.songTimeMicros, context.inputDelayMicros));
   }
   for (const auto &work : replayInputWork_) {
     const auto &admission = inputAdmissions_[work.owner];
@@ -891,6 +920,18 @@ bool RealtimeGameplayWorker::processGameplayInput(
   return true;
 }
 
+void RealtimeGameplayWorker::recordLr2Update(std::int64_t songTimeMicros) noexcept {
+  if (!judgementTimelineValid_ || !replayCaptureValid_ ||
+      config_.simulation.judge.rules().ruleset != GameplayRuleset::LR2) return;
+  auto &updates = judgementTimeline_.lr2Updates;
+  if (updates.size() >= config_.maximumReplayJudgementUpdates ||
+      songTimeMicros < replay::kReplayLimits.minimumSongTimeMicros) {
+    judgementTimelineValid_ = false;
+    return;
+  }
+  updates.push_back(songTimeMicros);
+}
+
 void RealtimeGameplayWorker::recordAcceptedReplayInput(
     const RealtimeGameplayInput &input,
     std::int64_t songTimeMicros) noexcept {
@@ -911,7 +952,9 @@ void RealtimeGameplayWorker::recordAcceptedReplayInput(
         {.songTimeMicros = songTimeMicros,
          .control = input.replayControl,
          .pressed = input.type == RealtimeGameplayInputType::Press,
-         .replayOnly = input.replayOnly});
+         .replayOnly = input.replayOnly,
+         .lr2UpdateIndex = judgementTimelineValid_
+             ? static_cast<std::uint32_t>(judgementTimeline_.lr2Updates.size()) : 0U});
   } catch (...) {
     replayCaptureValid_ = false;
     acceptedReplayInput_.clear();
@@ -1027,6 +1070,7 @@ bool RealtimeGameplayWorker::advanceScoringClock(std::int64_t songTimeMicros) {
       practiceEnd.has_value() && songTimeMicros >= *practiceEnd
           ? *practiceEnd - 1
           : songTimeMicros;
+  if (terminalBefore == GameplayTerminalReason::None) recordLr2Update(advanceTime);
   const auto result = simulation_.advanceTo(advanceTime, advanceTime);
   if (!commitAutomaticTransactions(result.transactions)) {
     return true;
