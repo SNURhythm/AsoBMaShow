@@ -20,9 +20,13 @@ public:
     refreshPermission();
     const auto tap = takeTapProfile();
     if (!tap.empty()) context.pendingKomboNotificationProfile = tap;
+    const auto clear = [this] {
+      replacePlan("[]");
+      key_.clear();
+      cachedState_.reset();
+    };
     if (!context.profileReady()) {
-      if (!key_.empty() || force) replacePlan("[]");
-      key_.clear(); cachedState_.reset();
+      activity_.enabled({}, clear);
       return;
     }
     const auto profile = context.profileManager.activeProfile().id;
@@ -36,6 +40,7 @@ public:
       prefs = context.applicationUiState.reminders;
       language = context.applicationUiState.language;
     }
+    if (!activity_.enabled(prefs, clear)) return;
     const auto now = std::time(nullptr);
     const auto today = kombo::localDay(now);
     auto revision = context.scoreRepository.GetRevision();
@@ -76,6 +81,7 @@ public:
     replacePlan(requests.dump(-1, ' ', true));
   }
 private:
+  PlanActivity activity_;
   std::uint64_t nextPoll_ = 0, cachedRevision_ = 0;
   kombo::DayId cachedDay_ = 0;
   std::string key_, cachedProfile_;

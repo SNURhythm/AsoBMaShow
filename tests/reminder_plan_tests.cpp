@@ -4,6 +4,21 @@
 #define CHECK(x) do { if (!(x)) { std::cerr << __LINE__ << ": " #x "\n"; std::exit(1); } } while (false)
 int main() {
   using namespace reminders;
+  PlanActivity activity;
+  int clears=0, reads=0;
+  const auto poll=[&](const Preferences &settings) {
+    if (activity.enabled(settings,[&] { ++clears; })) ++reads;
+  };
+  for (int i=0; i<10; ++i) poll({}); // Startup, score revisions and forced resume.
+  CHECK(clears==1 && reads==0);
+  poll({.daily=true});
+  CHECK(clears==1 && reads==1);
+  poll({}); poll({}); // Loss of profile followed by a disabled profile.
+  CHECK(clears==2 && reads==1);
+  poll({.comeback=true});
+  CHECK(clears==2 && reads==2);
+  poll({}); poll({});
+  CHECK(clears==3 && reads==2);
   kombo::State state;
   Preferences prefs;
   CHECK(makePlan(state, prefs, 20000, 0).empty());

@@ -5,6 +5,22 @@
 #include <vector>
 
 namespace reminders {
+// A previous process may have left an OS plan. Clear it on the first
+// disabled poll and again only after reminders have been re-enabled.
+class PlanActivity {
+public:
+  bool enabled(const Preferences &prefs, const auto &clear) {
+    if (prefs.daily || prefs.comeback) {
+      cleared_ = false;
+      return true;
+    }
+    if (!cleared_) clear();
+    cleared_ = true;
+    return false;
+  }
+private:
+  bool cleared_ = false;
+};
 enum class Kind { Daily, Comeback };
 struct Entry {
   kombo::DayId day;
