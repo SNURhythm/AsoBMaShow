@@ -689,7 +689,7 @@ BMSRenderer::BMSRenderer(
     }
   }
   buildTimelineScrollPositions();
-  mainBpm = gameplay_hispeed::summarizeChartBpm(*chart).main;
+  chartBpm = gameplay_hispeed::summarizeChartBpm(*chart);
   if (!laneOrder.empty()) {
     const int maxLane = *std::max_element(laneOrder.begin(), laneOrder.end());
     if (maxLane >= 0) {
@@ -2198,23 +2198,20 @@ double BMSRenderer::visibleTimeReferenceBpm() const {
     return *floatingVisibleTimeReferenceBpm;
   }
 
-  const auto summary =
-      chart != nullptr ? gameplay_hispeed::summarizeChartBpm(*chart)
-                       : gameplay_hispeed::ChartBpmSummary{};
-  double referenceBpm = summary.start;
+  double referenceBpm = chartBpm.start;
   switch (hispeedFixMode) {
   case AppSettings::HiSpeedFixMode::Off:
   case AppSettings::HiSpeedFixMode::Start:
-    referenceBpm = summary.start;
+    referenceBpm = chartBpm.start;
     break;
   case AppSettings::HiSpeedFixMode::Max:
-    referenceBpm = summary.maximum;
+    referenceBpm = chartBpm.maximum;
     break;
   case AppSettings::HiSpeedFixMode::Main:
-    referenceBpm = mainBpm;
+    referenceBpm = chartBpm.main;
     break;
   case AppSettings::HiSpeedFixMode::Min:
-    referenceBpm = summary.minimum;
+    referenceBpm = chartBpm.minimum;
     break;
   }
   if (!std::isfinite(referenceBpm) || referenceBpm <= 0.0) {
@@ -4526,6 +4523,9 @@ PresentationTouchResult BMSRenderer::endPresentationTouch(
 void BMSRenderer::cancelPresentationTouches(long long) {}
 
 void BMSRenderer::reset() {
+  // Practice can replace chart notes between attempts. Rebuild once here,
+  // keeping projection and HUD queries independent of the chart's length.
+  chartBpm = gameplay_hispeed::summarizeChartBpm(*chart);
   scratchlessSinglePlay = gameplay::isScratchlessSinglePlay(*chart);
   const bool hideScratch = hideEmptyScratchLaneRequested && scratchlessSinglePlay;
   if (hideScratch != emptyScratchLaneHidden) {

@@ -21,6 +21,7 @@
 #include "GameplayChartEntityRenderBudget.h"
 #include "GameplayGaugeRules.h"
 #include "GameplayNoteSubmissionOrder.h"
+#include "BeatorajaHiSpeed.h"
 #include "BuiltInPlayfieldPresentation.h"
 #include "StartLaneIndicatorGeometry.h"
 #include <bx/math.h>
@@ -326,7 +327,7 @@ private:
   std::optional<double> floatingVisibleTimeReferenceBpm;
   AppSettings::HiSpeedFixMode hispeedFixMode =
       AppSettings::HiSpeedFixMode::Main;
-  double mainBpm = 0.0;
+  gameplay_hispeed::ChartBpmSummary chartBpm;
   bool renderHud = true;
   keybomb::Settings keybombs;
   player_settings::JudgementTextVisibility judgementTextVisibility;

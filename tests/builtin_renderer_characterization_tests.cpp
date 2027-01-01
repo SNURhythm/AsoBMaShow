@@ -3374,6 +3374,22 @@ void verifyVisibleTimeDurationUsesMilliseconds() {
   expect(std::abs(traversal.configuredHispeed - expectedHispeed) < 0.00001F,
          "1001 ms visible duration is not rounded through a green number before "
          "calculating note speed");
+
+  // Practice can modify the chart in place between attempts.
+  const auto followsBpm = [&](float bpm) {
+    const float actual = renderer.projectionTraversal().configuredHispeed;
+    return std::abs(actual - 240000.0F / bpm / 1001.0F) < 0.00001F;
+  };
+  renderer.setHiSpeedFixMode(AppSettings::HiSpeedFixMode::Max);
+  expect(followsBpm(180.0F), "without a live override MAX uses the chart's peak BPM");
+  fixture.chart->Meta.MaxBpm = 240.0;
+  for (auto *row : fixture.chart->Measures.front()->TimeLines) {
+    if (row->Bpm == 120.0) row->Bpm = 150.0;
+  }
+  renderer.reset();
+  expect(followsBpm(240.0F), "reset refreshes the MAX Hi-Speed reference");
+  renderer.setHiSpeedFixMode(AppSettings::HiSpeedFixMode::Main);
+  expect(followsBpm(150.0F), "reset refreshes the weighted MAIN Hi-Speed reference");
 }
 
 void verifyGreenNumberUsesLiveConfiguredHispeed() {
@@ -4834,8 +4850,8 @@ void verifyStableHudQueriesAvoidAllocations(const RenderTarget &target) {
   Judge judge(fixture.chart->Meta.Rank);
   BMSRenderer renderer(fixture.chart.get(), judge.timingWindows, 500, true);
   auto config = presentationConfig(0);
-  // Live gameplay supplies this override; the legacy fallback intentionally
-  // computes a chart BPM summary and is outside this allocation contract.
+  // Live gameplay supplies this override. The fallback is measured separately
+  // by the traversal allocation check.
   config.configuredHispeed = renderer.projectionTraversal().configuredHispeed;
   renderer.configure(config);
   const auto expectedGreen = renderer.effectiveVisibleTimeGreenNumber();
