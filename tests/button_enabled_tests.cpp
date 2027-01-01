@@ -707,6 +707,81 @@ static void testHidingPageCancelsChildPress() {
   REQUIRE(clicks == 3);
 }
 
+static void testRecyclerOwnsPressUntilRelease() {
+  RecyclerView<int> list([](int a, int b) { return a == b; });
+  list.setSize(200, 205);
+  list.itemHeight = 60;
+  int clicked = 0;
+  int selected = 0;
+  list.onCreateView = [](const int &) {
+    auto *row = new View();
+    row->addView(new Button(0, 0, 130, 60));
+    return row;
+  };
+  list.onBind = [&](View *row, const int &item, int, bool) {
+    auto *button = static_cast<Button *>(row->getChildren().front());
+    button->setOnClickListener([&, item] { clicked = item; });
+  };
+  list.onActivated = [&](const int &item, int) { selected = item; };
+  const auto touch = [&](Uint32 type, int x, int y, SDL_FingerID id = 1) {
+    auto event = fingerEvent(type, x, y);
+    event.tfinger.fingerID = id;
+    list.handleEvents(event);
+  };
+  const auto mouse = [&](SDL_EventType type, int x, int y, int button = SDL_BUTTON_LEFT) {
+    auto event = mouseEvent(type, x, y);
+    event.button.button = button;
+    list.handleEvents(event);
+  };
+  list.setItems(std::vector<int>{1, 2, 3, 4, 5, 6});
+  for (int button : {SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE}) {
+    mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, 180, 90, button);
+    mouse(SDL_EVENT_MOUSE_BUTTON_UP, 180, 90, button);
+    REQUIRE(selected == 0);
+  }
+  for (int y : {220, 270}) {
+    touch(SDL_EVENT_FINGER_DOWN, 80, y);
+    touch(SDL_EVENT_FINGER_UP, 80, y);
+    mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, 80, y);
+    mouse(SDL_EVENT_MOUSE_BUTTON_UP, 80, y);
+    REQUIRE(clicked == 0);
+  }
+  touch(SDL_EVENT_FINGER_DOWN, 80, 200);
+  touch(SDL_EVENT_FINGER_UP, 80, 207);
+  mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, 80, 200);
+  mouse(SDL_EVENT_MOUSE_BUTTON_UP, 80, 207);
+  REQUIRE(clicked == 0);
+  touch(SDL_EVENT_FINGER_DOWN, 80, 200, 2);
+  touch(SDL_EVENT_FINGER_UP, 80, 200, 2);
+  REQUIRE(clicked == 4 && selected == 0);
+  clicked = 0;
+  touch(SDL_EVENT_FINGER_DOWN, 80, 90);
+  touch(SDL_EVENT_FINGER_MOTION, 80, 65);
+  touch(SDL_EVENT_FINGER_DOWN, 80, 90, 2);
+  touch(SDL_EVENT_FINGER_UP, 80, 90, 2);
+  touch(SDL_EVENT_FINGER_MOTION, 80, 50);
+  touch(SDL_EVENT_FINGER_UP, 80, 50);
+  REQUIRE(clicked == 0 && selected == 0);
+  REQUIRE(std::abs(list.scrollOffset - 40) < 0.001F);
+
+  const std::vector<int> next{11, 12, 13, 14, 15, 16};
+  list.setItems(next);
+  touch(SDL_EVENT_FINGER_DOWN, 180, 90);
+  list.setItemProvider(6, [&](int index) -> const int & { return next[index]; });
+  touch(SDL_EVENT_FINGER_UP, 180, 90);
+  touch(SDL_EVENT_FINGER_DOWN, 180, 90);
+  list.setItems(std::vector<int>{21, 22, 23, 24, 25, 26});
+  touch(SDL_EVENT_FINGER_UP, 180, 90);
+  touch(SDL_EVENT_FINGER_DOWN, 80, 90);
+  list.clear();
+  list.setItems(next);
+  touch(SDL_EVENT_FINGER_UP, 80, 90);
+  REQUIRE(clicked == 0 && selected == 0);
+  touch(SDL_EVENT_FINGER_DOWN, 80, 90);
+  touch(SDL_EVENT_FINGER_UP, 80, 90);
+  REQUIRE(clicked == 12 && selected == 0);
+}
+
 static void testRecyclerAllowsTapJitterAtDifferentScreenSizes() {
   const int originalWidth = rendering::render_width;
   const int originalHeight = rendering::render_height;
@@ -1308,6 +1383,7 @@ int main(int argc, char **argv) {
     testDisabledSiblingEndsCoveredScrollGestures();
     testDisabledSiblingEndsCoveredRecyclerGesture();
     testHidingPageCancelsChildPress();
+    testRecyclerOwnsPressUntilRelease();
     testRecyclerAllowsTapJitterAtDifferentScreenSizes();
     testDisabledButtonBlocksUnderlyingPointerActions();
     testDisablingCancelsHoverAndActivePointerGestures();

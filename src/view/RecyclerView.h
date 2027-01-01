@@ -73,12 +73,13 @@ protected:
   bool isTouchScrolling() const { return touchMomentum.isActive(); }
   inline bool handleEventsImpl(SDL_Event &event) override {
     EventDispatchLifetime lifetime(*this);
-    if (sdl_pointer_event::isMouseSynthesizedTouch(event)) {
+    if (sdl_pointer_event::isMouseSynthesizedTouch(event) ||
+        sdl_pointer_event::isTouchSynthesizedMouse(event)) {
       return true;
     }
-    if (shouldForwardEventToVisibleItems(event)) {
+    const auto forwardToRows = [&] {
       for (auto it = viewEntries.rbegin(); it != viewEntries.rend(); ++it) {
-        if (it->first == nullptr) continue;
+        if (!it->first) continue;
         const bool propagate = it->first->handleEvents(event);
         if (!lifetime.alive()) return false;
         if (!propagate) {
@@ -86,137 +87,110 @@ protected:
           return false;
         }
       }
-    }
-
+      return true;
+    };
+    float x = 0;
+    float y = 0;
     switch (event.type) {
     case SDL_EVENT_MOUSE_WHEEL: {
-      float uiX = 0;
-      float uiY = 0;
       rendering::screenToUi(event.wheel.mouse_x * rendering::widthScale,
-                            event.wheel.mouse_y * rendering::heightScale, uiX, uiY);
-      if (uiX < this->getContentX() ||
-          uiX > this->getContentX() + this->getContentWidth()) {
-        return true;
-      }
-      if (uiY < this->getContentY() ||
-          uiY > this->getContentY() + this->getContentHeight()) {
-        return true;
-      }
+                            event.wheel.mouse_y * rendering::heightScale, x, y);
+      if (!isInsideContent(x, y)) return true;
       touchMomentum.stop();
       revealScrollbar();
       scrollBy(sdl_pointer_event::verticalWheelScrollDelta(event.wheel,
                                                            15.0F));
       break;
     }
+    case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_BUTTON_UP:
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
-      if (touchDragging) {
+      if (event.type == SDL_EVENT_MOUSE_MOTION) {
+        rendering::screenToUi(event.motion.x * rendering::widthScale,
+                              event.motion.y * rendering::heightScale, x, y);
+      } else {
+        rendering::screenToUi(event.button.x * rendering::widthScale,
+                              event.button.y * rendering::heightScale, x, y);
+      }
+      if (!isInsideContent(x, y)) {
+        // A clipped row must drop capture without receiving an actionable up.
+        notifyPointerEventConsumed(event);
         return true;
       }
-      if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-          event.button.button != SDL_BUTTON_LEFT) {
-        return true;
+      if (!forwardToRows()) return false;
+      if (!touchDragging && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+          event.button.button == SDL_BUTTON_LEFT) {
+        touchMomentum.stop();
+        selectIndex(indexAtUiY(y));
       }
-      // Touch selection is handled by FINGERDOWN/FINGERUP so release cannot
-      // select a row unless this recycler accepted the matching press.
-      if (event.button.which == SDL_TOUCH_MOUSEID) {
-        return true;
-      }
-
-      // ignore mouse up
-      if (event.type == SDL_EVENT_MOUSE_BUTTON_UP &&
-          event.button.button == SDL_BUTTON_LEFT &&
-          event.button.which != SDL_TOUCH_MOUSEID) {
-        return true;
-      }
-
-      float uiX = 0;
-      float uiY = 0;
-      rendering::screenToUi(event.button.x * rendering::widthScale,
-                            event.button.y * rendering::heightScale, uiX, uiY);
-      if (!isInsideContent(uiX, uiY)) {
-        return true;
-      }
-      touchMomentum.stop();
-      selectIndex(indexAtUiY(uiY));
       break;
     }
     case SDL_EVENT_FINGER_DOWN: {
-      // Get the normalized touch coordinates
-      float normX = event.tfinger.x;
-      float normY = event.tfinger.y;
-      // Get the window size
-      // Convert normalized coordinates to screen coordinates
-      float touchX = 0.0f;
-      float touchY = 0.0f;
-      rendering::normalizedToUi(normX, normY, touchX, touchY);
-
-      if (!isInsideContent(touchX, touchY)) {
-        return true;
-      }
+      if (touchId != SDL_FingerID(-1)) return true;
+      rendering::normalizedToUi(event.tfinger.x, event.tfinger.y, x, y);
+      if (!isInsideContent(x, y)) return true;
       touchMomentum.beginDrag(event.tfinger.timestamp / 1000000);
-      touchPressX = touchX;
-      touchPressY = touchY;
-      touchLastY = touchY;
+      touchPressX = x;
+      touchPressY = touchLastY = y;
       touchDragging = false;
+      childDragging = false;
+      touchDevice = event.tfinger.touchID;
       touchId = event.tfinger.fingerID;
-      touchPressIndex = indexAtUiY(touchY);
+      touchPressIndex = indexAtUiY(y);
+      if (touchPressIndex >= itemCount()) touchPressIndex = -1;
+      // Keep tracking the press even if a button owns the potential tap.
+      if (!forwardToRows()) {
+        if (lifetime.alive()) touchPressIndex = -1;
+        return false;
+      }
       break;
     }
     case SDL_EVENT_FINGER_MOTION: {
-      if (event.tfinger.fingerID != touchId) {
-        return true;
-      }
-      // Get the normalized touch coordinates
-      float normX = event.tfinger.x;
-      float normY = event.tfinger.y;
-
-      // Convert normalized coordinates to screen coordinates
-      float touchX = 0.0f;
-      float touchY = 0.0f;
-      rendering::normalizedToUi(normX, normY, touchX, touchY);
-
-      if (!isInsideContent(touchX, touchY)) {
+      if (!ownsTouch(event.tfinger)) return true;
+      rendering::normalizedToUi(event.tfinger.x, event.tfinger.y, x, y);
+      if (!touchDragging) {
+        if (!forwardToRows()) {
+          if (lifetime.alive()) childDragging = true;
+          return false;
+        }
+        if (childDragging) return false;
+        if (isInsideContent(x, y) && withinTapSlop(x, y)) break;
+        // Once the parent scrolls, no button may reclaim this contact.
+        SDL_Event cancel = event;
+        cancel.type = SDL_EVENT_FINGER_CANCELED;
+        for (auto &[row, item] : viewEntries) {
+          row->notifyPointerEventConsumed(cancel);
+        }
         touchDragging = true;
         touchPressIndex = -1;
-        return true;
       }
-      // Match ScrollView's logical-coordinate slop: stationary motion events
-      // and small finger jitter must not cancel a row tap or move the list.
-      if (!touchDragging && std::fabs(touchX - touchPressX) < 12.0F &&
-          std::fabs(touchY - touchPressY) < 12.0F) {
-        break;
-      }
-      const float delta = touchLastY - touchY;
+      const float delta = touchLastY - y;
       revealScrollbar();
       scrollBy(delta);
       touchMomentum.recordDragDelta(delta, event.tfinger.timestamp / 1000000);
-      touchLastY = touchY;
-      touchDragging = true;
+      touchLastY = y;
       break;
     }
     case SDL_EVENT_FINGER_UP: {
-      if (event.tfinger.fingerID != touchId) {
-        return true;
-      }
-      const bool hadDrag = touchDragging;
-      touchDragging = false;
-      if (hadDrag) {
+      if (!ownsTouch(event.tfinger)) return true;
+      rendering::normalizedToUi(event.tfinger.x, event.tfinger.y, x, y);
+      if (touchDragging) {
         touchMomentum.release(event.tfinger.timestamp / 1000000);
       } else {
-        touchMomentum.stop();
-        float touchX = 0.0f;
-        float touchY = 0.0f;
-        rendering::normalizedToUi(event.tfinger.x, event.tfinger.y, touchX,
-                                  touchY);
-        const int releaseIndex = indexAtUiY(touchY);
-        if (touchPressIndex >= 0 && touchPressIndex == releaseIndex &&
-            isInsideContent(touchX, touchY)) {
-          selectIndex(releaseIndex);
+        if (!isInsideContent(x, y) || (!childDragging && !withinTapSlop(x, y))) {
+          onPointerEventConsumed(event);
+          return true;
         }
+        if (!forwardToRows()) return false;
+        touchMomentum.stop();
       }
+      const int index = touchPressIndex;
       touchId = -1;
       touchPressIndex = -1;
+      touchDragging = false;
+      if (index >= 0 && !childDragging && index == indexAtUiY(y)) {
+        selectIndex(index);
+      }
       break;
     }
     }
@@ -239,7 +213,7 @@ protected:
   void onPointerEventConsumed(const SDL_Event &event) override {
     if ((event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED) &&
         !sdl_pointer_event::isMouseSynthesizedTouch(event) &&
-        event.tfinger.fingerID == touchId) {
+        ownsTouch(event.tfinger)) {
       touchId = -1;
       touchPressIndex = -1;
       touchDragging = false;
@@ -276,6 +250,7 @@ public:
   }
 
   inline void setItems(std::vector<T> &&items) {
+    cancelPointerInput();
     ui::invalidate();
     itemProvider = nullptr;
     externalItemCount = 0;
@@ -289,6 +264,7 @@ public:
   }
 
   inline void setItems(const std::vector<T> &items) {
+    cancelPointerInput();
     ui::invalidate();
     itemProvider = nullptr;
     externalItemCount = 0;
@@ -303,6 +279,7 @@ public:
 
   inline void setItemProvider(int count,
                               std::function<const T &(int)> provider) {
+    cancelPointerInput();
     ui::invalidate();
     items.clear();
     externalItemCount = std::max(0, count);
@@ -317,6 +294,9 @@ public:
   // viewport back to the first row.
   inline void updateItemProvider(int count,
                                  std::function<const T &(int)> provider) {
+    // Pagination can replace row bindings while momentum is still active.
+    touchPressIndex = -1;
+    for (auto &[row, item] : viewEntries) row->cancelPointerInput();
     ui::invalidate();
     items.clear();
     externalItemCount = std::max(0, count);
@@ -331,6 +311,7 @@ public:
 
   inline void push(T item) {
     ui::invalidate();
+    if (itemProvider) cancelPointerInput();
     itemProvider = nullptr;
     externalItemCount = 0;
     items.push_back(item);
@@ -338,6 +319,7 @@ public:
   }
 
   inline void pop() {
+    cancelPointerInput();
     ui::invalidate();
     itemProvider = nullptr;
     externalItemCount = 0;
@@ -346,14 +328,17 @@ public:
   }
 
   inline void remove(int index) {
+    cancelPointerInput();
     ui::invalidate();
     itemProvider = nullptr;
     externalItemCount = 0;
     items.erase(items.begin() + index);
+    visibleItemsNeedRebind = true;
     updateVisibleItems();
   }
 
   inline void clear() {
+    cancelPointerInput();
     if (!items.empty() || externalItemCount != 0 || !viewEntries.empty()) ui::invalidate();
     items.clear();
     itemProvider = nullptr;
@@ -543,7 +528,9 @@ private:
   float touchPressX = 0;
   float touchPressY = 0;
   ScrollMomentum touchMomentum;
+  SDL_TouchID touchDevice = 0;
   SDL_FingerID touchId = -1;
+  bool childDragging = false;
   int touchPressIndex = -1;
   bool touchDragging = false;
   Uint64 scrollbarFadeInStartedAt = 0;
@@ -578,9 +565,9 @@ private:
 
   inline bool isInsideContent(float uiX, float uiY) const {
     return uiX >= this->getContentX() &&
-           uiX <= this->getContentX() + this->getContentWidth() &&
+           uiX < this->getContentX() + this->getContentWidth() &&
            uiY >= this->getContentY() &&
-           uiY <= this->getContentY() + this->getContentHeight();
+           uiY < this->getContentY() + this->getContentHeight();
   }
 
   inline int indexAtUiY(float uiY) const {
@@ -619,17 +606,14 @@ private:
            std::fabs(visibleItemsLayoutScrollOffset - scrollOffset) > 0.001f;
   }
 
-  inline static bool shouldForwardEventToVisibleItems(const SDL_Event &event) {
-    switch (event.type) {
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
-    case SDL_EVENT_MOUSE_BUTTON_UP:
-    case SDL_EVENT_MOUSE_MOTION:
-    case SDL_EVENT_FINGER_DOWN:
-    case SDL_EVENT_FINGER_UP:
-      return true;
-    default:
-      return false;
-    }
+  bool ownsTouch(const SDL_TouchFingerEvent &event) const {
+    return touchId != SDL_FingerID(-1) && event.touchID == touchDevice &&
+           event.fingerID == touchId;
+  }
+
+  bool withinTapSlop(float x, float y) const {
+    return std::fabs(x - touchPressX) < 12.0F &&
+           std::fabs(y - touchPressY) < 12.0F;
   }
 
   inline float currentScrollbarAlpha(Uint64 now) const {
@@ -882,7 +866,10 @@ private:
     }
   }
 
-  inline void recycleView(View *view) { recycledViewEntries.push_back(view); }
+  inline void recycleView(View *view) {
+    view->cancelPointerInput();
+    recycledViewEntries.push_back(view);
+  }
 
 protected:
   inline void onResize(int newWidth, int newHeight) override {
