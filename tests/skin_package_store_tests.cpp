@@ -326,6 +326,11 @@ public:
     metadata.skinType = skinType;
     metadata.authoredWidth = 1280;
     metadata.authoredHeight = 720;
+    if (authoredOrder) {
+      metadata.categories.push_back({.name = "Order", .items = {"Z", "A"}});
+      metadata.files.push_back({.name = "Art", .pattern = "art/*",
+                                .choices = {"Z.png", "A.png", "Random"}});
+    }
     for (std::size_t index = 0; index < metadataDeclarations; ++index) {
       metadata.categories.push_back(SkinCatalogCategoryDeclaration{
           .name = "category-" + std::to_string(index)});
@@ -366,6 +371,7 @@ public:
   bool cancelled = false;
   bool cancelConfigured = false;
   std::size_t metadataDeclarations = 0;
+  bool authoredOrder = false;
   int skinType = 0;
   int calls = 0;
   std::function<void()> beforeFirstValidation;
@@ -2060,6 +2066,7 @@ void testLiveSourceImportPublishesOnlyIntoDocumentsSkins() {
   expect(prepared.prepared->readView().root() ==
              prepared.prepared->visibleStagingRoot(),
          "live folder preparation validates the exact visible staging tree");
+  validator.authoredOrder = true;
   const auto published = store.publish(
       std::move(*prepared.prepared), PackageCollisionPolicy::Reject,
       ProfileInventorySnapshot{.inventoryGeneration = 1}, validator, {}, {});
@@ -2070,6 +2077,19 @@ void testLiveSourceImportPublishesOnlyIntoDocumentsSkins() {
       "the imported package is available from its visible source root");
   expect(!fs::exists(roots.privateRevisions),
          "import completion leaves no private revision payload copy");
+  const auto preservesOrder = [](const SkinPackageCatalog &catalog) {
+    const auto snapshot = catalog.snapshot();
+    if (snapshot->entries.empty() || !snapshot->entries.front().metadata) return false;
+    const auto &metadata = *snapshot->entries.front().metadata;
+    return !metadata.categories.empty() && !metadata.files.empty() &&
+           metadata.categories.front().items == std::vector<std::string>{"Z", "A"} &&
+           metadata.files.front().choices == std::vector<std::string>{"Z.png", "A.png", "Random"};
+  };
+  expect(preservesOrder(catalog), "category and file choices retain author order after import");
+  SkinPackageCatalog reopened(roots.privateCatalog);
+  SkinPackageStore restarted(roots, reopened, aliases, profiles);
+  expect(restarted.recoverBeforeServiceStart().disposition == SkinRecoveryDisposition::Recovered &&
+             preservesOrder(reopened), "authored order survives catalog recovery");
 }
 
 void testLiveSourceStartupMigratesOnlyLegacyCatalogMetadata() {

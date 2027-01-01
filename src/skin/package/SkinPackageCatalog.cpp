@@ -440,12 +440,19 @@ bool uniqueBoundedStrings(std::vector<std::string> &values, std::size_t maximum,
   if (values.size() > maximum) {
     return false;
   }
+  if (!requireDigest) {
+    // Category items and file choices are displayed in author order.
+    std::set<std::string_view, std::less<>> seen;
+    return std::ranges::all_of(values, [&](const auto &value) {
+      return boundedText(value) && seen.insert(value).second;
+    });
+  }
   std::ranges::sort(values);
   if (std::ranges::adjacent_find(values) != values.end()) {
     return false;
   }
   return std::ranges::all_of(values, [&](const std::string &value) {
-    return boundedText(value) && (!requireDigest || lowercaseSha256(value));
+    return lowercaseSha256(value);
   });
 }
 
