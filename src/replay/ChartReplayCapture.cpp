@@ -67,12 +67,14 @@ captureChartReplayPersistenceAttempt(const ChartReplayCapture &capture,
         .playback = {.setup = std::move(*setup),
                      .input = *capture.acceptedInput,
                      .touchSamples = capture.touchSamples,
-                     .laneCoverEvents = capture.laneCoverEvents},
+                     .laneCoverEvents = capture.laneCoverEvents,
+                     .judgementTimeline = capture.judgementTimeline},
         .timeBounds = capture.timeBounds,
     };
     document.timeBounds = replayCaptureTimeBounds(
         document.timeBounds, document.playback.input,
         document.playback.touchSamples, document.playback.laneCoverEvents);
+    finalizeLocalJudgementTimeline(document.playback, document.timeBounds);
     attempt.replay = std::move(document);
     return attempt;
   } catch (...) {

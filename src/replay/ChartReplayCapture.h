@@ -12,6 +12,7 @@ struct ChartReplayCapture {
   result_persistence::ModernChartResult result;
   LocalReplaySetupFacts setupFacts;
   std::optional<std::vector<InputTransition>> acceptedInput;
+  std::optional<ReplayJudgementTimeline> judgementTimeline;
   std::vector<ReplayTouchSample> touchSamples;
   std::vector<ReplayLaneCoverEvent> laneCoverEvents;
   ReplayTimeBounds timeBounds;

@@ -200,6 +200,12 @@ struct ReplayPlaybackValidation {
     std::span<const ReplayTouchSample> touchSamples,
     std::span<const ReplayLaneCoverEvent> laneCoverEvents) noexcept;
 
+// Only for new local recordings. If the optional timing evidence cannot
+// accompany the normalized controls, retain the original input-only replay.
+void finalizeLocalJudgementTimeline(
+    ReplayPlaybackData &data, ReplayTimeBounds &bounds,
+    std::size_t remainingUpdates = kReplayLimits.maxJudgementUpdates);
+
 // Realtime touch and lane-cover producers can be observed on different
 // threads. Arrival order is not a playback validity fact, so normalize it at
 // the local capture boundary while the decoder remains strict for BRD files.

@@ -213,6 +213,23 @@ void testRawCaptureDropsOnlyReplayAttachment() {
              accepted->result.stages.front().score.longNoteMode == 0,
          "course no-LN score buckets retain the actual stage setup mode");
 
+  auto timed = capture;
+  auto &first = *timed.stages.front().playback;
+  first.input.front().lr2UpdateIndex = 1;
+  first.input.back().lr2UpdateIndex = 2;
+  first.judgementTimeline = replay::ReplayJudgementTimeline{
+      .activationSongTimeMicros = 0, .lr2Updates = {0, 1, 5'000'001}};
+  const auto retained = replay::captureCourseReplayAttempt(timed, diagnostic);
+  expect(retained && retained->result == *result && retained->replay &&
+             retained->replay->playback.stages.front() == first &&
+             retained->replay->timeBounds.front() == replay::ReplayTimeBounds{5'000'001, false} &&
+             retained->replay->timeBounds.back() == capture.stages.back().timeBounds,
+         "observed clocks are local to their course stage and preserve the saved result");
+  replay::finalizeLocalJudgementTimeline(first, timed.stages.front().timeBounds, 2);
+  expect(first == *capture.stages.front().playback &&
+             timed.stages.front().timeBounds == capture.stages.front().timeBounds,
+         "a course timing budget exhausted by earlier stages preserves raw input");
+
   capture.stages[0].timeBounds = {.completionSongTimeMicros = 0};
   const auto acceptedAfterLateInput =
       replay::captureCourseReplayAttempt(capture, diagnostic);

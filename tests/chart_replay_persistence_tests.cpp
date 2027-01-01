@@ -190,6 +190,25 @@ void testCompletionCaptureBuildsIndependentResultSnapshotAndReplay() {
                  capture.laneCoverEvents,
          "completion captures compact result, IR snapshot, and raw BRD facts");
 
+  auto timed = capture;
+  timed.judgementTimeline = ReplayJudgementTimeline{
+      .activationSongTimeMicros = 0, .lr2Updates = {-1'000, 1'000, 5'000'001}};
+  timed.acceptedInput->front().lr2UpdateIndex = 1;
+  timed.acceptedInput->back().lr2UpdateIndex = 2;
+  const auto timedCapture = captureChartReplayPersistenceAttempt(timed, diagnostic);
+  expect(timedCapture && timedCapture->replay && captured &&
+             timedCapture->irSnapshot == captured->irSnapshot &&
+             timedCapture->result == completed &&
+             timedCapture->replay->playback.judgementTimeline == timed.judgementTimeline &&
+             timedCapture->replay->timeBounds == ReplayTimeBounds{5'000'001, false},
+         "supplemental clock evidence extends completion without changing result or IR facts");
+  timed.timeBounds.aborted = true;
+  const auto aborted = captureChartReplayPersistenceAttempt(timed, diagnostic);
+  expect(aborted && aborted->replay && !aborted->replay->playback.judgementTimeline &&
+             aborted->replay->playback.input == *capture.acceptedInput &&
+             aborted->replay->timeBounds == timed.timeBounds,
+         "an update beyond a signed abort falls back to unmodified raw controls");
+
   capture.timeBounds = {.completionSongTimeMicros = 500};
   const auto capturedAfterLateInput =
       captureChartReplayPersistenceAttempt(capture, diagnostic);

@@ -273,6 +273,26 @@ ReplayTimeBounds replayCaptureTimeBounds(
   return observed;
 }
 
+void finalizeLocalJudgementTimeline(ReplayPlaybackData &data, ReplayTimeBounds &bounds,
+                                    std::size_t remainingUpdates) {
+  if (!data.judgementTimeline) return;
+  auto timed = bounds;
+  const auto &updates = data.judgementTimeline->lr2Updates;
+  if (bounds.valid() && updates.size() <= remainingUpdates) {
+    timed.aborted = bounds.aborted.value_or(false);
+    if (!*timed.aborted && !updates.empty()) {
+      timed.completionSongTimeMicros = std::max(
+          timed.completionSongTimeMicros, *std::ranges::max_element(updates));
+    }
+    if (validJudgementTimeline(data, ReplaySetupSource::LocalCapture, timed, kReplayLimits)) {
+      bounds = timed;
+      return;
+    }
+  }
+  data.judgementTimeline.reset();
+  for (auto &edge : data.input) edge.lr2UpdateIndex = 0;
+}
+
 bool normalizeLocalReplayAuxiliaryStreams(
     std::vector<ReplayTouchSample> &touchSamples,
     std::vector<ReplayLaneCoverEvent> &laneCoverEvents,

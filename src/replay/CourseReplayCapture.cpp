@@ -43,6 +43,7 @@ captureCourseReplayAttempt(const CourseReplayCapture &capture,
     document.playback.stages.reserve(capture.stages.size());
     document.playback.restMicrosAfterStage.reserve(capture.stages.size());
     document.timeBounds.reserve(capture.stages.size());
+    std::size_t remainingUpdates = kReplayLimits.maxJudgementUpdates;
     for (std::size_t index = 0; index < capture.stages.size(); ++index) {
       const auto &raw = capture.stages[index];
       if (!raw.playback.has_value()) {
@@ -51,13 +52,16 @@ captureCourseReplayAttempt(const CourseReplayCapture &capture,
                              std::to_string(index + 1));
         return attempt;
       }
-      const ReplayTimeBounds timeBounds = replayCaptureTimeBounds(
+      ReplayTimeBounds timeBounds = replayCaptureTimeBounds(
           raw.timeBounds, raw.playback->input, raw.playback->touchSamples,
           raw.playback->laneCoverEvents);
       attempt.pathInput.hasUndefinedLongNotes =
           attempt.pathInput.hasUndefinedLongNotes ||
           raw.playback->setup.hasUndefinedLongNotes;
       document.playback.stages.push_back(*raw.playback);
+      auto &stage = document.playback.stages.back();
+      finalizeLocalJudgementTimeline(stage, timeBounds, remainingUpdates);
+      if (stage.judgementTimeline) remainingUpdates -= stage.judgementTimeline->lr2Updates.size();
       document.playback.restMicrosAfterStage.push_back(
           raw.restMicrosAfterStage);
       document.timeBounds.push_back(timeBounds);
