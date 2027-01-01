@@ -78,6 +78,13 @@ VERSION="$(plist_raw CFBundleShortVersionString)"
 [ "${VERSION}" = "${EXPECTED_VERSION}" ] || \
   fail "version must be ${EXPECTED_VERSION}, found ${VERSION:-missing}"
 
+BUILD_NUMBER="$(plist_raw CFBundleVersion)"
+[[ "${BUILD_NUMBER}" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "CFBundleVersion is missing or invalid"
+if [ -n "${ASOBMASHOW_EXPECTED_BUILD_NUMBER:-}" ]; then
+  [ "${BUILD_NUMBER}" = "${ASOBMASHOW_EXPECTED_BUILD_NUMBER}" ] || \
+    fail "CFBundleVersion does not match expected build number"
+fi
+
 MINIMUM_OS="$(plist_raw MinimumOSVersion)"
 [ "${MINIMUM_OS}" = "${EXPECTED_MIN_OS}" ] || \
   fail "minimum OS must be ${EXPECTED_MIN_OS}, found ${MINIMUM_OS:-missing}"
@@ -242,7 +249,10 @@ for binary in "${BINARIES[@]}"; do
   [ -z "${binary_local_rpath}" ] || \
     fail "local build dependency path is embedded: ${binary_local_rpath}"
 
+  dependencies="$(otool -L "${binary}" | awk 'NR > 1 && NF { print $1 }')" || \
+    fail "unable to inspect dependencies: ${binary}"
   while IFS= read -r dependency; do
+    [ -n "${dependency}" ] || continue
     case "${dependency}" in
       /System/Library/*|/usr/lib/*)
         ;;
@@ -268,7 +278,7 @@ for binary in "${BINARIES[@]}"; do
         fail "unsupported dependency path: ${dependency}"
         ;;
     esac
-  done < <(otool -L "${binary}" | tail -n +2 | awk '{ print $1 }')
+  done <<< "${dependencies}"
 done
 
 UNWANTED="$(find "${APP_PATH}" \( \

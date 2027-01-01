@@ -8,6 +8,11 @@ import unittest
 import zipfile
 from pathlib import Path
 
+if __package__:
+    from .apple_artifact_dependency_fixture import check_dependency_inspection
+else:
+    from apple_artifact_dependency_fixture import check_dependency_inspection
+
 
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / "scripts/ios_artifact_audit.sh"
@@ -267,6 +272,7 @@ class IOSArtifactAuditTests(unittest.TestCase):
     def run_audit(self, artifact: Path, *arguments: str):
         environment = {
             **os.environ,
+            "ASOBMASHOW_EXPECTED_BUILD_NUMBER": "1",
             "ASOBMASHOW_EXPECTED_BUILD_COMMIT": BUILD_COMMIT,
             "ASOBMASHOW_EXPECTED_BUILD_CONFIGURATION": BUILD_CONFIGURATION,
             "ASOBMASHOW_EXPECTED_SOURCE_CLEAN": BUILD_SOURCE_CLEAN,
@@ -305,6 +311,11 @@ class IOSArtifactAuditTests(unittest.TestCase):
             self.assertNotEqual(0, result.returncode)
             self.assertIn("compiled build identity", result.stderr.lower())
 
+    def test_dependency_tool_failures_are_fatal_for_each_binary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = self.make_app(Path(temp))
+            check_dependency_inspection(self, app, app / "Fixture", app / "Frameworks")
+
     def mutate_plist(self, app: Path, key: str, value) -> None:
         plist_path = app / "Info.plist"
         with plist_path.open("rb") as handle:
@@ -312,6 +323,22 @@ class IOSArtifactAuditTests(unittest.TestCase):
         info[key] = value
         with plist_path.open("wb") as handle:
             plistlib.dump(info, handle)
+
+    def test_missing_or_wrong_build_number_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = self.make_app(Path(temp))
+            plist = app / "Info.plist"
+            info = plistlib.loads(plist.read_bytes())
+            for number in ("2", None):
+                with self.subTest(number=number):
+                    if number is None:
+                        del info["CFBundleVersion"]
+                    else:
+                        info["CFBundleVersion"] = number
+                    plist.write_bytes(plistlib.dumps(info))
+                    result = self.run_audit(app)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("CFBundleVersion", result.stderr)
 
     def test_valid_unsigned_app_passes_without_privacy_manifest(self):
         with tempfile.TemporaryDirectory() as temp:

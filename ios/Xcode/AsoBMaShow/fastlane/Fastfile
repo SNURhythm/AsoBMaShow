@@ -107,10 +107,11 @@ def build_identity_xcargs(xcargs, identity)
     "ASOBMASHOW_SOURCE_CLEAN=#{identity.fetch(:source_clean)}"
 end
 
-def audit_distribution_artifact(artifact, identity)
+def audit_distribution_artifact(artifact, identity, build_number)
   audit = File.expand_path("../../../../scripts/ios_artifact_audit.sh", __dir__)
   UI.user_error!("iOS artifact audit script is not executable") unless File.executable?(audit)
   sh(
+    "ASOBMASHOW_EXPECTED_BUILD_NUMBER=#{Shellwords.escape(build_number.to_s)} " \
     "ASOBMASHOW_EXPECTED_BUILD_COMMIT=#{Shellwords.escape(identity.fetch(:commit))} " \
     "ASOBMASHOW_EXPECTED_BUILD_CONFIGURATION=Release " \
     "ASOBMASHOW_EXPECTED_SOURCE_CLEAN=#{Shellwords.escape(identity.fetch(:source_clean))} " \
@@ -181,7 +182,7 @@ platform :ios do
     temporary_fix_ios_post_build
     ipa_location = lane_context[SharedValues::IPA_OUTPUT_PATH].to_s.strip
     UI.user_error!("Firebase build did not produce an IPA") if ipa_location.empty?
-    audit_distribution_artifact(ipa_location, identity)
+    audit_distribution_artifact(ipa_location, identity, build_number)
 
     firebase_options = firebase_option_env
     firebase_app_distribution(
@@ -227,7 +228,7 @@ platform :ios do
     temporary_fix_ios_post_build
     ipa_location = lane_context[SharedValues::IPA_OUTPUT_PATH].to_s.strip
     UI.user_error!("TestFlight build did not produce an IPA") if ipa_location.empty?
-    audit_distribution_artifact(ipa_location, identity)
+    audit_distribution_artifact(ipa_location, identity, build_number)
     upload_to_testflight
   end
 end

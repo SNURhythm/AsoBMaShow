@@ -53,6 +53,8 @@ def build_app(**options)
     code_sign_identity: "Apple Distribution: Fixture"
   }
   raise "Signing must only configure the app's Release target: #{@signing}" unless @signing == expected
+  @build_number = @matched_type == "appstore" ? "2" : "123"
+  raise "Wrong archive build number" unless options[:xcargs].include?("CURRENT_PROJECT_VERSION=#{@build_number} ")
   raise "Archive configuration must be explicit" unless options[:configuration] == "Release"
   raise "TestFlight clean behavior changed" unless options[:clean] == (@matched_type == "appstore")
   raise "Do not override framework profiles globally" if options[:xcargs].include?("PROVISIONING_PROFILE")
@@ -85,8 +87,12 @@ def firebase_derived_data_path
   "/fixture-derived-data"
 end
 
-def audit_distribution_artifact(*)
+def sh(command)
+  raise "Expected a signed artifact audit" unless command.include?("ios_artifact_audit.sh --require-signature /fixture.ipa")
+  raise "Audit must verify the allocated build number" unless command.include?("ASOBMASHOW_EXPECTED_BUILD_NUMBER=#{@build_number} ")
 end
+
+ENV["GITHUB_RUN_NUMBER"] = "123"
 
 ENV["GITHUB_ACTIONS"] = "true"
 ENV["GITHUB_BASE_REF"] = "develop"

@@ -7,6 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .apple_artifact_dependency_fixture import check_dependency_inspection
+else:
+    from apple_artifact_dependency_fixture import check_dependency_inspection
+
 
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / "scripts/macos_artifact_audit.sh"
@@ -91,6 +96,11 @@ class MacOSArtifactAuditTests(unittest.TestCase):
             text=True,
             capture_output=True,
         )
+
+    def test_dependency_tool_failures_are_fatal_for_each_binary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = self.make_app(Path(temp))
+            check_dependency_inspection(self, app, app / "Contents/MacOS/AsoBMaShow", app / "Contents/Frameworks")
 
     def mutate_plist(self, app: Path, key: str, value) -> None:
         plist_path = app / "Contents/Info.plist"

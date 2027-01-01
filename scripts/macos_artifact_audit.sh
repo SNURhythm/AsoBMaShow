@@ -132,13 +132,17 @@ for binary in "${BINARIES[@]}"; do
   [ "${BINARY_MIN_OS}" = "${EXPECTED_MIN_OS}" ] || \
     fail "binary minimum OS must be ${EXPECTED_MIN_OS}: ${binary} (${BINARY_MIN_OS:-missing})"
 
-  LOCAL_RPATH="$(otool -l "${binary}" | awk '
+  load_commands="$(otool -l "${binary}")" || fail "unable to inspect load commands: ${binary}"
+  LOCAL_RPATH="$(printf '%s\n' "${load_commands}" | awk '
     $1 == "cmd" && $2 == "LC_RPATH" { active = 1; next }
     active && $1 == "path" { print $2; active = 0 }
   ' | grep -E '^(/opt/homebrew|/usr/local|/Users/)' | head -n 1 || true)"
   [ -z "${LOCAL_RPATH}" ] || fail "local build rpath is embedded: ${LOCAL_RPATH}"
 
+  dependencies="$(otool -L "${binary}" | awk 'NR > 1 && NF { print $1 }')" || \
+    fail "unable to inspect dependencies: ${binary}"
   while IFS= read -r dependency; do
+    [ -n "${dependency}" ] || continue
     case "${dependency}" in
       /System/Library/*|/usr/lib/*)
         ;;
@@ -164,7 +168,7 @@ for binary in "${BINARIES[@]}"; do
         fail "unsupported dependency path: ${dependency}"
         ;;
     esac
-  done < <(otool -L "${binary}" | tail -n +2 | awk '{ print $1 }')
+  done <<< "${dependencies}"
 done
 
 UNWANTED="$(find "${APP_PATH}" \( \
