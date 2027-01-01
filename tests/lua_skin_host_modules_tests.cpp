@@ -339,6 +339,10 @@ assert(path == "skin/HostContract/skin/parts/frame/red/panel.png")
 assert(not path:find("HOST_ROOT_MUST_NOT_LEAK", 1, true))
 local full_filename = skin_config.get_path("parts/background/*.png")
 assert(full_filename == "skin/HostContract/skin/parts/background/bg.png")
+assert(skin_config.get_path("parts/theme/bg-*.png") ==
+       "skin/HostContract/skin/parts/theme/bg-red.png")
+assert(skin_config.get_path("parts/legacy/bg-*.png") ==
+       "skin/HostContract/skin/parts/legacy/bg-bg-red.png")
 local ordinary = skin_config.get_path("parts/static/logo.png")
 assert(ordinary == "skin/HostContract/skin/parts/static/logo.png")
 return {}
@@ -1121,8 +1125,14 @@ void testGetPathUsesBeatorajaEntryParentPaths() {
   }
   expect(harness->runtime->loadHeader().value.has_value(),
          "get_path fixture loads its header");
-  const auto configured =
-      harness->runtime->loadConfigured(happyConfiguration());
+  auto configuration = happyConfiguration();
+  configuration.orderedFiles.push_back(
+      {.name = "Theme", .pattern = "parts/theme/bg-*.png",
+       .selectedValue = "bg-red.png", .choices = {"bg-red.png", "bg-bg-red.png"}});
+  configuration.orderedFiles.push_back(
+      {.name = "Legacy", .pattern = "parts/legacy/bg-*.png",
+       .selectedValue = "bg-red.png", .choices = {"bg-bg-red.png"}});
+  const auto configured = harness->runtime->loadConfigured(configuration);
   expect(configured.value.has_value() && !configured.failure,
          "get_path substitutes the selected value at '*' while preserving "
          "the authored suffix and returns Beatoraja's entry-parent paths");

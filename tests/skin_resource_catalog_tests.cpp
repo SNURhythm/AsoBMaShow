@@ -1302,6 +1302,7 @@ void testWildcardImagesResolveListedPathsOnlyOnce() {
                     "tests/fixtures/beatoraja_skin/resources/fixture.png",
                 source / "entry/background/a.png");
   fs::copy_file(source / "entry/background/a.png", source / "entry/a.png");
+  fs::copy_file(source / "entry/background/a.png", source / "entry/background/bg-red.png");
   const auto package = *skin::normalizePackageId("WildcardImages").package;
   const auto entry = *skin::normalizeEntryPath(package, "entry/play.luaskin").entry;
   skin::SkinStorageRoots roots{
@@ -1326,13 +1327,14 @@ void testWildcardImagesResolveListedPathsOnlyOnce() {
         {.revision = lease->readView(), .entry = entry, .storageRoots = roots});
     expect(files.fileSystem != nullptr, "wildcard image filesystem opens");
     if (!files.fileSystem) continue;
-    for (const std::string pattern : {"background/*.png", "*.png"}) {
+    for (const std::string pattern : {"background/*.png", "*.png", "background/bg-*.png"}) {
       const auto model = singleImageModel(pattern);
       for (const bool configured : {false, true}) {
         skin::BeatorajaSkinConfiguration configuration;
         if (configured) {
           configuration.orderedFiles.push_back(
-              {.pattern = pattern, .selectedValue = "a.png"});
+              {.pattern = pattern,
+               .selectedValue = pattern.find("bg-") != std::string::npos ? "bg-red.png" : "a.png"});
         }
         skin::SkinResourcePreparationService service;
         const auto validated = service.validateResources(

@@ -1,4 +1,5 @@
 #include "LuaSkinHostModules.h"
+#include "SkinFileChoice.h"
 #include "LuaJValueCoercion.h"
 
 #include "../LuaGameplaySkinFeature.h"
@@ -384,13 +385,8 @@ bool LuaSkinHostModulesImpl::resolveConfiguredPath(
       if (!imagePath.starts_with(file.pattern)) {
         continue;
       }
-      const std::size_t wildcard = imagePath.rfind('*');
-      std::string result = imagePath;
-      if (wildcard != std::string::npos) {
-        result.erase(wildcard);
-        result.append(file.selectedValue);
-        result.append(imagePath.substr(file.pattern.size()));
-      }
+      std::string result = substituteSkinFileChoice(
+          imagePath, file.pattern, file.selectedValue, file.choices).value_or(imagePath);
       while (result.size() > configurationPathPrefix.size() + 1 &&
              result.ends_with('/')) {
         result.pop_back();

@@ -1,4 +1,5 @@
 #include "SkinResourceCatalog.h"
+#include "SkinFileChoice.h"
 
 #include "../../ArchiveFile.h"
 #include "SkinTextAtlas.h"
@@ -209,22 +210,11 @@ ConfiguredResourcePath applyConfiguredFileSelection(
       authored.size() < match->pattern.size()) {
     return {.error="configured resource pattern is invalid"};
   }
-  const std::size_t suffixSize = authored.size() - match->pattern.size();
-  const std::size_t maximumPathBytes = skinResourceLimit(
-      safetyPolicy, SkinPackagePolicy::maxPathBytes);
-  if (wildcard > maximumPathBytes ||
-      match->selectedValue.size() >
-          maximumPathBytes - wildcard ||
-      suffixSize > maximumPathBytes - wildcard -
-                       match->selectedValue.size()) {
-    return {.error="configured resource path exceeds host limits"};
-  }
-  std::string selected;
-  selected.reserve(wildcard + match->selectedValue.size() + suffixSize);
-  selected.append(authored, 0, wildcard);
-  selected.append(match->selectedValue);
-  selected.append(authored, match->pattern.size(), suffixSize);
-  return {.path=std::move(selected)};
+  auto selected = substituteSkinFileChoice(
+      authored, match->pattern, match->selectedValue, match->choices,
+      skinResourceLimit(safetyPolicy, SkinPackagePolicy::maxPathBytes));
+  if (!selected) return {.error="configured resource path exceeds host limits"};
+  return {.path = std::move(selected)};
 }
 
 CollectedResourceUses collectResourceUses(

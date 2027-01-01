@@ -1,4 +1,5 @@
 #include "SkinMovieCatalog.h"
+#include "SkinFileChoice.h"
 
 #include "SkinDestinationEvaluator.h"
 #include "../../rendering/RenderPlan.h"
@@ -111,20 +112,10 @@ ConfiguredMoviePath configuredMoviePath(
       authored.size() < match->pattern.size()) {
     return {};
   }
-  const std::size_t suffixSize = authored.size() - match->pattern.size();
-  const std::size_t maximumPathBytes = skinResourceLimit(
-      safetyPolicy, SkinPackagePolicy::maxPathBytes);
-  if (wildcard > maximumPathBytes ||
-      match->selectedValue.size() > maximumPathBytes - wildcard ||
-      suffixSize >
-          maximumPathBytes - wildcard - match->selectedValue.size()) {
-    return {};
-  }
-  std::string selected;
-  selected.reserve(wildcard + match->selectedValue.size() + suffixSize);
-  selected.append(authored, 0, wildcard);
-  selected.append(match->selectedValue);
-  selected.append(authored, match->pattern.size(), suffixSize);
+  auto selected = substituteSkinFileChoice(
+      authored, match->pattern, match->selectedValue, match->choices,
+      skinResourceLimit(safetyPolicy, SkinPackagePolicy::maxPathBytes));
+  if (!selected) return {};
   return {.path = std::move(selected)};
 }
 

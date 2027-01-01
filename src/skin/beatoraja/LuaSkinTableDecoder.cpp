@@ -11,6 +11,7 @@
 #include "LuaSkinRuntime.h"
 #include "NumericGlyphAtlas.h"
 #include "SkinGaugeNodeExpansion.h"
+#include "SkinFileChoice.h"
 #include "SkinCoverNormalization.h"
 #include "SkinJudgeNormalization.h"
 #include "SkinJudgeNumberNormalization.h"
@@ -794,14 +795,6 @@ std::string stemOf(std::string_view filename) {
   const std::size_t dot = filename.rfind('.');
   return std::string(dot == std::string_view::npos ? filename
                                                    : filename.substr(0, dot));
-}
-
-std::string substitutePattern(std::string_view pattern,
-                              std::string_view selected) {
-  const std::size_t star = pattern.find('*');
-  std::string result(pattern.substr(0, star));
-  result.append(selected);
-  return result;
 }
 
 std::string chooseRandomFile(const std::vector<std::string> &choices) {
@@ -5907,10 +5900,11 @@ reconcileSkinConfiguration(const BeatorajaSkinHeader &header,
           if (!matchesFilePattern(file.pattern, filename)) {
             continue;
           }
-          const std::string candidate =
-              substitutePattern(file.pattern, filename);
+          const auto candidate =
+              substituteSkinFileChoice(file.pattern, file.pattern, filename);
+          if (!candidate) continue;
           const auto resolved =
-              fileSystem.resolveResourceCandidates(candidate, candidate);
+              fileSystem.resolveResourceCandidates(*candidate, *candidate);
           if (resolved.normalizedVirtualPath) {
             choices.push_back(filename);
           }
