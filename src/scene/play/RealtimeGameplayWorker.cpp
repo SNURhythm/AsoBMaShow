@@ -811,14 +811,16 @@ bool RealtimeGameplayWorker::processGameplayInput(
 
   const int compensateLane =
       input.compensateLane >= 0 ? input.compensateLane : input.lane;
-  const NoteId preview =
-      preparationInput
-          ? simulation_.previewPreparationPressSoundNote(
-                input.lane, compensateLane, context)
-          : (scratchKey ? simulation_.previewScratchPressSoundNote(input.lane, context)
-                        : simulation_.previewPressSoundNote(input.lane, compensateLane, context));
+  NoteId preview = kInvalidNoteId;
+  if (config_.inputTriggeredKeysounds) {
+    preview = preparationInput
+                  ? simulation_.previewPreparationPressSoundNote(
+                        input.lane, compensateLane, context)
+                  : scratchKey ? simulation_.previewScratchPressSoundNote(input.lane, context)
+                               : simulation_.previewPressSoundNote(input.lane, compensateLane, context);
+  }
   const bool requiresSound =
-      config_.inputTriggeredKeysounds && preview != kInvalidNoteId &&
+      preview != kInvalidNoteId &&
       definition_.keysoundSource(preview).wav !=
           bms_parser::Parser::NoWav;
   RealtimeGameplayAudioReservation reservation;

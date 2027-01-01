@@ -144,12 +144,14 @@ GameplaySimulation::GameplaySimulation(const GameplayDefinition &definition,
   std::ranges::stable_sort(atTimingNoteIds_, {}, [&](NoteId id) {
     return atTimingDeadline(definition_.note(id));
   });
-  latePoorNoteIds_.assign(chronological.begin(), chronological.end());
-  std::ranges::stable_sort(latePoorNoteIds_, {}, [&](NoteId id) {
-    const auto &note = definition_.note(id);
-    return chart_timing::add(note.timingMicros, config_.judge.automaticPoorLateMicros(
-        note.scratchLane ? NoteJudgeRole::Scratch : NoteJudgeRole::Normal));
-  });
+  if (config_.judge.rules().ruleset != GameplayRuleset::LR2) {
+    latePoorNoteIds_.assign(chronological.begin(), chronological.end());
+    std::ranges::stable_sort(latePoorNoteIds_, {}, [&](NoteId id) {
+      const auto &note = definition_.note(id);
+      return chart_timing::add(note.timingMicros, config_.judge.automaticPoorLateMicros(
+          note.scratchLane ? NoteJudgeRole::Scratch : NoteJudgeRole::Normal));
+    });
+  }
   laneStates_.reserve(definition.lanes().size());
   updateInputStates_.reserve(definition.lanes().size());
   for (const auto &lane : definition.lanes()) {
@@ -676,6 +678,13 @@ void GameplaySimulation::initializeAt(std::int64_t startMicros) {
         note.pairId != kInvalidNoteId) {
       markMissed(note.pairId, startMicros, true);
     }
+  }
+  for (auto &lane : laneStates_) {
+    const auto ids = definition_.laneNotes(lane.lane);
+    const auto first = std::ranges::lower_bound(ids, startMicros, {}, [&](NoteId id) {
+      return definition_.note(id).timingMicros;
+    });
+    lane.cursor = lane.missCursor = static_cast<std::size_t>(first - ids.begin());
   }
   while (atTimingCursor_ < atTimingNoteIds_.size() &&
          definition_.note(atTimingNoteIds_[atTimingCursor_]).timingMicros <

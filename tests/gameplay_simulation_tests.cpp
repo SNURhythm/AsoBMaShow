@@ -3564,6 +3564,36 @@ void testLr2ChargeAndHellChargeCommitHeadAndTailSeparately() {
   }
 }
 
+void testPracticeSeekSkipsExcludedLanePrefix() {
+  bms_parser::Chart chart;
+  chart.Meta.KeyMode = 7;
+  constexpr int prefix = 1000;
+  chart.Meta.TotalNotes = prefix + 1;
+  auto *measure = new bms_parser::Measure();
+  chart.Measures.push_back(measure);
+  for (int i = 0; i < prefix; ++i)
+    addTimeline(*measure, i * 50'000)->SetNote(1, new bms_parser::Note(1));
+  constexpr auto start = prefix * 50'000 + 1'000'000;
+  addTimeline(*measure, start)->SetNote(1, new bms_parser::Note(2));
+  const auto definition = gameplay::buildGameplayDefinition(chart, 1);
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    gameplay::GameplaySimulation simulation(definition, {
+        .judge = gameplay::CompiledGameplayJudge::from(
+            gameplay::compileGameplayJudgeRules(ruleset, 2)),
+        .allowedNoteRange = gameplay::GameplayTimeRange{start, start + 1'000'000}});
+    simulation.advanceTo(start, start);
+    require(simulation.lastAdvanceStats().notesExamined <= 2,
+            "automatic misses skip pre-practice notes");
+    require(simulation.previewPressSoundNote(1, 1, {.songTimeMicros = start}) == prefix &&
+                simulation.lastSearchStats().notesExamined <= 2,
+            "first preview finds the note at the seek boundary without scanning previous notes");
+    simulation.pressLane(1, {.songTimeMicros = start});
+    require(simulation.snapshot().score == 2 &&
+                simulation.lastSearchStats().notesExamined <= 2,
+            "first practice press preserves its judgment");
+  }
+}
+
 void testGaugeGraphUsesPreJudgementSamplesAcrossSeek() {
   bms_parser::Chart chart;
   chart.Meta.KeyMode = 7;
@@ -4012,6 +4042,7 @@ int main(int argc, char **argv) {
   testLr2ScratchCandidatesUseScratchTimingEdges();
   testLr2ClassicBadReleaseReportsReleaseTiming();
   testLr2ChargeAndHellChargeCommitHeadAndTailSeparately();
+  testPracticeSeekSkipsExcludedLanePrefix();
   testGaugeGraphUsesPreJudgementSamplesAcrossSeek();
   testLr2AutoplayStartsAndDelayedUpdates();
   testLr2AutoplayAndReplayStyleLongNoteSequences();
