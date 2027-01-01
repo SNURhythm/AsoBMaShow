@@ -2140,25 +2140,32 @@ return skin
       return;
     }
     std::vector<std::string> importedPaths;
-    std::size_t selectable = 0;
+    std::vector<std::string> selectablePaths;
     std::size_t unavailable = 0;
     GameplaySkinValidator validator(resources_);
     for (const auto &entry : imported.prepared->entries()) {
       importedPaths.push_back(entry.packageRelativePath);
       const auto validation = validator.validate(
           imported.prepared->readView(), entry, nullptr, {});
-      selectable += validation.disposition ==
-                    SkinValidationDisposition::SelectableGameplay;
+      if (validation.disposition == SkinValidationDisposition::SelectableGameplay) {
+        selectablePaths.push_back(entry.packageRelativePath);
+      }
+      if (entry.packageRelativePath == "select/select.lr2skin") {
+        expect(validation.disposition == SkinValidationDisposition::UnavailableType &&
+                   hasDiagnostic(validation.diagnostics, "skin.music_select.lua_required"),
+               "the LR2 music-select document is retained with the runtime format limit");
+      }
       unavailable += validation.disposition ==
                      SkinValidationDisposition::UnavailableType;
     }
     std::ranges::sort(importedPaths);
+    std::ranges::sort(selectablePaths);
 #if defined(_WIN32)
     // Windows' CP932 converter substitutes malformed sequences. Keep this
     // compatibility behavior rather than rejecting otherwise loadable skins.
-    constexpr std::size_t expectedUnavailable = 2;
+    constexpr std::size_t expectedUnavailable = 3;
 #else
-    constexpr std::size_t expectedUnavailable = 1;
+    constexpr std::size_t expectedUnavailable = 2;
 #endif
     expect(importedPaths ==
                std::vector<std::string>{"config/settings.json",
@@ -2175,7 +2182,13 @@ return skin
                                         "skin/skipped.lr2skin",
                                         "skin/unavailable-builtin-graphs.lr2skin",
                                         "skin/unsafe.lr2skin"} &&
-               selectable == 11 && unavailable == expectedUnavailable,
+               selectablePaths == std::vector<std::string>{
+                   "skin/builtin-graphs.lr2skin", "skin/commented.json",
+                   "skin/malformed-setoption.lr2skin", "skin/option-state.lr2skin",
+                   "skin/parity.json", "skin/parity.lr2skin", "skin/parity.luaskin",
+                   "skin/recoverable.lr2skin", "skin/skipped.lr2skin",
+                   "skin/unavailable-builtin-graphs.lr2skin"} &&
+               unavailable == expectedUnavailable,
            "header admission keeps gameplay and recoverable LR2 entries "
            "selectable while fatal documents remain invalid");
 
