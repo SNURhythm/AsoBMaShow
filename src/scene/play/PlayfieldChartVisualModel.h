@@ -12,6 +12,10 @@
 #include <string_view>
 #include <vector>
 
+namespace gameplay_hispeed {
+struct ChartBpmSummary;
+}
+
 namespace bms_parser {
 class Chart;
 class ChartMeta;
@@ -210,7 +214,8 @@ struct PlayfieldChartVisualModel {
 [[nodiscard]] PlayfieldChartVisualModel
 buildPlayfieldChartVisualModel(const bms_parser::Chart &chart,
                                int longNoteModeOverride,
-                               std::optional<double> effectiveGaugeTotal = std::nullopt);
+                               std::optional<double> effectiveGaugeTotal = std::nullopt,
+                               gameplay_hispeed::ChartBpmSummary *initialBpm = nullptr);
 
 // LaneRenderer#getCurrentSpeed(), expressed against the immutable chart DTO.
 [[nodiscard]] double

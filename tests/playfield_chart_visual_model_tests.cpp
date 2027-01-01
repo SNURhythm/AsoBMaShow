@@ -1,4 +1,5 @@
 #include "scene/play/PlayfieldChartVisualModel.h"
+#include "scene/play/BeatorajaHiSpeed.h"
 #include "scene/play/GameplaySkinPracticeSongInformation.h"
 #include "graph_allocation_guard.h"
 #include "bms_parser.hpp"
@@ -183,6 +184,33 @@ bool testExactBeatorajaChartPropertyMetadata() {
         model.staticMetadata.playLevel != 7 ||
         model.staticMetadata.mainBpm != 180.0) {
       std::cerr << "exact playlevel/Java HashMap BPM-tie metadata failed\n";
+      return false;
+    }
+  }
+
+  for (bool separateMineSlots : {false, true}) {
+    bms_parser::Chart chart;
+    chart.Meta.KeyMode = 7;
+    chart.Meta.Bpm = 120.0;
+    auto *measure = new bms_parser::Measure();
+    auto *slow = appendTimeline(*measure, 0, 120.0);
+    slow->SetNote(0, new bms_parser::Note(1));
+    for (int lane : {1, 2}) {
+      auto *mine = new bms_parser::LandmineNote(10.0F);
+      if (separateMineSlots) slow->SetLandmineNote(lane, mine);
+      else slow->SetNote(lane, mine);
+    }
+    auto *fast = appendTimeline(*measure, 1'000'000, 180.0);
+    fast->SetNote(0, new bms_parser::Note(2));
+    fast->SetNote(1, new bms_parser::Note(3));
+    chart.Measures.push_back(measure);
+
+    gameplay_hispeed::ChartBpmSummary bpms;
+    const auto model = buildPlayfieldChartVisualModel(chart, 1, std::nullopt, &bpms);
+    const gameplay_hispeed::State speed({.mode = gameplay_hispeed::FixMode::Main}, bpms);
+    if (model.staticMetadata.mainBpm != 180.0 || bpms.main != 180.0 ||
+        std::abs(speed.hispeed() - 8.0 / 3.0) > 0.0001) {
+      std::cerr << "BMS and bmson mines must have zero MAIN weight\n";
       return false;
     }
   }

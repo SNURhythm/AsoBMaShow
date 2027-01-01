@@ -1,6 +1,7 @@
 #include "../../GameplayKeyMode.h"
 #include "../../ChartPlayability.h"
 #include "PlayfieldChartVisualModel.h"
+#include "BeatorajaMainBpm.h"
 #include "GameplayScrollGeometry.h"
 #include "GameplayScoreState.h"
 
@@ -9,7 +10,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
@@ -185,102 +185,6 @@ std::optional<int> javaParseInt(std::string_view value) {
     return std::numeric_limits<int>::min();
   }
   return -static_cast<int>(magnitude);
-}
-
-std::uint64_t javaDoubleBits(double value) {
-  if (std::isnan(value)) {
-    return UINT64_C(0x7ff8000000000000);
-  }
-  return std::bit_cast<std::uint64_t>(value);
-}
-
-std::uint32_t javaHashMapHash(double value) {
-  const std::uint64_t bits = javaDoubleBits(value);
-  const std::uint32_t hashCode = static_cast<std::uint32_t>(bits) ^
-                                 static_cast<std::uint32_t>(bits >> 32U);
-  return hashCode ^ (hashCode >> 16U);
-}
-
-int songInformationTimelineNoteCount(const bms_parser::TimeLine &timeline,
-                                     const bms_parser::Chart &chart,
-                                     int longNoteModeOverride) {
-  int count = 0;
-  for (const auto *note : timeline.Notes) {
-    if (note == nullptr) {
-      continue;
-    }
-    const auto *longNote = dynamic_cast<const bms_parser::LongNote *>(note);
-    if (longNote == nullptr) {
-      ++count;
-      continue;
-    }
-    const ChartLongNoteMode mode =
-        longNoteMode(*longNote, chart, longNoteModeOverride);
-    if (mode != ChartLongNoteMode::LN || !longNote->IsTail()) {
-      ++count;
-    }
-  }
-  return count;
-}
-
-double beatorajaMainBpm(const bms_parser::Chart &chart,
-                        int longNoteModeOverride) {
-  struct Entry {
-    std::uint64_t keyBits = 0;
-    double bpm = 0.0;
-    int noteCount = 0;
-    std::uint32_t hash = 0;
-  };
-  std::vector<Entry> entries;
-  std::unordered_map<std::uint64_t, std::size_t> entryIndexByBits;
-  for (const auto *measure : chart.Measures) {
-    if (measure == nullptr) {
-      continue;
-    }
-    for (const auto *timeline : measure->TimeLines) {
-      if (timeline == nullptr) {
-        continue;
-      }
-      const std::uint64_t bits = javaDoubleBits(timeline->Bpm);
-      const int noteCount = songInformationTimelineNoteCount(
-          *timeline, chart, longNoteModeOverride);
-      if (const auto found = entryIndexByBits.find(bits);
-          found != entryIndexByBits.end()) {
-        entries[found->second].noteCount += noteCount;
-      } else {
-        entryIndexByBits.emplace(bits, entries.size());
-        entries.push_back({.keyBits = bits,
-                           .bpm = timeline->Bpm,
-                           .noteCount = noteCount,
-                           .hash = javaHashMapHash(timeline->Bpm)});
-      }
-    }
-  }
-
-  std::size_t capacity = 16;
-  while (entries.size() > capacity - capacity / 4 &&
-         capacity <= (std::numeric_limits<std::size_t>::max() / 2)) {
-    capacity *= 2;
-  }
-  // Pinned SongInformation uses HashMap<Double, Integer> and a strict `>`
-  // winner. OpenJDK visits buckets in ascending order and preserves linked-bin
-  // insertion order across resize. The [120, 180] reference vector therefore
-  // visits [180, 120] and selects 180 on a tie. Java does not specify HashMap
-  // iteration order; this makes that observed behavior deterministic here.
-  std::stable_sort(entries.begin(), entries.end(),
-                   [capacity](const Entry &left, const Entry &right) {
-                     return (left.hash & (capacity - 1)) <
-                            (right.hash & (capacity - 1));
-                   });
-  int maximumCount = 0;
-  double mainBpm = 0.0;
-  for (const auto &entry : entries) {
-    if (entry.noteCount > maximumCount) {
-      maximumCount = entry.noteCount;
-      mainBpm = entry.bpm;
-    }
-  }
-  return mainBpm;
 }
 
 struct BeatorajaNoteCounts {
@@ -611,7 +515,8 @@ std::vector<std::string> PlayfieldChartVisualModel::runtimeStrings() const {
 PlayfieldChartVisualModel
 buildPlayfieldChartVisualModel(const bms_parser::Chart &chart,
                                int longNoteModeOverride,
-                               std::optional<double> effectiveGaugeTotal) {
+                               std::optional<double> effectiveGaugeTotal,
+                               gameplay_hispeed::ChartBpmSummary *initialBpm) {
   PlayfieldChartVisualModel result;
   result.chartMd5 = chart.Meta.MD5;
   result.chartSha256 = chart.Meta.SHA256;
@@ -650,12 +555,14 @@ buildPlayfieldChartVisualModel(const bms_parser::Chart &chart,
                             timeline->GetStopDuration() > 0.0;
                    });
       });
+  const auto bpm = gameplay_hispeed::calculateChartBpm(chart, longNoteModeOverride);
+  if (initialBpm) *initialBpm = bpm.hispeed;
   result.staticMetadata = {
       .difficulty = chart.Meta.Difficulty,
       .judgeRank = chart.Meta.Rank,
       .minimumBpm = chart.Meta.MinBpm,
       .maximumBpm = chart.Meta.MaxBpm,
-      .mainBpm = beatorajaMainBpm(chart, longNoteModeOverride),
+      .mainBpm = bpm.weightedMain,
       .durationMicros = chart.Meta.TotalLength,
       .authoredPlayLevel = chart.Meta.PlayLevelText,
       .playLevel = beatorajaParseInt(chart.Meta.PlayLevelText).value_or(0),

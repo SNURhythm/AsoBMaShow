@@ -3535,6 +3535,11 @@ void GamePlayScene::init() {
     playfieldHiddenRatio = covers.hiddenRatio;
   }
   playfieldChangeLiftTarget = true;
+  gameplay_hispeed::ChartBpmSummary initialBpm;
+  playfieldChartVisualModel =
+      buildPlayfieldChartVisualModel(*chart, options.longNoteMode,
+                                     rulesetPolicyBuild.policy->gauge.effectiveTotal,
+                                     &initialBpm);
   playfieldHispeedState.emplace(
       gameplay_hispeed::Settings{
           .mode = gameplay_hispeed::fixModeFromEncoded(
@@ -3545,13 +3550,10 @@ void GamePlayScene::init() {
           .laneCoverPercent = playfieldLaneCoverPercent,
           .laneCoverEnabled = playfieldLaneCoverEnabled,
       },
-      gameplay_hispeed::summarizeChartBpm(*chart));
+      initialBpm);
   if (courseNoSpeed()) {
     playfieldHispeedState->setHispeed(1.0F);
   }
-  playfieldChartVisualModel =
-      buildPlayfieldChartVisualModel(*chart, options.longNoteMode,
-                                     rulesetPolicyBuild.policy->gauge.effectiveTotal);
   activePersistedScore = context.scoreRepository.LoadChartScoreHistory(
       chart->Meta, options.longNoteMode);
   activeRivalScore.reset();
