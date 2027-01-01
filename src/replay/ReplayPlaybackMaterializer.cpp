@@ -428,6 +428,12 @@ ReplayPlaybackMaterializer::materializeForConsumers(
         scratchHeldKeys[*lane][direction] = transition.pressed;
         edges.push_back({*lane, 0, transition.pressed, false, transition.control, index});
       }
+      // The worker visits each sampled key in lane order, even before the
+      // activation boundary. Raw times in a delay-compensated chord can differ.
+      std::stable_sort(edges.begin(), edges.end(), [](const auto &left, const auto &right) {
+        return std::tuple{left.lane, static_cast<int>(left.control.kind), left.sequence} <
+               std::tuple{right.lane, static_cast<int>(right.control.kind), right.sequence};
+      });
     }
     if (timedLr2 && edges.empty()) return true; // Commands do not advance judgment.
     if (timeline && timeline->activationSongTimeMicros &&
@@ -465,10 +471,6 @@ ReplayPlaybackMaterializer::materializeForConsumers(
       return !simulation.replayOverflowed() && !simulation.automaticResultOverflowed() &&
              !simulation.scoreState().gaugeHistoryOverflowed();
     }
-    std::stable_sort(edges.begin(), edges.end(), [](const auto &left, const auto &right) {
-      return std::tuple{left.lane, static_cast<int>(left.control.kind), left.sequence} <
-             std::tuple{right.lane, static_cast<int>(right.control.kind), right.sequence};
-    });
     std::vector<gameplay::GameplayLaneInputState> physicalStates;
     for (const auto &edge : edges) {
       const bool pressed = isDirectionalScratchControl(edge.control.kind)

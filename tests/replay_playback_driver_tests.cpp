@@ -1291,6 +1291,20 @@ void testRecordedJudgementUpdates() {
              "consumer rejects a detached LR2 input");
     }
     if (test == Case::Guide) {
+      auto chord = doc;
+      chord.playback.input = {
+          {.songTimeMicros = -10'000, .control = {.lane = 1}, .pressed = true, .lr2UpdateIndex = 1},
+          {.songTimeMicros = -9'000, .control = {.lane = 0}, .pressed = true, .lr2UpdateIndex = 1},
+          {.songTimeMicros = -5'000, .control = {.lane = 1}, .lr2UpdateIndex = 2},
+          {.songTimeMicros = -4'000, .control = {.lane = 0}, .lr2UpdateIndex = 2}};
+      const auto prepared = ReplayPlaybackMaterializer::materializeForConsumers(
+          chord, *saved, chart);
+      expect(prepared.matched() && prepared.replayData && prepared.replayData->events.size() == 5 &&
+                 prepared.replayData->events[0].lane == 0 && prepared.replayData->events[1].lane == 1 &&
+                 prepared.replayData->events[2].lane == 0 && prepared.replayData->events[3].lane == 1 &&
+                 prepared.replayData->events[0].songTimeMicros == -10'000 &&
+                 prepared.replayData->events[2].songTimeMicros == -5'000,
+             "preparation chords use the worker's lane order and compensated time");
       auto separate = doc;
       separate.playback.judgementTimeline->activationSongTimeMicros = -10'000;
       separate.playback.judgementTimeline->lr2Updates[1] = -10'000;
