@@ -10,7 +10,8 @@ parser.add_argument('--restart-only', action='store_true')
 args = parser.parse_args()
 source = (args.root / 'src/scene/SettingsScenePreview.cpp').read_text()
 args.output.parent.mkdir(parents=True, exist_ok=True)
-signatures = ('void SettingsScene::resetPreviewSimulation()',) if args.restart_only else (
+signatures = ('void SettingsScene::resetPreviewSimulation()',
+              'void SettingsScene::startLanePreview()') if args.restart_only else (
     'PlayfieldPresentationConfig\npreviewPresentationConfiguration(',
     'void SettingsScene::syncPreviewPresentationConfiguration()',
     'void SettingsScene::syncPreviewInputLayout()',

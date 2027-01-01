@@ -1059,6 +1059,16 @@ void testSafeAreaReplacementCancelsBeforeRefreshingBothPresentations() {
 // Substitute only the expensive session factory; exercise the production
 // restart against the real coordinator, whose reset() removes its skin.
 struct SettingsScene {
+  enum class SettingsTab { Lane };
+  SettingsTab activeTab{};
+  struct { void (*requestImprovedFramePacing)() = nullptr; } context;
+  bool previewActive = false;
+  bool previewPaused = false;
+  int previewPanelPage = 0;
+  int lastLayoutWidth = 0;
+  int hudInitializations = 0;
+  void updateGameplaySkinSettingsController() {}
+  void resetPreviewHudSample() { ++hudInitializations; }
   FakeBga bga;
   bool previewRendererDirty = false;
   bool reloadReady = true;
@@ -1072,17 +1082,20 @@ struct SettingsScene {
             .skin = std::make_unique<FakeSkin>(std::make_shared<PresentationStats>(), identity()),
             .bga = bga});
     previewRendererDirty = false;
+    resetPreviewHudSample();
     ++generation;
   }
   void resetPreviewSimulation();
+  void startLanePreview();
 };
 #include "settings_preview_restart.inc"
 
 void testPreviewRestartPreservesSelectedSkin() {
   SettingsScene scene;
   for (int loop = 1; loop <= 3; ++loop) {
-    scene.resetPreviewSimulation();
-    expect(scene.generation == loop &&
+    if (loop == 1) scene.startLanePreview();
+    else scene.resetPreviewSimulation();
+    expect(scene.generation == loop && scene.hudInitializations == loop &&
                scene.previewPresentation->activeMode() == PresentationMode::Skin,
            "each sample-chart restart creates another selected skin session");
   }
@@ -1094,7 +1107,7 @@ void testPreviewRestartPreservesSelectedSkin() {
          "a loop during a catalog commit keeps the current selected skin");
   scene.reloadReady = true;
   scene.ensurePreviewRenderer();
-  expect(scene.generation == 4 &&
+  expect(scene.generation == 4 && scene.hudInitializations == 4 &&
              scene.previewPresentation->activeMode() == PresentationMode::Skin,
          "a deferred loop restarts the selected skin once activation is ready");
 }

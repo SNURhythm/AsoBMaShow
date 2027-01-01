@@ -165,8 +165,6 @@ void SettingsScene::startLanePreview() {
   updateGameplaySkinSettingsController();
 #endif
   resetPreviewSimulation();
-  ensurePreviewRenderer();
-  resetPreviewHudSample();
   lastLayoutWidth = -1;
 }
 
