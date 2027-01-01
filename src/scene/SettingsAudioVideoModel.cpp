@@ -517,8 +517,15 @@ display::ApplyResult SettingsAudioVideoSession::beginDisplayPreview(
   return result;
 }
 
-display::ApplyResult SettingsAudioVideoSession::keepDisplayPreview() {
-  display::ApplyResult result = displayManager_.confirmPreview();
+display::ApplyResult SettingsAudioVideoSession::keepDisplayPreview(
+    std::chrono::steady_clock::time_point now) {
+  auto restored = externalRollback();
+  // Applied by cancelPreview means the old settings were restored, never
+  // that the candidate can be saved.
+  if (restored && restored->status == display::ApplyStatus::Applied) {
+    restored->status = display::ApplyStatus::Unsupported;
+  }
+  auto result = restored ? *restored : displayManager_.confirmPreview(now);
   noteDisplayRollbackRecovery(result);
   if (result.status == display::ApplyStatus::Applied &&
       displayPreviewCandidate_.has_value()) {
@@ -532,8 +539,9 @@ display::ApplyResult SettingsAudioVideoSession::keepDisplayPreview() {
 
 display::ApplyResult SettingsAudioVideoSession::revertDisplayPreview() {
   displayPreviewCandidate_.reset();
-  display::ApplyResult result =
-      displayManager_.cancelPreview(display::RollbackReason::Cancelled);
+  const auto restored = externalRollback();
+  auto result = restored ? *restored
+                         : displayManager_.cancelPreview(display::RollbackReason::Cancelled);
   noteDisplayRollbackRecovery(result);
   finishDisplayPreviewIfResolved();
   return result;
@@ -553,7 +561,8 @@ display::ApplyResult SettingsAudioVideoSession::cleanup() {
 
 std::optional<display::ApplyResult>
 SettingsAudioVideoSession::tick(std::chrono::steady_clock::time_point now) {
-  auto result = displayManager_.tick(now);
+  auto result = externalRollback();
+  if (!result) result = displayManager_.tick(now);
   if (result.has_value()) {
     noteDisplayRollbackRecovery(*result);
   }
@@ -562,7 +571,8 @@ SettingsAudioVideoSession::tick(std::chrono::steady_clock::time_point now) {
 }
 
 std::optional<display::ApplyResult> SettingsAudioVideoSession::onFocusLost() {
-  auto result = displayManager_.onFocusLost();
+  auto result = externalRollback();
+  if (!result) result = displayManager_.onFocusLost();
   if (result.has_value()) {
     noteDisplayRollbackRecovery(*result);
   }
@@ -585,9 +595,8 @@ int SettingsAudioVideoSession::displayPreviewSecondsRemaining(
   if (!displayPreviewCandidate_.has_value() || now >= displayPreviewDeadline_) {
     return 0;
   }
-  const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-      displayPreviewDeadline_ - now);
-  return static_cast<int>((remaining.count() + 999) / 1000);
+  return static_cast<int>(
+      std::chrono::ceil<std::chrono::seconds>(displayPreviewDeadline_ - now).count());
 }
 
 const std::optional<player_settings::VideoSettings> &
@@ -611,7 +620,13 @@ void SettingsAudioVideoSession::noteDisplayRollbackRecovery(
   displayPreviewBlocking_ = true;
 }
 
+std::optional<display::ApplyResult> SettingsAudioVideoSession::externalRollback() {
+  return displayPreviewBlocking_ ? displayManager_.takePreviewRollback() : std::nullopt;
+}
+
 void SettingsAudioVideoSession::finishDisplayPreviewIfResolved() {
+  // A restore initiated here was already delivered by the synchronous call.
+  (void)displayManager_.takePreviewRollback();
   if (displayManager_.hasPendingPreview()) {
     displayPreviewBlocking_ = true;
     return;

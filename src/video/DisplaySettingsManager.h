@@ -99,7 +99,11 @@ public:
   ApplyResult applySafeStartupIntent();
   ApplyResult beginPreview(const player_settings::VideoSettings &,
                            std::chrono::steady_clock::time_point now);
-  ApplyResult confirmPreview();
+  ApplyResult confirmPreview(
+      std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+  // The app loop can restore a preview before the settings scene receives
+  // the corresponding tick or focus event. Deliver its latest result once.
+  std::optional<ApplyResult> takePreviewRollback();
   ApplyResult cancelPreview(RollbackReason);
   ApplyResult shutdown();
   std::optional<ApplyResult> tick(std::chrono::steady_clock::time_point now);
@@ -133,5 +137,6 @@ private:
   player_settings::VideoSettings persistedIntent;
   player_settings::VideoSettings lastWorkingIntent;
   std::optional<PendingPreview> pendingPreview;
+  std::optional<ApplyResult> previewRollback;
 };
 } // namespace display

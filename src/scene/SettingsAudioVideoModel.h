@@ -101,7 +101,8 @@ public:
   display::ApplyResult
   beginDisplayPreview(const player_settings::VideoSettings &candidate,
                       std::chrono::steady_clock::time_point now);
-  display::ApplyResult keepDisplayPreview();
+  display::ApplyResult keepDisplayPreview(
+      std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
   display::ApplyResult revertDisplayPreview();
   display::ApplyResult leaveDisplayTab();
   display::ApplyResult cleanup();
@@ -119,6 +120,7 @@ public:
 private:
   void persist();
   void noteDisplayRollbackRecovery(const display::ApplyResult &result);
+  std::optional<display::ApplyResult> externalRollback();
   void finishDisplayPreviewIfResolved();
 
   AppSettings &settings_;

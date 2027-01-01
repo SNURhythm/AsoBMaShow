@@ -147,7 +147,7 @@ void testDisplayConnectionsAndPreviewReplacement() {
   require(manager.beginPreview(target, {}).status == display::ApplyStatus::PreviewPending,
           "newly connected monitor is selectable");
   screens[1].runtimeId = 103;
-  require(manager.confirmPreview().status == display::ApplyStatus::Unsupported &&
+  require(manager.confirmPreview(Clock::time_point{}).status == display::ApplyStatus::Unsupported &&
               !manager.hasPendingPreview() && cap.cap == 0 &&
               backend.state.settings == initialSettings(),
           "Keep cannot race a same-name replacement at the candidate index");
@@ -165,7 +165,7 @@ void testDisplayConnectionsAndPreviewReplacement() {
                              display::RestoreStatus::Restored};
   auto result = manager.onDisplaysChanged();
   require(result && result->status == display::ApplyStatus::RollbackPending &&
-              manager.confirmPreview().status == display::ApplyStatus::RollbackPending,
+              manager.confirmPreview(Clock::time_point{}).status == display::ApplyStatus::RollbackPending,
           "reordering screens blocks Keep until rollback completes");
   manager.tick({});
   require(!manager.hasPendingPreview() && backend.state.settings.displayIndex == 1 &&
@@ -211,7 +211,7 @@ void testPreviewConfirmation() {
   require(manager.hasPendingPreview(), "preview is pending");
   require(backend.applyCalls == 1 && backend.restoreCalls == 0,
           "preview applies once without restoring");
-  require(manager.confirmPreview().status == display::ApplyStatus::Applied,
+  require(manager.confirmPreview(Clock::time_point{}).status == display::ApplyStatus::Applied,
           "pending preview confirms");
   require(!manager.hasPendingPreview(), "confirmation clears preview");
   require(!manager.tick(now + std::chrono::seconds(30)).has_value(),
@@ -673,7 +673,7 @@ void testConfirmationRecapturesRuntimeAndRejectsDrift() {
   drifted.width = 1600;
   drifted.height = 900;
   backend.state.settings = drifted;
-  const auto keep = manager.confirmPreview();
+  const auto keep = manager.confirmPreview(Clock::time_point{});
   require(keep.status == display::ApplyStatus::PreviewPending,
           "Keep cannot confirm a candidate that is no longer effective");
   require(keep.effective == drifted,

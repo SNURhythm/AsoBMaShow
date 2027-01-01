@@ -327,6 +327,7 @@ ApplyResult DisplaySettingsManager::beginPreview(
     }
   }
 
+  previewRollback.reset();
   RuntimeState previous = backend.capture();
   previous.settings.frameCap = frameCapRuntime.currentFrameCap();
   const auto *connected = findDisplay(backendCapabilities, candidate.displayIndex);
@@ -395,10 +396,14 @@ ApplyResult DisplaySettingsManager::beginPreview(
           .message = i18n::message("settings.audio_video.confirm_within_15_seconds.message")};
 }
 
-ApplyResult DisplaySettingsManager::confirmPreview() {
-  // A click can be dispatched before SDL reports the hotplug.
-  if (pendingPreview && refreshDisplays()) {
-    auto result = cancelPreview(RollbackReason::Cancelled);
+ApplyResult DisplaySettingsManager::confirmPreview(
+    std::chrono::steady_clock::time_point now) {
+  // Keep may run before the app handles a hotplug or a missed deadline.
+  if (pendingPreview && !pendingPreview->rollbackReason &&
+      (now >= pendingPreview->deadline || refreshDisplays())) {
+    auto result = cancelPreview(now >= pendingPreview->deadline
+                                    ? RollbackReason::Timeout
+                                    : RollbackReason::Cancelled);
     if (result.status == ApplyStatus::Applied) {
       result.status = ApplyStatus::Unsupported;
     }
@@ -448,7 +453,12 @@ ApplyResult DisplaySettingsManager::cancelPreview(RollbackReason reason) {
     }
     pendingPreview.reset();
   }
+  previewRollback = result;
   return result;
+}
+
+std::optional<ApplyResult> DisplaySettingsManager::takePreviewRollback() {
+  return std::exchange(previewRollback, std::nullopt);
 }
 
 ApplyResult DisplaySettingsManager::shutdown() {

@@ -767,7 +767,7 @@ void testBorderlessPreviewConfirmsAtDesktopDimensions() {
               preview.effective.width == 1920 &&
               preview.effective.height == 1080,
           "SDL applies borderless preview at the selected desktop bounds");
-  const auto confirmed = manager.confirmPreview();
+  const auto confirmed = manager.confirmPreview(std::chrono::steady_clock::time_point{});
   require(confirmed.status == display::ApplyStatus::Applied &&
               !manager.hasPendingPreview(),
           "desktop-sized borderless runtime confirms requested window intent");

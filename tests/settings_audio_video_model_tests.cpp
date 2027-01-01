@@ -649,7 +649,7 @@ void testDisplayPreviewPersistsOnlyWhenKept() {
   require(fixture.session.displayPreviewSecondsRemaining(now) == 15,
           "preview begins with the full fifteen-second countdown");
 
-  const auto kept = fixture.session.keepDisplayPreview();
+  const auto kept = fixture.session.keepDisplayPreview(now);
   require(kept.status == display::ApplyStatus::Applied,
           "Keep confirms the working preview");
   require(!fixture.session.hasDisplayPreview() &&
@@ -671,7 +671,7 @@ void testAntiAliasingPreviewConfirmationAndTimeout() {
               fixture.settings.audioVideo.video.msaaSamples == -1 && fixture.saves == 0,
           "timed out anti-aliasing restores the renderer without saving");
   fixture.session.beginDisplayPreview(candidate, now);
-  require(fixture.session.keepDisplayPreview().status == display::ApplyStatus::Applied &&
+  require(fixture.session.keepDisplayPreview(now).status == display::ApplyStatus::Applied &&
               fixture.settings.audioVideo.video.msaaSamples == 4 && fixture.saves == 1,
           "confirmed anti-aliasing persists the chosen sample count");
 }
@@ -786,7 +786,7 @@ void testMobileVsyncUsesCurrentNativeGeometryAfterRotation() {
               fixture.displayBackend.state.settings.height == 1080 &&
               !fixture.displayBackend.state.settings.vsync,
           "VSync-only mobile preview uses the current native drawable");
-  require(session.keepDisplayPreview().status == display::ApplyStatus::Applied &&
+  require(session.keepDisplayPreview(Clock::time_point{}).status == display::ApplyStatus::Applied &&
               !fixture.settings.audioVideo.video.vsync && fixture.saves == 1,
           "Android VSync choice persists after confirmation");
 }
@@ -819,11 +819,66 @@ void testBorderlessPreviewIgnoresStaleWindowedResolutionIntent() {
   require(displayBackend.state.settings.mode ==
               player_settings::DisplayMode::BorderlessFullscreen,
           "borderless runtime candidate is applied");
-  require(session.keepDisplayPreview().status == display::ApplyStatus::Applied,
+  require(session.keepDisplayPreview(Clock::time_point{}).status == display::ApplyStatus::Applied,
           "canonical borderless runtime can be confirmed");
   require(settings.audioVideo.video.width == 1600 &&
               settings.audioVideo.video.height == 900 && saves == 1,
           "confirmation preserves separate imported windowed-size intent");
+}
+
+void testDisplayPreviewDeadlineAndGlobalRollback() {
+  const auto start = Clock::time_point{};
+  const auto deadline = start + display::DisplaySettingsManager::kConfirmationTimeout;
+  for (const auto delta : {-1, 0, 1}) {
+    for (bool globalFirst : {false, true}) {
+      SessionFixture fixture;
+      const auto previous = fixture.settings.audioVideo.video;
+      const auto candidate = riskyDisplayCandidate();
+      fixture.session.beginDisplayPreview(candidate, start);
+      const auto now = deadline + std::chrono::microseconds(delta);
+      require(fixture.session.displayPreviewSecondsRemaining(now) == (delta < 0 ? 1 : 0),
+              "the last fraction of a second stays confirmable until the deadline");
+      if (globalFirst) fixture.displayManager.tick(now);
+      const auto keep = fixture.session.keepDisplayPreview(now);
+      const bool accepted = delta < 0;
+      require((keep.status == display::ApplyStatus::Applied) == accepted &&
+                  fixture.saves == (accepted ? 1 : 0) &&
+                  fixture.settings.audioVideo.video == (accepted ? candidate : previous) &&
+                  fixture.displayBackend.state.settings == fixture.settings.audioVideo.video &&
+                  !fixture.session.hasDisplayPreview(),
+              "the deadline applies even when Keep reaches the manager before or after tick");
+      require(!fixture.session.tick(deadline + std::chrono::seconds(1)),
+              "a handled rollback is not reported twice");
+    }
+  }
+
+  for (bool focus : {false, true}) {
+    for (auto status : {display::RestoreStatus::Restored, display::RestoreStatus::Failed,
+                        display::RestoreStatus::RetryableFailure}) {
+      SessionFixture fixture;
+      fixture.session.beginDisplayPreview(riskyDisplayCandidate(), start);
+      fixture.displayBackend.restoreStatuses = {status, display::RestoreStatus::Failed};
+      const auto global = focus ? fixture.displayManager.onFocusLost()
+                                : fixture.displayManager.tick(deadline);
+      const auto scene = focus ? fixture.session.onFocusLost() : fixture.session.tick(deadline);
+      const bool pending = status == display::RestoreStatus::RetryableFailure;
+      require(global && scene && global->status == scene->status &&
+                  global->effective == scene->effective &&
+                  global->message.resolve() == scene->message.resolve() && !scene->message.empty() &&
+                  fixture.displayBackend.restoreCalls == 1 && fixture.saves == 0 &&
+                  fixture.session.hasDisplayPreview() == pending &&
+                  !fixture.session.displayPreviewCandidate(),
+              "the scene observes the exact global restore result without a second restore");
+      if (pending) {
+        fixture.displayManager.tick(deadline);
+        const auto final = fixture.session.tick(deadline);
+        require(final && final->status == display::ApplyStatus::FailedUnrecoverable &&
+                    !fixture.session.hasDisplayPreview() && fixture.saves == 0,
+                "the final retry failure reaches the scene without saving");
+      }
+      require(!fixture.session.tick(deadline), "a completed rollback is reported once");
+    }
+  }
 }
 
 void testDisplayTimeoutFocusLossAndTabExitRevertWithoutSaving() {
@@ -965,7 +1020,7 @@ void testFailedDisplayApplyBlocksUntilRetryableRollbackFinishes() {
   require(fixture.saves == 0,
           "failed display candidate is never persisted during recovery");
 
-  const auto keep = fixture.session.keepDisplayPreview();
+  const auto keep = fixture.session.keepDisplayPreview(now);
   require(keep.status == display::ApplyStatus::RollbackPending &&
               fixture.displayBackend.restoreCalls == 1,
           "Keep cannot confirm or interfere with rollback recovery");
@@ -1001,6 +1056,7 @@ int main() {
   testFixedDisplayFrameCapPreservesImportedDisabledIntent();
   testMobileVsyncUsesCurrentNativeGeometryAfterRotation();
   testBorderlessPreviewIgnoresStaleWindowedResolutionIntent();
+  testDisplayPreviewDeadlineAndGlobalRollback();
   testDisplayTimeoutFocusLossAndTabExitRevertWithoutSaving();
   testRetryablePreviewRollbackBecomesBlockingNonConfirmableRecovery();
   testCleanupDrainsRetryableDisplayRollback();
