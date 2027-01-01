@@ -481,6 +481,52 @@ void testPaginationAppendsWithoutDiscardingVisibleRows() {
          "the service delegates continuation through the page method only");
 }
 
+void testTwoHundredRankingPagesSharePublishedRows() {
+  Harness harness;
+  auto driver = harness.driver("fake");
+  std::uint64_t generation = 0;
+  std::shared_ptr<const ir::IrChartRanking> first;
+  std::vector<const ir::IrChartRankingEntry *> firstRows;
+  for (int page = 0; page < 200; ++page) {
+    auto response = FakeRankingDriver::success("fake", request().chart, "unused");
+    auto &ranking = *response.ranking;
+    ranking.totalPlayers = 20'000;
+    ranking.fetchedAtUnixMillis = 1000 + page;
+    if (page != 199) ranking.nextPageToken = "page-" + std::to_string(page + 2);
+    ranking.entries.clear();
+    for (int i = 0; i < 100; ++i) {
+      const int rank = page * 100 + i + 1;
+      ranking.entries.push_back({.rank = rank, .providerEntryId = std::to_string(rank),
+          .playerName = "Player " + std::to_string(rank), .currentUser = rank == 19'999});
+    }
+    driver->push({.outcome = std::move(response)});
+    if (!page) {
+      generation = harness.openAndWait(request());
+      first = harness.service->snapshot().ranking;
+    } else {
+      expect(harness.service->loadNextPage(generation), "queue the next ranking page");
+      const auto deadline = std::chrono::steady_clock::now() + 3s;
+      while (harness.service->snapshot().loadingNextPage &&
+             std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    }
+    const auto visible = harness.service->snapshot().ranking;
+    if (!visible || visible->entries.size() != static_cast<std::size_t>((page + 1) * 100)) {
+      expect(false, "all 20,000 players append in order");
+      return;
+    }
+    firstRows.push_back(&visible->entries[page * 100]);
+    for (std::size_t index = 0; index < firstRows.size(); ++index) {
+      if (firstRows[index] != &visible->entries[index * 100]) {
+        expect(false, "continuations retain published player rows without copying earlier pages");
+        return;
+      }
+    }
+    expect(first && first->entries.size() == 100 && first->nextPageToken == "page-2" &&
+               visible->fetchedAtUnixMillis == 1000,
+           "earlier snapshots are immutable and retain the initial fetch time");
+  }
+}
+
 void testNearbyRowsSurvivePagesUntilOwnRowIsReached() {
   Harness harness;
   auto driver = harness.driver("fake");
@@ -818,6 +864,7 @@ int main() {
   testFailuresAreNotCachedAndMissingCredentialCallsDriver();
   testLatestRequestCloseAndLateCompletion();
   testPaginationAppendsWithoutDiscardingVisibleRows();
+  testTwoHundredRankingPagesSharePublishedRows();
   testNearbyRowsSurvivePagesUntilOwnRowIsReached();
   testPaginationFailureKeepsRowsAndStopsAutomaticRetry();
   testPaginationRejectsDuplicateProviderRows();

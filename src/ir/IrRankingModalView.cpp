@@ -932,7 +932,8 @@ struct IrRankingModal::Impl {
         const auto anchor = std::min(previous->entries.size() - 1,
             static_cast<std::size_t>(std::max(0.0, list->scrollOffset) / list->itemHeight));
         const auto &id = previous->entries[anchor].providerEntryId;
-        if (!id.empty()) {
+        if (!id.empty() && (anchor >= retained->entries.size() ||
+                            retained->entries[anchor].providerEntryId != id)) {
           const auto found = std::ranges::find_if(retained->entries,
               [&](const auto &entry) { return entry.providerEntryId == id; });
           if (found != retained->entries.end()) {
@@ -944,7 +945,9 @@ struct IrRankingModal::Impl {
       if (previous && list->selectedIndex >= 0 &&
           list->selectedIndex < static_cast<int>(previous->entries.size())) {
         const auto &id = previous->entries[static_cast<std::size_t>(list->selectedIndex)].providerEntryId;
-        if (!id.empty()) {
+        const auto selected = static_cast<std::size_t>(list->selectedIndex);
+        if (!id.empty() && (selected >= retained->entries.size() ||
+                            retained->entries[selected].providerEntryId != id)) {
           const auto found = std::ranges::find_if(retained->entries,
               [&](const auto &entry) { return entry.providerEntryId == id; });
           list->selectedIndex = found == retained->entries.end()

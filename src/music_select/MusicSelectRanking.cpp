@@ -60,10 +60,11 @@ projectMusicSelectRanking(const ir::IrRankingSnapshot &source, int offset) {
     return result;
   }
 
-  auto entries = source.ranking->entries;
-  std::stable_sort(entries.begin(), entries.end(), [](const auto &left,
-                                                       const auto &right) {
-    return left.score > right.score;
+  std::vector<const ir::IrChartRankingEntry *> entries;
+  entries.reserve(source.ranking->entries.size());
+  for (const auto &entry : source.ranking->entries) entries.push_back(&entry);
+  std::stable_sort(entries.begin(), entries.end(), [](const auto *left, const auto *right) {
+    return left->score > right->score;
   });
   // A successful page is useful immediately, even while the rest loads or
   // a continuation fails. Only complete data can supply clear statistics.
@@ -75,7 +76,7 @@ projectMusicSelectRanking(const ir::IrRankingSnapshot &source, int offset) {
   int previousScore = 0;
   int previousRank = 0;
   for (std::size_t index = 0; index < entries.size(); ++index) {
-    const auto &entry = entries[index];
+    const auto &entry = *entries[index];
     const int rank = index > 0 && entry.score == previousScore
                          ? previousRank
                          : static_cast<int>(index) + 1;

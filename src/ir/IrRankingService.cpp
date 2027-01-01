@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 
 namespace ir {
@@ -89,9 +90,13 @@ std::optional<std::string> normalizedSha(std::string_view value) {
 } // namespace
 
 struct IrRankingService::Impl {
+  using EntryIds = std::unordered_set<std::string>;
+  // The identity set is worker-owned. Published rankings expose only pages.
+  std::shared_ptr<EntryIds> visibleIds;
   struct CacheValue {
     std::shared_ptr<const IrChartRanking> ranking;
     SteadyTimePoint expiresAt;
+    std::shared_ptr<EntryIds> ids;
   };
 
   struct Work {
@@ -135,6 +140,9 @@ struct IrRankingService::Impl {
                      std::string diagnostic = {}, bool fromCache = false,
                      bool loadingNextPage = false,
                      bool paginationBlocked = false) {
+    if (!ranking) {
+      visibleIds.reset();
+    }
     ++revision;
     current = {.revision = revision,
                .generation = request ? request->generation : generation,
@@ -154,7 +162,8 @@ struct IrRankingService::Impl {
       cache.erase(cache.begin());
     }
     cache[key] = {.ranking = std::move(ranking),
-                  .expiresAt = safeNow(options) + kIrRankingCacheTtl};
+                  .expiresAt = safeNow(options) + kIrRankingCacheTtl,
+                  .ids = visibleIds};
   }
 
   void pruneExpiredLocked(SteadyTimePoint now) {
@@ -193,6 +202,7 @@ struct IrRankingService::Impl {
     } else {
       const auto found = cache.find(*built.value);
       if (found != cache.end() && found->second.expiresAt > now) {
+        visibleIds = found->second.ids;
         publishLocked(IrRankingSnapshotState::Succeeded, std::move(request),
                       found->second.ranking, {}, true);
         return generation;
@@ -300,15 +310,17 @@ struct IrRankingService::Impl {
         normalized.chart = work.request.chart;
         normalized.chart.chartSha256 = work.key.chartSha256;
         bool credentialFreeEntryIds = true;
-        for (auto *entries : {&normalized.entries, &normalized.nearbyEntries}) {
-          for (auto &entry : *entries) {
+        const auto sanitize = [&](auto &entries) {
+          for (auto &entry : entries) {
             entry.playerName =
                 redactCredential(std::move(entry.playerName), credential);
             credentialFreeEntryIds = credentialFreeEntryIds &&
                 (credential.empty() || entry.providerEntryId.find(credential) ==
                                            std::string::npos);
           }
-        }
+        };
+        sanitize(normalized.entries);
+        sanitize(normalized.nearbyEntries);
         if (!normalized.nearbyEntries.empty()) {
           std::set<std::string> identities;
           int previousRank = 0;
@@ -338,19 +350,13 @@ struct IrRankingService::Impl {
                        validPageToken &&
                        normalized.nextPageToken !=
                            work.baseRanking->nextPageToken;
-          std::set<std::string, std::less<>> identities;
-          int previousRank = 0;
-          if (work.baseRanking) {
-            for (const auto &entry : work.baseRanking->entries) {
-              valid = valid && !entry.providerEntryId.empty() &&
-                      identities.insert(entry.providerEntryId).second &&
-                      entry.rank >= previousRank;
-              previousRank = entry.rank;
-            }
-          }
+          EntryIds additions;
+          int previousRank = work.baseRanking && !work.baseRanking->entries.empty()
+              ? work.baseRanking->entries.back().rank : 0;
           for (const auto &entry : normalized.entries) {
-            valid = valid && !entry.providerEntryId.empty() &&
-                    identities.insert(entry.providerEntryId).second &&
+            valid = valid && visibleIds && !entry.providerEntryId.empty() &&
+                    !visibleIds->contains(entry.providerEntryId) &&
+                    additions.insert(entry.providerEntryId).second &&
                     entry.rank >= previousRank;
             previousRank = entry.rank;
           }
@@ -362,14 +368,10 @@ struct IrRankingService::Impl {
             continue;
           }
           IrChartRanking merged = *work.baseRanking;
-          merged.entries.insert(merged.entries.end(),
-                                std::make_move_iterator(
-                                    normalized.entries.begin()),
-                                std::make_move_iterator(
-                                    normalized.entries.end()));
+          merged.entries.append(std::move(normalized.entries));
+          visibleIds->merge(additions);
           merged.nextPageToken = std::move(normalized.nextPageToken);
-          if (!merged.nextPageToken || std::ranges::any_of(merged.entries,
-                  [](const auto &entry) { return entry.currentUser; })) {
+          if (!merged.nextPageToken || merged.entries.currentUserIndex()) {
             merged.nearbyEntries.clear();
           }
           auto ranking =
@@ -386,13 +388,14 @@ struct IrRankingService::Impl {
                         "IR ranking continuation token is invalid");
           continue;
         }
+        visibleIds.reset();
         if (normalized.nextPageToken) {
-          std::set<std::string, std::less<>> identities;
+          visibleIds = std::make_shared<EntryIds>();
           int previousRank = 0;
           bool valid = !normalized.entries.empty();
           for (const auto &entry : normalized.entries) {
             valid = valid && !entry.providerEntryId.empty() &&
-                    identities.insert(entry.providerEntryId).second &&
+                    visibleIds->insert(entry.providerEntryId).second &&
                     entry.rank >= previousRank;
             previousRank = entry.rank;
           }
@@ -404,6 +407,7 @@ struct IrRankingService::Impl {
           }
         }
 
+        normalized.entries.seal();
         auto ranking =
             std::make_shared<const IrChartRanking>(std::move(normalized));
         storeCacheLocked(work.key, ranking);

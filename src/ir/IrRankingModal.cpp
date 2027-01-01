@@ -49,20 +49,20 @@ std::string scoreText(int score, int maximum) {
 std::shared_ptr<const IrChartRanking> rankingForPresentation(
     const std::shared_ptr<const IrChartRanking> &source, IrRankingTab tab) {
   if (!source || tab == IrRankingTab::Top) return source;
-  auto displayed = std::make_shared<IrChartRanking>(*source);
+  auto displayed = std::make_shared<IrChartRanking>();
+  displayed->providerId = source->providerId;
+  displayed->chart = source->chart;
+  displayed->totalPlayers = source->totalPlayers;
+  displayed->fetchedAtUnixMillis = source->fetchedAtUnixMillis;
   if (!source->nearbyEntries.empty()) {
     displayed->entries = source->nearbyEntries;
   } else {
-    const auto own = std::ranges::find_if(source->entries,
-        [](const auto &entry) { return entry.currentUser; });
-    if (own == source->entries.end()) return {};
-    const auto index = own - source->entries.begin();
-    const auto begin = std::max<decltype(index)>(0, index - 5);
-    const auto end = std::min<std::size_t>(source->entries.size(), index + 6);
-    displayed->entries.assign(source->entries.begin() + begin,
-                               source->entries.begin() + end);
+    const auto own = source->entries.currentUserIndex();
+    if (!own) return {};
+    const auto end = std::min(source->entries.size(), *own + 6);
+    for (std::size_t index = *own > 5 ? *own - 5 : 0; index < end; ++index)
+      displayed->entries.push_back(source->entries[index]);
   }
-  displayed->nextPageToken.reset();
   return displayed;
 }
 
@@ -315,8 +315,7 @@ bool IrRankingModalModel::apply(const IrRankingSnapshot &snapshot) {
     presentation_.canRefresh = true;
     presentation_.canRetry = false;
     presentation_.hasNearbyRanking = !snapshot.ranking->nearbyEntries.empty() ||
-        std::ranges::any_of(snapshot.ranking->entries,
-                            [](const auto &entry) { return entry.currentUser; });
+        snapshot.ranking->entries.currentUserIndex().has_value();
     if (!selectedTab_) {
       selectedTab_ = snapshot.ranking->nearbyEntries.empty()
                          ? IrRankingTab::Top : IrRankingTab::Nearby;
