@@ -51,4 +51,11 @@ inline void initializePlatformLanguage(std::string_view preference) {
   }
   setLanguage(resolved);
 }
+
+inline bool refreshSystemLanguage(std::string_view preference) {
+  if (preference != "system") return false;
+  const auto before = revision();
+  initializePlatformLanguage(preference);
+  return revision() != before;
+}
 } // namespace i18n

@@ -24,14 +24,14 @@ void testExportDefersViewportAndDeviceStateButDropsInput() {
   require(queue.push(event, true), "suppressed export input is not queue pressure");
   for (const auto type : {SDL_EVENT_WINDOW_RESIZED, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED,
                          SDL_EVENT_JOYSTICK_ADDED, SDL_EVENT_JOYSTICK_REMOVED,
-                         SDL_EVENT_DID_ENTER_FOREGROUND}) {
+                         SDL_EVENT_LOCALE_CHANGED, SDL_EVENT_DID_ENTER_FOREGROUND}) {
     event.type = type;
     require(queue.push(event, true), "export lost state event");
   }
   platform::OwnedApplicationEvent owned;
   for (const auto type : {SDL_EVENT_WINDOW_RESIZED, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED,
                          SDL_EVENT_JOYSTICK_ADDED, SDL_EVENT_JOYSTICK_REMOVED,
-                         SDL_EVENT_DID_ENTER_FOREGROUND}) {
+                         SDL_EVENT_LOCALE_CHANGED, SDL_EVENT_DID_ENTER_FOREGROUND}) {
     require(queue.poll(owned) && owned.event().type == type,
             "export completion/cancellation must deliver deferred state in order");
   }
@@ -414,6 +414,23 @@ void testFrameBatchBoundsRepeatedRecoveryEvents() {
           "new warning was dropped instead of deferred");
 }
 
+void testLocaleAndDisplayRefreshSurviveOverflow() {
+  platform::ApplicationEventQueue queue(1);
+  SDL_Event event{};
+  event.type = SDL_EVENT_LOCALE_CHANGED;
+  require(queue.push(event), "queue locale before saturation");
+  event.type = SDL_EVENT_DISPLAY_REMOVED;
+  require(!queue.push(event), "a device change can trigger queue recovery");
+  event.type = SDL_EVENT_DISPLAY_ADDED;
+  queue.push(event);
+  platform::OwnedApplicationEvent owned;
+  require(queue.poll(owned) && owned.event().type == SDL_EVENT_LOCALE_CHANGED,
+          "refresh locale after pressure");
+  require(queue.poll(owned) && owned.event().type == SDL_EVENT_DISPLAY_ADDED,
+          "the latest display event refreshes the complete monitor list");
+  require(!queue.poll(owned) && queue.takeOverflow(), "device refresh recovery terminates");
+}
+
 void testFocusAndApplicationLifecycleRecoverIndependently() {
   for (bool regain : {false, true}) {
     platform::ApplicationEventQueue queue(2);
@@ -584,6 +601,7 @@ int main() {
   testEdgesRemainOrderedAndOverflowPreservesLifecycleWithoutFocusLoss();
   testDiscardCallbacksRunUnlockedForEverySuppressedOrLostEvent();
   testFrameBatchBoundsRepeatedRecoveryEvents();
+  testLocaleAndDisplayRefreshSurviveOverflow();
   testFocusAndApplicationLifecycleRecoverIndependently();
   testRealFocusLossRemainsDeliverableDuringRecovery();
   testExportStartDiscardsBufferedInputAndRetainsSystemState();

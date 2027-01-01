@@ -13,6 +13,7 @@ bool retainedDuringExport(const SDL_Event &event) {
       (event.type >= SDL_EVENT_DISPLAY_FIRST && event.type <= SDL_EVENT_DISPLAY_LAST)) return true;
   switch (event.type) {
   case SDL_EVENT_LOW_MEMORY:
+  case SDL_EVENT_LOCALE_CHANGED:
   case SDL_EVENT_QUIT:
   case SDL_EVENT_TERMINATING:
   case SDL_EVENT_WILL_ENTER_BACKGROUND:
@@ -149,6 +150,14 @@ bool ApplicationEventQueue::coalesceMotion(const SDL_Event &event) {
 
 void ApplicationEventQueue::preserveLifecycle(const SDL_Event &event) {
   switch (event.type) {
+  case SDL_EVENT_LOCALE_CHANGED:
+    locale_ = event;
+    break;
+  case SDL_EVENT_DISPLAY_ADDED:
+  case SDL_EVENT_DISPLAY_REMOVED:
+  case SDL_EVENT_DISPLAY_MOVED:
+    displays_ = event;
+    break;
   case SDL_EVENT_LOW_MEMORY:
     lowMemory_ = event;
     break;
@@ -236,7 +245,8 @@ bool ApplicationEventQueue::poll(OwnedApplicationEvent &event, FrameBatch *batch
     if (recovering_) {
       // Retained state bypasses the original input budget once per slot.
       // Repeated warnings arriving mid-frame cannot starve quit or rendering.
-      const std::array slots{&lowMemory_, &focus_, &visibility_, &lifecycle_, &quit_};
+      const std::array slots{&lowMemory_, &focus_, &visibility_, &lifecycle_,
+                             &locale_, &displays_, &quit_};
       static_assert(slots.size() == std::tuple_size_v<decltype(FrameBatch::recoveryDelivered)>);
       std::size_t index = 0;
       while (index < slots.size() &&
@@ -269,7 +279,8 @@ bool ApplicationEventQueue::wait(OwnedApplicationEvent &event, int timeoutMs) {
   {
     std::unique_lock lock(mutex_);
     if (!ready_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this] {
-          return !events_.empty() || overflow_ || lowMemory_ || focus_ || visibility_ || lifecycle_ || quit_;
+          return !events_.empty() || overflow_ || lowMemory_ || focus_ || visibility_ ||
+                 lifecycle_ || locale_ || displays_ || quit_;
         })) return false;
   }
   return poll(event);
@@ -286,7 +297,8 @@ void ApplicationEventQueue::finishRecovery() {
   // Both sides must cross the invalidated batch. Owner polling alone cannot
   // reopen admission while main is still forwarding its stale SDL backlog.
   if (recoveryDrained_ && !producerBatchActive_ && !overflow_ &&
-      !lowMemory_ && !focus_ && !visibility_ && !lifecycle_ && !quit_) recovering_ = false;
+      !lowMemory_ && !focus_ && !visibility_ && !lifecycle_ &&
+      !locale_ && !displays_ && !quit_) recovering_ = false;
 }
 
 void ApplicationEventQueue::beginProducerBatch() {

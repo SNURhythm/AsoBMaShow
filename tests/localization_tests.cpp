@@ -209,5 +209,14 @@ int main() {
     initializePlatformLanguage("zh-Hans");
     assert(language() == Language::SimplifiedChinese);
   }
+  assert(SDL_SetHint(SDL_HINT_PREFERRED_LOCALES, "ko_KR"));
+  initializePlatformLanguage("system");
+  const auto koreanRevision = revision();
+  assert(SDL_SetHint(SDL_HINT_PREFERRED_LOCALES, "ja_JP"));
+  assert(!refreshSystemLanguage("ko") && language() == Language::Korean &&
+         revision() == koreanRevision);
+  assert(refreshSystemLanguage("system") && language() == Language::Japanese &&
+         revision() == koreanRevision + 1);
+  assert(!refreshSystemLanguage("system") && revision() == koreanRevision + 1);
   SDL_ResetHint(SDL_HINT_PREFERRED_LOCALES);
 }

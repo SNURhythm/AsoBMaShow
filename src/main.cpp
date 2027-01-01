@@ -14,6 +14,7 @@
 #include "downloads/DownloadPlatform.h"
 #include "DifficultyTableImporter.h"
 #include "input/InputLifecycle.h"
+#include "i18n/PlatformLocale.h"
 #include "replay/ReplayFileReconciler.h"
 #include "bgfx_helper.h"
 #include "rendering/BgfxInitLimits.h"
@@ -1503,6 +1504,16 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
 
       if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_TERMINATING) {
         context.quitFlag = true;
+      }
+
+      if (event.type == SDL_EVENT_LOCALE_CHANGED ||
+          event.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+        std::string preference;
+        {
+          std::lock_guard lock(context.applicationUiStateMutex);
+          preference = context.applicationUiState.language;
+        }
+        if (i18n::refreshSystemLanguage(preference)) ui::invalidate();
       }
 
       if (event.type == SDL_EVENT_LOW_MEMORY) {

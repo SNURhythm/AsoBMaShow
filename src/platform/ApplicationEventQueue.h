@@ -32,7 +32,7 @@ private:
 
 struct ApplicationEventBatch {
   std::optional<std::size_t> remaining;
-  std::array<bool, 5> recoveryDelivered{};
+  std::array<bool, 7> recoveryDelivered{};
 };
 
 // Main produces, application worker consumes. No caller code runs under the
@@ -77,6 +77,8 @@ private:
   std::optional<SDL_Event> visibility_;
   std::optional<SDL_Event> lifecycle_;
   std::optional<SDL_Event> lowMemory_;
+  std::optional<SDL_Event> locale_;
+  std::optional<SDL_Event> displays_;
   std::optional<SDL_Event> quit_;
   bool overflow_ = false;
   bool recovering_ = false;
