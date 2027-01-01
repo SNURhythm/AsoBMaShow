@@ -1,5 +1,6 @@
 #include "ChartLaneOptions.h"
 #include "RAII.h"
+#include "utils/Ascii.h"
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
@@ -14,12 +15,20 @@
 // Execute the real menu start method; replace UI, parsing, and device boundaries.
 namespace bms_parser {
 struct Chart {
-  struct { std::filesystem::path BmsPath = "chart.bms"; } Meta;
+  struct {
+    std::filesystem::path BmsPath = "chart.bms";
+    std::string SHA256 = std::string(64, 'a');
+  } Meta;
   int modifierApplications = 0;
 };
 }
 struct ChartMetaRecord {
-  struct { std::filesystem::path BmsPath = "chart.bms"; int LnMode = 0; bool IsDP = false; } meta;
+  struct {
+    std::filesystem::path BmsPath = "chart.bms";
+    int LnMode = 0;
+    bool IsDP = false;
+    std::string SHA256;
+  } meta;
   bool solidArchive = false, unavailable = false;
 };
 struct CoursePlaySession {
@@ -44,6 +53,8 @@ int normalizeChartLongNoteModeValue(int mode) { return mode; }
 void applyEffectiveLongNoteModeToChart(bms_parser::Chart &, int) {}
 namespace pacemaker { std::string normalizeTargetId(std::string id) { return id; } }
 namespace play_options {
+bool matchesSelectedChart(std::string_view expectedSha256,
+                          const bms_parser::Chart &parsed) MATCH_SELECTED_CHART
 int parses = 0;
 bool failParse = false;
 std::string normalizePlayOption(std::string option) { return option; }
@@ -266,6 +277,24 @@ int main() {
                            overlay.initialDecide->playOption2 == "RANDOM"
                      : overlay.builtinBinds == 1 && overlay.builtinPath == session->first.meta.BmsPath,
               "course startup must present the first stage exactly once");
+    }
+
+    for (const bool retained : {false, true}) {
+      ChartMetaRecord record;
+      record.meta.SHA256 = std::string(64, 'b');
+      Scene replaced;
+      replaced.selectedChartReusableForStart = retained;
+      replaced.selectedChartMediaReady = false;
+      replaced.startChartDirect(record);
+      require(!replaced.launched && replaced.context.jukebox.loads == 0 &&
+                  replaced.previewRestarts == 1,
+              "a changed chart must restore the selection before preparing preview or fresh media");
+      record.meta.SHA256 = std::string(64, 'A');
+      Scene matching;
+      matching.selectedChartReusableForStart = retained;
+      matching.startChartDirect(record);
+      require(matching.launched && matching.previewRestarts == 0,
+              "matching chart identities are case insensitive for both launch paths");
     }
 
     Scene partial;
