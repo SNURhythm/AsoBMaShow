@@ -574,6 +574,15 @@ void testVerifiedLaunchAdaptersSeparateWatchFromRetrySame() {
   cancelled = false;
   auto retryLoaded =
       retryConsumer.load(retryHarness.listed, paths, cancelled);
+  const auto watched = retryLoaded.replayData;
+  auto &recorded = watched->stages[0].replay;
+  recorded.playOptionSeed = 721;
+  recorded.randomValues = {1, 2};
+  recorded.laneShufflePattern2P = std::vector<int>{4, 3, 2, 1};
+  recorded.events.resize(8);
+  recorded.audioUpdates.resize(8);
+  recorded.touchSamples.resize(8);
+  recorded.laneCoverEvents.resize(8);
   auto retry = makeCourseReplayLaunchSession(
       std::move(retryLoaded), CourseReplayLaunchMode::RetrySame);
   expect(retry && !retry->courseReplayPlayback && !retry->courseReplayData &&
@@ -581,6 +590,16 @@ void testVerifiedLaunchAdaptersSeparateWatchFromRetrySame() {
              retry->courseRetrySameStageSetup(0) != nullptr &&
              retry->preparedCourseCharts.size() == 2,
          "Retry Same adapter keeps validated setup without replay playback");
+  const auto *setup = retry ? retry->courseRetrySameStageSetup(0) : nullptr;
+  expect(setup && setup->playOptionSeed == recorded.playOptionSeed &&
+             setup->randomValues == recorded.randomValues &&
+             setup->laneShufflePattern2P == recorded.laneShufflePattern2P &&
+             setup->events.capacity() == 0 && setup->audioUpdates.capacity() == 0 &&
+             setup->touchSamples.capacity() == 0 && setup->laneCoverEvents.capacity() == 0,
+         "Retry Same retains pattern settings without holding playback buffers");
+  expect(recorded.events.size() == 8 && recorded.audioUpdates.size() == 8 &&
+             recorded.touchSamples.size() == 8 && recorded.laneCoverEvents.size() == 8,
+         "a shared Watch replay keeps its original payload");
   expect(retry && retry->entries[0].meta.BmsPath == paths[0] &&
              retry->entries[1].meta.BmsPath == paths[1],
          "Retry Same reopens moved charts from their verified current paths");

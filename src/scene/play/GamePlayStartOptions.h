@@ -622,9 +622,11 @@ enforceCoursePlaybackRules(StartOptions options) {
   return makeScoreProvenance(input);
 }
 
-inline StartOptions makeCourseReplayStageStartOptions(
+namespace play_start_detail {
+
+inline StartOptions courseStageOptions(
     const std::shared_ptr<CoursePlaySession> &session,
-    const std::shared_ptr<ReplayData> &stageReplay) {
+    const ReplayData *stageReplay) {
   StartOptions options;
   options.startPosition = 0;
   options.autoKeySound = session != nullptr && session->autoKeySound;
@@ -644,7 +646,6 @@ inline StartOptions makeCourseReplayStageStartOptions(
     options.replayGhostRenderingEnabled = session->replayGhostRenderingEnabled;
   }
   if (stageReplay != nullptr) {
-    options.replayData = stageReplay;
     options.playOption = stageReplay->playOption;
     options.playOptionSeed = stageReplay->playOptionSeed;
     options.playOption2 = stageReplay->playOption2;
@@ -657,14 +658,21 @@ inline StartOptions makeCourseReplayStageStartOptions(
   return enforceCoursePlaybackRules(std::move(options));
 }
 
+} // namespace play_start_detail
+
+inline StartOptions makeCourseReplayStageStartOptions(
+    const std::shared_ptr<CoursePlaySession> &session,
+    const std::shared_ptr<ReplayData> &stageReplay) {
+  auto options = play_start_detail::courseStageOptions(session, stageReplay.get());
+  options.replayData = stageReplay;
+  return options;
+}
+
 inline StartOptions makeCourseRetrySameStageStartOptions(
     const std::shared_ptr<CoursePlaySession> &session,
     const ReplayData &validatedSetup) {
-  auto options = makeCourseReplayStageStartOptions(
-      session, std::make_shared<ReplayData>(validatedSetup));
-  options.replayData.reset();
-  options.autoKeySound = session != nullptr && session->autoKeySound;
+  auto options = play_start_detail::courseStageOptions(session, &validatedSetup);
   options.touchVisualizationEnabled.reset();
   options.replayGhostRenderingEnabled.reset();
-  return enforceCoursePlaybackRules(std::move(options));
+  return options;
 }

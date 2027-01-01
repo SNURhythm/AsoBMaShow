@@ -163,6 +163,34 @@ std::shared_ptr<CourseReplayData> makeCompatibilityCourse(
   });
 }
 
+ReplayData retryStageSetup(const ReplayData &stage) {
+  // Copy only preparation and play-start inputs. The watched replay may also
+  // be held by a result screen, so its buffers cannot be moved or cleared.
+  return {.consumerIdentityCompatible = stage.consumerIdentityCompatible,
+          .playbackRuleset = stage.playbackRuleset,
+          .playbackPolicy = stage.playbackPolicy,
+          .playbackGaugeProfile = stage.playbackGaugeProfile,
+          .chartMeta = stage.chartMeta,
+          .randomSeed = stage.randomSeed,
+          .randomPrng = stage.randomPrng,
+          .randomValues = stage.randomValues,
+          .playOption = stage.playOption,
+          .playOptionSeed = stage.playOptionSeed,
+          .playOption2 = stage.playOption2,
+          .playOption2Seed = stage.playOption2Seed,
+          .laneShufflePattern1P = stage.laneShufflePattern1P,
+          .laneShufflePattern2P = stage.laneShufflePattern2P,
+          .assistOption = stage.assistOption,
+          .initialGaugeType = stage.initialGaugeType,
+          .gaugeAutoShift = stage.gaugeAutoShift,
+          .gaugeAutoShiftLowerBound = stage.gaugeAutoShiftLowerBound,
+          .initialLaneCoverPercent = stage.initialLaneCoverPercent,
+          .initialLaneCoverEnabled = stage.initialLaneCoverEnabled,
+          .hasInitialLaneCoverState = stage.hasInitialLaneCoverState,
+          .initialCoverState = stage.initialCoverState,
+          .provenance = stage.provenance};
+}
+
 } // namespace
 
 std::shared_ptr<CoursePlaySession> makeCourseReplayLaunchSession(
@@ -217,7 +245,12 @@ std::shared_ptr<CoursePlaySession> makeCourseReplayLaunchSession(
     session->courseReplayData = std::move(replayData);
   } else {
     session->courseReplayPlayback = false;
-    session->courseRetrySameData = std::move(replayData);
+    session->courseRetrySameData = std::make_shared<CourseReplayData>();
+    auto &setups = session->courseRetrySameData->stages;
+    setups.reserve(replayData->stages.size());
+    for (const auto &stage : replayData->stages) {
+      setups.push_back({.replay = retryStageSetup(stage.replay)});
+    }
   }
   return session;
 }
