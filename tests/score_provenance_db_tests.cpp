@@ -4173,9 +4173,47 @@ void testOwnedOpenClosesTheApprovalGapAndBoundsSnapshots(
     assert(before.has_value());
     std::string preflightError;
     assert(!preflightSqliteUserVersion(path, 6, preflightError).has_value());
-    assert(preflightError.find("snapshot budget") != std::string::npos);
+    assert(preflightError.find("partial SQLite page") != std::string::npos);
     const auto after = readSqliteDatabaseFamilyState(path, stateError);
     assert(after == before);
+  }
+  for (int version : {6, 5, 99}) {
+    const auto path = root / ("large-logs-" + std::to_string(version)) /
+                      "scores # ? %.db";
+    createWalDatabaseWithVersion(path, version);
+    std::filesystem::remove(path.string() + "-shm");
+    // Keep the table, row and version only in the WAL. A sparse extension
+    // crosses the scratch limit without requiring half a GiB in CI.
+    std::filesystem::resize_file(path, kMaximumSqliteSnapshotBytes);
+    std::string error;
+    const auto before = readSqliteDatabaseFamilyState(path, error);
+    assert(before && !(*before)[3].exists);
+    const auto checked = preflightSqliteUserVersion(path, 6, error);
+    if (version == 99) {
+      assert(!checked && error.find("newer than supported") != std::string::npos);
+    } else {
+      assert(checked == version);
+    }
+    assert(readSqliteDatabaseFamilyState(path, error) == before);
+    auto db = openDatabase(path);
+    assert(queryInt(db.get(), "SELECT count(*) FROM sentinel WHERE value='unchanged'") == 1);
+  }
+  {
+    const auto path = root / "large-clean" / "scores.db";
+    auto db = openDatabase(path);
+    execOrAbort(db.get(), "PRAGMA journal_mode=WAL; CREATE TABLE sentinel(value);"
+                          "INSERT INTO sentinel VALUES(150); PRAGMA user_version=6;");
+    db.reset();
+    for (const auto size : {kMaximumSqliteSnapshotBytes -
+                                kSqliteSnapshotAuxiliaryReserveBytes,
+                            kMaximumSqliteSnapshotBytes}) {
+      std::filesystem::resize_file(path, size);
+      std::string error;
+      const auto before = readSqliteDatabaseFamilyState(path, error);
+      assert(before && !(*before)[2].exists && !(*before)[3].exists);
+      assert(preflightSqliteUserVersion(path, 6, error) == 6);
+      assert(readSqliteDatabaseFamilyState(path, error) == before);
+    }
   }
 
   {

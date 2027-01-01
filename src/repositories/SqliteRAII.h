@@ -349,7 +349,8 @@ readSqliteDatabaseFamilyState(const std::filesystem::path &path,
 
 inline std::optional<int>
 readRawSqliteUserVersion(const std::filesystem::path &path,
-                         std::uintmax_t fileSize, std::string &errorMessage) {
+                         std::uintmax_t fileSize, std::string &errorMessage,
+                         bool requireWholePages = false) {
   if (fileSize == 0) {
     return 0;
   }
@@ -378,6 +379,10 @@ readRawSqliteUserVersion(const std::filesystem::path &path,
   const unsigned int pageSize = encodedPageSize == 1 ? 65536 : encodedPageSize;
   if (pageSize < 512 || pageSize > 65536 || (pageSize & (pageSize - 1U)) != 0) {
     errorMessage = "database file has an invalid SQLite page size";
+    return std::nullopt;
+  }
+  if (requireWholePages && fileSize % pageSize != 0) {
+    errorMessage = "database file ends with a partial SQLite page";
     return std::nullopt;
   }
   if ((header[18] != 1 && header[18] != 2) ||
@@ -688,10 +693,118 @@ inline std::optional<int> readSqliteUserVersionFromIsolatedSnapshot(
   return *version;
 }
 
-// Determines the WAL-visible schema version without opening the original
-// database read-write. Existing databases are queried through a bounded
-// isolated family. Rollback-journal recovery is intentionally ambiguous and
-// fails closed.
+// Read the schema on an isolated SQLite connection without copying the
+// payload. SQLite needs an exclusive lock on a WAL main file to build its
+// WAL index in memory, which on POSIX requires a writable descriptor. The
+// pager itself remains read-only. Never create a WAL beside a clean database,
+// recover a hot journal, checkpoint on close, or touch shared-memory indexes.
+struct SqlitePreflightVfs {
+  sqlite3_vfs vfs;
+  sqlite3_vfs *base;
+  bool hasWal;
+
+  // A checkpointed database can retain the WAL-mode header without a log.
+  // SQLite opens a zero-length WAL even for a read-only schema query. Give
+  // it an empty file in memory, including on platforms without a temp dir.
+  static constexpr sqlite3_io_methods emptyWal = {
+      .iVersion = 1,
+      .xClose = [](sqlite3_file *) { return SQLITE_OK; },
+      .xRead = [](sqlite3_file *, void *buffer, int size, sqlite3_int64) {
+        std::fill_n(static_cast<char *>(buffer), size, 0);
+        return SQLITE_IOERR_SHORT_READ;
+      },
+      .xWrite = [](sqlite3_file *, const void *, int, sqlite3_int64) { return SQLITE_READONLY; },
+      .xTruncate = [](sqlite3_file *, sqlite3_int64) { return SQLITE_READONLY; },
+      .xSync = [](sqlite3_file *, int) { return SQLITE_OK; },
+      .xFileSize = [](sqlite3_file *, sqlite3_int64 *size) {
+        *size = 0;
+        return SQLITE_OK;
+      },
+      .xLock = [](sqlite3_file *, int) { return SQLITE_OK; },
+      .xUnlock = [](sqlite3_file *, int) { return SQLITE_OK; },
+      .xCheckReservedLock = [](sqlite3_file *, int *locked) {
+        *locked = 0;
+        return SQLITE_OK;
+      },
+      .xFileControl = [](sqlite3_file *, int, void *) { return SQLITE_NOTFOUND; },
+      .xSectorSize = [](sqlite3_file *) { return 512; },
+      .xDeviceCharacteristics = [](sqlite3_file *) { return 0; },
+  };
+
+  static int open(sqlite3_vfs *vfs, const char *name, sqlite3_file *file,
+                  int flags, int *actual) {
+    auto &self = *reinterpret_cast<SqlitePreflightVfs *>(vfs);
+    file->pMethods = nullptr;
+    if (flags & SQLITE_OPEN_MAIN_DB) {
+      const int lockFlags = (flags & ~SQLITE_OPEN_READONLY) | SQLITE_OPEN_READWRITE;
+      int opened = 0;
+      const int rc = self.base->xOpen(self.base, name, file, lockFlags, &opened);
+      if (rc == SQLITE_OK && actual) {
+        *actual = (opened & ~SQLITE_OPEN_READWRITE) | SQLITE_OPEN_READONLY;
+      }
+      return rc;
+    }
+    if (flags & SQLITE_OPEN_WAL) {
+      if (!self.hasWal) {
+        file->pMethods = &emptyWal;
+        if (actual) *actual = SQLITE_OPEN_WAL | SQLITE_OPEN_READONLY;
+        return SQLITE_OK;
+      }
+      return self.base->xOpen(self.base, name, file, SQLITE_OPEN_WAL |
+                              SQLITE_OPEN_READONLY, actual);
+    }
+    return SQLITE_READONLY;
+  }
+};
+
+inline std::optional<int> readSqliteUserVersionInPlace(
+    const std::filesystem::path &path, bool hasWal, std::string &errorMessage) {
+  sqlite3_vfs *base = sqlite3_vfs_find(nullptr);
+  if (!base) {
+    errorMessage = "SQLite filesystem is unavailable";
+    return std::nullopt;
+  }
+  SqlitePreflightVfs adapter{*base, base, hasWal};
+  auto &vfs = adapter.vfs;
+  const std::string name = "asobmashow-preflight-" +
+      std::to_string(reinterpret_cast<std::uintptr_t>(&adapter));
+  vfs.pNext = nullptr;
+  vfs.zName = name.c_str();
+  vfs.xOpen = SqlitePreflightVfs::open;
+  vfs.xDelete = [](sqlite3_vfs *, const char *, int) { return SQLITE_READONLY; };
+  if (sqlite3_vfs_register(&vfs, 0) != SQLITE_OK) {
+    errorMessage = "could not register SQLite preflight filesystem";
+    return std::nullopt;
+  }
+  auto unregister = makeScopeExit([&] { sqlite3_vfs_unregister(&vfs); });
+  sqlite3 *raw = nullptr;
+  const int rc = sqlite3_open_v2(fspath_to_utf8(path).c_str(), &raw,
+      SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE, vfs.zName);
+  SqliteConnectionHandle connection(raw);
+  int disabled = 0;
+  if (rc != SQLITE_OK || sqlite3_db_readonly(raw, "main") != 1 ||
+      sqlite3_db_config(raw, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, &disabled) != SQLITE_OK ||
+      disabled != 1) {
+    errorMessage = sqliteDatabaseError(raw);
+    return std::nullopt;
+  }
+  if (const auto error = executeSqlite(raw,
+      "PRAGMA locking_mode=EXCLUSIVE; PRAGMA query_only=ON; BEGIN")) {
+    errorMessage = *error;
+    return std::nullopt;
+  }
+  const auto version = readSqliteUserVersion(raw, errorMessage);
+  if (!version || !validateSqliteSchemaUsability(raw, errorMessage)) {
+    return std::nullopt;
+  }
+  return version;
+}
+
+
+// Keep the bounded isolated snapshot for migrations and sidecars. Probe a
+// current clean database directly, and use the same locked query for large
+// families that would exceed the scratch budget. Always verify the family
+// again here and the version again in the owned connection before mutation.
 inline std::optional<int>
 preflightSqliteUserVersion(const std::filesystem::path &path,
                            int maximumSupportedVersion,
@@ -719,9 +832,10 @@ preflightSqliteUserVersion(const std::filesystem::path &path,
     errorMessage = "database has a rollback journal requiring recovery";
     return std::nullopt;
   }
+  bool currentAndClean = false;
   if (!(*before)[2].exists) {
     const auto first =
-        readRawSqliteUserVersion(path, (*before)[0].size, errorMessage);
+        readRawSqliteUserVersion(path, (*before)[0].size, errorMessage, true);
     if (!first.has_value()) {
       return std::nullopt;
     }
@@ -741,13 +855,21 @@ preflightSqliteUserVersion(const std::filesystem::path &path,
                      std::to_string(maximumSupportedVersion);
       return std::nullopt;
     }
+    currentAndClean = *first == maximumSupportedVersion && !(*before)[3].exists;
   } else if (!readRawSqliteUserVersion(path, (*before)[0].size, errorMessage)
                   .has_value()) {
     return std::nullopt;
   }
 
-  const auto version =
-      readSqliteUserVersionFromIsolatedSnapshot(path, *before, errorMessage);
+  const bool fits = sqliteSnapshotFitsBudget((*before)[0].size, (*before)[2].size);
+  std::optional<int> version;
+  if (!fits || currentAndClean) {
+    version = readSqliteUserVersionInPlace(path, (*before)[2].exists, errorMessage);
+  }
+  if (!version && fits) {
+    errorMessage.clear();
+    version = readSqliteUserVersionFromIsolatedSnapshot(path, *before, errorMessage);
+  }
   if (!version.has_value()) {
     return std::nullopt;
   }
