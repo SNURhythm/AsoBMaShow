@@ -35,6 +35,10 @@ void testDiscoveryAndReading() {
   dir.write("song/readme.txt", "한글"); dir.write("song/nested/ignore.txt");
   dir.write("song/no.md"); dir.write("outside.txt");
   std::filesystem::create_directory(dir.root / "song/fake.txt");
+#ifndef _WIN32
+  std::filesystem::create_symlink("gone.wav", dir.root / "song/old.wav");
+  std::filesystem::create_symlink("gone.txt", dir.root / "song/old.txt");
+#endif
   const auto listed = chart_readme::list(dir.root / "song/chart.bms");
   require(listed.error == chart_readme::Error::None && listed.paths.size() == 2,
           "all immediate regular .txt siblings, ignoring case, are discovered");

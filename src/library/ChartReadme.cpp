@@ -126,8 +126,13 @@ Documents list(const std::filesystem::path &chart, std::stop_token stop) {
     if (folder.empty()) folder = ".";
     std::filesystem::directory_iterator it(folder, error), end;
     while (!error && it != end && !stop.stop_requested()) {
-      if (it->is_regular_file(error) && !error && !append(it->path())) break;
-      if (!error) it.increment(error);
+      // A dangling link is local to this entry. Only an iterator error means
+      // discovery of the containing folder was incomplete.
+      if (textFile(it->path())) {
+        std::error_code statusError;
+        if (it->is_regular_file(statusError) && !statusError && !append(it->path())) break;
+      }
+      it.increment(error);
     }
     if (error) { result.error = Error::Unavailable; result.detail = error.message(); }
   }
