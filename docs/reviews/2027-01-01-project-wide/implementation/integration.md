@@ -34,6 +34,27 @@ macOS에서 각 스크립트를 `python3 -B`로 실행했다. 아래의 226개 �
 | [Android 번들 서명](../../../../tests/android_bundle_signing_tests.py) | 4 |
 | [스킨 검증 도구](../../../../tests/skin_acceptance_contract_tests.py) | 26 |
 
+## Android 릴리스 빌드와 기기 검사
+
+NDK `28.2.13676358`과 Java 17로 `scripts/android_firebase_deploy.sh --build-only`를 실행했다. 기본 접근 범위인 `restricted_file_access` APK의 앱 키 서명, arm64-v8a 네이티브 라이브러리 6개, 압축하지 않은 글꼴 8개를 검사했다. 배포하지 않았다.
+
+기존 Android 10 가상 기기의 설치본은 기본 로컬 빌드보다 버전 코드가 높았다. 같은 코드를 지정해 다시 빌드했을 때는 서명이 달라 업데이트가 거부됐다. 기존 설치본을 제거하거나 키를 교체하지 않았다. 같은 Android 10 시스템 이미지와 Pixel 2 설정을 사용해 빈 임시 저장소를 가진 읽기 전용 에뮬레이터를 별도로 띄웠다. 아래 앱 실행은 새로 설치한 환경에서 검사했다. 사용 중이던 설치본을 직접 업데이트한 결과로 해석할 수 없다.
+
+앱은 Vulkan으로 시작했고 홈 화면을 거쳐 돌아와도 같은 프로세스에서 실행됐다. 릴리스용 JVM 단위 테스트 15개 묶음의 61건을 실행해 모두 통과했다. 앱과 같은 서명인지 확인한 [계측 테스트 APK](../../../../android/app/src/androidTest/java/com/snurhythm/asobmashow/PlatformBoundaryInstrumentation.java)에서 아래 여섯 경로를 각각 실행했다. 각 실행에서 계측 결과의 `PASS`도 확인했다.
+
+| 검사 | 확인한 동작 |
+| --- | --- |
+| 기기와 저장소 연동 | 임시 디렉터리와 SQLite 임시 경로를 확인했다. 테스트 서버는 로컬 주소만 사용했다. HTTP와 TLS 자료를 읽었고, HTTPS에서 HTTP로 보내려는 요청은 목적지에 도달하지 않았다. |
+| [문서 제공자](../../../../android/app/src/androidTest/java/com/snurhythm/asobmashow/DocumentsProviderInstrumentationChecks.java) | 파일 생성·열기·잘라내기·이름 변경·삭제와 폴더 복사·이동을 확인했다. Files를 통해 가져오기 작업이 예약한 목적지를 수정할 수 없었다. 이동이 끝난 하위 폴더에 새로 쓴 `late.bin`은 원본에만 남았다. |
+| 문서 갱신 | 문서 제공자에서 바꾼 내용을 반영한 뒤 네이티브 라이브러리 갱신 대기 표시가 사라졌다. |
+| [가져오기 취소](../../../../android/app/src/androidTest/java/com/snurhythm/asobmashow/ImportCancellationChecks.java) | 공급자 조회가 멈췄을 때 취소 신호가 도달했고 작업자 종료와 임시 폴더 정리를 확인했다. |
+| [스킨 폴더](../../../../android/app/src/androidTest/java/com/snurhythm/asobmashow/SkinDirectoryInstrumentationChecks.java) | 실제 SDL 화면 초기화 후 폴더 선택 응답만 시험용으로 제공했다. 원본 보존, 크기 제한, 취소와 자신이 만든 폴더만 정리하는 동작을 확인했다. |
+| [문서 읽기](../../../../android/app/src/androidTest/java/com/snurhythm/asobmashow/NativeDocumentInstrumentationChecks.java) | UTF-16 코드 단위 1,048,616개의 문서에서 첫 배치 전의 포커스 이동, 유니코드 복사, 긴 스크롤 후의 이동, 구문 색상 범위, 테마·크기 변경과 선택 보존을 검사했다. |
+
+처음에 기기 테스트를 막은 세 문제를 각각 고쳤다. `a176cc21`은 저장소 연결 상태를 검사하는 `documentsDirectory`를 같은 패키지에서 호출할 수 있게 복구했다. `d8822495`는 이동 후 원본 폴더 전체를 지워야 한다는 예전 가정을 제거하고, 복사한 파일의 제거와 나중에 들어온 파일의 보존을 함께 검사한다. `0178af65`는 화면 생성 절차를 생략한 대역이 파일 선택 결과를 기다리며 멈추던 문제를 고쳤다.
+
+[한글·이모지](../../../../scripts/android_emoji_verify.sh) 검사와 [MP4 내보내기](replays.md)도 같은 기기에서 실행했다. 기본 MediaCodec Surface 강제 검사는 에뮬레이터 코덱에서 실패했다. 앱이 선택한 소프트웨어 경로로 만든 영상 8개는 모두 디코딩해 검증했다. 실제 기기의 하드웨어 인코더는 확인하지 못했다.
+
 ## 서로 다른 수정이 만나는 지점
 
 - **프로필 복구(R25).** [전환 시험](../../../../tests/profile_switch_tests.cpp)에서 목록을 다시 그리면서 선택 문자열을 바꾸고, 캐시 갱신 중 다른 DB를 연결하고, 이전 플레이어 캐시 복원을 실패시켰다. 세 경우 모두 수정 전에는 실패했다. `31f18869`에서 전환을 요청한 ID를 별도로 보관하고 점수·리플레이 DB의 소유자를 다시 확인한다. 복원에 실패하면 양쪽 저장소를 중지하고 완전히 복구된 다음에만 다시 사용한다.
