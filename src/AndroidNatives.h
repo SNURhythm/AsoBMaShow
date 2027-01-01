@@ -173,6 +173,7 @@ bool LoadAndroidNativeMusicFile(const std::string &filePath,
                                 std::string &errorMessage);
 bool UpdateAndroidNativeMusicMetadata(
     const AndroidNativeMusicMetadata &metadata, std::string &errorMessage);
+bool UpdateAndroidNativeMusicQueuePosition(int index, std::string &errorMessage);
 bool UpdateAndroidNativeMusicQueue(const AndroidNativeMusicQueue &queue,
                                    std::string &errorMessage);
 bool ApplyAndroidNativeMusicIntent(std::string &errorMessage);

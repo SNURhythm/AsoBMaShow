@@ -1811,6 +1811,28 @@ public class AsoBMaShowActivity extends SDLActivity {
         }
     }
 
+    public String updateNativeMusicQueuePosition(String indexText) {
+        synchronized (nativeMusicLock) {
+            try {
+                int index = Integer.parseInt(indexText);
+                if (index < -1 || index >= nativeMusicQueue.size()) {
+                    return ERROR_PREFIX + "Music queue needs refreshing.";
+                }
+                long id = index < 0 ? NATIVE_MUSIC_UNKNOWN_QUEUE_ID
+                        : nativeMusicQueue.get(index).getQueueId();
+                if (id != nativeMusicActiveQueueItemId) {
+                    nativeMusicActiveQueueItemId = id;
+                    if (nativeMusicSession != null) {
+                        updateNativeMusicSessionLocked(isNativeMusicPlayingLocked(), false);
+                    }
+                }
+                return "OK";
+            } catch (Exception e) {
+                return ERROR_PREFIX + messageForException(e, "Could not update music queue position.");
+            }
+        }
+    }
+
     public String updateNativeMusicQueue(String queueTitle, String queueText, long currentIndex) {
         synchronized (nativeMusicLock) {
             try {

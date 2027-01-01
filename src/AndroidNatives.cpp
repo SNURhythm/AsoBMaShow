@@ -2448,6 +2448,18 @@ bool UpdateAndroidNativeMusicMetadata(
   return parseBridgeResult(result, ignored, errorMessage);
 }
 
+bool UpdateAndroidNativeMusicQueuePosition(int index, std::string &errorMessage) {
+  std::string callError;
+  const auto result = callActivityStringMethod("updateNativeMusicQueuePosition",
+      "(Ljava/lang/String;)Ljava/lang/String;", std::to_string(index).c_str(), callError);
+  if (!callError.empty()) {
+    errorMessage = callError;
+    return false;
+  }
+  std::string ignored;
+  return parseBridgeResult(result, ignored, errorMessage);
+}
+
 bool UpdateAndroidNativeMusicQueue(const AndroidNativeMusicQueue &queue,
                                    std::string &errorMessage) {
   const std::string payload = musicQueuePayload(queue);

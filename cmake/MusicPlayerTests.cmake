@@ -50,3 +50,13 @@ target_include_directories(music_player_status_tests PRIVATE ${CMAKE_SOURCE_DIR}
 target_compile_features(music_player_status_tests PRIVATE cxx_std_23)
 target_link_libraries(music_player_status_tests PRIVATE Threads::Threads)
 asobmashow_register_test(music_player_status_tests)
+
+# Exercise the complete C++ publication path against an in-process Android
+# bridge. No device or actual archive is accessed.
+add_executable(music_player_metadata_tests tests/music_player_metadata_tests.cpp
+    src/audio/NativeMusicPlayer.cpp src/path.cpp)
+target_include_directories(music_player_metadata_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(music_player_metadata_tests PRIVATE TARGET_OS_ANDROID=1)
+target_compile_features(music_player_metadata_tests PRIVATE cxx_std_23)
+target_link_libraries(music_player_metadata_tests PRIVATE Threads::Threads)
+asobmashow_register_test(music_player_metadata_tests)

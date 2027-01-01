@@ -46,10 +46,17 @@ std::vector<ControlMessage> events;
 std::condition_variable eventReady;
 bool suspendDrain = false, draining = false;
 QueueMetadata published;
+int queuePublishes = 0, positionPublishes = 0;
 }
 bool IsSupported() { return true; }
 bool SetQueueMetadata(const QueueMetadata &queue, std::string &) {
+  ++queuePublishes;
   published = queue;
+  return true;
+}
+bool SetQueuePosition(int index, std::string &) {
+  ++positionPublishes;
+  published.currentIndex = index;
   return true;
 }
 bool LoadStream(std::shared_ptr<music_stream::Source>, const TrackMetadata &, std::string &) {
@@ -130,7 +137,15 @@ void testMusicPlayerService(const std::filesystem::path &path,
   assert(service.PlayNext(error) && service.CurrentTrackSnapshot()->title == "d");
 
   service.SetNowPlaying({a, b, a}, 2);
+  const int fullBefore = native_music_player::queuePublishes;
   assert(service.PlayCurrent(error));
+  assert(service.PlayPrevious(error));
+  assert(service.PlayNext(error));
+  service.SetRepeatMode(QueueRepeatMode::All);
+  assert(native_music_player::queuePublishes == fullBefore);
+  assert(native_music_player::positionPublishes >= 4);
+  assert(native_music_player::published.items[0].itemId != native_music_player::published.items[2].itemId);
+  assert(native_music_player::published.currentIndex == 2);
   assert(service.AppendToQueue(c, 0, "", error));
   assert(service.QueueSnapshot().currentIndex == 2);
   assert(music.SelectPlayerState().queueCursorIndex == 2);

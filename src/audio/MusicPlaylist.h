@@ -87,6 +87,9 @@ public:
   [[nodiscard]] std::optional<std::size_t> CurrentIndex() const {
     return currentIndex;
   }
+  [[nodiscard]] std::optional<std::size_t> DetachedCurrentNextIndex() const {
+    return detachedCurrentNextIndex;
+  }
   [[nodiscard]] const MusicTrack *Current() const;
   [[nodiscard]] const MusicTrack *PeekNext(std::optional<std::size_t> from = {}) const;
   [[nodiscard]] const MusicTrack *TrackAt(std::size_t index) const;

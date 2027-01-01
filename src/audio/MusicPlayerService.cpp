@@ -107,35 +107,24 @@ long long nativeQueueItemIdForTrack(
   return static_cast<long long>(value);
 }
 
-native_music_player::QueueMetadata nativeQueueMetadataForSnapshot(
-    const music_playlist::MusicQueueSnapshot &snapshot,
+native_music_player::QueueMetadata nativeQueueMetadata(
+    const music_playlist::MusicQueue &queue,
     const std::optional<music_playlist::MusicTrack> &loadedTrack) {
-  native_music_player::QueueMetadata queueMetadata;
-  queueMetadata.title =
-      snapshot.displayName.empty() ? music_playlist::kNowPlayingDisplayName
-                                   : snapshot.displayName;
-  if (snapshot.currentIndex &&
-      *snapshot.currentIndex < snapshot.tracks.size()) {
-    queueMetadata.currentIndex = static_cast<int>(*snapshot.currentIndex);
-  } else if (loadedTrack) {
-    if (const auto loadedIndex =
-            music_playlist::FindTrackIndex(snapshot.tracks, *loadedTrack)) {
-      queueMetadata.currentIndex = static_cast<int>(*loadedIndex);
+  native_music_player::QueueMetadata result;
+  result.title = queue.DisplayName().empty() ? music_playlist::kNowPlayingDisplayName
+                                             : queue.DisplayName();
+  if (queue.CurrentIndex()) result.currentIndex = static_cast<int>(*queue.CurrentIndex());
+  result.items.reserve(queue.Size());
+  for (std::size_t i = 0; i < queue.Size(); ++i) {
+    const auto &track = queue.Tracks()[i];
+    auto metadata = music_playlist::MakeNativeMetadata(track, false);
+    if (loadedTrack && loadedTrack->queueItemId == track.queueItemId) {
+      metadata.durationMicros = loadedTrack->durationMicros;
     }
+    result.items.push_back({.metadata = std::move(metadata),
+                            .itemId = nativeQueueItemIdForTrack(track, track.queueItemId)});
   }
-
-  queueMetadata.items.reserve(snapshot.tracks.size());
-  for (std::size_t i = 0; i < snapshot.tracks.size(); ++i) {
-    music_playlist::MusicTrack track = snapshot.tracks[i];
-    if (loadedTrack &&
-        music_playlist::SameTrackIdentity(track, *loadedTrack)) {
-      track.durationMicros = loadedTrack->durationMicros;
-    }
-    queueMetadata.items.push_back(
-        {.metadata = music_playlist::MakeNativeMetadata(track, false),
-         .itemId = nativeQueueItemIdForTrack(track, i)});
-  }
-  return queueMetadata;
+  return result;
 }
 
 } // namespace
@@ -379,38 +368,26 @@ bool MusicPlayerService::PersistQueueTracksLocked(int sourcePlaylistId) {
 }
 
 void MusicPlayerService::PersistQueueCursorLocked() {
-  const auto snapshot = queue.Snapshot();
-  std::string databaseError;
-  if (!EnsureRepositoryReadyLocked(databaseError)) {
+  MusicPlayerStateRecord next = persistedState;
+  const bool renamed = next.queueDisplayName != queue.DisplayName();
+  next.repeatMode = repeatModeToRecordValue(queue.RepeatMode());
+  next.queueDisplayName = queue.DisplayName();
+  const int index = queue.CurrentIndex() ? static_cast<int>(*queue.CurrentIndex()) : -1;
+  if (!sessionOnlyQueueOrder) {
+    next.queueCursorIndex = queue.DetachedCurrentNextIndex()
+                                ? static_cast<int>(*queue.DetachedCurrentNextIndex()) : index;
+  }
+  if (repository.SavePlayerState(next)) persistedState = std::move(next);
+  std::string ignored;
+  if (renamed || !native_music_player::SetQueuePosition(index, ignored)) {
     SyncNativeQueueLocked();
-    return;
   }
-
-  MusicPlayerStateRecord nextState = persistedState;
-  nextState.repeatMode = repeatModeToRecordValue(snapshot.repeatMode);
-  nextState.queueDisplayName = snapshot.displayName;
-  if (sessionOnlyQueueOrder) {
-    nextState.queueCursorIndex = persistedState.queueCursorIndex;
-  } else if (snapshot.currentIndex) {
-    nextState.queueCursorIndex = static_cast<int>(*snapshot.currentIndex);
-  } else if (snapshot.detachedCurrentNextIndex) {
-    nextState.queueCursorIndex =
-        static_cast<int>(*snapshot.detachedCurrentNextIndex);
-  } else {
-    nextState.queueCursorIndex = -1;
-  }
-
-  const bool saved = repository.SavePlayerState(nextState);
-  if (saved) {
-    persistedState = std::move(nextState);
-  }
-  SyncNativeQueueLocked();
 }
 
 void MusicPlayerService::SyncNativeQueueLocked() {
+  if (!native_music_player::IsSupported()) return;
   std::string ignored;
-  native_music_player::SetQueueMetadata(
-      nativeQueueMetadataForSnapshot(queue.Snapshot(), loadedTrack), ignored);
+  native_music_player::SetQueueMetadata(nativeQueueMetadata(queue, loadedTrack), ignored);
 }
 
 bool MusicPlayerService::ReloadPlaylists(std::string &errorMessage) {
@@ -1750,7 +1727,6 @@ void MusicPlayerService::ClubModeSwitchWorker(
         if (prepared.durationMicros > 0) {
           loadedTrack->durationMicros = prepared.durationMicros;
         }
-        SyncNativeQueueLocked();
         statusMessage = requestedClubMode ? i18n::message("music_player.service.club_on.message")
                                           : i18n::message("music_player.service.club_off.message");
       }

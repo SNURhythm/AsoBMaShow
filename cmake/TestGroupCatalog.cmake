@@ -55,6 +55,7 @@ asobmashow_label_tests(area_audio
     ios_sound_picker_admission_tests
     ios_sound_picker_startup_tests
     jukebox_scheduler_wake_tests
+    music_player_metadata_tests
     music_player_sleep_timer_tests
     music_player_status_tests
     paged_pcm_mix_tests

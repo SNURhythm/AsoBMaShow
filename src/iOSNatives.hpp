@@ -215,6 +215,7 @@ bool LoadIOSNativeMusicFile(const std::string &filePath,
                             std::string &errorMessage);
 bool UpdateIOSNativeMusicMetadata(const IOSNativeMusicMetadata &metadata,
                                   std::string &errorMessage);
+bool UpdateIOSNativeMusicQueuePosition(int index, std::string &errorMessage);
 bool UpdateIOSNativeMusicQueue(const IOSNativeMusicQueue &queue,
                                std::string &errorMessage);
 bool ApplyIOSNativeMusicIntent(std::string &errorMessage);

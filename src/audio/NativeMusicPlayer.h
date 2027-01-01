@@ -66,6 +66,7 @@ struct PlaybackState {
 bool IsSupported();
 bool SetMetadataVisibility(MetadataVisibility visibility,
                            std::string &errorMessage);
+bool SetQueuePosition(int index, std::string &errorMessage);
 bool SetQueueMetadata(const QueueMetadata &queue, std::string &errorMessage);
 bool Load(const std::filesystem::path &audioPath,
           const TrackMetadata &metadata, std::string &errorMessage);

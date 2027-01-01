@@ -1,6 +1,5 @@
 #include "MusicPlaylist.h"
 
-#include "../ArchiveFile.h"
 #include "../BmsMetadataText.h"
 #include "../path.h"
 
@@ -44,16 +43,6 @@ std::string combineArtists(const std::string &artist,
     return artist;
   }
   return artist + " / " + subArtist;
-}
-
-std::filesystem::path nativeArtworkPathForTrack(const MusicTrack &track) {
-  if (track.artworkPath.empty()) {
-    return {};
-  }
-  std::string errorMessage;
-  const auto materialized =
-      archive_file::materializeFile(track.artworkPath, &errorMessage);
-  return materialized.value_or(std::filesystem::path{});
 }
 
 std::uint64_t generateSeed() {
@@ -188,7 +177,7 @@ native_music_player::TrackMetadata MakeNativeMetadata(const MusicTrack &track,
       .title = std::move(title),
       .artist = combineArtists(track.artist, track.subArtist),
       .album = track.genre,
-      .artworkPath = includeArtwork ? nativeArtworkPathForTrack(track)
+      .artworkPath = includeArtwork ? track.artworkPath
                                     : std::filesystem::path{},
       .durationMicros = track.durationMicros,
   };

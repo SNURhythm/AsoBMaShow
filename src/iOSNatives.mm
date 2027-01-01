@@ -5168,6 +5168,22 @@ bool UpdateIOSNativeMusicMetadata(const IOSNativeMusicMetadata &metadata,
   }
 }
 
+bool UpdateIOSNativeMusicQueuePosition(int index, std::string &errorMessage) {
+  errorMessage.clear();
+  @autoreleasepool {
+    @synchronized(IOSNativeMusicLock()) {
+      if (index >= 0 && static_cast<std::size_t>(index) >= gIOSNativeMusicQueue.items.size()) {
+        return false;
+      }
+      if (gIOSNativeMusicQueue.currentIndex != index) {
+        gIOSNativeMusicQueue.currentIndex = index;
+        UpdateIOSNativeMusicNowPlayingInfoLocked();
+      }
+      return true;
+    }
+  }
+}
+
 bool UpdateIOSNativeMusicQueue(const IOSNativeMusicQueue &queue,
                                std::string &errorMessage) {
   errorMessage.clear();

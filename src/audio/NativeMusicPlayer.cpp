@@ -1,5 +1,6 @@
 #include "NativeMusicPlayer.h"
 
+#include "../ArchiveFile.h"
 #include "../path.h"
 #include "../targets.h"
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
@@ -26,7 +27,10 @@ std::vector<ControlMessage> gControlEvents;
 std::uint64_t gControlEpoch = 0;
 std::uint64_t gMediaRevision = 0;
 std::vector<std::string> gPlaybackErrors;
+// Visibility, raw state and their platform publication are one ordered
+// operation. The transport/control callbacks never acquire this mutex.
 std::mutex gMetadataMutex;
+std::filesystem::path gArtworkSource, gArtworkFile;
 MetadataVisibility gMetadataVisibility;
 std::optional<TrackMetadata> gLastRawMetadata;
 std::optional<QueueMetadata> gLastRawQueue;
@@ -56,6 +60,12 @@ TrackMetadata applyMetadataVisibility(TrackMetadata metadata,
   }
   if (!visibility.showArtwork) {
     metadata.artworkPath.clear();
+  } else if (!metadata.artworkPath.empty()) {
+    if (gArtworkSource != metadata.artworkPath || gArtworkFile.empty()) {
+      gArtworkSource = metadata.artworkPath;
+      gArtworkFile = archive_file::materializeFile(gArtworkSource).value_or(std::filesystem::path{});
+    }
+    metadata.artworkPath = gArtworkFile;
   }
   return metadata;
 }
@@ -178,19 +188,15 @@ bool IsSupported() {
 bool SetMetadataVisibility(MetadataVisibility visibility,
                            std::string &errorMessage) {
   errorMessage.clear();
+  std::lock_guard lock(gMetadataMutex);
   std::optional<TrackMetadata> visibleMetadata;
   std::optional<QueueMetadata> visibleQueue;
-  {
-    std::lock_guard<std::mutex> lock(gMetadataMutex);
-    gMetadataVisibility = visibility;
-    if (gLastRawMetadata) {
-      visibleMetadata =
-          applyMetadataVisibility(*gLastRawMetadata, gMetadataVisibility);
-    }
-    if (gLastRawQueue) {
-      visibleQueue =
-          applyQueueMetadataVisibility(*gLastRawQueue, gMetadataVisibility);
-    }
+  gMetadataVisibility = visibility;
+  if (gLastRawMetadata) {
+    visibleMetadata = applyMetadataVisibility(*gLastRawMetadata, visibility);
+  }
+  if (gLastRawQueue) {
+    visibleQueue = applyQueueMetadataVisibility(*gLastRawQueue, visibility);
   }
   bool updated = true;
   if (visibleMetadata &&
@@ -209,16 +215,29 @@ bool SetMetadataVisibility(MetadataVisibility visibility,
   return updated;
 }
 
+bool SetQueuePosition(int index, std::string &errorMessage) {
+  std::lock_guard lock(gMetadataMutex);
+  if (!gLastRawQueue || index < -1 ||
+      (index >= 0 && static_cast<std::size_t>(index) >= gLastRawQueue->items.size())) {
+    return false;
+  }
+  gLastRawQueue->currentIndex = index;
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  return UpdateIOSNativeMusicQueuePosition(index, errorMessage);
+#elif TARGET_OS_ANDROID
+  return UpdateAndroidNativeMusicQueuePosition(index, errorMessage);
+#else
+  errorMessage.clear();
+  return true;
+#endif
+}
+
 bool SetQueueMetadata(const QueueMetadata &queue, std::string &errorMessage) {
   errorMessage.clear();
-  const QueueMetadata normalized = normalizedQueueMetadata(queue);
-  QueueMetadata visibleQueue;
-  {
-    std::lock_guard<std::mutex> lock(gMetadataMutex);
-    gLastRawQueue = normalized;
-    visibleQueue = applyQueueMetadataVisibility(normalized, gMetadataVisibility);
-  }
-  return updatePlatformQueue(visibleQueue, errorMessage);
+  std::lock_guard lock(gMetadataMutex);
+  gLastRawQueue = normalizedQueueMetadata(queue);
+  return updatePlatformQueue(applyQueueMetadataVisibility(*gLastRawQueue, gMetadataVisibility),
+                             errorMessage);
 }
 
 bool Load(const std::filesystem::path &audioPath,
@@ -230,12 +249,9 @@ bool Load(const std::filesystem::path &audioPath,
   }
 
   const TrackMetadata normalized = normalizedMetadata(metadata, audioPath);
-  TrackMetadata visibleMetadata;
-  {
-    std::lock_guard<std::mutex> lock(gMetadataMutex);
-    visibleMetadata =
-        applyMetadataVisibility(normalized, gMetadataVisibility);
-  }
+  std::lock_guard lock(gMetadataMutex);
+  gArtworkFile.clear();
+  const auto visibleMetadata = applyMetadataVisibility(normalized, gMetadataVisibility);
   const std::string audioPathUtf8 = fspath_to_utf8(audioPath);
   bool loaded = false;
 
@@ -267,7 +283,6 @@ bool Load(const std::filesystem::path &audioPath,
 #endif
   if (loaded) {
     InvalidateFinishedEvents();
-    std::lock_guard<std::mutex> lock(gMetadataMutex);
     gLastRawMetadata = normalized;
   }
   return loaded;
@@ -281,11 +296,9 @@ bool LoadStream(std::shared_ptr<music_stream::Source> source,
     return false;
   }
   const auto normalized = normalizedMetadata(metadata, {});
-  TrackMetadata visible;
-  {
-    std::lock_guard lock(gMetadataMutex);
-    visible = applyMetadataVisibility(normalized, gMetadataVisibility);
-  }
+  std::lock_guard lock(gMetadataMutex);
+  gArtworkFile.clear();
+  const auto visible = applyMetadataVisibility(normalized, gMetadataVisibility);
   bool loaded = false;
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
   IOSNativeMusicMetadata platformMetadata{.title = visible.title,
@@ -304,7 +317,6 @@ bool LoadStream(std::shared_ptr<music_stream::Source> source,
 #endif
   if (loaded) {
     InvalidateFinishedEvents();
-    std::lock_guard lock(gMetadataMutex);
     gLastRawMetadata = normalized;
   }
   return loaded;
@@ -366,13 +378,17 @@ bool Stop(std::string &errorMessage) {
 
 bool Unload(std::string &errorMessage) {
   errorMessage.clear();
+  std::lock_guard lock(gMetadataMutex);
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  return UnloadIOSNativeMusic(errorMessage);
+  if (!UnloadIOSNativeMusic(errorMessage)) return false;
 #elif TARGET_OS_ANDROID
-  return UnloadAndroidNativeMusic(errorMessage);
-#else
-  return true;
+  if (!UnloadAndroidNativeMusic(errorMessage)) return false;
 #endif
+  gLastRawMetadata.reset();
+  gLastRawQueue.reset();
+  gArtworkFile.clear();
+  gArtworkSource.clear();
+  return true;
 }
 
 bool Seek(long long positionMicros, std::string &errorMessage) {
