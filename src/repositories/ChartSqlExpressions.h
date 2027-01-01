@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <string_view>
 
@@ -48,36 +49,6 @@ inline constexpr const char *kChartMetaSelectColumns =
     "cm.has_bga,"
     "cm.rank_type,cm.total_is_relative,cm.bmson_mode_hint";
 inline constexpr int kChartMetaColumnCount = 40;
-
-inline std::string chartFavoriteIndexedPathPredicate(const std::string &chartPath) {
-  const std::string prefix(asobmshow::chart_sql::kStoredDocumentsBmsPrefix);
-  return chartPath +
-         " != '' AND (EXISTS (SELECT 1 FROM chart_favorites cf_path WHERE "
-         "cf_path.chart_path = " +
-         chartPath +
-         ") OR EXISTS (SELECT 1 FROM chart_favorites cf_path_prefixed WHERE "
-         "cf_path_prefixed.chart_path = '" +
-         prefix + "' || " + chartPath +
-         ") OR (" + chartPath + " LIKE '" + prefix +
-         "%' AND EXISTS (SELECT 1 FROM chart_favorites cf_path_legacy WHERE "
-         "cf_path_legacy.chart_path = substr(" +
-         chartPath + ", length('" + prefix + "') + 1))))";
-}
-
-inline std::string chartFavoriteIndexedPredicate(const char *chartAlias) {
-  const std::string alias(chartAlias);
-  const std::string path = alias + ".path";
-  const std::string sha256 = alias + ".sha256";
-  const std::string md5 = alias + ".md5";
-  return "((" + chartFavoriteIndexedPathPredicate(path) + ") OR (" + sha256 +
-         " != '' AND EXISTS (SELECT 1 FROM chart_favorites cf_sha WHERE "
-         "cf_sha.chart_sha256 = " +
-         sha256 +
-         ")) OR (" + md5 +
-         " != '' AND EXISTS (SELECT 1 FROM chart_favorites cf_md5 WHERE "
-         "cf_md5.chart_md5 = " +
-         md5 + ")))";
-}
 
 inline std::string chartSourcePriorityExpr(std::string_view alias) {
   const std::string aliasText(alias);
@@ -137,6 +108,43 @@ inline std::string storedOrLegacyBmsPathMatchCondition(
          " IN (" + storedPath + ", " + prefix + " || " + storedPath +
          ", CASE WHEN instr(" + storedPath + ", " + prefix + ") = 1 THEN substr(" +
          storedPath + ", length(" + prefix + ") + 1) ELSE " + storedPath + " END)";
+}
+
+// Use the strongest comparable identity. A path is authoritative only for
+// a legacy favorite that never had either hash. Keep the probed side indexed.
+inline std::array<std::string, 3> chartFavoriteMatches(
+    const std::string &path, const std::string &sha256, const std::string &md5,
+    bool probeCharts) {
+  return {
+      "cf.chart_sha256 != '' AND " + sha256 + " = cf.chart_sha256",
+      "cf.chart_md5 != '' AND " + md5 + " = cf.chart_md5 AND "
+      "(cf.chart_sha256 = '' OR " + sha256 + " = '')",
+      "cf.chart_sha256 = '' AND cf.chart_md5 = '' AND " +
+          (probeCharts ? storedOrLegacyBmsPathMatchCondition("cf.chart_path", path)
+                       : storedOrLegacyBmsPathMatchCondition(path, "cf.chart_path"))};
+}
+
+inline std::string chartFavoriteIndexedPredicate(const char *chartAlias) {
+  const std::string alias(chartAlias);
+  const auto matches = chartFavoriteMatches(
+      alias + ".path", alias + ".sha256", alias + ".md5", false);
+  std::string query = "(";
+  for (const auto &match : matches) {
+    if (query.size() > 1) query += " OR ";
+    query += "EXISTS (SELECT 1 FROM chart_favorites cf WHERE " + match + ")";
+  }
+  return query + ")";
+}
+
+inline std::string favoriteChartPathPredicate() {
+  const auto matches = chartFavoriteMatches("cm.path", "cm.sha256", "cm.md5", true);
+  std::string query = "cm.path IN (";
+  for (std::size_t index = 0; index < matches.size(); ++index) {
+    if (index) query += " UNION ALL ";
+    query += "SELECT cm.path FROM chart_favorites cf CROSS JOIN chart_meta cm "
+             "WHERE " + matches[index];
+  }
+  return query + ")";
 }
 
 inline std::string boundNormalizedHashMatchCondition(

@@ -811,6 +811,92 @@ void testFavoriteToggleMaintainsSongReviewChartBit() {
   assert(loaded.records.front().favorite == raw.front().favorite);
 }
 
+void testFavoriteFollowsMovedChartAcrossPathReuse() {
+  std::atomic<int> connections{0};
+  ScopedConnectionObserver observer(connections);
+  TempDirectory temporary;
+  const auto path = temporary.path() / "chart.db";
+  ChartRepository repository(path);
+  assert(repository.EnsureReady());
+  auto session = repository.OpenSession();
+  assert(session);
+  auto db = openDatabase(path);
+  auto original = chartMeta(temporary.path() / "old");
+  assert(session->InsertChartMeta(original));
+  assert(session->SetFavorite(original, true));
+  assert(execute(db.get(), "UPDATE chart_favorites SET added_at='2000-01-01'"));
+  assert(session->DeleteChartMeta(original.BmsPath));
+  auto moved = chartMeta(temporary.path() / "moved");
+  auto replacement = original;
+  replacement.SHA256 = std::string(64, 'b'); // The MD5 alone is ambiguous.
+  assert(session->InsertChartMeta(moved));
+  assert(session->InsertChartMeta(replacement));
+  assert(session->SetSongReviewFavorite(replacement.SHA256, 13));
+  auto checkOriginal = [&] {
+    std::vector<ChartMetaRecord> rows;
+    session->QueryChartMeta({.favoritesOnly = true}, rows);
+    assert(rows.size() == 1 && rows[0].meta.BmsPath == moved.BmsPath);
+    assert(rows[0].songReviewFavorite == 2);
+    assert(session->CountFavoriteCharts() == 1);
+    std::vector<MusicTrackRecord> tracks;
+    session->SelectFavoriteMusicTracks(tracks);
+    assert(tracks.size() == 1 &&
+           tracks[0].representativeChart.BmsPath == moved.BmsPath);
+    assert(queryInt(db.get(), "SELECT COUNT(*) FROM chart_favorites "
+                              "WHERE added_at='2000-01-01'") == 1);
+  };
+  checkOriginal();
+  assert(session->SetFavorite(replacement, false));
+  checkOriginal();
+  assert(execute(db.get(), "CREATE TRIGGER fail_star BEFORE INSERT ON chart_favorites "
+                           "BEGIN SELECT RAISE(ABORT, 'injected'); END"));
+  assert(!session->SetFavorite(replacement, true));
+  assert(queryString(db.get(), "SELECT chart_path FROM chart_favorites") ==
+         fspath_to_utf8(original.BmsPath));
+  assert(execute(db.get(), "DROP TRIGGER fail_star"));
+  assert(session->SetFavorite(replacement, true));
+  assert(session->CountFavoriteCharts() == 2);
+  assert(session->SetFavorite(replacement, false));
+  checkOriginal();
+  assert(queryString(db.get(), "SELECT chart_path FROM chart_favorites") ==
+         fspath_to_utf8(moved.BmsPath));
+  assert(queryInt(db.get(), ("SELECT favorite FROM review WHERE sha256='" +
+                             replacement.SHA256 + "'").c_str()) == 13);
+
+  // A missing chart may return at a previously unknown location.
+  assert(session->DeleteChartMeta(moved.BmsPath));
+  replacement.BmsPath = moved.BmsPath;
+  assert(session->InsertChartMeta(replacement));
+  assert(session->SetFavorite(replacement, true));
+  assert(session->SetFavorite(replacement, false));
+  moved = chartMeta(temporary.path() / "return");
+  assert(session->InsertChartMeta(moved));
+  checkOriginal();
+  assert(session->SetFavorite(moved, true));
+  checkOriginal();
+  assert(execute(db.get(),
+      "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000) "
+      "INSERT INTO chart_meta(path,md5,sha256) SELECT 'other/'||i,printf('%032x',i),"
+      "printf('%064x',i) FROM n"));
+  scopedScanFullSteps = scopedScanVmSteps = 0;
+  observingScopedScan = true;
+  assert(session->CountFavoriteCharts() == 1);
+  observingScopedScan = false;
+  assert(scopedScanVmSteps > 0 && scopedScanFullSteps < 32);
+  assert(session->SetFavorite(moved, false));
+  assert(session->CountFavoriteCharts() == 0);
+  assert(execute(db.get(),
+                 "INSERT INTO chart_favorites(chart_path) VALUES ('old/song.bms');"
+                 "INSERT INTO chart_meta(path,md5,sha256) "
+                 "VALUES ('Documents/BMS/old/song.bms','','')"));
+  assert(session->CountFavoriteCharts() == 1);
+  bms_parser::ChartMeta legacy;
+  legacy.BmsPath = "Documents/BMS/old/song.bms";
+  assert(session->SetFavorite(legacy, false));
+  assert(session->CountFavoriteCharts() == 0);
+  assert(queryInt(db.get(), "SELECT COUNT(*) FROM review WHERE sha256=''") == 0);
+}
+
 void testSongReviewFavoritePersistsExactSourceBitfield() {
   TempDirectory temporary;
   ChartRepository repository(temporary.path() / "chart.db");
@@ -5222,6 +5308,7 @@ int main(int argc, char **argv) {
   testSessionRoundTripAndReadinessCost();
   testSelectChartMetaByPathsHydratesInInputOrder();
   testFavoriteToggleMaintainsSongReviewChartBit();
+  testFavoriteFollowsMovedChartAcrossPathReuse();
   testSongReviewFavoritePersistsExactSourceBitfield();
   testSelectChartMetaByHashUsesDurableIndexedIdentity();
   testRejectedFamiliesRemainUnchanged();

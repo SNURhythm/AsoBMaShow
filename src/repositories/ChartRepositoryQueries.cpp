@@ -270,41 +270,12 @@ std::string chartFavoriteChartCandidateBranch(const std::string &matchCondition,
 }
 
 std::string chartFavoriteChartCandidateQuery() {
-  const std::string prefix(asobmshow::chart_sql::kStoredDocumentsBmsPrefix);
-  const std::string favoriteSha256 = "cf.chart_sha256";
-  const std::string favoriteMd5 = "cf.chart_md5";
-  const std::string favoritePath = "cf.chart_path";
-  const std::string shaMatch =
-      favoriteSha256 + " != '' AND cm.sha256 = " + favoriteSha256;
-  const std::string md5Match =
-      favoriteMd5 + " != '' AND cm.md5 = " + favoriteMd5;
-  const std::string nonHashMatch =
-      "NOT (" + shaMatch + ") AND NOT (" + md5Match + ")";
-
-  std::vector<std::string> branches;
-  branches.push_back(chartFavoriteChartCandidateBranch(shaMatch, 0));
-  branches.push_back(chartFavoriteChartCandidateBranch(
-      md5Match + " AND NOT (" + shaMatch + ")", 1));
-  branches.push_back(chartFavoriteChartCandidateBranch(
-      favoritePath + " != '' AND cm.path = " + favoritePath + " AND " +
-          nonHashMatch,
-      2));
-  branches.push_back(chartFavoriteChartCandidateBranch(
-      favoritePath + " != '' AND cm.path = '" + prefix + "' || " +
-          favoritePath + " AND " + nonHashMatch,
-      2));
-  branches.push_back(chartFavoriteChartCandidateBranch(
-      favoritePath + " LIKE '" + prefix + "%' AND cm.path = substr(" +
-          favoritePath + ", length('" + prefix + "') + 1) AND " +
-          nonHashMatch,
-      2));
-
+  const auto matches = asobmshow::chart_sql::chartFavoriteMatches(
+      "cm.path", "cm.sha256", "cm.md5", true);
   std::string query;
-  for (std::size_t i = 0; i < branches.size(); ++i) {
-    if (i > 0) {
-      query += " UNION ALL ";
-    }
-    query += branches[i];
+  for (std::size_t index = 0; index < matches.size(); ++index) {
+    if (index) query += " UNION ALL ";
+    query += chartFavoriteChartCandidateBranch(matches[index], static_cast<int>(index));
   }
   return query;
 }
@@ -341,16 +312,17 @@ ChartFavoriteIdentity chartFavoriteIdentityFor(
   };
 }
 
-std::string chartFavoriteDeletePredicate() {
-  return "chart_path = ?1 OR (?2 != '' AND chart_sha256 = ?2) "
-         "OR (?3 != '' AND chart_md5 = ?3)";
+std::string boundChartFavoritePredicate() {
+  const auto matches = asobmshow::chart_sql::chartFavoriteMatches(
+      "?1", "?2", "?3", false);
+  return "(" + matches[0] + ") OR (" + matches[1] + ") OR (" + matches[2] + ")";
 }
 
-void bindChartFavoriteDeleteIdentity(sqlite3_stmt *stmt,
-                                     const ChartFavoriteIdentity &identity) {
-  bindSqliteText(stmt, 1, identity.chartPath);
-  bindSqliteText(stmt, 2, identity.sha256);
-  bindSqliteText(stmt, 3, identity.md5);
+bool bindChartFavoriteIdentity(sqlite3_stmt *stmt,
+                               const ChartFavoriteIdentity &identity) {
+  return bindSqliteText(stmt, 1, identity.chartPath) &&
+         bindSqliteText(stmt, 2, identity.sha256) &&
+         bindSqliteText(stmt, 3, identity.md5);
 }
 
 void logSqlErrorText(const char *context, const std::string &error);
@@ -2635,7 +2607,7 @@ int countFavoriteCharts(sqlite3 *db) {
   }
 
   std::string query = "SELECT COUNT(*) FROM chart_meta cm WHERE ";
-  query += chartFavoriteIndexedPredicate("cm");
+  query += asobmshow::chart_sql::favoriteChartPathPredicate();
   query += " AND ";
   query += preferredChartPredicate("cm");
 
@@ -2674,45 +2646,53 @@ bool setFavorite(sqlite3 *db,
   bool chartFavoriteChanged = false;
 
   if (!favorite) {
-    const std::string query =
-        "DELETE FROM chart_favorites WHERE " + chartFavoriteDeletePredicate();
+    const auto query = "DELETE FROM chart_favorites AS cf WHERE " +
+                       boundChartFavoritePredicate();
     SqliteStatementHandle stmt;
-    if (!prepareSqliteStatementLogged(db, query, stmt,
-                                      "preparing chart favorite delete",
-                                      logSqlErrorText)) {
-      return false;
-    }
-    bindChartFavoriteDeleteIdentity(stmt.get(), identity);
-    const int rc = sqlite3_step(stmt);
-    if (rc != SQLITE_DONE) {
+    if (prepareSqliteStatement(db, query, stmt) != SQLITE_OK ||
+        !bindChartFavoriteIdentity(stmt.get(), identity) ||
+        sqlite3_step(stmt.get()) != SQLITE_DONE) {
       logSqlError("deleting chart favorite", db);
       return false;
     }
     chartFavoriteChanged = sqlite3_changes(db) > 0;
   } else {
-    const char *query =
-        "INSERT INTO chart_favorites "
-        "(chart_path, chart_md5, chart_sha256, added_at) "
-        "VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP) "
-        "ON CONFLICT(chart_path) DO UPDATE SET "
-        "chart_md5 = excluded.chart_md5,"
-        "chart_sha256 = excluded.chart_sha256,"
-        "added_at = CURRENT_TIMESTAMP";
-    SqliteStatementHandle stmt;
-    if (!prepareSqliteStatementLogged(db, query, stmt,
-                                      "preparing chart favorite insert",
-                                      logSqlErrorText)) {
+    SqliteStatementHandle existing;
+    const auto check = "SELECT 1 FROM chart_favorites cf WHERE " +
+                       boundChartFavoritePredicate() + " LIMIT 1";
+    if (prepareSqliteStatement(db, check, existing) != SQLITE_OK ||
+        !bindChartFavoriteIdentity(existing.get(), identity)) {
       return false;
     }
-    bindSqliteText(stmt, 1, identity.chartPath);
-    bindSqliteText(stmt, 2, identity.md5);
-    bindSqliteText(stmt, 3, identity.sha256);
-    const int rc = sqlite3_step(stmt);
-    if (rc != SQLITE_DONE) {
-      logSqlError("saving chart favorite", db);
-      return false;
+    const int result = sqlite3_step(existing.get());
+    existing.reset();
+    if (result != SQLITE_ROW && result != SQLITE_DONE) return false;
+    if (result == SQLITE_DONE) {
+      // Preserve an old favorite at a reused path, including its timestamp.
+      // The historical SQLite TEXT PRIMARY KEY permits NULL. Until a verified
+      // copy reappears that row remains reachable by its indexed hashes alone.
+      const auto relocate =
+          "UPDATE chart_favorites AS cf SET chart_path=("
+          "SELECT cm.path FROM chart_meta cm WHERE cm.path<>?1 "
+          "AND ((cf.chart_sha256<>'' AND cm.sha256=cf.chart_sha256) OR "
+          "(cf.chart_sha256='' AND cf.chart_md5<>'' AND cm.md5=cf.chart_md5)) "
+          "AND NOT EXISTS (SELECT 1 FROM chart_favorites used "
+          "WHERE used.chart_path=cm.path) ORDER BY " +
+          chartSourceOrderBy("cm") + " LIMIT 1) WHERE cf.chart_path=?1";
+      SqliteStatementHandle move, insert;
+      if (prepareSqliteStatement(db, relocate, move) != SQLITE_OK ||
+          !bindSqliteText(move.get(), 1, identity.chartPath) ||
+          sqlite3_step(move.get()) != SQLITE_DONE ||
+          prepareSqliteStatement(db,
+              "INSERT INTO chart_favorites(chart_path, chart_sha256, chart_md5) "
+              "VALUES (?1,?2,?3)", insert) != SQLITE_OK ||
+          !bindChartFavoriteIdentity(insert.get(), identity) ||
+          sqlite3_step(insert.get()) != SQLITE_DONE) {
+        logSqlError("saving chart favorite", db);
+        return false;
+      }
+      chartFavoriteChanged = true;
     }
-    chartFavoriteChanged = sqlite3_changes(db) > 0;
   }
 
   bool reviewChanged = false;
@@ -3726,23 +3706,11 @@ ScoreRankByLongNoteMode LoadFavoriteClearRanks(
     sqlite3 *db, const ScoreClearRankCache &scoreRanks) {
   // Start from favorites and probe chart indexes, instead of scanning the
   // entire library or reloading score history on a favorite toggle.
-  const std::string prefix(asobmshow::chart_sql::kStoredDocumentsBmsPrefix);
-  const std::array<std::string, 5> matches{
-      "cf.chart_sha256 != '' AND cm.sha256 = cf.chart_sha256",
-      "cf.chart_md5 != '' AND cm.md5 = cf.chart_md5",
-      "cf.chart_path != '' AND cm.path = cf.chart_path",
-      "cf.chart_path != '' AND cm.path = '" + prefix + "' || cf.chart_path",
-      "cf.chart_path LIKE '" + prefix + "%' AND cm.path = "
-          "substr(cf.chart_path, length('" + prefix + "') + 1)"};
-  std::string query = "SELECT cm.sha256, cm.ln_mode, cm.total_long_notes, "
-                      "cm.total_backspin_notes FROM chart_meta cm "
-                      "WHERE cm.path IN (";
-  for (std::size_t i = 0; i < matches.size(); ++i) {
-    if (i > 0) query += " UNION ALL ";
-    query += "SELECT cm.path FROM chart_favorites cf CROSS JOIN chart_meta cm "
-             "WHERE " + matches[i];
-  }
-  query += ") AND " + preferredChartPredicate("cm");
+  const std::string query =
+      "SELECT cm.sha256, cm.ln_mode, cm.total_long_notes, "
+      "cm.total_backspin_notes FROM chart_meta cm WHERE " +
+      asobmshow::chart_sql::favoriteChartPathPredicate() + " AND " +
+      preferredChartPredicate("cm");
   ScoreRankByLongNoteMode result;
   SqliteStatementHandle stmt;
   if (prepareSqliteStatement(db, query, stmt) != SQLITE_OK) {
