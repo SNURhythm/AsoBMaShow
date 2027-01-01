@@ -25,6 +25,7 @@ struct ScoreRepository::Impl {
   SqliteConnectionHandle folderGoalCharts;
   std::unique_ptr<folder_goals::Projector> folderGoalProjector;
   std::uint64_t lastMigrationScan = 0;
+  bool sessionSuspended = false;
   folder_goals::Projector &folderProjector();
   std::vector<folder_goals::GoalProgress> folderGoalsBeforePlay(std::string_view hash);
   std::vector<folder_goals::Goal> folderGoalsAfterPlay(const std::vector<folder_goals::GoalProgress> &before, std::string_view createdAt);

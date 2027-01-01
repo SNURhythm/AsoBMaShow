@@ -198,6 +198,8 @@ public:
   [[nodiscard]] std::uint64_t GetRevision() const;
 
 private:
+  friend class ProfileSessionCoordinator;
+  void SetSessionSuspended(bool suspended);
   struct Impl;
   std::unique_ptr<PreparedScoreQueryDatabase::State>
   PrepareScoreQueryState(ChartRepository::Session &chartSession) const;

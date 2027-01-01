@@ -89,6 +89,10 @@ std::filesystem::path ScoreRepository::GetResolvedDatabasePathLocked() const {
 ScoreRepository::PreparedScoreQueryDatabase::State::State(
     const ScoreRepository &helper, sqlite3 *chartDatabase)
     : sessionLock(helper.impl_->sessionMutex) {
+  if (helper.impl_->sessionSuspended) {
+    error = "Profile recovery is required.";
+    return;
+  }
   const std::filesystem::path path = helper.GetResolvedDatabasePathLocked();
   error = score_cache_queries::prepareScoreQueryDatabase(chartDatabase, path);
 }
@@ -187,7 +191,14 @@ void ScoreRepository::Shutdown() {
   CloseSessionDatabaseLocked();
 }
 
+void ScoreRepository::SetSessionSuspended(bool suspended) {
+  std::lock_guard lock(impl_->sessionMutex);
+  impl_->sessionSuspended = suspended;
+  if (suspended) CloseSessionDatabaseLocked();
+}
+
 bool ScoreRepository::EnsureSessionDatabaseLocked() {
+  if (impl_->sessionSuspended) return false;
   if (impl_->sessionDatabase != nullptr) {
     if (sqlite3_get_autocommit(impl_->sessionDatabase) != 0) {
       if (score_repository_detail::CurrentSchemaIsValid(
@@ -233,6 +244,7 @@ bool ScoreRepository::EnsureSessionDatabaseLocked() {
 bool ScoreRepository::EnsureSchema() {
   profile_database_activity::WriteGuard operation;
   std::lock_guard lock(impl_->sessionMutex);
+  if (impl_->sessionSuspended) return false;
   if (impl_->sessionDatabase && sqlite3_get_autocommit(impl_->sessionDatabase) &&
       score_migration::durationBackfillPending(impl_->sessionDatabase)) {
     impl_->lastMigrationScan = score_migration::completedScans.load();

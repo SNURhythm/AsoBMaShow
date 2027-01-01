@@ -2,6 +2,7 @@
 
 #include "AppSettingsStore.h"
 #include "ProfileDatabaseActivity.h"
+#include "RAII.h"
 #include "repositories/ReplayRepository.h"
 #include "repositories/ScoreRepository.h"
 #include "input/InputProfileStore.h"
@@ -97,6 +98,73 @@ ProfileSessionCoordinator::ProfileSessionCoordinator(
   }
 }
 
+void ProfileSessionCoordinator::suspendSession() {
+  recoveryRequired_ = true;
+  score_.SetSessionSuspended(true);
+  replay_.SetSessionSuspended(true);
+}
+
+ProfileSwitchResult ProfileSessionCoordinator::recoverSession(
+    AppSettings &currentSettings) {
+  std::string error;
+  const auto blocked = [&] {
+    suspendSession();
+    return switchFailure(ProfileError::SwitchBlocked,
+                         "Profile recovery is required: " + error);
+  };
+  try {
+    if (!dependencies_.pauseProfileServices(error)) return blocked();
+    profile_database_activity::SwitchGuard guard;
+    if (!guard.ownsLock()) {
+      return switchFailure(ProfileError::SwitchBlocked,
+                           "A score or replay database operation is active.");
+    }
+    const PlayerProfile owner = manager_.activeProfile();
+    const auto paths = manager_.pathsFor(owner.id);
+    const auto validated = manager_.validateProfileForActivation(owner.id);
+    if (!validated.ok()) {
+      error = validated.message;
+      return blocked();
+    }
+    if (!manager_.restoreSwitchSelection(owner, error) ||
+        !score_.BindDatabasePath(paths.scoresDb, error) ||
+        !replay_.BindDatabasePath(paths.replaysDb, error)) {
+      return blocked();
+    }
+    const auto settings = AppSettingsStore::Load(paths.settingsJson);
+    if (settings.status != AppSettingsLoadStatus::Loaded) {
+      error = "Unable to restore profile settings.";
+      return blocked();
+    }
+    if (dependencies_.beforeInputReplacement) dependencies_.beforeInputReplacement();
+    if (!applyInput_ || !applyInput_(paths.inputJson, error)) return blocked();
+    const auto orientation = currentSettings.activePresentationOrientation();
+    currentSettings = settings.settings;
+    currentSettings.setActivePresentationOrientation(orientation);
+    // Only this thread can access the rebound repositories until the switch
+    // guard is released. Service restoration may need synchronous DB access.
+    auto onFailure = makeScopeExit([&] { suspendSession(); });
+    score_.SetSessionSuspended(false);
+    replay_.SetSessionSuspended(false);
+    if (refreshCaches_) refreshCaches_();
+    if (!dependencies_.restoreProfileServices(owner.id, currentSettings, error) ||
+        manager_.activeProfile().id != owner.id ||
+        score_.GetDatabasePath() != paths.scoresDb ||
+        replay_.GetDatabasePath() != paths.replaysDb) {
+      return blocked();
+    }
+    dependencies_.activeProfileCommitted(owner.id, currentSettings);
+    recoveryRequired_ = false;
+    onFailure.dismiss();
+    return switchSuccess();
+  } catch (const std::exception &failure) {
+    error = failure.what();
+  } catch (...) {
+    error = "Unable to restore the previous profile.";
+  }
+  return blocked();
+}
+
 ProfileSwitchResult
 ProfileSessionCoordinator::switchTo(std::string_view profileId,
                                     AppSettings &currentSettings) {
@@ -112,7 +180,24 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
     }
   }
 
-  const std::string oldProfileId = manager_.activeProfile().id;
+  const PlayerProfile previous = manager_.activeProfile();
+  const std::string oldProfileId = previous.id;
+  const auto oldPaths = manager_.activePaths();
+  if (ready() && oldProfileId == profileId) {
+    profile_database_activity::SwitchGuard guard;
+    if (!guard.ownsLock()) {
+      return switchFailure(ProfileError::SwitchBlocked,
+                           "A score or replay database operation is active.");
+    }
+    if (score_.GetDatabasePath() != oldPaths.scoresDb ||
+        replay_.GetDatabasePath() != oldPaths.replaysDb) {
+      suspendSession();
+    }
+  }
+  if (!ready()) {
+    const auto recovery = recoverSession(currentSettings);
+    if (!recovery.ok()) return recovery;
+  }
   if (oldProfileId == profileId) {
     return switchSuccess();
   }
@@ -148,7 +233,6 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
                          "Target input profile could not be loaded.");
   }
 
-  const PlayerProfilePaths oldPaths = manager_.activePaths();
   const std::filesystem::path oldScorePath = oldPaths.scoresDb;
   const std::filesystem::path oldReplayPath = oldPaths.replaysDb;
   const AppSettings oldSettings = currentSettings;
@@ -157,17 +241,17 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
   const auto restoreProfileServices = [&](std::string &message) {
     try {
       std::string restoreError;
-      if (!dependencies_.restoreProfileServices(oldProfileId, oldSettings,
-                                                restoreError)) {
-        appendRollbackError(message, "unable to restore profile services",
-                            restoreError);
-      }
+      if (dependencies_.restoreProfileServices(oldProfileId, oldSettings,
+                                               restoreError)) return;
+      appendRollbackError(message, "unable to restore profile services",
+                          restoreError);
     } catch (const std::exception &error) {
       appendRollbackError(message, "unable to restore profile services", error);
     } catch (...) {
       appendRollbackError(message, "unable to restore profile services",
                           "unknown failure");
     }
+    suspendSession();
   };
 
   std::string serviceError;
@@ -194,8 +278,15 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
     restoreProfileServices(message);
     return switchFailure(ProfileError::SwitchBlocked, std::move(message));
   }
+  if (score_.GetDatabasePath() != oldScorePath ||
+      replay_.GetDatabasePath() != oldReplayPath) {
+    suspendSession();
+    return switchFailure(ProfileError::SwitchBlocked,
+                         "Profile database bindings need recovery. Retry the switch.");
+  }
 
   auto rollback = [&](ProfileError error, std::string message) {
+    bool restored = true;
     if (manager_.activeProfile().id != oldProfileId) {
       try {
         const ProfileResult restoredProfile =
@@ -207,30 +298,51 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
       } catch (const std::exception &restoreError) {
         appendRollbackError(message, "unable to restore active profile",
                             restoreError);
+      } catch (...) {
+        appendRollbackError(message, "unable to restore active profile",
+                            "unknown failure");
+      }
+      if (manager_.activeProfile().id != oldProfileId) {
+        std::string detail;
+        if (!manager_.restoreSwitchSelection(previous, detail)) {
+          restored = false;
+          appendRollbackError(message, "unable to recover active selection", detail);
+        }
       }
     }
     std::string databaseError;
     if (!score_.BindDatabasePath(oldScorePath, databaseError)) {
+      restored = false;
       appendRollbackError(message, "unable to restore score database",
                           databaseError);
       score_.SetDatabasePath(oldScorePath);
     }
     databaseError.clear();
     if (!replay_.BindDatabasePath(oldReplayPath, databaseError)) {
+      restored = false;
       appendRollbackError(message, "unable to restore replay database",
                           databaseError);
       replay_.SetDatabasePath(oldReplayPath);
     }
     currentSettings = oldSettings;
-    if (inputApplyAttempted && restoreInput_) {
+    if (inputApplyAttempted && !restoreInput_) {
+      restored = false;
+      appendRollbackError(message, "unable to restore input profile",
+                          "input restoration is not configured");
+    } else if (inputApplyAttempted) {
       try {
         if (dependencies_.beforeInputReplacement) {
           dependencies_.beforeInputReplacement();
         }
         restoreInput_(oldPaths.inputJson);
       } catch (const std::exception &restoreError) {
+        restored = false;
         appendRollbackError(message, "unable to restore input profile",
                             restoreError);
+      } catch (...) {
+        restored = false;
+        appendRollbackError(message, "unable to restore input profile",
+                            "unknown failure");
       }
     }
     if (refreshCaches_) {
@@ -241,7 +353,13 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
                             refreshError);
       }
     }
-    restoreProfileServices(message);
+    if (restored && manager_.activeProfile().id == oldProfileId &&
+        score_.GetDatabasePath() == oldScorePath &&
+        replay_.GetDatabasePath() == oldReplayPath) {
+      restoreProfileServices(message);
+    } else {
+      suspendSession();
+    }
     return switchFailure(error, std::move(message));
   };
 
@@ -295,6 +413,11 @@ ProfileSessionCoordinator::switchTo(std::string_view profileId,
                         std::string(error.what()));
   }
 
+  if (score_.GetDatabasePath() != targetPaths.scoresDb ||
+      replay_.GetDatabasePath() != targetPaths.replaysDb) {
+    return rollback(ProfileError::IoFailure,
+                    "Target databases do not belong to the selected profile.");
+  }
   const auto replayReconciliation = replay::reconcileProfileReplayFiles(
       replay_, std::chrono::system_clock::now() - std::chrono::hours(24));
   for (const auto &failure : replayReconciliation.failures) {

@@ -717,6 +717,8 @@ public:
   ClearIrAccountDataSnapshot(const std::filesystem::path &snapshotDatabasePath,
                              std::string &errorMessage);
 private:
+  friend class ProfileSessionCoordinator;
+  void SetSessionSuspended(bool suspended);
   struct Impl;
   ModernReplayFileInventoryOutcome
   ListModernReplayFileReferences(bool userDeletedOnly);

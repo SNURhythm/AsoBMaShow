@@ -14,6 +14,7 @@ struct ReplayRepository::Impl {
   sqlite3 *sessionDatabase = nullptr;
   int sessionSchemaVersion = -1;
   int sessionUserVersion = -1;
+  bool sessionSuspended = false;
 };
 
 namespace replay_repository_detail {

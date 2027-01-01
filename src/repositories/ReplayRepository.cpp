@@ -254,7 +254,14 @@ void ReplayRepository::ShutdownLocked() {
   closeSqliteDatabase(database);
 }
 
+void ReplayRepository::SetSessionSuspended(bool suspended) {
+  std::lock_guard lock(impl_->sessionMutex);
+  impl_->sessionSuspended = suspended;
+  if (suspended) ShutdownLocked();
+}
+
 bool ReplayRepository::EnsureSessionDatabaseLocked() {
+  if (impl_->sessionSuspended) return false;
   if (impl_->sessionDatabase != nullptr) {
     if (sqlite3_get_autocommit(impl_->sessionDatabase) != 0) {
       if (sessionSchemaMarkerIsCurrent(

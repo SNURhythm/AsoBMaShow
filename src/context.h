@@ -796,7 +796,8 @@ public:
 #endif
     saveActiveInputProfile = [this](const InputProfile &candidate,
                                     std::string &error) {
-      if (!profileInitializationResult.ok()) {
+      if (!profileInitializationResult.ok() ||
+          (profileSessionCoordinator && !profileSessionCoordinator->ready())) {
         error = profileInitializationResult.message.empty()
                     ? "Player profiles are not initialized."
                     : profileInitializationResult.message;
@@ -1047,7 +1048,7 @@ public:
 
   [[nodiscard]] bool profileReady() const {
     return profileInitializationResult.ok() &&
-           profileSessionCoordinator != nullptr;
+           profileSessionCoordinator != nullptr && profileSessionCoordinator->ready();
   }
 
   [[nodiscard]] ir::IrActiveProfileConfig

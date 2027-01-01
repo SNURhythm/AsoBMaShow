@@ -4,6 +4,7 @@
 #include "PlayerProfileManager.h"
 #include "replay/ChartReplayPersistence.h"
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -111,8 +112,12 @@ public:
 
   ProfileSwitchResult switchTo(std::string_view profileId,
                                AppSettings &currentSettings);
+  [[nodiscard]] bool ready() const { return !recoveryRequired_.load(); }
 
 private:
+  void suspendSession();
+  ProfileSwitchResult recoverSession(AppSettings &currentSettings);
+  std::atomic<bool> recoveryRequired_{false};
   PlayerProfileManager &manager_;
   ScoreRepository &score_;
   ReplayRepository &replay_;

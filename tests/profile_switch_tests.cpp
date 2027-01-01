@@ -473,6 +473,8 @@ struct SwitchFixture {
   bool failRefreshOnce = false;
   bool failServicePause = false;
   bool failServiceActivate = false;
+  bool failServiceRestore = false;
+  bool failBootstrapOnRestore = false;
   bool throwActiveProfileCommitted = false;
   bool throwRecoveryStd = false;
   bool throwRecoveryNonStd = false;
@@ -789,6 +791,7 @@ struct SwitchFixture {
               replay.GetDatabasePath() == secondPaths.replaysDb &&
               activeSettings.audioOffsetMs == 42;
           if (failServiceActivate) {
+            failBootstrap = failBootstrapOnRestore;
             error = "injected service activation failure";
             return false;
           }
@@ -802,7 +805,7 @@ struct SwitchFixture {
           restoreObservedOldState = profileId == firstId &&
                                     manager.activeProfile().id == firstId &&
                                     activeSettings.audioOffsetMs == -17;
-          return true;
+          return !failServiceRestore;
         };
     dependencies.activeProfileCommitted = [this](std::string_view profileId,
                                                  AppSettings &activeSettings) {
@@ -1120,6 +1123,51 @@ void testServicePauseFailureAndActivationRollback() {
          "after restoring source bindings");
   expectFirstProfileState(activationFailure, bootstrapBefore,
                           "service activation failure");
+}
+
+void testFailedActivationAndBootstrapRollbackKeepOneOwner() {
+  SwitchFixture fixture;
+  if (fixture.firstId.empty() || fixture.secondId.empty()) return;
+  const auto before = readFile(fixture.temp.path() / "active-profile.json");
+  fixture.failServiceActivate = true;
+  fixture.failBootstrapOnRestore = true;
+  auto result = fixture.coordinator.switchTo(fixture.secondId, fixture.currentSettings);
+  expect(!result.ok() && fixture.restoreObservedOldState,
+         "activation failure restores services only for the runtime owner");
+  expectFirstProfileState(fixture, before, "failed activation and bootstrap rollback");
+  fixture.failBootstrap = false;
+  fixture.failServiceActivate = false;
+  result = fixture.coordinator.switchTo(fixture.secondId, fixture.currentSettings);
+  expect(result.ok() && fixture.serviceActivateCalls == 2 &&
+             fixture.manager.activeProfile().id == fixture.secondId &&
+             fixture.score.GetDatabasePath() == fixture.secondPaths.scoresDb &&
+             fixture.replay.GetDatabasePath() == fixture.secondPaths.replaysDb &&
+             fixture.appliedInputPath == fixture.secondPaths.inputJson &&
+             fixture.currentSettings.audioOffsetMs == 42,
+         "retry cannot report the target active without realigning all owners");
+}
+
+void testFailedServiceRestoreSuspendsUntilVerifiedRetry() {
+  SwitchFixture fixture;
+  if (fixture.firstId.empty() || fixture.secondId.empty()) return;
+  fixture.failServiceActivate = true;
+  fixture.failServiceRestore = true;
+  auto result = fixture.coordinator.switchTo(fixture.secondId, fixture.currentSettings);
+  expect(!result.ok() && !fixture.coordinator.ready() &&
+             !fixture.score.EnsureSchema() && !fixture.replay.EnsureSchema(),
+         "double service failure blocks score and replay sessions");
+  result = fixture.coordinator.switchTo(fixture.firstId, fixture.currentSettings);
+  expect(!result.ok() && !fixture.coordinator.ready() &&
+             !fixture.score.EnsureSchema() && !fixture.replay.EnsureSchema(),
+         "same-player retry must restore services before re-enabling persistence");
+  fixture.failServiceRestore = false;
+  result = fixture.coordinator.switchTo(fixture.firstId, fixture.currentSettings);
+  expect(result.ok() && fixture.coordinator.ready() &&
+             fixture.score.EnsureSchema() && fixture.replay.EnsureSchema() &&
+             fixture.serviceRestoreCalls == 3 && fixture.restoreObservedOldState &&
+             fixture.score.GetDatabasePath() == fixture.firstPaths.scoresDb &&
+             fixture.replay.GetDatabasePath() == fixture.firstPaths.replaysDb,
+         "a successful retry re-enables both repositories for the verified owner");
 }
 
 void testRecoveryWarningDoesNotRollbackSuccessfulSwitch() {
@@ -2648,6 +2696,8 @@ int main() {
   testPostActivationOwnerNotificationCannotRollbackCommittedProfile();
   testTargetReplayFilesAreReconciledAfterProfileSwitch();
   testServicePauseFailureAndActivationRollback();
+  testFailedActivationAndBootstrapRollbackKeepOneOwner();
+  testFailedServiceRestoreSuspendsUntilVerifiedRetry();
   testRecoveryWarningDoesNotRollbackSuccessfulSwitch();
   testRecoveryExceptionBecomesSanitizedWarning();
   testRollbackRestoresOldBindingsAfterLaterFailure();

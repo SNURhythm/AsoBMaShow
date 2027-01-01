@@ -97,6 +97,10 @@ public:
                                ProfileStagingWriter writeStaging);
 
 private:
+  friend class ProfileSessionCoordinator;
+  bool restoreSwitchSelection(const PlayerProfile &previous,
+                              std::string &errorMessage);
+
   [[nodiscard]] std::vector<PlayerProfile> listProfiles(ProfileUse use) const;
   [[nodiscard]] ProfileResult validateProfile(std::string_view id,
                                               ProfileUse use) const;

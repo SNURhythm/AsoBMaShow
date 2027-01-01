@@ -2198,6 +2198,42 @@ ProfileResult PlayerProfileManager::commitActiveProfile(std::string_view id) {
   return success(std::move(updated));
 }
 
+bool PlayerProfileManager::restoreSwitchSelection(
+    const PlayerProfile &previous, std::string &errorMessage) {
+  // This is the last known owner of the in-memory settings and input. A
+  // failed write must not leave the runtime reporting the other player.
+  activeProfile_ = previous;
+  if (!ensureSafeProfilesRoot(applicationDataRoot_, false, errorMessage)) {
+    return false;
+  }
+  const auto primary = applicationDataRoot_ / "active-profile.json";
+  const auto current = loadBootstrap(primary);
+  if (current.status == BootstrapStatus::Loaded && current.id == previous.id) {
+    return dependencies_.filesystem.syncDirectory(applicationDataRoot_, errorMessage);
+  }
+  if (current.status == BootstrapStatus::FutureVersion ||
+      current.status == BootstrapStatus::IoError) {
+    errorMessage = current.message;
+    return false;
+  }
+  // A completed switch wrote the previous selection to .bak. Restoring
+  // this known generation needs no metadata rewrite and no backup rotation.
+  const auto wasPrevious = [&](const auto &path) {
+    return loadBootstrap(path).id == previous.id;
+  };
+  for (const auto *suffix : kBackupSuffixes) {
+    auto candidate = primary;
+    candidate += suffix;
+    if (wasPrevious(candidate)) {
+      return restoreJsonBackup(primary, candidate,
+                               current.status == BootstrapStatus::Invalid,
+                               wasPrevious, errorMessage);
+    }
+  }
+  errorMessage = "no validated bootstrap for the previous profile";
+  return false;
+}
+
 ProfileResult PlayerProfileManager::installProfile(
     PlayerProfile sourceProfile, std::optional<std::string> overwriteProfileId,
     ProfileStagingWriter writeStaging) {
