@@ -1,6 +1,7 @@
 #include "InputProfile.h"
 
 #include "ChartLaneBinding.h"
+#include "InputBindingDirection.h"
 
 #include <algorithm>
 #include <cmath>
@@ -178,7 +179,7 @@ InputProfile::conflictsWith(const input::InputBinding &candidate) const {
   std::vector<input::InputBinding> conflicts;
   for (const auto &binding : bindings) {
     if (binding.scope == candidate.scope &&
-        binding.control == candidate.control &&
+        input::bindingsShareControl(binding, candidate) &&
         binding.action != candidate.action) {
       conflicts.push_back(binding);
     }

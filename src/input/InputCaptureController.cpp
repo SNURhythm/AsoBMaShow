@@ -1,4 +1,5 @@
 #include "InputCaptureController.h"
+#include "InputBindingDirection.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,13 +7,6 @@
 #include <utility>
 
 namespace {
-
-bool sameCapture(const input::InputBinding &binding, input::InputScope scope,
-                 input::LogicalAction action,
-                 const input::PhysicalControl &control) {
-  return binding.scope == scope && binding.action == action &&
-         binding.control == control;
-}
 
 bool sameEditableValues(const input::InputBinding &left,
                         const input::InputBinding &right) {
@@ -116,12 +110,29 @@ void InputCaptureController::confirmReplace() {
 
   InputProfile next = profile_;
   const auto &candidate = *pendingBinding_;
+  const auto conflicts = next.conflictsWith(candidate);
+  const auto unchanged = [](const auto &left, const auto &right) {
+    return left.id == right.id && left.scope == right.scope &&
+           left.action == right.action && left.control == right.control &&
+           sameEditableValues(left, right);
+  };
+  const auto [current, ambiguous] = findUniqueBinding(next.bindings, candidate.id);
+  if (ambiguous || pendingEdit_ != (current != next.bindings.end()) ||
+      !std::ranges::equal(conflicts, pendingConflicts_, unchanged)) {
+    cancel();
+    lastError_ = "Input bindings changed. Check the conflicts and try again.";
+    return;
+  }
+  if (pendingEdit_) {
+    *current = candidate;
+  } else {
+    next.bindings.push_back(candidate);
+  }
   std::erase_if(next.bindings, [&](const input::InputBinding &binding) {
-    return binding.scope == candidate.scope &&
-           binding.control == candidate.control &&
-           binding.action != candidate.action;
+    return std::ranges::any_of(pendingConflicts_, [&](const auto &confirmed) {
+      return unchanged(binding, confirmed);
+    });
   });
-  next.bindings.push_back(candidate);
   if (persist(std::move(next))) {
     clearPending();
     state_ = State::Idle;
@@ -185,6 +196,11 @@ void InputCaptureController::updateBinding(std::string_view bindingId,
     return;
   }
 
+  if (edited.control.kind == input::ControlKind::Axis &&
+      input::effectiveAxisDirection(edited) != input::effectiveAxisDirection(*current) &&
+      awaitConfirmation(edited, true)) {
+    return;
+  }
   InputProfile next = profile_;
   next.bindings[bindingIndex] = std::move(edited);
   persist(std::move(next));
@@ -375,32 +391,37 @@ void InputCaptureController::considerControlActivation(
 }
 
 void InputCaptureController::stageCandidate(input::PhysicalControl control) {
-  const bool duplicate = std::ranges::any_of(
-      profile_.bindings, [&](const input::InputBinding &binding) {
-        return sameCapture(binding, targetScope_, targetAction_, control);
-      });
-  if (duplicate) {
-    return;
-  }
-
   input::InputBinding candidate{
-      .id = makeBindingId(),
       .scope = targetScope_,
       .action = targetAction_,
       .control = std::move(control),
   };
-  pendingConflicts_ = profile_.conflictsWith(candidate);
-  if (!pendingConflicts_.empty()) {
-    pendingBinding_ = std::move(candidate);
-    state_ = State::AwaitingConflictConfirmation;
-    return;
-  }
+  const bool duplicate = std::ranges::any_of(
+      profile_.bindings, [&](const input::InputBinding &binding) {
+        return binding.scope == targetScope_ && binding.action == targetAction_ &&
+               input::bindingsShareControl(binding, candidate);
+      });
+  if (duplicate) return;
+
+  candidate.id = makeBindingId();
+  if (awaitConfirmation(candidate, false)) return;
 
   InputProfile next = profile_;
   next.bindings.push_back(std::move(candidate));
   if (persist(std::move(next))) {
     state_ = State::Idle;
   }
+}
+
+bool InputCaptureController::awaitConfirmation(
+    const input::InputBinding &candidate, bool editing) {
+  auto conflicts = profile_.conflictsWith(candidate);
+  if (conflicts.empty()) return false;
+  pendingBinding_ = candidate;
+  pendingConflicts_ = std::move(conflicts);
+  pendingEdit_ = editing;
+  state_ = State::AwaitingConflictConfirmation;
+  return true;
 }
 
 bool InputCaptureController::persist(InputProfile nextProfile) {
@@ -431,6 +452,7 @@ bool InputCaptureController::persist(InputProfile nextProfile) {
 
 void InputCaptureController::clearPending() {
   pendingBinding_.reset();
+  pendingEdit_ = false;
   pendingConflicts_.clear();
 }
 

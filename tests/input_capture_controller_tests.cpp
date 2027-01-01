@@ -575,6 +575,71 @@ void testAxisCaptureUsesSensitiveHysteresis() {
   controller.rejectReplace();
 }
 
+void testAxisConflictsUseTheDirectionThatActuallyActivates() {
+  RegistryHarness harness;
+  const auto axis = axisControl("stick", 2);
+  auto positive = binding("positive", {1, 7}, lane(0), axis);
+  positive.control.direction = input::ControlDirection::Positive;
+  positive.inverted = true;
+  auto negative = binding("negative", {1, 7}, lane(1), axis);
+  negative.control.direction = input::ControlDirection::Negative;
+  auto any = binding("any", {1, 7}, lane(2), axis);
+  InputProfile profile{.bindings = {positive, negative, any}};
+  const auto before = profile;
+  int saves = 0;
+  InputCaptureController controller(
+      harness.registry, profile, [&](const InputProfile &, std::string &) {
+        ++saves;
+        return true;
+      });
+  controller.begin({1, 7}, lane(3));
+  harness.input(event(axis, -1.0F));
+  require(controller.pendingConflicts().size() == 3,
+          "the effective direction overlaps inverted, ordinary and any axes");
+  controller.rejectReplace();
+  require(saves == 0 && sameProfile(before, profile),
+          "cancel preserves all existing overlapping IDs and signs");
+
+  profile.bindings = {positive};
+  controller.begin({1, 7}, lane(0));
+  harness.input(event(axis, 0.0F));
+  harness.input(event(axis, -1.0F));
+  require(saves == 0 && controller.pendingConflicts().empty(),
+          "recapturing a negative direction already inverted is a duplicate");
+  controller.begin({1, 7}, lane(1));
+  harness.input(event(axis, 1.0F));
+  require(saves == 1 && profile.bindings.size() == 2,
+          "the unoccupied positive direction saves normally");
+  const auto captured = profile.bindings.back();
+  controller.toggleBindingInversion("positive");
+  require(controller.pendingConflicts().size() == 1 &&
+              controller.pendingConflicts().front().id == captured.id &&
+              saves == 1 && profile.bindings.front().inverted,
+          "an inversion that would overlap requires confirmation");
+  controller.rejectReplace();
+  require(profile.bindings.front().inverted && saves == 1,
+          "rejecting the inversion preserves the old direction");
+  controller.toggleBindingInversion("positive");
+  profile.bindings.push_back(any);
+  controller.confirmReplace();
+  require(saves == 1 && profile.bindings.size() == 3,
+          "a changed conflict set cannot delete undisclosed IDs");
+  profile.bindings.pop_back();
+  controller.toggleBindingInversion("positive");
+  controller.confirmReplace();
+  require(saves == 2 && profile.bindings.size() == 1 &&
+              profile.bindings.front().id == "positive" &&
+              !profile.bindings.front().inverted,
+          "confirm updates the original binding and retires only its conflict");
+  controller.begin({1, 7}, lane(2));
+  harness.input(event(axis, 0.0F));
+  harness.input(event(axis, 1.0F));
+  controller.confirmReplace();
+  require(saves == 3 && profile.bindings.size() == 1 &&
+              profile.bindings.front().action == lane(2),
+          "capture replacement also follows effective direction");
+}
+
 void testConflictConfirmationIsTransactionalAndScopeLimited() {
   RegistryHarness harness;
   const auto occupied =
@@ -1159,6 +1224,7 @@ int main() {
     testRuntimeSaveAppliesOnlyChangedGyroscopeConfigAfterSuccess();
     testAxisCaptureUsesSensitiveHysteresis();
     testLostReleaseRecoveryPreservesBindingEditing();
+    testAxisConflictsUseTheDirectionThatActuallyActivates();
     testConflictConfirmationIsTransactionalAndScopeLimited();
     testSaveFailureNeverCommitsProfileMutation();
     testMissingStableIdsRemainVisibleAcrossHotplug();

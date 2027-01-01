@@ -63,6 +63,7 @@ private:
   void considerControlActivation(const input::PhysicalInputEvent &event,
                                  input::PhysicalControl control, float value);
   void stageCandidate(input::PhysicalControl control);
+  bool awaitConfirmation(const input::InputBinding &candidate, bool editing);
   bool persist(InputProfile nextProfile);
   void clearPending();
   [[nodiscard]] std::string makeBindingId();
@@ -80,6 +81,7 @@ private:
   std::optional<input::PhysicalInputEvent> monitorSample_;
   float gyroscopeAxisValue_ = 0.0F;
   std::optional<input::InputBinding> pendingBinding_;
+  bool pendingEdit_ = false;
   std::vector<input::InputBinding> pendingConflicts_;
   std::map<input::PhysicalControl, bool> activationStates_;
   std::string lastError_;
