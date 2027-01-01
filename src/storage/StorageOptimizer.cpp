@@ -327,6 +327,25 @@ StorageReport StorageOptimizer::Run(OptimizationRequest request, Checkpoint chec
         auto result = UpdateStorageArchive(inventory.archives[position], request.policy, dependencies_.paths,
             archiveDependencies, checkpoint, progress);
         if (result.recoveryRequired) budget.StopForRecovery();
+        // Inner rows use logical entry sizes. A containing local folder counts
+        // this archive once, at its physical length including container metadata.
+        if (!result.changedRoots.empty() || result.failed) {
+          const auto ancestors = groups.Ancestors(selected.directory.parent_path());
+          std::lock_guard lock(aggregation);
+          for (const auto ancestor : ancestors) {
+            const auto &baseline = baselines[ancestor];
+            if (baseline.sourceKind != StorageSourceKind::Local) continue;
+            auto &delta = deltas[ancestor];
+            delta.groupId = baseline.groupId; delta.baselineBytes = baseline.totalBytes;
+            delta.sourceIdentity = baseline.sourceIdentity; delta.baselineGeneration = baseline.generation;
+            if (!baselineValid[ancestor] || result.recoveryRequired || result.changedRoots.empty()) {
+              delta.needsRefresh = true;
+              continue;
+            }
+            delta.bytesBefore += result.reclaimedBytes;
+            delta.bytesAfter += result.addedBytes;
+          }
+        }
         return result;
       }
       // The scheduler gives each mapped summary one owner and publishes parent

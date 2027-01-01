@@ -452,6 +452,40 @@ void archiveReviewSharesAccessRootsAndHonorsCancellation() {
       metrics.archiveEntries == 200 && review.groups.back().reason.code == StorageReason::UnsafePath,
       "one archive and grant cover all selected songs without authorizing unrelated paths");
 }
+void localTotalsIncludePhysicalArchiveChanges() {
+  for (bool tar : {false, true}) for (bool grow : {false, true}) {
+    storage_test::TempDirectory temp;
+    temp.write("songs/chart.bms", "chart");
+    temp.write("songs/movie.avi", "video");
+    const auto root = temp.root / "songs", archive = root / (tar ? "library.tar" : "library.zip");
+    writeArchive(archive, {{"song/chart.bms", "chart"}, {"song/movie.avi", std::string(1024, 'v')},
+        {"song/audio.wav", "audio"}}, false, tar);
+    InventoryRequest request{.groups = {{"parent", root}, {"child", archive / "song", false, false, StorageSourceKind::Archive}},
+        .policy = {.audio = grow ? AudioAction::LosslessFlac : AudioAction::Keep, .bga = BgaAction::Delete},
+        .scanScratchRoot = temp.root / "scan"};
+    const auto baseline = MeasureStorageGroups(request);
+    StorageMeasurementRows rows;
+    for (const auto &row : baseline.groups) rows.emplace(row.groupId, row);
+    auto deps = DefaultOptimizerDependencies(MakeStoragePlatformPaths(temp.root / "private", {root}));
+    deps.probeCodecs = [] { StorageCodecCapabilities caps; caps.flac.available = true; return caps; };
+    deps.encodeAudio = [](const auto &, const auto &, const auto &output, auto, auto) {
+      std::ofstream(output, std::ios::binary) << std::string(5000, 'a');
+      return EncodeResult{FileOutcome::Converted, output};
+    };
+    const auto result = StorageOptimizer(deps).Run({.inventory = request, .policy = request.policy,
+        .preflight = BuildStoragePreflight(request), .measurementBaselines = baseline.groups});
+    require(result.deleted == 2 && result.converted == (grow ? 1 : 0) && !result.failed,
+        "mixed local and archive jobs complete");
+    const auto refresh = ApplyStorageReportMeasurements(rows, request.groups, result);
+    const auto after = MeasureStorageGroups(request);
+    for (const auto &row : after.groups) {
+      const auto &cached = rows.at(row.groupId);
+      require(!refresh.contains(row.groupId) && cached.totalBytes == row.totalBytes &&
+          cached.videoBytes == row.videoBytes && cached.audioBytes == row.audioBytes &&
+          cached.sourceIdentity == row.sourceIdentity, "physical local and logical archive totals agree with a fresh measurement");
+    }
+  }
+}
 void archiveFoldersRequireDirectoryEvidence() {
   for (bool tar : {false, true}) {
     storage_test::TempDirectory temp;
@@ -2136,6 +2170,7 @@ void storageArchiveTests(const char *executable) {
       {"sparse-prefix-recovery", sparsePrefixRecovery}, {"large-batch-recovery", archiveLargeRecordRecovery}, {"delete-batches", archiveConsecutiveDeletesAreBatched},
       {"manifest", manifestsExtractEntries}, {"preflight", selectedArchiveFoldersAreEligible},
       {"review-grants", archiveReviewSharesAccessRootsAndHonorsCancellation},
+      {"local-archive-totals", localTotalsIncludePhysicalArchiveChanges},
       {"directory-evidence", archiveFoldersRequireDirectoryEvidence},
       {"case-sensitive-selection", archiveFolderSelectionPreservesCase},
       {"deflate-boundary", deflatedPayloadRefillsAtExactOutputBoundary},
