@@ -543,6 +543,77 @@ SDL_Event selectionPointer(bool touch, Uint32 type, int x, int y,
   return event;
 }
 
+void testMeasuredCaretAndScrollingStayInSync() {
+  TextInputBox input(app_theme::font, 18);
+  input.setSize(720, 52);
+  input.setClearable(true);
+  input.setPadding(Edge::Left, 42);
+  input.beginEditing();
+  const auto click = [&](int x, bool touch = false) {
+    auto down = selectionPointer(touch, touch ? SDL_EVENT_FINGER_DOWN : SDL_EVENT_MOUSE_BUTTON_DOWN,
+                                 x, input.getY() + 20);
+    auto up = selectionPointer(touch, touch ? SDL_EVENT_FINGER_UP : SDL_EVENT_MOUSE_BUTTON_UP,
+                               x, input.getY() + 20);
+    input.handleEvents(down);
+    input.handleEvents(up);
+  };
+  for (const std::string text : {"AVAVAVAVAVAVAVAVAVz", "가나다라마바사z", "がい가a"}) {
+    input.setEditingText(text);
+    asobmashow::text::GraphemeBoundaries units;
+    units.assign(text);
+    for (const auto offset : units.offsets()) {
+      const int x = input.getContentX() + input.measureTextWidth(text.substr(0, offset));
+      click(x);
+      expect(input.editingDraft().cursor == offset && nativeInputRect.x == x,
+             "mouse hits and caret drawing use the same shaped prefix width");
+    }
+  }
+
+  const auto key = [&](SDL_Keycode keycode, SDL_Keymod mod = 0) {
+    SDL_Event event{};
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.key = keycode;
+    event.key.mod = mod;
+    input.handleEvents(event);
+  };
+  const auto visible = [&] {
+    return nativeInputRect.x >= input.getContentX() &&
+           nativeInputRect.x + 2 <= input.getContentX() + input.getContentWidth();
+  };
+  input.setSize(200, 52);
+  input.applyYogaLayout();
+  const std::string longText = "가나다라마바사아자차카타파하あいうえおかきくけこ";
+  input.setEditingText(longText);
+  expect(visible() && input.isClearButtonVisible(), "the long query ends before the clear button");
+  click(nativeInputRect.x, true);
+  expect(input.editingDraft().cursor == longText.size(), "touch hit testing reverses horizontal scroll");
+  key(SDLK_HOME);
+  expect(input.editingDraft().cursor == 0 && nativeInputRect.x == input.getContentX(),
+         "Home reveals the start of a scrolled query");
+  key(SDLK_END);
+  key(SDLK_LEFT, SDL_KMOD_SHIFT);
+  expect(visible() && input.editingDraft().anchor == longText.size(),
+         "shift selection keeps its trailing caret visible");
+  const auto selected = input.editingDraft().cursor;
+  click(nativeInputRect.x);
+  expect(input.editingDraft().cursor == selected, "clicking after scrolling round-trips the caret");
+  key(SDLK_END);
+  SDL_Event edit{};
+  edit.type = SDL_EVENT_TEXT_EDITING;
+  edit.edit.text = "조합";
+  edit.edit.start = 1;
+  input.handleEvents(edit);
+  expect(visible() && input.getText() == longText + "조합",
+         "the composition cursor and preedit follow the horizontally scrolled text");
+  key(SDLK_ESCAPE);
+  key(SDLK_A, SDL_KMOD_CTRL);
+  key(SDLK_BACKSPACE);
+  expect(input.getText().empty() && !input.isClearButtonVisible() &&
+             nativeInputRect.x == input.getContentX(),
+         "clearing a scrolled input restores its original origin");
+  input.endEditing();
+}
+
 void testHoverCursorAcrossFieldsAndOverlays() {
   View root(0, 0, 420, 210);
   const auto addInput = [](View &parent, int x, int y) {
@@ -1918,6 +1989,7 @@ int main() {
   testCutDeletesOnlyAfterClipboardSuccess();
   testSingleCompletionAndActiveImeArea();
   testHoverCursorAcrossFieldsAndOverlays();
+  testMeasuredCaretAndScrollingStayInSync();
   testBorrowedSdl3TextIsCopied();
   testClearButtonVisibilityAndCallback();
   testEmptyInputHasNoClearHitTarget();

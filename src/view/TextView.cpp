@@ -506,6 +506,10 @@ void TextView::setGlyphAtlasEnabled(bool enabled) {
 }
 
 void TextView::renderImpl(RenderContext &context) {
+  renderTextAtOffset(context, 0);
+}
+
+void TextView::renderTextAtOffset(RenderContext &context, int offsetX) {
   RenderContext::OpacityScope strikeOpacity(context, strikethrough_ ? 0.7f : 1.0f);
   // A flex row can give a label no space. Empty clip bounds must suppress
   // drawing, not turn a hidden/marquee label into unbounded visible text.
@@ -522,6 +526,7 @@ void TextView::renderImpl(RenderContext &context) {
   }
 
   SDL_Rect drawRect = resolvedTextRect();
+  drawRect.x += offsetX;
   if (drawRect.w <= 0 || drawRect.h <= 0) {
     return;
   }

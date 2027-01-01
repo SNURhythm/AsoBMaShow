@@ -214,7 +214,7 @@ bool TextInputBox::isClearButtonVisible() const noexcept {
 void TextInputBox::syncTextInputRect(int cursorX, int cursorY) {
   if (!isSelected) return;
   const int lineHeight = std::max(1, rect.h > 0 ? rect.h : textLineHeight());
-  const int lineWidth = std::max(1, rect.w);
+  const int lineWidth = std::max(1, getContentX() + getContentWidth() - cursorX);
   viewRect = nativeRectFromUiRect(cursorX, cursorY, lineWidth, lineHeight);
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
   if (nativeTextEditorVisible) {
@@ -630,7 +630,7 @@ void TextInputBox::renderImpl(RenderContext &context) {
       renderSelection(context, kSimpleProgram);
     }
 
-    TextView::renderImpl(context);
+    renderTextAtOffset(context, textOffsetX_);
     if (!isSelected) {
       return;
     }
@@ -664,11 +664,9 @@ void TextInputBox::renderImpl(RenderContext &context) {
     }
   };
 
-  if (isClearButtonVisible()) {
+  if (getContentWidth() > 0 && getContentHeight() > 0) {
     ScissorScope scissor(context, getContentX(), getContentY(),
                          getContentWidth(), getContentHeight());
-    renderTextContent();
-  } else {
     renderTextContent();
   }
 
@@ -677,43 +675,63 @@ void TextInputBox::renderImpl(RenderContext &context) {
   }
 }
 
+int TextInputBox::prefixWidth(const std::string &display, size_t offset) {
+  if (offset == 0) return 0;
+  if (offset >= display.size()) return measureTextWidth(display);
+  return measureTextWidth(display.substr(0, offset));
+}
+
+void TextInputBox::revealEditingPosition(const std::string &display, int caret) {
+  if (!isSelected || getContentWidth() <= 0) {
+    textOffsetX_ = 0;
+    return;
+  }
+  const int available = std::max(0, getContentWidth() - 2); // Leave room for the caret.
+  const auto base = resolvedTextRect();
+  const int width = std::max(base.w, caret);
+  if (width <= available) {
+    // Respect short centered and right-aligned values without clipping the caret.
+    textOffsetX_ = std::min(0, getContentX() + available - base.x - caret);
+    return;
+  }
+  int first = caret, last = caret;
+  if (!composition.empty()) {
+    const int start = prefixWidth(display, compositionDisplayStart());
+    const int end = prefixWidth(display, compositionDisplayEnd());
+    if (end - start <= available) {
+      first = std::min(start, caret);
+      last = std::max(end, caret);
+    }
+  }
+  const int origin = getContentX() - base.x;
+  int scroll = std::clamp(origin - textOffsetX_, 0, width - available);
+  if (last > scroll + available) scroll = last - available;
+  if (first < scroll) scroll = first;
+  textOffsetX_ = origin - scroll;
+}
+
 void TextInputBox::cursorToPos(size_t cursorPos, const std::string &text,
                                int &x, int &y) {
-  // TODO: this will not work for multi-line text
-  std::string utf8 = text;
-  if (cursorPos > utf8.size())
-    cursorPos = utf8.size();
-  utf8.resize(cursorPos);
-
-  int textWidth = 0;
-  if (!utf8.empty()) {
-    textWidth = measureTextWidth(utf8);
-  }
-
   const SDL_Rect contentRect = resolvedTextRect();
-  x = contentRect.x + textWidth;
+  x = contentRect.x + textOffsetX_ + prefixWidth(text, cursorPos);
   y = contentRect.y;
 }
 
 size_t TextInputBox::posToCursor(int x, int y) {
-  // TODO: this will not work for multi-line text
   (void)y;
-  size_t cursorPos = 0;
-  int measuredWidth = 0;
-  const SDL_Rect contentRect = resolvedTextRect();
-  const int localX = std::max(0, x - (contentRect.x - getX()));
+  const int localX = x + getX() - resolvedTextRect().x - textOffsetX_;
+  if (localX <= 0) return 0;
 
-  for (cursorPos = 0; cursorPos < editingText.size();) {
-    const size_t nextPos = graphemes.next(cursorPos);
-    const int glyphWidth =
-        measureTextWidth(editingText.substr(cursorPos, nextPos - cursorPos));
-    if (localX < measuredWidth + glyphWidth / 2) {
-      return cursorPos;
-    }
-    measuredWidth += glyphWidth;
-    cursorPos = nextPos;
-  }
-  return cursorPos;
+  // Compare shaped prefixes at grapheme boundaries. Summing isolated glyph
+  // widths loses kerning and accumulates rounding error on long searches.
+  const auto &offsets = graphemes.offsets();
+  const auto next = std::lower_bound(offsets.begin(), offsets.end(), localX,
+      [&](size_t offset, int target) { return prefixWidth(editingText, offset) < target; });
+  if (next == offsets.end()) return editingText.size();
+  if (next == offsets.begin()) return *next;
+  const auto previous = *std::prev(next);
+  return localX - prefixWidth(editingText, previous) < prefixWidth(editingText, *next) - localX
+             ? previous : *next;
 }
 
 bool TextInputBox::hasSelection() const { return selectionAnchor != cursorPos; }
@@ -856,13 +874,12 @@ void TextInputBox::refreshDisplay(bool notifyTextChanged) {
   const std::string display = displayedText();
   TextView::setText(display);
   syncClearButton();
+  const auto position = composition.empty() ? cursorPos : compositionCursorDisplayPos();
+  const int caret = prefixWidth(display, position);
+  revealEditingPosition(display, caret);
   updateCompositionGeometry(display);
-
-  int cursorX = 0;
-  int cursorY = 0;
-  cursorToPos(composition.empty() ? cursorPos : compositionCursorDisplayPos(),
-              display, cursorX, cursorY);
-  syncTextInputRect(cursorX, cursorY);
+  const auto origin = resolvedTextRect();
+  syncTextInputRect(origin.x + textOffsetX_ + caret, origin.y);
   if (!notifyTextChanged) return;
   EventDispatchLifetime lifetime(*this);
   const auto callbacks = onTextChangedCallbacks;
@@ -1122,6 +1139,7 @@ void TextInputBox::onUnselected() {
 #endif
   unregisterPointerDownListener();
   isSelected = false;
+  textOffsetX_ = 0;
   isDraggingSelection = false;
   activeTouchId = -1;
   pendingFocusTouchId = -1;

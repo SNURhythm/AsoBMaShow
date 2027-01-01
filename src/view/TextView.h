@@ -68,6 +68,7 @@ protected:
   };
 
   void renderImpl(RenderContext &context) override;
+  void renderTextAtOffset(RenderContext &context, int offsetX);
   void onThemeChanged() override;
   void onLanguageChanged() override;
   [[nodiscard]] SDL_Rect resolvedTextRect() const;

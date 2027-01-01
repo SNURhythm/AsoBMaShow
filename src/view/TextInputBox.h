@@ -90,6 +90,7 @@ private:
   std::unique_ptr<Button> clearButton;
   bool clearable = false;
   int trailingContentPadding = 12;
+  int textOffsetX_ = 0;
   uint64_t pointerDownListenerId = 0;
   size_t selectionAnchor = 0;
   size_t lastRenderedCaretCursor = static_cast<size_t>(-1);
@@ -101,6 +102,8 @@ private:
   std::vector<std::function<void(const std::string &)>>
       onEditingFinishedCallbacks;
 
+  [[nodiscard]] int prefixWidth(const std::string &display, size_t offset);
+  void revealEditingPosition(const std::string &display, int caret);
   // convert cursor position to x, y position
   void cursorToPos(size_t cursorPos, const std::string &text, int &x, int &y);
 
