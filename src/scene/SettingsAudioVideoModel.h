@@ -82,7 +82,8 @@ bool PlaySettingsTestSound(const SettingsTestSoundCallbacks &callbacks);
 class SettingsAudioVideoSession {
 public:
   struct Callbacks {
-    std::function<void()> persist;
+    std::function<bool()> persist;
+    std::function<std::string()> activeProfileId;
     std::function<bool()> playTestSound;
   };
 
@@ -97,6 +98,9 @@ public:
   audio::ApplyResult
   applyStreamIntent(const player_settings::AudioSettings &candidate);
   bool playTestSound();
+  [[nodiscard]] bool hasPendingSave() const;
+  bool retrySave();
+  void clearPendingSave() { failedSaveProfile_.reset(); }
 
   display::ApplyResult
   beginDisplayPreview(const player_settings::VideoSettings &candidate,
@@ -118,7 +122,8 @@ public:
   displayPreviewCandidate() const;
 
 private:
-  void persist();
+  std::string activeProfileId() const;
+  bool persist(i18n::Text &message);
   void noteDisplayRollbackRecovery(const display::ApplyResult &result);
   std::optional<display::ApplyResult> externalRollback();
   void finishDisplayPreviewIfResolved();
@@ -127,6 +132,7 @@ private:
   audio::AudioDeviceManager &audioManager_;
   display::DisplaySettingsManager &displayManager_;
   Callbacks callbacks_;
+  std::optional<std::string> failedSaveProfile_;
   std::optional<player_settings::VideoSettings> displayPreviewCandidate_;
   std::chrono::steady_clock::time_point displayPreviewDeadline_{};
   bool displayPreviewBlocking_ = false;

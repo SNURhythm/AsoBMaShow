@@ -400,16 +400,16 @@ audio::ApplyResult SettingsAudioVideoSession::applyVolumes(float master,
   persisted.keysoundVolume = candidate.keysoundVolume;
   persisted.menuSfxVolume = candidate.menuSfxVolume;
   persisted.gameplaySfxVolume = candidate.gameplaySfxVolume;
-  persist();
+  persist(result.message);
   return result;
 }
 
 audio::ApplyResult SettingsAudioVideoSession::applyMonoAudio(bool enabled) {
   auto candidate = audioManager_.lastWorkingSettings();
   candidate.monoAudio = enabled;
-  const auto result = audioManager_.applyMixer(candidate);
+  auto result = audioManager_.applyMixer(candidate);
   settings_.audioVideo.audio.monoAudio = enabled;
-  persist();
+  persist(result.message);
   return result;
 }
 
@@ -434,7 +434,7 @@ audio::ApplyResult SettingsAudioVideoSession::applyStreamIntent(
   persisted.outputDeviceId = candidate.outputDeviceId;
   persisted.requestedSampleRate = candidate.requestedSampleRate;
   persisted.requestedBufferFrames = candidate.requestedBufferFrames;
-  persist();
+  persist(result.message);
   return result;
 }
 
@@ -511,7 +511,7 @@ display::ApplyResult SettingsAudioVideoSession::beginDisplayPreview(
     displayPreviewBlocking_ = displayManager_.hasPendingPreview();
     if (result.status == display::ApplyStatus::Applied) {
       settings_.audioVideo.video = persistedCandidate;
-      persist();
+      persist(result.message);
     }
   }
   return result;
@@ -531,7 +531,7 @@ display::ApplyResult SettingsAudioVideoSession::keepDisplayPreview(
       displayPreviewCandidate_.has_value()) {
     settings_.audioVideo.video = *displayPreviewCandidate_;
     displayPreviewCandidate_.reset();
-    persist();
+    persist(result.message);
   }
   finishDisplayPreviewIfResolved();
   return result;
@@ -604,11 +604,32 @@ SettingsAudioVideoSession::displayPreviewCandidate() const {
   return displayPreviewCandidate_;
 }
 
-void SettingsAudioVideoSession::persist() {
+std::string SettingsAudioVideoSession::activeProfileId() const {
+  return callbacks_.activeProfileId ? callbacks_.activeProfileId() : std::string{};
+}
+
+bool SettingsAudioVideoSession::hasPendingSave() const {
+  return failedSaveProfile_ && *failedSaveProfile_ == activeProfileId();
+}
+
+bool SettingsAudioVideoSession::retrySave() {
+  if (!hasPendingSave()) return false;
+  i18n::Text message;
+  return persist(message);
+}
+
+bool SettingsAudioVideoSession::persist(i18n::Text &message) {
   settings_.audioVideo.sanitize();
-  if (callbacks_.persist) {
-    callbacks_.persist();
+  const auto profile = activeProfileId();
+  if (callbacks_.persist && callbacks_.persist()) {
+    clearPendingSave();
+    return true;
   }
+  // Retain only the identity. A retry saves the active settings, never a
+  // stale snapshot that could overwrite subsequent changes in the profile.
+  failedSaveProfile_ = profile;
+  message = i18n::message("settings.audio_video.applied_unsaved.message");
+  return false;
 }
 
 void SettingsAudioVideoSession::noteDisplayRollbackRecovery(

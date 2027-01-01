@@ -242,7 +242,7 @@ struct SessionFixture {
   SettingsAudioVideoSession session{settings,
                                     audioManager,
                                     displayManager,
-                                    {.persist = [this]() { ++saves; },
+                                    {.persist = [this]() { ++saves; return true; },
                                      .playTestSound =
                                          [this]() {
                                            ++testSounds;
@@ -634,6 +634,57 @@ void testSettingsTestSoundSynthesizesCMajorNotes() {
           "failed loading never starts playback");
 }
 
+void testAppliedSettingsCanRetrySavingOnlyInTheSameProfile() {
+  SessionFixture fixture;
+  std::string active = "a";
+  bool writable = false;
+  auto disk = fixture.settings.audioVideo;
+  SettingsAudioVideoSession session(
+      fixture.settings, fixture.audioManager, fixture.displayManager,
+      {.persist = [&] {
+         ++fixture.saves;
+         if (writable) disk = fixture.settings.audioVideo;
+         return writable;
+       },
+       .activeProfileId = [&] { return active; }});
+  auto candidate = fixture.settings.audioVideo.audio;
+  candidate.outputDeviceId = "usb:studio-dac";
+  candidate.requestedSampleRate = 96000;
+  candidate.requestedBufferFrames = 64;
+  auto stream = session.applyStreamIntent(candidate);
+  const auto warning = i18n::message("settings.audio_video.applied_unsaved.message");
+  require(stream.status == audio::ApplyStatus::Applied && stream.message == warning &&
+              session.hasPendingSave() && disk.audio != candidate,
+          "a working stream remains distinct from failed persistence");
+  const auto suspends = fixture.playback.suspendCalls;
+  const auto start = Clock::time_point{};
+  session.beginDisplayPreview(riskyDisplayCandidate(), start);
+  const auto kept = session.keepDisplayPreview(start);
+  require(kept.status == display::ApplyStatus::Applied && kept.message == warning &&
+              disk.video != riskyDisplayCandidate() && session.hasPendingSave(),
+          "the confirmed display reports unsaved intent without another preview");
+  require(!session.retrySave() && fixture.saves == 3 && session.hasPendingSave(),
+          "a failed retry remains available");
+  writable = true;
+  require(session.retrySave() && !session.hasPendingSave() &&
+              disk == fixture.settings.audioVideo && disk.audio == candidate &&
+              disk.video == riskyDisplayCandidate() && !session.retrySave() &&
+              fixture.saves == 4 && fixture.displayBackend.applyCalls == 1 &&
+              fixture.playback.suspendCalls == suspends,
+          "retry writes current settings once without reopening either device");
+  writable = false;
+  require(session.applyMonoAudio(true).message == warning &&
+              session.applyVolumes(0.5F, 1, 1, 1, 1).message == warning,
+          "immediate mixer changes also report a failed save");
+  active = "b";
+  require(!session.hasPendingSave() && !session.retrySave() && fixture.saves == 6,
+          "retry cannot write the failed profile into a different active profile");
+  session.clearPendingSave();
+  active = "a";
+  require(!session.retrySave() && fixture.saves == 6,
+          "returning to a reloaded profile does not resurrect its old retry");
+}
+
 void testDisplayPreviewPersistsOnlyWhenKept() {
   SessionFixture fixture;
   const auto candidate = riskyDisplayCandidate();
@@ -688,7 +739,7 @@ void testUnavailableAntiAliasingPreservesImportedIntent() {
   display::DisplaySettingsManager manager(backend, cap, settings.audioVideo.video);
   int saves = 0;
   SettingsAudioVideoSession session(settings, audioManager, manager,
-                                    {.persist = [&] { ++saves; }});
+                                    {.persist = [&] { ++saves; return true; }});
   auto candidate = settings.audioVideo.video;
   candidate.msaaSamples = 4;
   candidate.frameCap = 120;
@@ -739,7 +790,7 @@ void testFixedDisplayFrameCapPreservesImportedDisabledIntent() {
   int saves = 0;
   SettingsAudioVideoSession session(
       settings, audioManager, displayManager,
-      {.persist = [&saves]() { ++saves; }, .playTestSound = {}});
+      {.persist = [&saves]() { ++saves; return true; }, .playTestSound = {}});
 
   auto candidate = settings.audioVideo.video;
   candidate.frameCap = 120;
@@ -775,7 +826,7 @@ void testMobileVsyncUsesCurrentNativeGeometryAfterRotation() {
   display::DisplaySettingsManager manager(fixture.displayBackend,
       fixture.frameCap, fixture.settings.audioVideo.video);
   SettingsAudioVideoSession session(fixture.settings, fixture.audioManager, manager,
-      {.persist = [&]() { ++fixture.saves; }, .playTestSound = {}});
+      {.persist = [&]() { ++fixture.saves; return true; }, .playTestSound = {}});
   fixture.displayBackend.state.settings.width = 2400;
   fixture.displayBackend.state.settings.height = 1080;
   auto candidate = fixture.settings.audioVideo.video;
@@ -806,7 +857,7 @@ void testBorderlessPreviewIgnoresStaleWindowedResolutionIntent() {
   int saves = 0;
   SettingsAudioVideoSession session(
       settings, audioManager, displayManager,
-      {.persist = [&saves]() { ++saves; }, .playTestSound = {}});
+      {.persist = [&saves]() { ++saves; return true; }, .playTestSound = {}});
 
   auto candidate = settings.audioVideo.video;
   candidate.mode = player_settings::DisplayMode::BorderlessFullscreen;
@@ -1049,6 +1100,7 @@ int main() {
   testStreamIntentPersistsOnlyAfterSuccessfulApply();
   testSettingsTestSoundUsesInjectedKeysoundPath();
   testSettingsTestSoundSynthesizesCMajorNotes();
+  testAppliedSettingsCanRetrySavingOnlyInTheSameProfile();
   testDisplayPreviewPersistsOnlyWhenKept();
   testAntiAliasingPreviewConfirmationAndTimeout();
   testUnavailableAntiAliasingPreservesImportedIntent();

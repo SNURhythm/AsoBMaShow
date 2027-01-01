@@ -199,13 +199,47 @@ void SettingsScene::ensureAudioVideoSession() {
       context.settings, context.audioDeviceManager,
       *context.displaySettingsManager,
       SettingsAudioVideoSession::Callbacks{
-          .persist = [this]() { persistSettings(); },
+          .persist = [this]() { return persistSettings(); },
+          .activeProfileId = [this]() { return context.profileManager.activeProfile().id; },
           .playTestSound = [this]() { return playSettingsTestSound(); },
       });
   if (context.audioStartupApplyResult.status != audio::ApplyStatus::Applied) {
     setAudioStatus(audioApplyMessage(context.audioStartupApplyResult),
                    audioApplyColor(context.audioStartupApplyResult.status));
   }
+}
+
+Button *SettingsScene::makeAudioVideoSaveRetry(const LayoutMetrics &metrics) {
+  audioVideoSaveRetry = makeAccentButton(
+      metrics.actionButtonWidth, metrics.actionButtonHeight,
+      makeText(i18n::message("settings.audio_video.retry_save.label"), metrics.bodyTextSize + 2,
+               app_theme::textPrimary(), TextView::CENTER, TextView::MIDDLE),
+      app_theme::amber());
+  audioVideoSaveRetry->setOnClickListener([this]() {
+    if (!audioVideoSession || !audioVideoSession->hasPendingSave()) return;
+    const bool saved = audioVideoSession->retrySave();
+    const auto color = app_theme::sdl(saved ? app_theme::lime() : app_theme::coral());
+    const auto message = saved ? i18n::message("settings.audio_video.saved.message")
+                               : i18n::message("settings.audio_video.applied_unsaved.message");
+    if (activeTab == SettingsTab::Audio) setAudioStatus(message, color);
+    else setDisplayStatus(message, color);
+    refreshAudioVideoControls();
+  });
+  syncAudioVideoSaveRetry();
+  return audioVideoSaveRetry;
+}
+
+void SettingsScene::syncAudioVideoSaveRetry() {
+  const bool pending = audioVideoSession && audioVideoSession->hasPendingSave();
+  if (audioVideoSaveRetry) {
+    audioVideoSaveRetry->setVisible(pending);
+    audioVideoSaveRetry->setDisplay(pending ? YGDisplayFlex : YGDisplayNone);
+  }
+  if (pending) return;
+  const auto warning = i18n::message("settings.audio_video.applied_unsaved.message");
+  const auto saved = i18n::message("settings.audio_video.saved.message");
+  if (audioStatusMessage == warning) setAudioStatus(saved, app_theme::sdl(app_theme::lime()));
+  if (displayStatusMessage == warning) setDisplayStatus(saved, app_theme::sdl(app_theme::lime()));
 }
 
 View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
@@ -330,7 +364,9 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
   streamControls->setGap(metrics.compact ? 14.0F : 18.0F);
 
   const auto applyMonoAudio = [this](bool enabled) {
-    audioVideoSession->applyMonoAudio(enabled);
+    const auto result = audioVideoSession->applyMonoAudio(enabled);
+    if (!result.message.empty()) setAudioStatus(result.message, app_theme::sdl(app_theme::coral()));
+    syncAudioVideoSaveRetry();
     audioDraft.monoAudio = context.settings.audioVideo.audio.monoAudio;
   };
   streamControls->addView(makeGameplaySkinChoiceRow(
@@ -453,6 +489,7 @@ View *SettingsScene::buildAudioTab(const LayoutMetrics &metrics) {
   audioStatusText =
       makeWrappedText("", metrics.bodyTextSize, app_theme::textSecondary());
   diagnostics->addView(audioStatusText);
+  diagnostics->addView(makeAudioVideoSaveRetry(metrics));
   cardsColumn->addView(makeCard(
       metrics, i18n::message("settings.audio.current_audio.label"), "",
       diagnostics, metrics.modeCardHeight, metrics.cardsWidth));
@@ -654,6 +691,7 @@ View *SettingsScene::buildDisplayTab(const LayoutMetrics &metrics) {
   displayStatusText =
       makeWrappedText("", metrics.bodyTextSize, app_theme::textSecondary());
   controls->addView(displayStatusText);
+  controls->addView(makeAudioVideoSaveRetry(metrics));
 
   cardsColumn->addView(makeCard(
       metrics, i18n::message("settings.display.display.label"), i18n::message("settings.display.changes_preview_15_seconds.message"),
@@ -771,6 +809,7 @@ void SettingsScene::refreshAudioVideoControls(bool syncInputs) {
   if (audioVideoSession == nullptr) {
     return;
   }
+  syncAudioVideoSaveRetry();
   const auto audioModel = BuildAudioControlModel(
       audioDraft, context.audioDeviceManager.capabilities(),
       context.applicationAudio.runtimeState());
@@ -951,20 +990,22 @@ void SettingsScene::cancelDisplayPreviewForTabExit() {
 void SettingsScene::setAudioStatus(const i18n::Text &message,
                                    const SDL_Color &color) {
   audioStatusMessage = message;
-  audioStatusColor = color;
+  audioStatusColor = message == i18n::message("settings.audio_video.applied_unsaved.message")
+                         ? app_theme::sdl(app_theme::coral()) : color;
   if (audioStatusText != nullptr) {
     audioStatusText->setLocalizedText(message);
-    audioStatusText->setColor(color);
+    audioStatusText->setColor(audioStatusColor);
   }
 }
 
 void SettingsScene::setDisplayStatus(const i18n::Text &message,
                                      const SDL_Color &color) {
   displayStatusMessage = message;
-  displayStatusColor = color;
+  displayStatusColor = message == i18n::message("settings.audio_video.applied_unsaved.message")
+                           ? app_theme::sdl(app_theme::coral()) : color;
   if (displayStatusText != nullptr) {
     displayStatusText->setLocalizedText(message);
-    displayStatusText->setColor(color);
+    displayStatusText->setColor(displayStatusColor);
   }
   if (displayPreviewStatusText != nullptr && !message.empty()) {
     displayPreviewStatusText->setLocalizedText(message);
@@ -989,7 +1030,7 @@ void SettingsScene::commitVolumeInput(VolumeMember member, std::optional<int> pe
     volumes.*member = static_cast<float>(std::clamp(*percent, 0, 100)) / 100.0F;
     const auto result = audioVideoSession->applyVolumes(
         volumes.master, volumes.bgm, volumes.keysound, volumes.menuSfx, volumes.gameplaySfx);
-    if (result.status != audio::ApplyStatus::Applied) {
+    if (result.status != audio::ApplyStatus::Applied || !result.message.empty()) {
       setAudioStatus(audioApplyMessage(result), audioApplyColor(result.status));
     }
   }

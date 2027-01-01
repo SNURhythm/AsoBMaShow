@@ -558,6 +558,7 @@ void SettingsScene::activateProfile(std::string_view profileId) {
            },
        .refreshDrafts =
            [this]() {
+             if (audioVideoSession) audioVideoSession->clearPendingSave();
              audioDraft = context.settings.audioVideo.audio;
              displayDraft = context.settings.audioVideo.video;
            },

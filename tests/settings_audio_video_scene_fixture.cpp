@@ -24,6 +24,8 @@ struct StatusView {
 struct TestSoundSession {
   bool played = true;
   bool rollbackPending = false;
+  bool unsaved = false;
+  bool hasPendingSave() const { return unsaved; }
   bool hasDisplayPreview() const { return rollbackPending; }
   audio::ApplyResult streamResult;
   audio::ApplyResult applyStreamIntent(const player_settings::AudioSettings &) { return streamResult; }
@@ -34,7 +36,12 @@ struct TestSoundSession {
     return {.status = audio::ApplyStatus::Applied};
   }
 };
+enum Display { YGDisplayNone, YGDisplayFlex };
 struct Button {
+  bool visible = false;
+  Display layout = YGDisplayNone;
+  void setVisible(bool next) { visible = next; }
+  void setDisplay(Display next) { layout = next; }
   std::function<void()> click;
   void setOnClickListener(std::function<void()> callback) { click = std::move(callback); }
 };
@@ -59,7 +66,8 @@ public:
   SDL_Color audioStatusColor{}, displayStatusColor{};
   TestSoundSession session;
   TestSoundSession *audioVideoSession = &session;
-  Button button;
+  Button button, retry;
+  Button *audioVideoSaveRetry = &retry;
   void bindTestSound() {
     auto *testSoundButton = &button;
     // TEST_SOUND_CALLBACK
@@ -69,6 +77,25 @@ public:
 
 void require(bool condition, const char *message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+void testSaveFailureKeepsRetryVisible() {
+  SettingsScene scene;
+  const auto failed = i18n::message("settings.audio_video.applied_unsaved.message");
+  scene.session.unsaved = true;
+  scene.session.streamResult = {.status = audio::ApplyStatus::Applied, .message = failed};
+  scene.applyAudioStreamDraft();
+  scene.settleDisplayPreview({.status = display::ApplyStatus::Applied, .message = failed});
+  scene.syncAudioVideoSaveRetry();
+  require(scene.audioStatusMessage == failed && scene.displayStatusMessage == failed &&
+              scene.retry.visible && scene.retry.layout == YGDisplayFlex,
+          "the audio and display tabs retain save failure and an actionable retry");
+  scene.session.unsaved = false;
+  scene.syncAudioVideoSaveRetry();
+  const auto saved = i18n::message("settings.audio_video.saved.message");
+  require(scene.audioStatusMessage == saved && scene.displayStatusMessage == saved &&
+              !scene.retry.visible && scene.retry.layout == YGDisplayNone,
+          "a successful retry clears both warnings and removes the button from layout");
 }
 
 void testDisplayRecoveryRefreshesWithoutResize() {
@@ -183,6 +210,7 @@ void testApplyStatusesAndRawDiagnosticsKeepTheirIdentity() {
 }
 } // namespace
 int main() {
+  testSaveFailureKeepsRetryVisible();
   testDisplayRecoveryRefreshesWithoutResize();
   testOnlyAWorkingStreamClearsStartupWarning();
   testVolumeEditsKeepStreamDraft();

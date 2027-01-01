@@ -326,6 +326,7 @@ private:
   std::optional<audio::RuntimeState> displayedAudioState;
   TextView *audioStatusText = nullptr;
   TextView *displayStatusText = nullptr;
+  Button *audioVideoSaveRetry = nullptr;
   View *displayPreviewOverlayRoot = nullptr;
   TextView *displayPreviewCountdownText = nullptr;
   TextView *displayPreviewStatusText = nullptr;
@@ -707,7 +708,9 @@ private:
   void stopProfileArchiveWork();
   void activateProfile(std::string_view profileId);
   void invalidateProfileLayout();
-  void persistSettings();
+  bool persistSettings();
+  Button *makeAudioVideoSaveRetry(const settings_scene::LayoutMetrics &metrics);
+  void syncAudioVideoSaveRetry();
   void ensureAudioVideoSession();
   void resetDisplayDraft();
   void syncDisplayGeometry();

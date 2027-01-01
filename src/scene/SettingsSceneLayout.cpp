@@ -209,6 +209,7 @@ void SettingsScene::resetViewState() {
   audioEffectiveText = nullptr;
   audioStatusText = nullptr;
   displayStatusText = nullptr;
+  audioVideoSaveRetry = nullptr;
   displayPreviewOverlayRoot = nullptr;
   displayPreviewCountdownText = nullptr;
   displayPreviewStatusText = nullptr;

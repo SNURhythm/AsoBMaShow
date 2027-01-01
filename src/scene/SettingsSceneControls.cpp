@@ -860,7 +860,7 @@ void SettingsScene::refreshSettingsText(bool syncInputs) {
   }
 }
 
-void SettingsScene::persistSettings() {
+bool SettingsScene::persistSettings() {
   context.settings.sanitize();
   const app_theme::ThemeMode previousMode = app_theme::activeMode();
   const app_theme::ThemeMode nextMode =
@@ -889,8 +889,13 @@ void SettingsScene::persistSettings() {
       if (statusViews[i]) statusViews[i]->setThemedColor(statusProviders[i]);
     }
   }
-  if (!context.saveSettings()) {
+  const bool saved = context.saveSettings();
+  if (!saved) {
     SDL_Log("Failed to save settings");
+  } else if (audioVideoSession && audioVideoSession->hasPendingSave()) {
+    // Any successful full-profile write also saves previous mixer/display edits.
+    audioVideoSession->clearPendingSave();
+    syncAudioVideoSaveRetry();
   }
   context.jukebox.setVisualsEnabled(context.settings.bgaEnabled);
   context.jukebox.setBgaOffsetMs(context.settings.audioOffsetMs);
@@ -899,6 +904,7 @@ void SettingsScene::persistSettings() {
     rootLayout->propagateThemeChange();
   }
   refreshSettingsText();
+  return saved;
 }
 
 void SettingsScene::syncOffsetInputText(bool force) {
