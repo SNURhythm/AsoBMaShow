@@ -310,6 +310,24 @@ CollectedResourceUses collectResourceUses(
   return result;
 }
 
+// Admit required images before decorations. For paths shared across source
+// IDs this makes the first physical decode as strict as its strongest user,
+// while crop failures remain local to each source's own ResourceUse.
+std::vector<const SkinImageResource *> imagesInAdmissionOrder(
+    const ValidatedBeatorajaSkinModel &model, const CollectedResourceUses &uses) {
+  std::vector<const SkinImageResource *> images;
+  images.reserve(uses.images.size());
+  for (const bool critical : {true, false}) {
+    for (const auto &definition : model.model.resources) {
+      const auto *image = std::get_if<SkinImageResource>(&definition);
+      if (!image) continue;
+      const auto use = uses.images.find(image->id);
+      if (use != uses.images.end() && use->second.critical == critical) images.push_back(image);
+    }
+  }
+  return images;
+}
+
 SkinDiagnostic useDiagnostic(std::string criticalCode, std::string optionalCode,
                             std::string message, bool critical) {
   return {.code = critical ? std::move(criticalCode) : std::move(optionalCode),
@@ -800,7 +818,7 @@ std::optional<std::vector<SkinTextAtlasFontBytes>> readFontFaces(
       }
       encoded = std::move(*read);
     } else {
-      const auto read = files.readResolvedResource(
+      auto read = files.readResolvedResource(
           face.path, skinResourceLimit(safetyPolicy,
                                   SkinResourcePolicy::maximumEncodedBytes));
       if (read.failure) {
@@ -809,7 +827,7 @@ std::optional<std::vector<SkinTextAtlasFontBytes>> readFontFaces(
                                               "font bytes are unavailable"));
         return std::nullopt;
       }
-      encoded = read.bytes;
+      encoded = std::move(read.bytes);
     }
     if (cancellationRequested()) return std::nullopt;
     if (!session.addImage(/*physicalResources=*/0, /*logicalResources=*/0,
@@ -889,7 +907,7 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
     std::set<std::string, std::less<>> newlyAccountedPages;
     auto encoded = cache.descriptors.find(face.path);
     if (encoded == cache.descriptors.end()) {
-      const auto read = files.readResolvedResource(
+      auto read = files.readResolvedResource(
           face.path, skinResourceLimit(safetyPolicy,
                                        SkinResourcePolicy::maximumEncodedBytes));
       if (cancellationRequested()) return std::nullopt;
@@ -899,7 +917,7 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
         if (primary) return std::nullopt;
         continue;
       }
-      encoded = cache.descriptors.emplace(face.path, read.bytes).first;
+      encoded = cache.descriptors.emplace(face.path, std::move(read.bytes)).first;
     }
     if (!cache.accountedDescriptors.contains(face.path) &&
         !requestAccounting.descriptors.contains(face.path)) {
@@ -1010,7 +1028,7 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
             continue;
           }
         }
-        const auto read = files.readResolvedResource(
+        auto read = files.readResolvedResource(
             combined,
             skinResourceLimit(safetyPolicy,
                               SkinResourcePolicy::maximumEncodedBytes));
@@ -2875,12 +2893,9 @@ SkinResourceValidationResult SkinResourcePreparationService::validateResources(
   struct ValidatedImage { int width = 0; int height = 0; };
   std::map<std::string, ValidatedImage, std::less<>> decodedByPath;
   SkinResourceSessionAccounting session(input.safetyPolicy);
-  for (const SkinResourceDefinition &definition : input.model.model.resources) {
+  for (const auto *resource : imagesInAdmissionOrder(input.model, uses)) {
     if (cancellationRequested(input.stop)) { result.cancelled = true; return result; }
-    const auto *resource = std::get_if<SkinImageResource>(&definition);
-    if (!resource) continue; // Font rasterization is intentionally a later slice.
     const auto use = uses.images.find(resource->id);
-    if (use == uses.images.end()) continue;
     const auto configured = applyConfiguredFileSelection(
         resource->virtualPath, input.configuration, input.fileSystem,
         input.safetyPolicy);
@@ -3305,7 +3320,6 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
   struct PendingImageDecode {
     image_decode::ImageDecodeCoordinator::Ticket ticket = 0;
     std::size_t reservedBytes = 0;
-    std::string key;
     std::string revisionKey;
     std::string imageKey;
     SkinResourceId resourceId = 0;
@@ -3387,10 +3401,6 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
                              .pixels = decoded,
                              .regions = std::move(regions),
                              .regionMappings = std::move(mappings)});
-      {
-        std::lock_guard lock(serviceMutex_);
-        cache_.put(pending.key, decoded);
-      }
       decodeCache_.storeSkinImage(pending.revisionKey, pending.imageKey,
                                   plan.images.back().pixels);
       for (std::size_t aliasIndex = 0; aliasIndex < pending.aliasIds.size();
@@ -3411,6 +3421,10 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
                                        std::move(aliasRegions));
             image.aliasRegionMappings.emplace(pending.aliasIds[aliasIndex],
                                               std::move(aliasMappings));
+          } else {
+            result.diagnostics.push_back(useDiagnostic(
+                "skin.resource.session_limit", "skin.resource.session_limit",
+                "resource session aggregate exceeds policy", pending.aliasUses[aliasIndex].critical));
           }
         }
       }
@@ -3421,12 +3435,9 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
     return true;
   };
 
-  for (const SkinResourceDefinition &definition : input.model.model.resources) {
+  for (const auto *resource : imagesInAdmissionOrder(input.model, uses)) {
     if (cancellationRequested(input.stop)) { result.cancelled = true; return result; }
-    const auto *resource = std::get_if<SkinImageResource>(&definition);
-    if (!resource) continue;
     const auto use = uses.images.find(resource->id);
-    if (use == uses.images.end()) continue;
     const bool bounded = input.safetyPolicy.enforces(SkinSafetyGuard::ResourceAllocationLimit);
     const auto sessionLimit = maximumSessionDecodedBytes(input.safetyPolicy);
     const auto imageLimit = maximumImageDecodeBytes(input.safetyPolicy);
@@ -3501,7 +3512,7 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
           "resource session aggregate exceeds policy", use->second.critical));
       continue;
     }
-    const auto read = input.fileSystem.readResolvedResource(
+    auto read = input.fileSystem.readResolvedResource(
         *candidate.normalizedVirtualPath,
         skinResourceLimit(input.safetyPolicy,
                           SkinResourcePolicy::maximumEncodedBytes));
@@ -3536,55 +3547,44 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
     // cached, while the cheap read and hash still run on every plan.
     const std::string imageKey = *candidate.normalizedVirtualPath + ":" +
                                  contentDigest;
-    std::optional<image_decode::DecodedImageData> decoded;
-    bool fromAppCache = false;
-    if (auto cachedImage = decodeCache_.findSkinImage(revisionKey, imageKey);
-        cachedImage) {
-      decoded = *cachedImage;
-      fromAppCache = true;
-#if defined(ASOBMASHOW_SKIN_RESOURCE_TESTING)
-      recordSkinImageAppCacheHit();
-#endif
-    }
+    auto decoded = decodeCache_.findSkinImage(revisionKey, imageKey);
     if (!decoded) {
-      const std::string key = plan.revision.revision().lowercaseSha256 + ":" +
-                              imageKey;
-      { std::lock_guard lock(serviceMutex_); decoded = cache_.get(key); }
+      const std::string key = revisionKey + ":" + imageKey;
       if (cancellationRequested(input.stop)) { result.cancelled = true; return result; }
-      if (!decoded) {
-        auto owned = std::make_shared<const std::vector<std::byte>>(
-            std::move(read.bytes));
-        const auto ticket = coordinator_.request(
-            {.key = key + ":decode:" + std::to_string(reservation) + ":" +
-                    std::to_string(skinResourceDimensionLimit(input.safetyPolicy)),
-             .path = {},
-             .maximumDimension =
-                 skinResourceDimensionLimit(input.safetyPolicy),
-             .maximumEncodedBytes = skinResourceLimit(
-                 input.safetyPolicy, SkinResourcePolicy::maximumEncodedBytes),
-             .maximumDecodedBytes = reservation,
-             .encoded = std::move(owned)});
-        auto cancelUnqueuedTicket = makeScopeExit([&] {
-          coordinator_.cancel(ticket);
-        });
-        pendingImages.push_back({
-            .ticket = ticket,
-            .reservedBytes = reservation,
-            .key = key,
-            .revisionKey = revisionKey,
-            .imageKey = imageKey,
-            .resourceId = resource->id,
-            .use = use->second,
-            .candidatePath = candidatePath,
-        });
-        cancelUnqueuedTicket.dismiss();
-        pendingImageIndexByPath.emplace(candidatePath,
-                                        pendingImages.size() - 1);
-        if (bounded) reservedDecodeBytes += reservation;
-        continue;
-      }
+      auto owned = std::make_shared<const std::vector<std::byte>>(
+          std::move(read.bytes));
+      const auto ticket = coordinator_.request(
+          {.key = key + ":decode:" + std::to_string(reservation) + ":" +
+                  std::to_string(skinResourceDimensionLimit(input.safetyPolicy)),
+           .path = {},
+           .maximumDimension =
+               skinResourceDimensionLimit(input.safetyPolicy),
+           .maximumEncodedBytes = skinResourceLimit(
+               input.safetyPolicy, SkinResourcePolicy::maximumEncodedBytes),
+           .maximumDecodedBytes = reservation,
+           .encoded = std::move(owned)});
+      auto cancelUnqueuedTicket = makeScopeExit([&] {
+        coordinator_.cancel(ticket);
+      });
+      pendingImages.push_back({
+          .ticket = ticket,
+          .reservedBytes = reservation,
+          .revisionKey = revisionKey,
+          .imageKey = imageKey,
+          .resourceId = resource->id,
+          .use = use->second,
+          .candidatePath = candidatePath,
+      });
+      cancelUnqueuedTicket.dismiss();
+      pendingImageIndexByPath.emplace(candidatePath,
+                                      pendingImages.size() - 1);
+      if (bounded) reservedDecodeBytes += reservation;
+      continue;
     }
-    // Cache hit (app or service cache): finalize inline with the same
+#if defined(ASOBMASHOW_SKIN_RESOURCE_TESTING)
+    recordSkinImageAppCacheHit();
+#endif
+    // Cache hit: finalize inline with the same
     // accounting and plan writes as the deferred wait pass.
     if (!skinResourceDimensionsAllowed(decoded->width, decoded->height,
                                        decoded->byteSize(),
@@ -3618,9 +3618,6 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
                            .pixels = *decoded,
                            .regions = std::move(regions),
                            .regionMappings = std::move(mappings)});
-    if (!fromAppCache) {
-      decodeCache_.storeSkinImage(revisionKey, imageKey, *decoded);
-    }
   }
   if (!drainPendingImages()) return result;
   const auto fontRequests = collectFontAtlasRequests(

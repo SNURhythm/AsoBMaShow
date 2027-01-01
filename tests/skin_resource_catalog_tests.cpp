@@ -4040,7 +4040,7 @@ void testSkinImagesAreCachedAcrossDecodeRuns() {
   const std::string revisionKey = lease->revision().lowercaseSha256;
 
   skin::resetSkinImageAppCacheHitsForTesting();
-  const auto firstPlan = service.decodeAndPlan(
+  auto firstPlan = service.decodeAndPlan(
       {.revision = lease->clone(),
        .entry = entry,
        .fileSystem = *leasedFs.fileSystem,
@@ -4062,7 +4062,7 @@ void testSkinImagesAreCachedAcrossDecodeRuns() {
   if (!firstPlan.plan) return;
   const int decodesAfterFirst = imageDecodes.load();
 
-  const auto secondPlan = service.decodeAndPlan(
+  auto secondPlan = service.decodeAndPlan(
       {.revision = lease->clone(),
        .entry = entry,
        .fileSystem = *leasedFs.fileSystem,
@@ -4079,6 +4079,46 @@ void testSkinImagesAreCachedAcrossDecodeRuns() {
              secondPlan.plan->decodedBytes == firstPlan.plan->decodedBytes,
          "the second decode run reuses the cached image without "
          "re-decoding and charges the same decoded budget as the cold run");
+  std::weak_ptr retained = firstPlan.plan->images.front().pixels.rgba;
+  firstPlan.plan.reset();
+  secondPlan.plan.reset();
+  service.decodeCache().dropAll();
+  service.dropTextAtlasCache();
+  expect(retained.expired(), "revision eviction releases unreferenced skin pixels");
+
+  auto shared = model;
+  shared.model.objects.front().critical = false;
+  shared.model.resources.emplace_back(skin::SkinImageResource{
+      .id = 2, .authoredName = "notes", .virtualPath = "resources/fixture.png"});
+  skin::SkinNoteObject note;
+  note.lanes.emplace_back().visuals[skin::SkinNoteVisualKind::Normal] =
+      skin::SkinSpriteFrames{.resource = 2, .frames = {{.w = 40, .h = 20}}};
+  shared.model.objects.push_back(
+      {.id = 2, .authoredName = "lane", .payload = note, .critical = true});
+  for (const auto workers : {1U, 6U}) {
+    skin::SkinResourcePreparationService aliases(
+        [](std::span<const std::byte> bytes, std::stop_token stop) {
+          return image_decode::decodeImageMemory(bytes, {.stop = stop});
+        }, workers);
+    for (int order = 0; order < 2; ++order) {
+      const auto prepare = [&] {
+        return aliases.decodeAndPlan(
+            {.revision = lease->clone(), .entry = entry,
+             .fileSystem = *leasedFs.fileSystem, .model = shared,
+             .configuration = configuration});
+      };
+      fs::copy_file(fs::path(ASOBMASHOW_SOURCE_DIR) /
+                        "tests/fixtures/beatoraja_skin/resources/fixture.png",
+                    resources / "fixture.png", fs::copy_options::overwrite_existing);
+      const auto intact = prepare();
+      expect(intact.plan && intact.plan->images.size() == 1 &&
+                 intact.plan->images.front().aliases.size() == 1,
+             "a decoration and critical note share one image on cold and warm loads");
+      std::ofstream(resources / "fixture.png") << "invalid image";
+      expect(!prepare().plan, "a failed shared decode always rejects the critical note");
+      std::swap(shared.model.resources.front(), shared.model.resources.back());
+    }
+  }
 }
 
 int main(int argc, char **argv) {
