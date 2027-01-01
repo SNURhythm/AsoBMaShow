@@ -91,10 +91,10 @@ struct ResultImageExporter {
       ApplicationContext &, const ChartMeta &meta, int,
       const std::string &, const std::string &, const std::string &,
       int, int, int, int, int, const std::optional<ResultPacemakerData> &,
-      int analytics, const result_image_export::ExportOptions &options) {
+      std::optional<int> analytics, const result_image_export::ExportOptions &options) {
     ++nativeExports;
     exportedMeta = &meta;
-    exportedAnalytics = analytics;
+    exportedAnalytics = analytics.value_or(-1);
     exportedOptions = options;
     return {};
   }
@@ -152,7 +152,11 @@ struct ResultScene {
   const RemoteSource *remoteSource() const { return isRemote ? &remote : nullptr; }
   ResultSkinData makeResultSkinData() const { return {}; }
   std::optional<ResultPacemakerData> pacemakerDataForCurrentResult() const { return {}; }
-  int makeTimingAnalyticsModel() const { return 42; }
+  struct AnalyticsView {
+    int choice = 7;
+    int selectedModel() const { return choice; }
+  } *timingAnalyticsView = nullptr;
+  std::optional<int> makeTimingAnalyticsModel() const { return 42; }
   void setResultPhotoExportPresentation(ResultPhotoExportPresentation value) { status = value; }
   void appendResultSkinRenderDiagnostics() { ++diagnosticPublications; }
   template<class Callback> void defer(Callback, int, bool) {}
@@ -281,6 +285,15 @@ int main() {
              ResultImageExporter::exportedOptions.saveToPhotos &&
              ResultImageExporter::exportedOptions.outputDirectory.empty(),
          "photo export retains the same chart and analytics with its normal destination");
+  ResultScene::AnalyticsView selected;
+  sharing.timingAnalyticsView = &selected;
+  sharing.exportPhoto();
+  expect(ResultImageExporter::exportedAnalytics == 7,
+         "a photo exports the selected loop instead of rebuilding the first group");
+  selected.choice = 75;
+  sharing.exportPhoto(true);
+  expect(ResultImageExporter::exportedAnalytics == 75,
+         "sharing follows a changed playback-speed group");
   sharing.isRemote = true;
   sharing.exportPhoto(true);
   expect(ResultImageExporter::exportedMeta == nullptr &&

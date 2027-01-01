@@ -1,4 +1,5 @@
 #include "scene/ResultScene.h"
+#include "scene/ResultPlayMode.h"
 #include "scene/RemoteResultRecallController.h"
 #include "BeatorajaScoreMetrics.h"
 
@@ -59,6 +60,34 @@ ir::IrRemoteScore remoteScore(std::string game = "bms-7k") {
       .random = "RANDOM",
       .gauge = "HARD",
   };
+}
+
+void testSavedOptionsWithoutReplay() {
+  LocalResultSource local{.meta = {.KeyMode = 7}, .resultState = RhythmState(nullptr, false)};
+  local.retrySameAllowed = false;
+  local.attemptProvenance.player1.option = "MIRROR";
+  require(resultPlayModeDisplayLabel(local).mode == "MIRROR",
+          "a replayless saved chart retains its lane option");
+  local.meta.KeyMode = 14;
+  local.meta.IsDP = true;
+  local.attemptProvenance.player1.option = "RANDOM";
+  local.attemptProvenance.player1.seed = 321;
+  local.attemptProvenance.player2.option = "MIRROR";
+  const auto saved = resultPlayModeDisplayLabel(local);
+  require(saved.mode == "RANDOM #321 / MIRROR" && !local.retrySameAllowed,
+          "DP display uses both recorded options without enabling retry");
+  auto &replay = local.presentationReplay.emplace();
+  replay.chartMeta = local.meta;
+  replay.playOption = "RANDOM";
+  replay.playOptionSeed = 321;
+  replay.playOption2 = "MIRROR";
+  const auto backed = resultPlayModeDisplayLabel(local);
+  require(saved.mode == backed.mode && saved.laneOrder == backed.laneOrder,
+          "a replay and its recorded provenance produce the same lane order");
+  local.practiceOptions.enabled = true;
+  local.practiceOptions.playOption = "MIRROR";
+  require(resultPlayModeDisplayLabel(local).mode == "MIRROR",
+          "active practice options still take precedence");
 }
 
 void testRemoteSourceOwnsOnlyValidatedRemoteData() {
@@ -438,6 +467,7 @@ void testResultTimingStatisticsCountLongNoteResultsOnce() {
 } // namespace
 
 int main() {
+  testSavedOptionsWithoutReplay();
   testRemoteSourceOwnsOnlyValidatedRemoteData();
   testRemoteRankingDependenciesFailClosed();
   testRemoteActionMatrixIsReadOnly();

@@ -21,6 +21,7 @@ public:
   void setAggregateSelection(std::size_t groupIndex);
   void setMode(PracticeAnalyticsMode mode);
   void setPhotoExportPresentation(bool showSharedInformation);
+  [[nodiscard]] const practice::ResultModel &selectedModel() const noexcept { return model; }
   void setSectionSelectionListener(std::function<void()> listener);
   [[nodiscard]] bool hasSections() const;
   [[nodiscard]] bool showingSections() const { return mode == PracticeAnalyticsMode::Sections; }

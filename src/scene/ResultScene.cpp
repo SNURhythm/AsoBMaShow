@@ -10,6 +10,7 @@
 #include "../view/ActionButtonStyle.h"
 #include "../i18n/Localization.h"
 #include "ResultScene.h"
+#include "ResultPlayMode.h"
 #include "DecideSkin.h"
 #include "../ir/IrSkinProvider.h"
 #include "../BeatorajaScoreMetrics.h"
@@ -221,25 +222,6 @@ private:
   std::optional<result_gauge_history::ResultGaugeGraph> selectedGraph;
   rendering::SimpleBatchRenderer batch;
 };
-
-play_options::PlayModeDisplayLabel
-resultPlayModeDisplayLabel(const bms_parser::ChartMeta &meta,
-    const std::optional<ReplayData> &presentationReplay,
-    const std::optional<ReplayData> &retryData,
-    const ResultPracticeOptions &practiceOptions) {
-  if (practiceOptions.enabled) {
-    return play_options::formatPlayModeDisplayLabel(
-        meta, practiceOptions.playOption, practiceOptions.playOptionSeed,
-        practiceOptions.playOption2, practiceOptions.playOption2Seed);
-  }
-  if (presentationReplay.has_value()) {
-    return play_options::formatPlayModeDisplayLabel(*presentationReplay);
-  }
-  if (retryData.has_value()) {
-    return play_options::formatPlayModeDisplayLabel(*retryData);
-  }
-  return play_options::formatPlayModeDisplayLabel(meta, std::nullopt);
-}
 
 int totalNotesForCourse(const CoursePlaySession &session) {
   int total = 0;
@@ -629,9 +611,7 @@ ResultScene::ResultScene(
       local.songReviewFavorite = records.records.front().songReviewFavorite;
     }
   }
-  const play_options::PlayModeDisplayLabel display =
-      resultPlayModeDisplayLabel(local.meta, local.presentationReplay,
-                                 local.retryData, local.practiceOptions);
+  const auto display = resultPlayModeDisplayLabel(local);
   local.playModeLabel = display.mode;
   local.laneOrderLabel = display.laneOrder;
   if (local.courseOptions.session != nullptr) {
@@ -1025,7 +1005,7 @@ ResultSkinData ResultScene::makeResultSkinData() const {
       data.replayLaneShufflePattern2P = resultReplayLanePattern(
           local->meta, practice.playOption2, practice.playOption2Seed, 1);
     }
-  } else if (isCourseStageResult()) {
+  } else if (!isCourseFinalResult()) {
     const auto &provenance = local->attemptProvenance;
     const std::optional<std::string> player1Option{provenance.player1.option};
     const std::optional<std::string> player2Option{provenance.player2.option};
@@ -3311,7 +3291,9 @@ void ResultScene::exportPhoto(bool share) {
     } else {
       const std::optional<ResultPacemakerData> pacemaker =
           pacemakerDataForCurrentResult();
-      const auto analyticsModel = makeTimingAnalyticsModel();
+      const auto analyticsModel = timingAnalyticsView
+          ? std::make_optional(timingAnalyticsView->selectedModel())
+          : makeTimingAnalyticsModel();
       return ResultImageExporter::Export(
           context, local->meta, local->resultState, local->playModeLabel,
           local->laneOrderLabel, local->difficultyLabel, local->previousBest,
