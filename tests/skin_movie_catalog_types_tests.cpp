@@ -264,6 +264,29 @@ void testMovieExtensionImageResourcePromotesToPreparedMovie() {
   movies.catalog.reset();
   expect(movieDevice->destroys == 1 && movieDevice->live.empty(),
          "promoted movie catalog teardown destroys its player exactly once");
+  if (movieDevice->loadedPaths.empty()) return;
+  const auto first = movieDevice->loadedPaths.front().parent_path();
+  const auto name = first.filename().string();
+  const auto split = name.rfind('-') + 1;
+  const auto collision = first.parent_path() /
+      (name.substr(0, split) + std::to_string(std::stoull(name.substr(split)) + 1));
+  if (!fs::create_directory(collision)) {
+    expect(false, "the synthetic collision directory is exclusively owned by this test");
+    return;
+  }
+  const auto marker = collision / "marker";
+  std::ofstream(marker) << "preserve me";
+  auto retried = skin::SkinMovieCatalog::prepare(
+      {.fileSystem = *leased->fileSystem, .model = model,
+       .configuration = configuration, .device = movieDevice});
+  const auto second = movieDevice->loadedPaths.back().parent_path();
+  expect(retried.catalog && second != collision && fs::exists(second),
+         "materialization retries a temporary directory collision");
+  retried.catalog.reset();
+  expect(fs::exists(marker) && !fs::exists(first) && !fs::exists(second),
+         "catalog teardown removes only directories it successfully created");
+  fs::remove(marker);
+  fs::remove(collision);
 }
 
 void testSharedMovieExtensionPathMaterializesOnce() {

@@ -301,15 +301,19 @@ SkinMovieCatalog::prepare(SkinMoviePreparationInputs input) {
         "existing decoded resources exceed the session resource budget"));
     return result;
   }
-  catalog->materializedRoot_ =
-      std::filesystem::temp_directory_path() /
-      ("asobmashow-skin-movies-" +
-       std::to_string(nextMaterializedMovieRoot.fetch_add(
-                          1, std::memory_order_relaxed) +
-                      1));
   std::error_code directoryError;
-  if (!std::filesystem::create_directory(catalog->materializedRoot_,
-                                         directoryError) || directoryError) {
+  const auto temporaryRoot = std::filesystem::temp_directory_path(directoryError);
+  for (int attempt = 0; !directoryError && attempt < 32; ++attempt) {
+    const auto serial = nextMaterializedMovieRoot.fetch_add(1, std::memory_order_relaxed) + 1;
+    auto candidate = temporaryRoot / ("asobmashow-skin-movies-" + std::to_string(serial));
+    if (std::filesystem::create_directory(candidate, directoryError)) {
+      // Only a successful exclusive create transfers cleanup ownership.
+      catalog->materializedRoot_ = std::move(candidate);
+      break;
+    }
+    if (directoryError == std::errc::file_exists) directoryError.clear();
+  }
+  if (catalog->materializedRoot_.empty()) {
     appendMovieFailure("skin.movie.materialize_failed",
                        "movie materialization directory could not be created");
     if (omitUnavailableMovies) {
