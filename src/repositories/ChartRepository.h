@@ -347,6 +347,7 @@ public:
       // resume checkpoint. Safe to call repeatedly; used for periodic commits
       // that do not need a saved position.
       bool CommitForProgress();
+      bool CommitLibraryRefresh();
       bool Commit();
       int ChangedCount() const;
 

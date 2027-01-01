@@ -1421,6 +1421,15 @@ bool ChartRepository::Session::ScanBatch::CommitForProgress() {
   return transactionStarted;
 }
 
+bool ChartRepository::Session::ScanBatch::CommitLibraryRefresh() {
+  if (!impl_ || !impl_->ready || impl_->committed ||
+      !clearScanCheckpoint(impl_->database()) ||
+      !clearMetadataRebuildRequired(impl_->database()) || !Commit())
+    return false;
+  ++score_migration::completedScans;
+  return true;
+}
+
 bool ChartRepository::Session::ScanBatch::Commit() {
   if (impl_ == nullptr || !impl_->ready || impl_->committed ||
       !impl_->commitTransaction()) {

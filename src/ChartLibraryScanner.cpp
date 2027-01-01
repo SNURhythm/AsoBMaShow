@@ -448,6 +448,19 @@ ChartScanResult ChartLibraryScanner::ScanWithResult(
                   std::move(flushCompleteCallback));
 }
 
+ChartScanResult ChartLibraryScanner::RebuildWithResult(
+    ChartRepository::Session &session,
+    const std::vector<std::filesystem::path> &roots,
+    const std::stop_token *stopToken,
+    ChartScanProgressCallback progressCallback,
+    ChartScanPauseCallback pauseCallback,
+    ChartScanFlushRequestCallback flushRequestCallback,
+    ChartScanFlushCompleteCallback flushCompleteCallback) {
+  return ScanImpl(session, roots, ReconcileMode::Rebuild, stopToken,
+                  std::move(progressCallback), std::move(pauseCallback),
+                  std::move(flushRequestCallback), std::move(flushCompleteCallback));
+}
+
 ChartScanResult ChartLibraryScanner::ScanAddedWithResult(
     ChartRepository::Session &session,
     const std::vector<std::filesystem::path> &roots,
@@ -502,6 +515,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     return {};
   }
   const bool reconcileExisting = reconcileMode != ReconcileMode::None;
+  const bool rebuild = reconcileMode == ReconcileMode::Rebuild;
   std::atomic_bool interrupted{false};
   auto pauseIfNeeded = [&]() {
     return pauseCallback == nullptr || pauseCallback();
@@ -581,13 +595,19 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       return !relative.empty() && *relative.begin() != "..";
     });
   };
-  const bool fullLibraryCoverage = reconcileMode == ReconcileMode::Full &&
+  const bool fullLibraryCoverage = (reconcileMode == ReconcileMode::Full || rebuild) &&
       std::ranges::all_of(session.SelectEffectiveEntries(), [&](const auto &entry) {
         return withinScope(entry.path);
       });
   ChartScanSnapshot scanSnapshot = session.LoadScanSnapshot(
       reconcileExisting ? ChartScanSnapshotLoad::Reconcile
                         : ChartScanSnapshotLoad::CheckpointOnly, scopedRoots);
+  if (rebuild) {
+    // Ignore the previous scan's resume state in memory. Its durable copy
+    // stays valid if the replacement is rolled back.
+    scanSnapshot.checkpoint.reset();
+    scanSnapshot.completedArchives.clear();
+  }
   // Load only identities and the flags needed to skip unchanged ordinary rows.
   std::vector<ChartScanReconcileIdentity> storedChartIdentities;
   if (reconcileExisting) {
@@ -1437,7 +1457,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     }
     if (stored) {
       refreshSourcePreference(*stored);
-      if (reconcileMode != ReconcileMode::Scoped) {
+      if (!rebuild && reconcileMode != ReconcileMode::Scoped) {
         if (stored->hasDocument != hasDocument && ensureBatch()) {
           recordStorageResult(scanBatch->UpdateChartHasDocument(path, hasDocument));
         }
@@ -1546,10 +1566,10 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         cache != nullptr && !cache->solid &&
         cache->archiveSize == archiveSize && cache->mtimeNs == mtimeNs &&
         cache->chartCount >= 0 &&
-        cache->recognitionVersion < kArchiveChartRecognitionVersion;
+        (rebuild || cache->recognitionVersion < kArchiveChartRecognitionVersion);
     if (cache != nullptr && cache->archiveSize == archiveSize &&
         cache->mtimeNs == mtimeNs && cache->chartCount >= 0 &&
-        !recognitionUpgrade) {
+        !recognitionUpgrade && !rebuild) {
       int knownChartCount = knownArchiveChartCounts.contains(archiveKey)
                                 ? knownArchiveChartCounts.at(archiveKey)
                                 : 0;
@@ -1595,7 +1615,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
               .recognitionUpgrade = recognitionUpgrade,
               .scan = scanArchiveForChartsOrSolid(archivePath, pauseCallback),
           };
-          if (recognitionUpgrade && prepared.scan->readable && !prepared.scan->solid) {
+          if (!rebuild && recognitionUpgrade && prepared.scan->readable && !prepared.scan->solid) {
             const auto known = knownArchiveChartCounts.find(scanKey(archivePath));
             if (known != knownArchiveChartCounts.end()) {
               prepared.retainedChartCount = known->second;
@@ -1980,7 +2000,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   };
 
   const bool noScanWork =
-      !scanBatch && ordinaryCount == 0 &&
+      !rebuild && !scanBatch && ordinaryCount == 0 &&
       cachedSourcePreferenceUpdates.empty() && solidArchiveDiffs.empty() &&
       archiveCacheDiffs.empty() && pendingArchiveCacheDiffs.empty() &&
       staleSolidArchives.empty() && staleArchiveCaches.empty() &&
@@ -2302,6 +2322,9 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   };
 
   auto checkpointSaveRequest = [&](bool force) -> std::optional<std::uint64_t> {
+    // A rebuild has one durable boundary. Only acknowledge a requested
+    // flush once its metadata and completion markers have committed.
+    if (rebuild) return std::nullopt;
     const std::uint64_t request = pendingFlushRequest();
     if (!force && request <= completedFlushRequest) {
       return std::nullopt;
@@ -3036,7 +3059,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
             "Failed to stream DB chart batch: " + archiveText + ": " +
             terminalResult->errorMessage);
       }
-      if (!shouldStop()) {
+      if (rebuild) traversalHealthy = false;
+      if (!rebuild && !shouldStop()) {
         parseCurrent +=
             static_cast<int>(batch.innerPaths.size() - parsedInBatch);
         if (insertedCharts > 0 && !recordStorageResult(deletePendingCharts())) {
@@ -3152,8 +3176,11 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       " parseUs=" + std::to_string(parserTotals.parse.load() / 1000) +
       " chartUpsertUs=" + std::to_string(chartUpsertNanoseconds / 1000));
   const int changedCount = scanBatch->ChangedCount();
-  const bool commitSucceeded =
-      storageHealthy && traversalHealthy && scanBatch->Commit();
+  const bool scanInterrupted = shouldStop();
+  if (rebuild && scanInterrupted) return {};
+  const bool completeLibrary = fullLibraryCoverage && !scanInterrupted;
+  const bool commitSucceeded = storageHealthy && traversalHealthy &&
+      (completeLibrary ? scanBatch->CommitLibraryRefresh() : scanBatch->Commit());
   if (!traversalHealthy) {
     archive_file::appendDebugLogLine(
         "Discarded chart scan batch after incomplete source traversal.");
@@ -3161,14 +3188,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     archive_file::appendDebugLogLine(
         "Failed to commit final chart scan batch.");
   }
-  const bool scanInterrupted = shouldStop();
-  bool committed = commitSucceeded;
+  const bool committed = commitSucceeded;
   if (!scanInterrupted && committed) {
-    bool finalized = true;
-    if (fullLibraryCoverage) {
-      finalized = session.ClearScanCheckpoint() && session.ClearChartMetadataRebuildRequired();
-    }
-    committed = finalized;
     // Drop persisted archive index files for archives that are no longer
     // present, so the disk cache does not grow with removed archives. Only a
     // Full scan that actually traversed every configured library entry has a
@@ -3176,8 +3197,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     // destination would otherwise delete index files for archives outside its
     // scope. Skipping the prune is always safe (the cache is simply left for a
     // later full-library pass).
-    if (committed && reconcileMode == ReconcileMode::Full &&
-        fullLibraryCoverage) {
+    if (completeLibrary) {
       const std::size_t pruned = archive_file::pruneArchiveIndexCache(
           liveArchivePaths);
       if (pruned > 0) {

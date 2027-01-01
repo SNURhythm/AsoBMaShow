@@ -317,16 +317,15 @@ TaskRunResult ChartLibraryOperations::runRefresh(
             .detail = recovery.completed ? i18n::message("library.tasks.complete.label") : recoveryDetail};
   }
 
-  if (request.rebuildLibraryMetadata) {
+  const bool replaceLiveIndex = request.rebuildLibraryMetadata &&
+      (session->CountAllChartMeta() != 0 || session->CountSolidArchives() != 0);
+  if (request.rebuildLibraryMetadata && !replaceLiveIndex) {
+    // First population can use the regular resumable scan. An interrupted
+    // replacement of a live index must retry the entire rebuild instead.
     progress({.current = 8,
               .total = 100,
               .stage = ChartScanProgressStage::Preparing},
              i18n::message("library.tasks.clearing_caches"));
-    archive_file::appendDebugLogLine(
-        "Manual library rebuild requested; clearing chart metadata caches.");
-    if (!session->ClearChartMeta()) {
-      throw TaskError(i18n::message("library.tasks.clear_cache_failed"));
-    }
     pausedResult.rebuildLibraryMetadataCleared = true;
   }
 
@@ -356,10 +355,13 @@ TaskRunResult ChartLibraryOperations::runRefresh(
   };
   SDL_Log("Refreshing chart library");
   ChartLibraryScanner scanner;
-  const auto result = scanner.ScanWithResult(
-      *session, roots, &stopToken, publishScanProgress, checkpoint,
-      dependencies_.pendingScanFlushRequest,
-      dependencies_.completeScanFlush);
+  const auto result = replaceLiveIndex
+      ? scanner.RebuildWithResult(*session, roots, &stopToken, publishScanProgress, checkpoint,
+                                  dependencies_.pendingScanFlushRequest,
+                                  dependencies_.completeScanFlush)
+      : scanner.ScanWithResult(*session, roots, &stopToken, publishScanProgress, checkpoint,
+                               dependencies_.pendingScanFlushRequest,
+                               dependencies_.completeScanFlush);
   SDL_Log("Chart library refresh changed %d entries", result.changedCount);
 
   const bool scanPaused = checkpointPaused.load(std::memory_order_relaxed);

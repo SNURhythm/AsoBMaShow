@@ -348,6 +348,55 @@ void testRefreshScansThroughTheRealRepository() {
   expect(reloadRequested, "completed refresh requests selector reload");
 }
 
+void testRebuildKeepsPreviousCatalogueUntilItCompletes() {
+  using namespace chart_library_tasks;
+  TempDirectory temporary;
+  const auto root = temporary.path() / "library";
+  const auto second = temporary.path() / "other";
+  const auto path = writeChart(root);
+  writeChart(second);
+  ChartRepository repository(temporary.path() / "chart.db");
+  auto session = repository.OpenSession();
+  expect(session && session->InsertEntry(root) && session->InsertEntry(second),
+         "register both library roots before rebuilding");
+  ChartLibraryScanner scanner;
+  expect(scanner.Scan(*session, {root, second}) == 2, "both old charts are visible");
+  const auto before = session->SelectChartMetaByPaths(std::array{path}).records.at(0);
+  const auto originalTime = std::filesystem::last_write_time(path);
+  std::ifstream file(path);
+  std::string bytes((std::istreambuf_iterator<char>(file)), {});
+  bytes.replace(bytes.find("Shared"), 6, "Change");
+  std::ofstream(path, std::ios::binary) << bytes;
+  std::filesystem::last_write_time(path, originalTime);
+  std::filesystem::rename(second, temporary.path() / "offline");
+  bool reloaded = false;
+  ChartLibraryOperations operations(dependencies(repository, temporary.path(), reloaded));
+  const TaskRequest request{.kind = TaskKind::RefreshLibrary, .rebuildLibraryMetadata = true};
+  try {
+    (void)operations.run(request, {}, [](const auto &, const auto &) {}, [] { return true; });
+    expect(false, "rebuilding with a missing root reports failure");
+  } catch (const TaskError &) {}
+  expect(session->CountAllChartMeta() == 2 && session->SelectAllEntries().size() == 2,
+         "missing root does not discard either chart or registration");
+  std::filesystem::rename(temporary.path() / "offline", second);
+  writeArchiveCharts(temporary.path(), 105);
+  std::stop_source cancel;
+  const auto paused = operations.run(request, cancel.get_token(),
+      [&](const ChartScanProgress &progress, const auto &) {
+        if (progress.stage == ChartScanProgressStage::ParsingCharts && progress.current >= 103)
+          cancel.request_stop();
+      }, [] { return true; });
+  expect(paused.disposition == TaskRunDisposition::Paused && !paused.rebuildLibraryMetadataCleared,
+         "cancelled replacement retains rebuild intent");
+  expect(session->CountAllChartMeta() == 2 &&
+             session->SelectChartMetaByPaths(std::array{path}).records.at(0).meta.SHA256 == before.meta.SHA256,
+         "archive checkpoint cannot publish a partial replacement");
+  const auto done = operations.run(request, {}, [](const auto &, const auto &) {}, [] { return true; });
+  expect(done.disposition == TaskRunDisposition::Complete && session->CountAllChartMeta() == 107 &&
+             session->SelectChartMetaByPaths(std::array{path}).records.at(0).meta.Title == "Change Operations",
+         "successful rebuild verifies unchanged-size and unchanged-time files");
+}
+
 void testRebuildTaskRetriesPreserveInitializationAndArchiveProgress(
     bool addFolder = false, bool rebuild = true,
     bool pauseBeforeRegistration = false) {
@@ -1546,6 +1595,7 @@ int main() {
   testStartupRefreshRecoversDeletedArchiveBeforeClearingTheJournal();
   testRefreshStopsAtTheExistingPauseCheckpoint();
   testRefreshScansThroughTheRealRepository();
+  testRebuildKeepsPreviousCatalogueUntilItCompletes();
   testRebuildTaskRetriesPreserveInitializationAndArchiveProgress();
   testRebuildTaskRetriesPreserveInitializationAndArchiveProgress(true, false);
   testRebuildTaskRetriesPreserveInitializationAndArchiveProgress(true, true);

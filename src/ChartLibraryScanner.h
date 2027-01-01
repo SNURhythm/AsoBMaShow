@@ -68,6 +68,16 @@ public:
       ChartScanFlushRequestCallback flushRequestCallback = nullptr,
       ChartScanFlushCompleteCallback flushCompleteCallback = nullptr);
 
+  // Re-read every chart and publish a single replacement for a live index.
+  ChartScanResult RebuildWithResult(
+      ChartRepository::Session &session,
+      const std::vector<std::filesystem::path> &roots,
+      const std::stop_token *stopToken = nullptr,
+      ChartScanProgressCallback progressCallback = nullptr,
+      ChartScanPauseCallback pauseCallback = nullptr,
+      ChartScanFlushRequestCallback flushRequestCallback = nullptr,
+      ChartScanFlushCompleteCallback flushCompleteCallback = nullptr);
+
   ChartScanResult ScanAddedWithResult(
       ChartRepository::Session &session,
       const std::vector<std::filesystem::path> &roots,
@@ -97,7 +107,7 @@ public:
       ChartScanFlushCompleteCallback flushCompleteCallback = nullptr);
 
 private:
-  enum class ReconcileMode { None, Scoped, Full };
+  enum class ReconcileMode { None, Scoped, Full, Rebuild };
 
   ChartScanResult ScanImpl(
       ChartRepository::Session &session,
