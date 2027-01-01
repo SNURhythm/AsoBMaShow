@@ -561,6 +561,28 @@ public:
       }
     }
     if (cancelled()) return;
+    // Lane cover geometry consumes the final frame and fallback note lines
+    // copy their source destinations. Finish ordering before either step.
+    const auto orderFrames = [](SkinDestinationBody &body) {
+      auto &frames = body.frames;
+      if (!std::ranges::is_sorted(frames, {}, &SkinDestinationFrame::timeMillis)) {
+        std::ranges::stable_sort(frames, {}, &SkinDestinationFrame::timeMillis);
+      }
+    };
+    for (auto &destination : model_.destinations) {
+      orderFrames(destination.presentation);
+    }
+    for (auto &line : lines_) {
+      if (line.destination) orderFrames(*line.destination);
+    }
+    for (auto &object : model_.objects) {
+      if (auto *judge = std::get_if<SkinJudgeObject>(&object.payload)) {
+        for (auto &grade : judge->grades) {
+          if (grade.image) orderFrames(grade.image->destination);
+          if (grade.detailNumber) orderFrames(grade.detailNumber->destination);
+        }
+      }
+    }
     finalizeNote();
     bindings_.moveInto(model_);
   }
@@ -733,10 +755,6 @@ private:
     }
     body.frames.push_back(frame);
     ++modelFrameCount_;
-    std::stable_sort(body.frames.begin(), body.frames.end(),
-                     [](const auto &left, const auto &right) {
-                       return left.timeMillis < right.timeMillis;
-                     });
   }
 
   void applyDestination(SkinObjectId id, const Lr2SkinCommand &command,

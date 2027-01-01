@@ -724,6 +724,35 @@ void testLegacyGaugeWithoutResultTimingKeepsRenderableDefaults() {
          "omitted LR2 result timing preserves a renderable gauge interval");
 }
 
+void testStableDestinationOrderingIncludesNestedJudgeFrames() {
+  const BeatorajaSkinHeader header{.type = 0, .width = 640, .height = 480};
+  std::vector<Lr2SkinCommand> commands{
+      {.name = "IMAGE", .fields = {"judge.png"}},
+      {.name = "SRC_NOWJUDGE_1P", .fields = splitFields("5,0,0,0,60,20,1,1,120,97,0")}};
+  for (const auto *frame : {"5,50,100", "5,0,200", "5,50,300"}) {
+    commands.push_back({.name = "DST_NOWJUDGE_1P",
+                        .fields = splitFields(std::string(frame) +
+                            ",80,60,20,0,255,255,255,255,0,0,0,0,0,46")});
+  }
+  const auto decoded = Lr2GameplaySkinDecoder{}.decode(
+      header, commands, nullptr, gameplaySkinBuiltinCatalog());
+  if (!decoded.model) {
+    expect(false, "unsorted nested judge frames decode");
+    return;
+  }
+  const auto judges = objectsWith<SkinJudgeObject>(*decoded.model);
+  if (judges.empty()) {
+    expect(false, "nested judge fixture has a judge");
+    return;
+  }
+  const auto &image = std::get<SkinJudgeObject>(judges[0]->payload).grades.at(0).image;
+  expect(image && image->destination.frames.size() == 3 &&
+             image->destination.frames[0].x == 200 &&
+             image->destination.frames[1].x == 100 &&
+             image->destination.frames[2].x == 300,
+         "nested frame order is chronological and stable across equal times");
+}
+
 void testCancellationStopsMidLr2ModelFold() {
   const BeatorajaSkinHeader header{.type = 0, .width = 640, .height = 480};
   std::vector<Lr2SkinCommand> commands;
@@ -750,6 +779,7 @@ int main(int argc, char **argv) {
   testStrictLr2IntegerMatchesJavaParseIntAsciiBoundary();
   testBuiltinReferenceBarGraphsRetainTheirPinnedSource();
   testLegacyGaugeWithoutResultTimingKeepsRenderableDefaults();
+  testStableDestinationOrderingIncludesNestedJudgeFrames();
   testCancellationStopsMidLr2ModelFold();
   testAllCommandsDecodeToTypedCanonicalModel();
   return gameplay_skin_ledger_evidence::finish(
