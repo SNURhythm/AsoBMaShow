@@ -47,7 +47,7 @@ inline ReplaySummary musicSelectAutoPlaySummary(
   return replay_autoplay::BuildSummary(
       meta, selections.gaugeType, selections.gaugeAutoShift, playOption,
       std::nullopt, playOption2, std::nullopt, selections.assistOption,
-      playback, selections.ruleset);
+      playback, selections.ruleset, selections.gaugeAutoShiftLowerBound);
 }
 
 inline std::vector<ResultRecordSummary> musicSelectChartRecords(

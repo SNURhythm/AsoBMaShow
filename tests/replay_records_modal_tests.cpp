@@ -308,6 +308,24 @@ void testKeysoundSelectionFlowsThroughWatchAndExport() {
   expect(exportedAuto, "reopened export reuses the saved keysound choice");
 }
 
+void testSelectorAutoPlayGaugeFilters() {
+  ChartMetaRecord record;
+  record.meta.KeyMode = 7;
+  record.meta.TotalNotes = 2;
+  record.meta.TotalLongNotes = 2;
+  record.meta.Total = 40;
+  record.meta.HasTotal = true;
+  for (const int mode : {2, 3}) {
+    record.meta.LnMode = mode;
+    const auto result = makeAutoPlayResultRecord(musicSelectAutoPlaySummary(record, {}, {}));
+    expect(!replay_record_filters::matches(result, {.clearMarkRank = kClearTypeMaxRank}) &&
+               replay_record_filters::matches(result, {.clearMarkRank = kClearTypeFailedRank}) ==
+                   (mode == 2) &&
+               result.clearRankAvailable == (mode == 2),
+           "a failed CN is filtered as failed, while an estimated HCN carries no lamp");
+  }
+}
+
 void testSelectorAutoPlayLayout() {
   ChartMetaRecord record;
   record.meta.KeyMode = 14;
@@ -508,6 +526,7 @@ int main() {
   testWideCreatedExportOptionsRemainScrollableAfterShrinking();
   testReplayPreferencesRestoreAcrossModalInstances();
   testKeysoundSelectionFlowsThroughWatchAndExport();
+  testSelectorAutoPlayGaugeFilters();
   testSelectorAutoPlayLayout();
   testCourseTargetsHaveIndependentIdentity();
   testSelectedModernRecordDispatchesWatchAndExport();

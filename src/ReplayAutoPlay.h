@@ -1,10 +1,14 @@
 #pragma once
 
 #include "CoursePlaySession.h"
+#include "ChartTiming.h"
 #include "ResultContracts.h"
+#include "replay/ReplayLimits.h"
 #include "repositories/ReplayRepository.h"
+#include "scene/play/GameplaySimulation.h"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace replay_autoplay {
 inline constexpr int kReplayId = -1;
@@ -48,18 +52,10 @@ inline ReplayEvent makeAutoPlayEvent(ReplayEventAction action,
   return event;
 }
 
-inline float perfectPlayGauge(const bms_parser::ChartMeta &meta,
-                              GaugeType gaugeType,
-                              GaugeAutoShiftMode gaugeAutoShift,
-                              GameplayRuleset ruleset) {
-  bms_parser::Chart chart;
-  chart.Meta = meta;
-  RhythmState state(&chart, false, ruleset);
-  state.configureGauge(gaugeType, gaugeAutoShift);
-  for (int note = 0; note < std::max(0, meta.TotalNotes); ++note) {
-    state.applyGaugeJudgement(PGreat);
-  }
-  return state.currentGauge;
+inline bool hasEstimatedGauge(const ReplaySummary &summary) {
+  // The selector has no chart body from which to derive HCN durations.
+  return summary.autoPlay && isAutoPlayReplayId(summary.id) &&
+         summary.chartMeta && summary.chartMeta->LnMode == 3;
 }
 
 inline ReplaySummary BuildSummary(
@@ -70,7 +66,8 @@ inline ReplaySummary BuildSummary(
     const std::optional<long long> &playOption2Seed = std::nullopt,
     const std::string &assistOption = assist_options::kOff,
     audio::PlaybackRate playback = {},
-    GameplayRuleset ruleset = kDefaultGameplayRuleset) {
+    GameplayRuleset ruleset = kDefaultGameplayRuleset,
+    GaugeType gaugeAutoShiftLowerBound = GaugeType::AssistedEasy) {
   ReplaySummary summary;
   summary.id = kReplayId;
   summary.autoPlay = true;
@@ -80,18 +77,17 @@ inline ReplaySummary BuildSummary(
       result_contract::maximumScoreForNotes(meta.TotalNotes).value_or(0);
   summary.maxScore = summary.finalScore;
   summary.maxCombo = std::max(0, meta.TotalNotes);
-  summary.finalGauge =
-      perfectPlayGauge(meta, gaugeType, gaugeAutoShift, ruleset);
-  const AssistClearMark assistClearMark = clear_policy::assistClearMarkRequired(
-      assistOption, meta.MinBpm, meta.MaxBpm, playback);
-  summary.clearType =
-      assistClearMark == AssistClearMark::AssistedEasy
-          ? kClearTypeAssistedEasyClearRank
-          : assistClearMark == AssistClearMark::LightAssistedEasy
-                ? kClearTypeLightAssistedEasyClearRank
-                : clear_policy::completedClearRank(
-                      kClearTypeFullComboRank, meta.TotalNotes, meta.TotalNotes,
-                      0, 0, 0, 0, 0, playback);
+  bms_parser::Chart chart;
+  chart.Meta = meta;
+  RhythmState state(&chart, false, ruleset);
+  state.configureGauge(gaugeType, gaugeAutoShift, GaugeProfile::Standard,
+                       gaugeAutoShiftLowerBound);
+  state.setAssistClearMark(clear_policy::assistClearMarkRequired(
+      assistOption, meta.MinBpm, meta.MaxBpm, playback));
+  for (int note = 0; note < meta.TotalNotes; ++note)
+    applyAutoPlayJudge(state, JudgeResult(PGreat, 0));
+  summary.finalGauge = state.currentGauge;
+  summary.clearType = state.completedClearTypeRank(meta.TotalNotes, playback);
   summary.createdAt = kLabel;
   summary.eventCount = std::max(0, meta.TotalNotes);
   summary.touchSampleCount = 0;
@@ -151,6 +147,9 @@ inline ReplayData BuildReplayData(
   const JudgeResult noJudge(None, 0);
 
   std::vector<const bms_parser::Note *> eventNotes;
+  std::vector<long long> gaugeTicks;
+  const bool lr2 = ruleset == GameplayRuleset::LR2;
+  constexpr auto interval = gameplay::GameplaySimulation::kHellChargeGaugeTickMicros;
   for (auto *measure : chart.Measures) {
     if (measure == nullptr) {
       continue;
@@ -164,6 +163,22 @@ inline ReplayData BuildReplayData(
           continue;
         }
         const auto *longNote = dynamic_cast<const bms_parser::LongNote *>(note);
+        if (longNote && !longNote->IsTail() && longNote->Tail &&
+            longNote->Tail->Timeline && effectiveLongNoteIsHellCharge(longNote, chart)) {
+          // A perfect synthetic hold crosses the strict 200ms threshold
+          // repeatedly. LR2 includes the update landing on the head and
+          // removes the hold before its tail update. Beatoraja integrates
+          // through the tail before processing the release.
+          const auto start = timeline->Timing;
+          const auto end = longNote->Tail->Timeline->Timing;
+          const auto duration = chart_timing::subtract(end, start);
+          for (long long offset = interval; offset < duration; offset += interval) {
+            if (gaugeTicks.size() >= replay::kReplayLimits.maxInputTransitions)
+              throw std::length_error("Too many autoplay gauge events");
+            const auto tick = chart_timing::add(start, offset + (lr2 && start > 0 ? 0 : 1));
+            if (!lr2 || tick < end) gaugeTicks.push_back(tick);
+          }
+        }
         if (longNote != nullptr && !effectiveLongNoteIsCharge(longNote, chart)) {
           // Java never judges an unheld classic end through the lane scan.
           if (longNote->IsTail() && !replay_note::hasActiveIdentity(longNote->Head)) {
@@ -185,9 +200,16 @@ inline ReplayData BuildReplayData(
       [](const auto *left, const auto *right) {
         return left->Timeline->Timing < right->Timeline->Timing;
       });
+  std::ranges::sort(gaugeTicks);
+  auto tick = gaugeTicks.begin();
   for (const auto *note : eventNotes) {
     replay.consumerIdentityCompatible &= replay_note::hasActiveIdentity(note);
     const auto time = note->Timeline->Timing;
+    while (tick != gaugeTicks.end() && (*tick < time || (!lr2 && *tick == time))) {
+      state.applyGaugeJudgementRate(Great, 0.5F);
+      replay.events.push_back(makeAutoPlayEvent(
+          ReplayEventAction::Gauge, nullptr, *tick++, JudgeResult(Great, 0), state));
+    }
     if (const auto *longNote = dynamic_cast<const bms_parser::LongNote *>(note)) {
       if (longNote->IsTail() || effectiveLongNoteIsCharge(longNote, chart)) {
         applyAutoPlayJudge(state, perfect);

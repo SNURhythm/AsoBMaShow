@@ -301,6 +301,7 @@ ResultRecordSummary makeAutoPlayResultRecord(ReplaySummary summary) {
       .maxCombo = summary.maxCombo,
       .finalGauge = summary.finalGauge,
       .clearRank = replay_clear_mark::effectiveClearRank(summary),
+      .clearRankAvailable = !replay_autoplay::hasEstimatedGauge(summary),
       .displayedTimeUnixMillis = parseDisplayedTime(summary.createdAt),
       .displayedTime = display_time::formatStoredTimestamp(summary.createdAt),
       .playOption = summary.playOption,

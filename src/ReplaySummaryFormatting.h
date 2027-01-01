@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PlayOptionUtils.h"
+#include "ReplayAutoPlay.h"
 #include "repositories/ReplayRepository.h"
 
 #include <iomanip>
@@ -18,6 +19,7 @@ struct DetailFacts {
   std::optional<int> completedCharts;
   std::optional<int> totalCharts;
   bool automated = false;
+  bool gaugeEstimated = false;
   play_options::PlayModeDisplayLabel playMode;
   std::string assistOption = assist_options::kOff;
 };
@@ -49,7 +51,8 @@ playModeDisplayLabel(const ReplaySummary &summary) {
 
 inline std::string detailLabel(const DetailFacts &facts) {
   std::string detail =
-      gaugeLabel(facts.initialGaugeType, facts.gaugeAutoShift) + "  Gauge " +
+      gaugeLabel(facts.initialGaugeType, facts.gaugeAutoShift) +
+      (facts.gaugeEstimated ? "  Gauge (est.) " : "  Gauge ") +
       formatGauge(facts.finalGauge);
 
   if (facts.maxCombo.has_value()) {
@@ -88,6 +91,7 @@ inline std::string detailLabel(const ReplaySummary &summary) {
                          ? std::optional<int>(summary.totalCharts)
                          : std::nullopt,
       .automated = summary.autoPlay,
+      .gaugeEstimated = replay_autoplay::hasEstimatedGauge(summary),
       .playMode = playModeDisplayLabel(summary),
       .assistOption = summary.assistOption,
   });

@@ -133,6 +133,59 @@ bool testContinuingAutoShiftReplayHasNoGaugeCutoff() {
   return passed;
 }
 
+bool testAutoPlayHoldRecovery() {
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    for (bool hell : {false, true}) {
+      bms_parser::Chart chart;
+      chart.Meta.KeyMode = 7;
+      chart.Meta.TotalNotes = 2;
+      chart.Meta.TotalLongNotes = 2;
+      chart.Meta.LnMode = hell ? 3 : 2;
+      chart.Meta.Total = 40;
+      chart.Meta.HasTotal = true;
+      const auto type = hell ? bms_parser::LongNoteType::HellChargeNote
+                             : bms_parser::LongNoteType::ChargeNote;
+      auto *measure = new bms_parser::Measure();
+      chart.Measures.push_back(measure);
+      auto *start = new bms_parser::TimeLine(8, false);
+      auto *end = new bms_parser::TimeLine(8, false);
+      measure->TimeLines = {start, end};
+      start->Timing = 1'000'000;
+      end->Timing = 2'000'000;
+      auto *head = new bms_parser::LongNote(1, type);
+      auto *tail = new bms_parser::LongNote(2, type);
+      head->Tail = tail;
+      tail->Head = head;
+      start->SetNote(1, head);
+      end->SetNote(1, tail);
+      const auto data = replay_autoplay::BuildReplayData(
+          chart, GaugeType::Normal, GaugeAutoShiftMode::None, {}, {}, {}, {}, {},
+          assist_options::kOff, false, GaugeType::AssistedEasy, ruleset);
+      const auto summary = replay_autoplay::BuildSummary(
+          chart.Meta, GaugeType::Normal, GaugeAutoShiftMode::None, {}, {}, {}, {},
+          assist_options::kOff, {}, ruleset);
+      if (data.finalScore != 4 || data.finalGauge != (hell ? 100 : 60) ||
+          data.clearType != (hell ? kClearTypeMaxRank : kClearTypeFailedRank) ||
+          data.events.size() != (hell ? 6 : 2) ||
+          (!hell && summary.clearType != kClearTypeFailedRank) ||
+          replay_summary_ui::detailLabel(summary).contains("Gauge (est.)") != hell) {
+        std::cerr << "exported hold recovery and estimated summary gauges must be distinct\n";
+        return false;
+      }
+      if (hell) {
+        for (int i = 1; i <= 4; ++i) {
+          const auto &tick = data.events[i];
+          const auto offset = ruleset == GameplayRuleset::LR2 ? 0 : 1;
+          if (tick.action != ReplayEventAction::Gauge || tick.judgement != Great ||
+              tick.songTimeMicros != start->Timing + 200'000 * i + offset ||
+              tick.score != 2 || tick.combo != 1) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 bool testAutoPlaySelectiveLongNotes() {
   for (const int startMeasure : {0, 1}) for (const int mode : {1, 2, 3}) {
     for (const bool detachHead : {false, true}) {
@@ -281,7 +334,7 @@ int main() {
     snapshot = pacemaker::snapshotForState(target, state);
     assert(pacemaker::displayDelta(snapshot, pacemaker::DisplayMode::ScoreMinus) == -140);
   }
-  if (!testAutoPlayDemotedUnpairedHead()) return 1;
+  if (!testAutoPlayDemotedUnpairedHead() || !testAutoPlayHoldRecovery()) return 1;
   const bool recoveredPmsResult = testRecoveredPmsLongNoteRetainsHeadBad();
   const bool continuingAutoShift = testContinuingAutoShiftReplayHasNoGaugeCutoff();
   const bool detachedAutoPlay = testAutoPlaySelectiveLongNotes();

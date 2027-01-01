@@ -7989,7 +7989,7 @@ MainMenuScene::autoPlayReplaySummary(const ChartMetaRecord &record) const {
       std::nullopt, profileSelections.assistOption,
       {.percent = context.settings.selectedPlaybackRatePercent,
        .mode = context.settings.selectedPlaybackMode},
-      profileSelections.ruleset);
+      profileSelections.ruleset, profileSelections.gaugeAutoShiftLowerBound);
 }
 
 bool MainMenuScene::prepareAutoPlayChartForRecord(
