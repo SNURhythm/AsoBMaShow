@@ -61,6 +61,27 @@ public final class DocumentsProviderTests {
                 require(!DocumentsPathPolicy.affectsBms(unrelated));
             }
 
+            Path deep = Files.createDirectories(root.toPath().resolve("Profiles/" + "a/".repeat(24)));
+            for (int i = 0; i < 100; i++) Files.createFile(deep.resolve(i + ".brd"));
+            Files.createSymbolicLink(deep.resolve("linked.brd"), payload.toPath());
+            String deepId = policy.documentId(deep.toFile());
+            java.util.List<DocumentsPathPolicy.Row> rows = new java.util.ArrayList<>();
+            policy.listChildren(deepId, rows::add);
+            require(rows.size() == 100);
+            for (DocumentsPathPolicy.Row row : rows) {
+                require(row.readOnly && row.id.equals(deepId + "/" + row.file.getName()));
+                require(policy.resolve(row.id).equals(row.file));
+            }
+            AtomicBoolean changed = new AtomicBoolean();
+            denied(() -> policy.listChildren(deepId, row -> {
+                if (!changed.compareAndSet(false, true)) return;
+                try {
+                    Files.move(deep, deep.resolveSibling("old"));
+                    Files.createDirectory(deep);
+                } catch (IOException error) { throw new AssertionError(error); }
+            }));
+            require(changed.get());
+
             AtomicBoolean persisted = new AtomicBoolean();
             DocumentsLibraryChanges changes = new DocumentsLibraryChanges(false, persisted::set);
             require(changes.readyRevision(5000) == 0);

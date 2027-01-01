@@ -107,7 +107,7 @@ public final class AsoBMaShowDocumentsProvider extends DocumentsProvider {
     @Override public Cursor queryDocument(String documentId, String[] projection) throws FileNotFoundException {
         try {
             MatrixCursor cursor = new MatrixCursor(projection != null ? projection : DOCUMENT_COLUMNS);
-            addDocument(cursor, paths(), documentId);
+            addDocument(cursor, paths().document(documentId));
             cursor.setNotificationUri(getContext().getContentResolver(), documentUri(documentId));
             return cursor;
         } catch (IOException error) { throw failure(error); }
@@ -117,34 +117,28 @@ public final class AsoBMaShowDocumentsProvider extends DocumentsProvider {
             throws FileNotFoundException {
         try {
             DocumentsPathPolicy policy = paths();
-            File[] children = policy.resolve(parentId).listFiles();
-            if (children == null) throw new FileNotFoundException("Could not list folder");
             MatrixCursor cursor = new MatrixCursor(projection != null ? projection : DOCUMENT_COLUMNS);
-            for (File child : children) {
-                try { addDocument(cursor, policy, policy.documentId(child)); }
-                catch (FileNotFoundException ignored) { /* Removed concurrently or a symlink. */ }
-            }
+            policy.listChildren(parentId, row -> addDocument(cursor, row));
             cursor.setNotificationUri(getContext().getContentResolver(), childrenUri(parentId));
             return cursor;
         } catch (IOException error) { throw failure(error); }
     }
 
-    private void addDocument(MatrixCursor cursor, DocumentsPathPolicy policy, String id) throws IOException {
-        File file = policy.resolve(id);
-        boolean root = DocumentsPathPolicy.ROOT_DOCUMENT_ID.equals(id);
+    private void addDocument(MatrixCursor cursor, DocumentsPathPolicy.Row row) {
+        boolean root = DocumentsPathPolicy.ROOT_DOCUMENT_ID.equals(row.id);
+        boolean directory = row.attributes.isDirectory();
         int flags = root ? 0 : Document.FLAG_SUPPORTS_DELETE | Document.FLAG_SUPPORTS_RENAME;
-        flags |= file.isDirectory() ? Document.FLAG_DIR_SUPPORTS_CREATE : Document.FLAG_SUPPORTS_WRITE;
-        if (policy.isReadOnly(file)) flags = 0;
-        cursor.newRow().add(Document.COLUMN_DOCUMENT_ID, id)
-                .add(Document.COLUMN_DISPLAY_NAME, root ? getContext().getString(R.string.app_name) : file.getName())
-                .add(Document.COLUMN_MIME_TYPE, mimeType(file))
+        flags |= directory ? Document.FLAG_DIR_SUPPORTS_CREATE : Document.FLAG_SUPPORTS_WRITE;
+        if (row.readOnly) flags = 0;
+        cursor.newRow().add(Document.COLUMN_DOCUMENT_ID, row.id)
+                .add(Document.COLUMN_DISPLAY_NAME, root ? getContext().getString(R.string.app_name) : row.file.getName())
+                .add(Document.COLUMN_MIME_TYPE, directory ? Document.MIME_TYPE_DIR : mimeType(row.file))
                 .add(Document.COLUMN_FLAGS, flags)
-                .add(Document.COLUMN_SIZE, file.isDirectory() ? null : file.length())
-                .add(Document.COLUMN_LAST_MODIFIED, file.lastModified());
+                .add(Document.COLUMN_SIZE, directory ? null : row.attributes.size())
+                .add(Document.COLUMN_LAST_MODIFIED, row.attributes.lastModifiedTime().toMillis());
     }
 
     private static String mimeType(File file) {
-        if (file.isDirectory()) return Document.MIME_TYPE_DIR;
         String name = file.getName();
         int dot = name.lastIndexOf('.');
         String type = dot >= 0 ? MimeTypeMap.getSingleton().getMimeTypeFromExtension(
