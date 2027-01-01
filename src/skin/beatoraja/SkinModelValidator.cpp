@@ -277,29 +277,7 @@ SkinModelValidationResult SkinModelValidator::validate(
   // and individual callback liveness remain runtime concerns after the
   // callback-bearing model has proved that a runtime exists.
   (void)bindingContext.builtins;
-  const auto validBooleanIds = booleanIds;
-  const auto validIntegerIds = integerIds;
-  const auto validFloatIds = floatIds;
-  const auto validStringIds = stringIds;
-  const auto validTimerIds = timerIds;
-  const auto validFloatWriterIds = floatWriterIds;
-  const auto validStringWriterIds = stringWriterIds;
-  const auto validEventIds = eventIds;
-
-  std::map<std::uint32_t, SkinIntegerPropertyDomain> integers;
-  for (const auto &binding : model.integerProperties) {
-    if (validIntegerIds.contains(binding.id.value)) {
-      integers.emplace(binding.id.value, binding.domain);
-    }
-  }
-  std::map<std::uint32_t, SkinFloatPropertyDomain> floats;
-  for (const auto &binding : model.floatProperties) {
-    if (validFloatIds.contains(binding.id.value)) {
-      floats.emplace(binding.id.value, binding.domain);
-    }
-  }
-  auto laneCoverRateIds =
-      laneCoverRatePropertyIds(model.floatProperties, validFloatIds);
+  auto laneCoverRateIds = laneCoverRatePropertyIds(model.floatProperties, floatIds);
   result.model.emplace(ValidatedBeatorajaSkinModel{
       .model = std::move(model),
       .resourceIds = std::move(resourceNames),
