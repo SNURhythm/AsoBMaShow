@@ -423,7 +423,7 @@ void InputDeviceRegistry::handleSdlEvent(const SDL_Event &event) {
         }
         if (button >= 0) {
           const bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
-          if (down && !pressedMouseButtons_.test(button)) pendingLegacyEdges_.justTouched = true;
+          if (down && !pressedMouseButtons_.test(button)) pendingLegacyEdges_.mouseOrCompletedTap = true;
           pressedMouseButtons_.set(button, down);
         }
       }
@@ -441,7 +441,7 @@ void InputDeviceRegistry::handleSdlEvent(const SDL_Event &event) {
         found = std::ranges::find_if(legacyTouches_, [](const auto &slot) { return !slot; });
         if (found != legacyTouches_.end()) {
           *found = LegacyTouch{touch.touchID, touch.fingerID};
-          pendingLegacyEdges_.justTouched = true;
+          pendingLegacyEdges_.touchDowns.set(found - legacyTouches_.begin());
         }
       }
       if (found != legacyTouches_.end()) {
@@ -454,11 +454,13 @@ void InputDeviceRegistry::handleSdlEvent(const SDL_Event &event) {
           }
           legacyPointerPosition_ = PointerPosition{touch.x, touch.y, true};
         }
-        if (touchUp) found->reset();
-      }
-      if (event.type == SDL_EVENT_FINGER_CANCELED) {
-        pendingLegacyEdges_ = {};
-        currentLegacyEdges_ = {};
+        if (touchUp) {
+          const auto index = found - legacyTouches_.begin();
+          const bool cancelled = event.type == SDL_EVENT_FINGER_CANCELED;
+          pendingLegacyEdges_.retireTouch(index, cancelled);
+          currentLegacyEdges_.retireTouch(index, cancelled);
+          found->reset();
+        }
       }
     }
   }
@@ -723,7 +725,7 @@ input::LegacyInputGeneration InputDeviceRegistry::legacyInputGeneration(
   result.anyKeyPressed = pressedSdlScancodes_.any();
   result.pressedGdxKeys = pressedGdxKeys_;
   result.justPressedGdxKeys = currentLegacyEdges_.keys;
-  result.justTouched = currentLegacyEdges_.justTouched;
+  result.justTouched = currentLegacyEdges_.justTouched();
   result.pressedMouseButtons = pressedMouseButtons_;
   if (std::ranges::any_of(legacyTouches_, [](const auto &slot) { return slot.has_value(); })) {
     result.pressedMouseButtons.set(0);
@@ -743,10 +745,11 @@ input::LegacyInputGeneration InputDeviceRegistry::legacyInputGeneration(
     result.pointerY = screenInteger(legacyPointerPosition_->y *
         (legacyPointerPosition_->normalized ? result.drawableHeight : scaleY));
   }
-  result.deltaX = screenInteger(currentLegacyEdges_.mouseDeltaX * scaleX +
-                               currentLegacyEdges_.touchDeltaX * result.drawableWidth);
-  result.deltaY = screenInteger(currentLegacyEdges_.mouseDeltaY * scaleY +
-                               currentLegacyEdges_.touchDeltaY * result.drawableHeight);
+  const auto &edges = currentLegacyEdges_;
+  result.deltaX = screenInteger(edges.mouseDeltaX * scaleX +
+      (edges.touchDeltaX + edges.completedDeltaX) * result.drawableWidth);
+  result.deltaY = screenInteger(edges.mouseDeltaY * scaleY +
+      (edges.touchDeltaY + edges.completedDeltaY) * result.drawableHeight);
   return result;
 }
 
@@ -776,6 +779,6 @@ void InputDeviceRegistry::advanceLegacyInputFrame(int logicalWidth, int logicalH
 
 bool InputDeviceRegistry::hasCurrentLegacyPressEdge() const noexcept {
   const std::lock_guard lock(legacyInputMutex_);
-  return currentLegacyEdges_.justTouched || currentLegacyEdges_.keys.test(66) ||
+  return currentLegacyEdges_.justTouched() || currentLegacyEdges_.keys.test(66) ||
          currentLegacyEdges_.keys.test(62);
 }

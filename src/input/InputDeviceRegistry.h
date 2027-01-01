@@ -127,19 +127,38 @@ private:
   std::bitset<input::kLegacyInputMaximumGdxKeyCode + 1> pressedGdxKeys_;
   std::array<std::uint16_t, input::kLegacyInputMaximumGdxKeyCode + 1>
       pressedGdxKeyCounts_{};
+  static constexpr std::size_t kLegacyTouchSlots = 20;
   struct LegacyFrameEdges {
     std::bitset<input::kLegacyInputMaximumGdxKeyCode + 1> keys;
-    bool justTouched = false;
+    std::bitset<kLegacyTouchSlots> touchDowns;
+    bool mouseOrCompletedTap = false;
     double mouseDeltaX = 0.0;
     double mouseDeltaY = 0.0;
     double touchDeltaX = 0.0;
     double touchDeltaY = 0.0;
+    double completedDeltaX = 0.0;
+    double completedDeltaY = 0.0;
+
+    bool justTouched() const noexcept { return mouseOrCompletedTap || touchDowns.any(); }
+
+    void retireTouch(std::size_t index, bool cancelled) noexcept {
+      if (!cancelled && touchDowns[index]) mouseOrCompletedTap = true;
+      touchDowns.reset(index);
+      if (index != 0) return;
+      // Only slot zero contributes pointer motion. Preserve completed
+      // contacts if the slot is reused and then cancelled in this frame.
+      if (!cancelled) {
+        completedDeltaX += touchDeltaX;
+        completedDeltaY += touchDeltaY;
+      }
+      touchDeltaX = touchDeltaY = 0.0;
+    }
   };
   LegacyFrameEdges pendingLegacyEdges_;
   LegacyFrameEdges currentLegacyEdges_;
   std::bitset<5> pressedMouseButtons_;
   struct LegacyTouch { std::uint64_t device; std::uint64_t finger; };
-  std::array<std::optional<LegacyTouch>, 20> legacyTouches_{};
+  std::array<std::optional<LegacyTouch>, kLegacyTouchSlots> legacyTouches_{};
   std::optional<PointerPosition> legacyPointerPosition_;
   int legacyLogicalWidth_ = 0;
   int legacyLogicalHeight_ = 0;

@@ -69,6 +69,53 @@ void testKeyFrames() {
   host.publish(registry.legacyInputGeneration(1280, 720));
   expect(!host.hasCurrentPressEdge(), "focus loss also clears pending gestures");
 }
+void testCancellationRetiresOnlyItsOwnContact() {
+  InputDeviceRegistry registry(std::vector<InputDeviceRegistry::BackendFactory>{});
+  SDL_Event e{};
+  const auto touch = [&](SDL_EventType type, int finger, float x) {
+    e = {};
+    e.type = type;
+    e.tfinger.touchID = 1;
+    e.tfinger.fingerID = finger;
+    e.tfinger.x = x;
+    registry.handleSdlEvent(e);
+  };
+  key(registry, SDL_EVENT_KEY_DOWN, SDL_SCANCODE_RETURN);
+  touch(SDL_EVENT_FINGER_DOWN, 1, .25F);
+  touch(SDL_EVENT_FINGER_MOTION, 1, .5F);
+  touch(SDL_EVENT_FINGER_DOWN, 2, .25F);
+  touch(SDL_EVENT_FINGER_CANCELED, 2, .25F);
+  touch(SDL_EVENT_FINGER_CANCELED, 99, .75F);
+  registry.advanceLegacyInputFrame(100, 100);
+  auto generation = registry.legacyInputGeneration(100, 100);
+  expect(generation.justPressedGdxKeys[66] && generation.pressedGdxKeys[66] &&
+             generation.justTouched && generation.deltaX == 25,
+         "secondary and unknown cancellations preserve Enter and the primary finger");
+  touch(SDL_EVENT_FINGER_CANCELED, 1, .5F);
+  generation = registry.legacyInputGeneration(100, 100);
+  expect(!generation.justTouched && generation.deltaX == 0 &&
+             generation.justPressedGdxKeys[66] && registry.hasCurrentLegacyPressEdge(),
+         "only the cancelled contact's current edge and movement are cleared");
+  e = {};
+  e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+  e.button.button = SDL_BUTTON_RIGHT;
+  registry.handleSdlEvent(e);
+  touch(SDL_EVENT_FINGER_DOWN, 3, .25F);
+  touch(SDL_EVENT_FINGER_CANCELED, 3, .25F);
+  registry.advanceLegacyInputFrame(100, 100);
+  expect(registry.legacyInputGeneration(100, 100).justTouched,
+         "a pending mouse edge survives finger cancellation");
+  touch(SDL_EVENT_FINGER_DOWN, 4, .25F);
+  touch(SDL_EVENT_FINGER_MOTION, 4, .5F);
+  touch(SDL_EVENT_FINGER_UP, 4, .5F);
+  touch(SDL_EVENT_FINGER_DOWN, 5, .5F);
+  touch(SDL_EVENT_FINGER_CANCELED, 5, .5F);
+  registry.advanceLegacyInputFrame(100, 100);
+  generation = registry.legacyInputGeneration(100, 100);
+  expect(generation.justTouched && generation.deltaX == 25,
+         "retiring a reused slot retains a completed contact from the same frame");
+}
+
 void testPointerFrames() {
   InputDeviceRegistry registry(std::vector<InputDeviceRegistry::BackendFactory>{});
   skin::LuaSkinLegacyInputHost host;
@@ -203,6 +250,7 @@ void testValueSnapshotNormalization() {
 int main() {
   static_assert(std::is_trivially_copyable_v<input::LegacyInputGeneration>);
   testKeyNames(); testKeyFrames(); testPointerFrames();
+  testCancellationRetiresOnlyItsOwnContact();
   testTouchOwnershipAndCancellation(); testValueSnapshotNormalization();
   if (failures) return 1;
   std::cout << "legacy input tests passed\n";
