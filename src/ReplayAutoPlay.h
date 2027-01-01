@@ -115,7 +115,8 @@ inline ReplayData BuildReplayData(
     const std::string &assistOption = assist_options::kOff,
     bool clubMode = false,
     GaugeType gaugeAutoShiftLowerBound = GaugeType::AssistedEasy,
-    GameplayRuleset ruleset = kDefaultGameplayRuleset) {
+    GameplayRuleset ruleset = kDefaultGameplayRuleset,
+    bool doublePlayFlip = false) {
   ReplayData replay;
   replay.id = kReplayId;
   replay.autoPlay = true;
@@ -134,6 +135,7 @@ inline ReplayData BuildReplayData(
   replay.provenance.playback = playback;
   replay.provenance.ruleset = RulesetDescriptor::For(ruleset);
   replay.provenance.autoPlay = true;
+  replay.provenance.doublePlayFlip = chart.Meta.IsDP && doublePlayFlip;
   replay.provenance.clubMode = clubMode;
   replay.createdAt = kLabel;
   replay.events.reserve(static_cast<size_t>(std::max(0, chart.Meta.TotalNotes)) *

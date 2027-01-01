@@ -8691,7 +8691,7 @@ void MainMenuScene::startAutoPlayVideoExport(
             *chart, selections.gaugeType, selections.gaugeAutoShift, playback,
             playInfo.option, playInfo.seed, playInfo.option2, playInfo.seed2,
             selections.assistOption, clubMode, selections.gaugeAutoShiftLowerBound,
-            selections.ruleset);
+            selections.ruleset, dp.flip);
         ReplayVideoExportOptions exportOptions = options;
         exportOptions.renderTouchPoints = false;
         exportOptions.renderReplayGhosts = false;

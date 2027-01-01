@@ -308,6 +308,47 @@ void testKeysoundSelectionFlowsThroughWatchAndExport() {
   expect(exportedAuto, "reopened export reuses the saved keysound choice");
 }
 
+void testSelectorAutoPlayLayout() {
+  ChartMetaRecord record;
+  record.meta.KeyMode = 14;
+  record.meta.IsDP = true;
+  record.meta.TotalNotes = 2;
+  main_menu_profile::Selections selections;
+  selections.playOption = "NORMAL";
+  const auto layout = musicSelectAutoPlayLayout(record, selections, 1, true);
+  const auto summary = musicSelectAutoPlaySummary(record, selections, {}, layout);
+  expect(layout.flip && layout.player2 == "MIRROR" && !summary.playOption &&
+             summary.playOption2 == "MIRROR",
+         "selector autoplay advertises the selected second-side modifier");
+
+  bms_parser::Chart chart;
+  chart.Meta = record.meta;
+  auto *measure = new bms_parser::Measure();
+  chart.Measures.push_back(measure);
+  auto *row = new bms_parser::TimeLine(16, false);
+  measure->TimeLines.push_back(row);
+  auto *left = new bms_parser::Note(1);
+  auto *right = new bms_parser::Note(2);
+  row->SetNote(0, left);
+  row->SetNote(9, right);
+  const auto info = play_options::applySelectedPlayOptions(
+      chart, selections.playOption, layout.player2, layout.flip);
+  const auto data = replay_autoplay::BuildReplayData(
+      chart, GaugeType::Normal, GaugeAutoShiftMode::None, {}, info.option,
+      info.seed, info.option2, info.seed2, assist_options::kOff, false,
+      GaugeType::AssistedEasy, selections.ruleset, layout.flip);
+  expect(left->Lane == 14 && right->Lane == 1 && data.playOption2 == "MIRROR" &&
+             data.provenance.doublePlayFlip,
+         "prepared lanes, exported autoplay and result skin agree on the flip");
+  selections.playOption = "ASSIGN:custom";
+  expect(musicSelectAutoPlayLayout(record, selections, 1, true).player2 == "NORMAL",
+         "manual assignment already covers both sides");
+  record.meta.IsDP = false;
+  selections.playOption = "NORMAL";
+  const auto single = musicSelectAutoPlayLayout(record, selections, 1, true);
+  expect(!single.flip && single.player2 == "NORMAL", "single play ignores DP controls");
+}
+
 void testCourseTargetsHaveIndependentIdentity() {
   MusicSelectBar course;
   course.kind = skin::MusicSelectBarKind::Grade;
@@ -467,6 +508,7 @@ int main() {
   testWideCreatedExportOptionsRemainScrollableAfterShrinking();
   testReplayPreferencesRestoreAcrossModalInstances();
   testKeysoundSelectionFlowsThroughWatchAndExport();
+  testSelectorAutoPlayLayout();
   testCourseTargetsHaveIndependentIdentity();
   testSelectedModernRecordDispatchesWatchAndExport();
   testNonModernRecordCannotCrossTheActionBoundary();

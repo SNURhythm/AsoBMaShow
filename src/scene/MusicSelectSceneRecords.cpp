@@ -53,10 +53,12 @@ MusicSelectScene::loadRecordsForSelector(const ChartMetaRecord &record) {
     options.course = CourseReplayLookup{.courseKey = recordsCourse_->courseKey,
                                         .legacyCourseId = recordsCourse_->courseId};
   } else {
+    const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
     options.autoPlay = musicSelectAutoPlaySummary(
-        record, main_menu_profile::Selections::fromSettings(context.settings),
+        record, selections,
         {.percent = context.settings.selectedPlaybackRatePercent,
-         .mode = context.settings.selectedPlaybackMode});
+         .mode = context.settings.selectedPlaybackMode},
+        musicSelectAutoPlayLayout(record, selections, context.settings));
   }
   const auto provider = context.settings.irProviders.find(std::string(ir::kTachiProviderId));
   options.irServerOrigin = provider == context.settings.irProviders.end()
@@ -378,13 +380,14 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
   if (record.courseStart || record.unavailable || record.solidArchive ||
       record.meta.BmsPath.empty() || !beginRecordsOperation(false)) return;
   const auto selections = main_menu_profile::Selections::fromSettings(context.settings);
+  const auto layout = musicSelectAutoPlayLayout(record, selections, context.settings);
   const auto table = musicSelectTableContextForLaunch(bars_.readView());
   showSelectedDecide(context, decideOverlay_, record.meta, {
       .autoPlay = true,
       .gaugeType = selections.gaugeType,
       .playOption = selections.playOption,
-      .playOption2 = play_options::usesSeparatePlayer2Option(record.meta.IsDP, selections.playOption)
-                         ? selections.playOption : "NORMAL",
+      .playOption2 = layout.player2,
+      .doublePlayFlip = layout.flip,
       .tableName = table.name,
       .tableLevel = table.level}, [this] { suspendForDecide(); });
   const audio::PlaybackRate playback{.percent = context.settings.selectedPlaybackRatePercent,
@@ -405,14 +408,15 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
       meta.RandomValues = preloadedChart_->Meta.RandomValues;
     }
   }
-  startRecordsWork([this, meta = std::move(meta), selections, table, playback, clubMode](std::shared_ptr<std::atomic_bool> cancelled) {
+  startRecordsWork([this, meta = std::move(meta), selections, layout, table, playback, clubMode](std::shared_ptr<std::atomic_bool> cancelled) {
     auto chart = play_options::parseChart(meta, *cancelled, "autoplay");
     if (cancelled->load()) return;
     if (!chart) {
       recordsTask_.publish([this] { finishRecordsFailure(i18n::tr("music_select.records.autoplay_chart_failed_prepared.message")); });
       return;
     }
-    const auto playInfo = play_options::applySelectedPlayOptions(*chart, selections.playOption);
+    const auto playInfo = play_options::applySelectedPlayOptions(
+        *chart, selections.playOption, layout.player2, layout.flip);
     applyEffectiveLongNoteModeToChart(*chart, long_note_mode::valueFromId(selections.longNoteMode));
     context.jukebox.stop();
     context.jukebox.loadChart(*chart, true, *cancelled);
@@ -428,6 +432,7 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
         .playOptionSeed = playInfo.seed,
         .playOption2 = playInfo.option2,
         .playOption2Seed = playInfo.seed2,
+        .doublePlayFlip = chart->Meta.IsDP && layout.flip,
         .longNoteMode = long_note_mode::valueFromId(selections.longNoteMode),
         .assistOption = selections.assistOption,
         .pacemakerTarget = pacemaker::kTargetOff,
@@ -535,6 +540,7 @@ void MusicSelectScene::launchAutoPlayExport(const ChartMetaRecord &record,
   }
   const auto selections =
       main_menu_profile::Selections::fromSettings(context.settings);
+  const auto layout = musicSelectAutoPlayLayout(record, selections, context.settings);
   if (options.pacemakerTarget.empty()) {
     options.pacemakerTarget = selections.pacemakerTarget;
   }
@@ -543,7 +549,7 @@ void MusicSelectScene::launchAutoPlayExport(const ChartMetaRecord &record,
       .mode = context.settings.selectedPlaybackMode};
   const bool clubMode = context.settings.gameplayClubModeEnabled;
   recordsExportJob_.start(std::move(options),
-      [this, record, selections, playback, clubMode](
+      [this, record, selections, layout, playback, clubMode](
           const ReplayVideoExportOptions &options,
           std::atomic_bool &cancelled) -> ReplayVideoExportResult {
         auto chart = play_options::parseChart(record.meta, cancelled,
@@ -552,14 +558,14 @@ void MusicSelectScene::launchAutoPlayExport(const ChartMetaRecord &record,
           return {.success = false, .message = i18n::tr("music_select.records.autoplay_export_failed.message")};
         }
         const auto playInfo = play_options::applySelectedPlayOptions(
-            *chart, selections.playOption);
+            *chart, selections.playOption, layout.player2, layout.flip);
         applyEffectiveLongNoteModeToChart(
             *chart, long_note_mode::valueFromId(selections.longNoteMode));
         ReplayData replay = replay_autoplay::BuildReplayData(
             *chart, selections.gaugeType, selections.gaugeAutoShift, playback,
             playInfo.option, playInfo.seed, playInfo.option2, playInfo.seed2,
             selections.assistOption, clubMode,
-            selections.gaugeAutoShiftLowerBound, selections.ruleset);
+            selections.gaugeAutoShiftLowerBound, selections.ruleset, layout.flip);
         ReplayVideoExportOptions exportOptions = options;
         exportOptions.renderTouchPoints = false;
         exportOptions.renderReplayGhosts = false;

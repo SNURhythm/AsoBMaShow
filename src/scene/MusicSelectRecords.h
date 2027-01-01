@@ -2,14 +2,38 @@
 
 #include "../ResultRecordSummary.h"
 #include "../ReplayAutoPlay.h"
+#include "../replay/ReplayOption.h"
 #include "MainMenuProfileSelections.h"
 #include "../music_select/MusicSelectTypes.h"
 
 #include <array>
 
+struct MusicSelectAutoPlayLayout {
+  std::string player2 = "NORMAL";
+  bool flip = false;
+};
+
+inline MusicSelectAutoPlayLayout musicSelectAutoPlayLayout(
+    const ChartMetaRecord &record, const main_menu_profile::Selections &selections,
+    int player2Option, bool flip) {
+  MusicSelectAutoPlayLayout layout;
+  layout.flip = record.meta.IsDP && flip;
+  if (play_options::usesSeparatePlayer2Option(record.meta.IsDP, selections.playOption)) {
+    layout.player2 = replay::beatorajaReplayOptionName(player2Option).value_or("NORMAL");
+  }
+  return layout;
+}
+
+inline MusicSelectAutoPlayLayout musicSelectAutoPlayLayout(
+    const ChartMetaRecord &record, const main_menu_profile::Selections &selections,
+    const AppSettings &settings) {
+  return musicSelectAutoPlayLayout(record, selections, settings.skinPlayer2RandomOption,
+                                   settings.skinDoublePlayOption == 1);
+}
+
 inline ReplaySummary musicSelectAutoPlaySummary(
     const ChartMetaRecord &record, const main_menu_profile::Selections &selections,
-    audio::PlaybackRate playback) {
+    audio::PlaybackRate playback, const MusicSelectAutoPlayLayout &layout = {}) {
   auto meta = record.meta;
   if (normalizeChartLongNoteModeValue(meta.LnMode) == 0) {
     meta.LnMode = long_note_mode::valueFromId(selections.longNoteMode);
@@ -17,9 +41,12 @@ inline ReplaySummary musicSelectAutoPlaySummary(
   const auto playOption = play_options::isNormalPlayOption(selections.playOption)
                               ? std::optional<std::string>{}
                               : std::optional<std::string>{selections.playOption};
+  const auto playOption2 = play_options::isNormalPlayOption(layout.player2)
+                               ? std::optional<std::string>{}
+                               : std::optional<std::string>{layout.player2};
   return replay_autoplay::BuildSummary(
       meta, selections.gaugeType, selections.gaugeAutoShift, playOption,
-      std::nullopt, std::nullopt, std::nullopt, selections.assistOption,
+      std::nullopt, playOption2, std::nullopt, selections.assistOption,
       playback, selections.ruleset);
 }
 
