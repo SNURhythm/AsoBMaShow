@@ -6093,7 +6093,8 @@ bool GamePlayScene::startCourseChartAtCurrentIndex(bool restarting) {
       return false;
     }
   }
-  if (nextChart == nullptr || parseCancelled) {
+  if (nextChart == nullptr || parseCancelled ||
+      (!retrySetup && !play_options::matchesSelectedChart(nextMeta->SHA256, *nextChart))) {
     return false;
   }
   // Keep the prepared chart and stage options intact until audio is ready.
