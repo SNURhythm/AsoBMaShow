@@ -27,6 +27,11 @@ struct Message {
 };
 
 struct Translation {
+  constexpr Translation(std::string_view id, const char *en, const char *ko,
+                        const char *ja, const char *zhHans, const char *zhHant)
+      : key(id), english(en), korean(ko), japanese(ja),
+        simplifiedChinese(zhHans), traditionalChinese(zhHant) {}
+
   std::string_view key;
   const char *english;
   const char *korean;

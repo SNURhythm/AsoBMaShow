@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -59,6 +60,35 @@ class TranslationKeyHookTests(unittest.TestCase):
         self.assertEqual(self.git("diff", "--cached"), b"")
         self.assertIn(b"Unstaged", self.git("diff"))
 
+    def test_multiline_values_stay_with_their_staged_or_unstaged_key(self):
+        for staged_multiline in (True, False):
+            with self.subTest(staged_multiline=staged_multiline):
+                z = self.z.replace(b'"Zulu", ', b'"Zulu",\n    ')
+                a = self.a.replace(b'"Alpha", ', b'"Alpha",\n  ')
+                staged_a, staged_z = (a, z) if staged_multiline else (self.a, self.z)
+                self.catalog.write_bytes(self.header + staged_z + staged_a)
+                self.git("add", "src/i18n/Messages.inc")
+                draft = a.replace(b'"A"', b'"Unstaged }, {label}"')
+                self.catalog.write_bytes(self.header + z + draft)
+                self.git("commit", "--quiet", "-m", "Keep complete translations")
+                self.assertEqual(self.git("show", "HEAD:src/i18n/Messages.inc"),
+                                 self.header + staged_a + staged_z)
+                self.assertEqual(self.catalog.read_bytes(), self.header + draft + z)
+
+    def test_missing_chinese_columns_abort_before_either_copy_is_written(self):
+        incomplete = self.a.replace(b', "A", "A"},', b'},')
+        for staged, working in ((self.z + self.a, self.z + incomplete),
+                                (self.z + incomplete, self.z + self.a)):
+            with self.subTest(staged=staged):
+                self.catalog.write_bytes(staged)
+                self.git("add", "src/i18n/Messages.inc")
+                self.catalog.write_bytes(working)
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    self.git("commit", "--quiet", "-m", "Reject incomplete translations")
+                self.assertIn(b"five", error.exception.output)
+                self.assertEqual(self.git("show", ":src/i18n/Messages.inc"), staged)
+                self.assertEqual(self.catalog.read_bytes(), working)
+
     def test_unrelated_commit_does_not_touch_unstaged_catalog(self):
         self.catalog.write_bytes(self.header + self.a + self.z)
         self.git("add", ".")
@@ -74,10 +104,10 @@ class TranslationKeyHookTests(unittest.TestCase):
 class LocalizationCatalogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        entries = runpy.run_path(str(ROOT / "scripts/sort_translation_keys.py"))["catalog_entries"]
         cls.entries = [
-            json.loads("[" + line[1:-2] + "]")
-            for line in (ROOT / "src/i18n/Messages.inc").read_text().splitlines()
-            if line.startswith("{")
+            json.loads("[" + match[0].decode().strip()[1:-2] + "]")
+            for match in entries((ROOT / "src/i18n/Messages.inc").read_bytes())
         ]
         cls.catalog = {entry[0]: tuple(entry[1:]) for entry in cls.entries}
 

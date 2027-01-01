@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sort catalog entry lines without rewriting translation text or staging drafts."""
+"""Sort complete catalog entries without rewriting translation text or staging drafts."""
 
 import argparse
 from pathlib import Path
@@ -9,22 +9,39 @@ import sys
 
 
 CATALOG = "src/i18n/Messages.inc"
-ENTRY = re.compile(rb'^\s*\{\s*"([^"\r\n]+)"')
+# Keep the accepted subset of C++ deliberately small. A partial match must
+# never separate the key from a continuation line in either copy.
+ENTRY = re.compile(
+    rb'[ \t]*\{\s*"([a-z0-9_.]+)"'
+    rb'(?:\s*,\s*"(?:[^"\\\r\n]|\\.)*"){5}\s*\},[ \t]*(?=\r?$)', re.MULTILINE)
+GAP = re.compile(rb'[ \t]*(?://[^\r\n]*)?(?:\r?\n|$)')
+
+
+def catalog_entries(data):
+    position = 0
+    while position < len(data):
+        gap = GAP.match(data, position)
+        if gap:
+            position = gap.end()
+            continue
+        entry = ENTRY.match(data, position)
+        if not entry:
+            line = data.count(b"\n", 0, position) + 1
+            raise ValueError(f"{CATALOG}:{line}: expected a key and five translation strings")
+        yield entry
+        position = entry.end()
 
 
 def sorted_catalog(data):
-    lines = data.splitlines(keepends=True)
-    entries = []
-    slots = []
-    for index, line in enumerate(lines):
-        match = ENTRY.match(line)
-        if match:
-            body = line.rstrip(b"\r\n")
-            entries.append((match[1], body))
-            slots.append((index, line[len(body):]))
-    for (index, ending), (_, body) in zip(slots, sorted(entries, key=lambda entry: entry[0])):
-        lines[index] = body + ending
-    return b"".join(lines)
+    entries = list(catalog_entries(data))
+    result = bytearray()
+    position = 0
+    for slot, entry in zip(entries, sorted(entries, key=lambda match: match[1])):
+        result.extend(data[position:slot.start()])
+        result.extend(entry[0])
+        position = slot.end()
+    result.extend(data[position:])
+    return bytes(result)
 
 
 def git(*args, data=None):
@@ -48,15 +65,14 @@ def sort_staged():
     working_file = Path(git("rev-parse", "--show-toplevel").decode().rstrip("\r\n")) / CATALOG
     working = (working_file.read_bytes()
                if working_file.is_file() and not working_file.is_symlink() else None)
+    ordered_working = sorted_catalog(working) if working is not None else None
     if ordered != staged:
         blob = git("hash-object", "-w", "--stdin", data=ordered).decode().strip()
         git("update-index", "--cacheinfo", mode.decode() + "," + blob + "," + CATALOG)
         print("Sorted staged translation keys in " + CATALOG)
     # Sort the working copy independently: never git-add its unstaged content.
-    if working is not None:
-        ordered_working = sorted_catalog(working)
-        if ordered_working != working:
-            working_file.write_bytes(ordered_working)
+    if ordered_working != working:
+        working_file.write_bytes(ordered_working)
 
 
 def main():
