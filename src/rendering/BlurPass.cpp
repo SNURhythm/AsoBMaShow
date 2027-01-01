@@ -22,8 +22,7 @@ void BlurPass::init(uint16_t windowW, uint16_t windowH) {
                                                          "blur/fs_blurH.bin");
   prog_blur_v_ = ShaderManager::getInstance().getProgram("blur/vs_blur.bin",
                                                          "blur/fs_blurV.bin");
-  prog_rect_ = ShaderManager::getInstance().getProgram("blur/vs_blur.bin",
-                                                       "fs_rect_tint.bin");
+  prog_rect_ = BGFX_INVALID_HANDLE;
   prog_output_ = ShaderManager::getInstance().getProgram("vs_text.bin",
                                                          "fs_rect_tint.bin");
 
@@ -84,6 +83,10 @@ bool BlurPass::prepareOutput() {
 
 bool BlurPass::executeComplete() {
   if (!prepareOutput()) return false;
+  if (composite_enabled_ && !bgfx::isValid(prog_rect_)) {
+    prog_rect_ = ShaderManager::getInstance().getProgram("blur/vs_blur.bin",
+                                                        "fs_rect_tint.bin");
+  }
   const std::uint32_t quads = (blur_strength_ != 0.0F ? 2U : 0U) +
       (composite_enabled_ ? 1U : 0U);
   if ((composite_enabled_ && (!bgfx::isValid(prog_rect_) || !bgfx::isValid(u_tint_color_))) ||

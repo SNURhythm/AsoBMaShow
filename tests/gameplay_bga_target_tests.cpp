@@ -561,6 +561,46 @@ void testJukeboxPreparesOneValueFrameAndNeverUpdatesOnSubmission() {
           "before a fresh sequence is prepared");
 }
 
+void testBlurSharesStagesAndLazilyLinksComposite() {
+  const auto originalDirectory = std::filesystem::current_path();
+  const auto restoreDirectory = makeScopeExit([&originalDirectory] {
+    std::error_code ignored;
+    std::filesystem::current_path(originalDirectory, ignored);
+  });
+  const auto settle = [] {
+    for (int i = 0; i != 3; ++i) bgfx::frame();
+    return *bgfx::getStats();
+  };
+  const auto before = settle();
+  const auto source = std::filesystem::path(__FILE__).parent_path().parent_path();
+  std::filesystem::current_path(source);
+  rendering::BlurPass blur(2, 1.0F);
+  blur.init(64, 64);
+  blur.setCompositeEnabled(false);
+  const auto initial = settle();
+  require(initial.numPrograms == before.numPrograms + 3 &&
+              initial.numShaders == before.numShaders + 5,
+          "ordinary blur and output use three programs and five unique stages");
+  // The two stages of the optional combination are already loaded.
+  std::filesystem::current_path(source / "tests/fixtures/beatoraja_skin/resources");
+  for (float strength : {0.0F, 2.0F, 0.0F}) {
+    blur.setBlurStrength(strength);
+    blur.setCompositeEnabled(true);
+    require(blur.executeComplete(), "composite uses existing stages without file access");
+    blur.setCompositeEnabled(false);
+    require(blur.executeComplete(), "blur can switch back to separate final output");
+  }
+  const auto enabled = settle();
+  require(enabled.numPrograms == initial.numPrograms + 1 &&
+              enabled.numShaders == initial.numShaders,
+          "composite links just once, with no extra stage handles");
+  blur.shutdown();
+  rendering::ShaderManager::getInstance().release();
+  const auto after = settle();
+  require(after.numPrograms == before.numPrograms && after.numShaders == before.numShaders,
+          "releasing a renderer retires all program and stage handles");
+}
+
 void testJukeboxPreflightPerformsNoShaderLookupOrFilesystemIo() {
   const auto originalDirectory = std::filesystem::current_path();
   const auto restoreDirectory = makeScopeExit([&originalDirectory] {
@@ -2558,6 +2598,7 @@ int main(int argc, char **argv) {
     testNativeVideoPlaybackSelectsSurfaceRendering();
     testEmbeddedImageResetsSkinSamplingOnMetal();
   } else {
+  testBlurSharesStagesAndLazilyLinksComposite();
   testGameplayBgaCompositeStateDefaultsToBuiltInFullscreen();
   testBgaDrawTargetRoleIsIndependentOfViewId();
   testPinnedRoleAndMediaSelectExactBgaMaterials();

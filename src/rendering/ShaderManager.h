@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <map>
 #include <SDL3/SDL.h>
 #include <unordered_map>
 #include <filesystem>
@@ -42,6 +43,21 @@ private:
                      ProgramKeyEqual> programMap;
 
   ShaderManager() {} // Private constructor
+  static auto &stages() {
+    static std::map<std::string, bgfx::ShaderHandle, std::less<>> handles;
+    return handles;
+  }
+
+  bgfx::ShaderHandle getShader(std::string_view filename) {
+    auto &handles = stages();
+    if (const auto it = handles.find(filename); it != handles.end()) {
+      return it->second;
+    }
+    BgfxHandleGuard<bgfx::ShaderHandle> shader(loadShader(filename));
+    handles.emplace(filename, shader.get());
+    return shader.release();
+  }
+
   bgfx::ShaderHandle loadShader(std::string_view FILENAME) {
     std::filesystem::path shaderPath;
     switch (bgfx::getRendererType()) {
@@ -110,17 +126,16 @@ public:
       return it->second;
     }
 
-    BgfxHandleGuard<bgfx::ShaderHandle> vsh(loadShader(vs));
-    BgfxHandleGuard<bgfx::ShaderHandle> fsh(loadShader(fs));
+    const auto vsh = getShader(vs);
+    const auto fsh = getShader(fs);
+    // Other programs may reuse either stage. release() owns both handles.
     BgfxHandleGuard<bgfx::ProgramHandle> program(
-        bgfx::createProgram(vsh.get(), fsh.get(), true));
+        bgfx::createProgram(vsh, fsh, false));
     if (!bgfx::isValid(program.get())) {
       throw std::runtime_error("Failed to create shader program: " +
                                std::string(vs) + " / " + std::string(fs));
     }
 
-    vsh.release();
-    fsh.release();
     const bgfx::ProgramHandle result = program.get();
     programMap.emplace(ProgramKey{std::string(vs), std::string(fs)}, result);
     program.release();
@@ -136,6 +151,10 @@ public:
       bgfx::destroy(program.second);
     }
     programMap.clear();
+    for (const auto &stage : stages()) {
+      bgfx::destroy(stage.second);
+    }
+    stages().clear();
   }
 };
 } // namespace rendering
