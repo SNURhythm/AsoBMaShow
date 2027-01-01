@@ -96,6 +96,7 @@ struct ObservedScene final : Scene {
   bool playing = false;
   int activeTask = 0;
   std::function<void()> eventCallback;
+  void queueAction(std::function<bool()> action) { deferExclusiveAction(std::move(action)); }
 
   void init() override {
     ++initializations;
@@ -259,7 +260,36 @@ void testMaintenanceKeepsCurrentSceneWhenGameplayIsRejected() {
   assert(manager.currentScene == retained);
 }
 
+void testRetainedPlaybackRejectsCompetingActions() {
+  ApplicationContext context;
+  SceneManager manager(context);
+  auto viewer = std::make_unique<ObservedScene>(context);
+  auto *owner = viewer.get();
+  manager.changeScene(std::move(viewer));
+  int starts = 0, listens = 0;
+  const auto start = [&] {
+    ++starts;
+    manager.changeScene(std::make_unique<ObservedScene>(context), true);
+    return true;
+  };
+  for (int attempt = 1; attempt <= 2; ++attempt) {
+    owner->queueAction(start);
+    owner->queueAction(start);
+    owner->queueAction([&] { ++listens; return true; });
+    ++context.currentFrame;
+    manager.handleDeferred();
+    assert(starts == attempt && listens == 0 && manager.backgroundScenes.size() == 1);
+    manager.changeScene(owner);
+    ++context.currentFrame;
+    manager.handleDeferred();
+    std::string error;
+    assert(manager.currentScene == owner && manager.backgroundScenes.empty() && listens == 0);
+    assert(manager.canPrepareForStorageMaintenance(error));
+  }
+}
+
 int main() {
+  testRetainedPlaybackRejectsCompetingActions();
   testMaintenanceKeepsCurrentSceneWhenGameplayIsRejected();
   testMenuCanvasIsSelectedBeforeSceneInitializationAndResume();
   testGameplayOrientationFollowsSceneLifetime();

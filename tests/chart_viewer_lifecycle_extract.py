@@ -16,6 +16,7 @@ def main():
     fixture = fixture.replace("BASE_METHODS", "\n".join(extract(base, signature) for signature in (
         "inline void cleanup()", "virtual ~Scene()", "void destroyOwnedViews()",
         "void clearPostedDeferred()", "virtual void onApplicationBackgroundChanged(")))
+    fixture = fixture.replace("EXCLUSIVE_ACTION", extract(base, "void deferExclusiveAction("))
     fixture = fixture.replace("VIEWER_METHODS", "\n".join(extract(scene, signature) for signature in (
         "ChartViewerScene::~ChartViewerScene()", "void ChartViewerScene::cleanupScene()",
         "void ChartViewerScene::onPause()", "void ChartViewerScene::startListeningFromSelection()",

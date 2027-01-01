@@ -34,6 +34,8 @@ class KomboSceneTests(unittest.TestCase):
         recap = extract((root / "src/scene/KomboScene.cpp").read_text(),
                         "void KomboScene::openRecap(")
         fixture = (root / "tests/kombo_navigation_fixture.cpp").read_text()
+        fixture = fixture.replace("EXCLUSIVE_ACTION", extract(
+            (root / "src/scene/Scene.h").read_text(), "void deferExclusiveAction("))
         fixture = fixture.replace("MAIN_NAVIGATION", main).replace("CUSTOM_NAVIGATION", custom).replace("RECAP_NAVIGATION", recap)
         with tempfile.TemporaryDirectory(prefix="asobmashow-kombo-navigation-") as directory:
             source = Path(directory) / "navigation.cpp"

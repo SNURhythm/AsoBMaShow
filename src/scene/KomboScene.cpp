@@ -955,7 +955,7 @@ void KomboScene::reminderSettings(View *body) {
 }
 
 void KomboScene::openRecap() {
-  defer([this] {
+  deferExclusiveAction([this] {
     if (context.storageMaintenanceActive.load()) return true;
     // The embedded tab is owned by the selector; retain that scene so Back
     // restores the selected Kombo tab, not an unregistered child scene.
@@ -964,7 +964,7 @@ void KomboScene::openRecap() {
     context.sceneManager->changeScene(std::make_unique<PlayRecapScene>(
         context, SceneReturnTarget::Retained(owner)), true);
     return true;
-  }, 0, true);
+  });
 }
 void KomboScene::back() {
   if (page_ == Page::Assignment) { later([this] { page_ = adjustingToday_ ? Page::Dashboard : Page::Routine; adjustingToday_ = false; fieldErrors_.clear(); message_.clear(); }); return; }

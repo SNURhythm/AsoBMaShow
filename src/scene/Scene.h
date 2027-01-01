@@ -170,6 +170,7 @@ public:
     languageRevision_ = i18n::revision();
     isDead = false;
     isCleaned = false;
+    exclusiveActionPending_ = false;
     deferred.clear();
     clearPostedDeferred();
   }
@@ -187,6 +188,19 @@ public:
   virtual ~Scene() { destroyOwnedViews(); }
 
 protected:
+  // Competing playback and navigation buttons share one next-frame slot.
+  // Release it before invoking the action so failures and return from a
+  // retained scene accept a fresh request.
+  bool exclusiveActionPending_ = false;
+  void deferExclusiveAction(std::function<bool()> action) {
+    if (exclusiveActionPending_) return;
+    defer([this, action = std::move(action)] {
+      exclusiveActionPending_ = false;
+      return action();
+    }, 0, true);
+    exclusiveActionPending_ = true;
+  }
+
   // Protected virtual methods for customization by derived classes
   virtual bool renderViewBeforeScene(const View *view) const { return true; }
 

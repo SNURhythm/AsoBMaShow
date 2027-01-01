@@ -47,7 +47,7 @@ def main():
         (args.root / "src/scene/SceneReturnTarget.cpp").read_text()))
     storage = (args.root / "src/scene/SettingsSceneStorage.cpp").read_text()
     fixture = fixture.replace("PRODUCTION_STORAGE_OPEN", extract(
-        storage[storage.index("defer("):], "[this]"))
+        storage[storage.index("open->setOnClickListener("):], "[this]"))
     integration = (args.root / "src/storage/StorageApplicationIntegration.cpp").read_text()
     startup = integration[integration.index("bool InitializeStorageServices("):]
     startup = startup[:startup.index("  auto recovery = RecoverStorageArchives(")]

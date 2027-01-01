@@ -393,7 +393,7 @@ void testStorageMeasurementRespectsRetainedMaintenance() {
       scene.inventoryTask_.measured.front().groupId == "pending");
 }
 void SettingsScene::openStorage() {
-  defer(PRODUCTION_STORAGE_OPEN, 0, true);
+  PRODUCTION_STORAGE_OPEN();
 }
 
 struct MaintenanceAccess { std::vector<std::shared_ptr<void>> scopes; };
@@ -554,6 +554,7 @@ int main() {
   auto *retained = settings.get();
   manager.changeScene(std::move(settings));
   retained->openStorage();
+  retained->openStorage();
   ++context.currentFrame;
   manager.handleDeferred();
   assert(dynamic_cast<StorageManagementScene *>(manager.currentScene));
@@ -569,8 +570,9 @@ int main() {
   storage->views.front()->eventCallback = [] { return true; };
   manager.handleEvents(escape);
   assert(storage->backCount == 1 && "unconsumed Escape returns from storage management");
-  assert(manager.hasBackgroundScene(retained));
+  assert(manager.hasBackgroundScene(retained) && manager.backgroundScenes.size() == 1);
   assert(returnToScene(manager, SceneReturnTarget::Retained(retained)));
   manager.handleDeferred();
-  assert(manager.currentScene == retained && "Back must not replay the storage-opening callback");
+  assert(manager.currentScene == retained && manager.backgroundScenes.empty() &&
+         "Back must not replay the storage-opening callback");
 }

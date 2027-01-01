@@ -4507,7 +4507,7 @@ void ChartViewerScene::retainLoadedListenResourcesForChartChange() {
 }
 
 void ChartViewerScene::startListeningFromSelection() {
-  if (context.storageMaintenanceActive) return;
+  if (exclusiveActionPending_ || context.storageMaintenanceActive) return;
   if (chart == nullptr || canvasView == nullptr ||
       !canvasView->hasSelectedTime()) {
     if (statusText != nullptr) {
@@ -4531,7 +4531,7 @@ void ChartViewerScene::startListeningFromSelection() {
   canvasView->clearPlaybackTime();
   updateListenControls();
 
-  defer(
+  deferExclusiveAction(
       [this, selectedTime]() {
         if (context.storageMaintenanceActive) return true;
         if (chart == nullptr || canvasView == nullptr) {
@@ -4592,8 +4592,7 @@ void ChartViewerScene::startListeningFromSelection() {
         updateSelectionText();
         updateListenControls();
         return true;
-      },
-      0, true);
+      });
 }
 
 void ChartViewerScene::toggleListenPause() {
@@ -4623,7 +4622,7 @@ void ChartViewerScene::stopListening() {
 }
 
 void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
-  if (context.storageMaintenanceActive) return;
+  if (exclusiveActionPending_ || context.storageMaintenanceActive) return;
   if (chart == nullptr || canvasView == nullptr) {
     return;
   }
@@ -4673,7 +4672,7 @@ void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
                                  : i18n::tr("chart_viewer.preparing_practice.progress"));
   }
 
-  defer(
+  deferExclusiveAction(
       [this, selectedTime, chartRandomSeed, chartRandomPrng, chartRandomValues,
        gaugeSelection, autoKeySound, assistOption, selectedLongNoteMode,
        autoPlay, canReuseJukeboxResources, launchConfiguration]() {
@@ -4782,8 +4781,7 @@ void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
                 }),
             true);
         return true;
-      },
-      0, true);
+      });
 }
 
 void ChartViewerScene::goBack() {

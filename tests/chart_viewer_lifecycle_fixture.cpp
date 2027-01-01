@@ -114,7 +114,15 @@ public:
   }
   void updateListenControls() {}
   void updateSelectionText() {}
-  void defer(const std::function<bool()> &call, int, bool) { assert(call()); }
+  bool exclusiveActionPending_ = false;
+  std::function<bool()> queued;
+  void defer(const std::function<bool()> &call, int, bool) { assert(!queued); queued = call; }
+  EXCLUSIVE_ACTION
+  void runQueued() {
+    auto action = std::move(queued);
+    queued = {};
+    assert(action && action());
+  }
   std::unique_ptr<Chart> chart;
   bool listenActive = false, listenAudioLoaded = false, retainedListenResourcesForReload = false;
   long long listenEndMicros = 0;
@@ -187,6 +195,8 @@ void checkListening(bool retained, long long cursor) {
   scene.retainedListenResourcesForReload = retained;
   audio.loadSuccess = false;
   scene.startListeningFromSelection();
+  scene.startListeningFromSelection();
+  scene.runQueued();
   assert(!scene.listenAudioLoaded && !scene.needsContinuousPresentation() &&
          audio.starts == 0 && audio.visuals && !scene.canvasView->playback);
   assert(audio.reloads == retained && audio.loads == !retained);
@@ -194,10 +204,14 @@ void checkListening(bool retained, long long cursor) {
   audio.loadSuccess = true;
   audio.playSuccess = false;
   scene.startListeningFromSelection();
+  scene.startListeningFromSelection();
+  scene.runQueued();
   assert(audio.loads + audio.reloads == 2 && audio.starts == 1 &&
          !scene.needsContinuousPresentation() && !scene.canvasView->playback);
   audio.playSuccess = true;
   scene.startListeningFromSelection();
+  scene.startListeningFromSelection();
+  scene.runQueued();
   assert(scene.needsContinuousPresentation() && scene.listenAudioLoaded &&
          scene.listenEndMicros == 3'000'000 && audio.starts == 2 &&
          audio.seeks == 0 && audio.start == cursor &&

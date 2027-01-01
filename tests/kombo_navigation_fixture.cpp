@@ -95,7 +95,10 @@ struct KomboScene : Scene {
   bool embeddedTab_=false;
   Scene *tabReturnOwner_=nullptr;
   std::function<bool()> pending;
-  void defer(std::function<bool()> action,int,bool) { pending=std::move(action); }
+  int scheduled = 0;
+  bool exclusiveActionPending_ = false;
+  void defer(std::function<bool()> action,int,bool) { ++scheduled; pending=std::move(action); }
+  EXCLUSIVE_ACTION
   void openRecap();
 };
 RECAP_NAVIGATION
@@ -115,6 +118,8 @@ int main() {
   assert(custom.opened.empty());
   KomboScene standalone;
   standalone.openRecap();
+  standalone.openRecap();
+  assert(standalone.scheduled == 1);
   assert(!standalone.manager.opened); // Navigate after button dispatch.
   assert(standalone.pending());
   assert(standalone.manager.retained && standalone.manager.opened->target.retained==&standalone);
@@ -122,7 +127,8 @@ int main() {
   KomboScene embedded;
   embedded.embeddedTab_=true; embedded.tabReturnOwner_=&selector;
   embedded.openRecap();
-  assert(embedded.pending());
+  embedded.openRecap();
+  assert(embedded.scheduled == 1 && embedded.pending());
   assert(embedded.manager.retained && embedded.manager.opened->target.retained==&selector);
   embedded.manager.opened.reset();
   embedded.context.storageMaintenanceActive=true;

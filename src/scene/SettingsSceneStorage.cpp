@@ -15,11 +15,11 @@ View *SettingsScene::buildStorageControls(const LayoutMetrics &metrics) {
   auto *open = makeControlButton(metrics.actionButtonWidth, metrics.actionButtonHeight, openText);
   action_button::applyStyle(open, openText, app_theme::ActionCategory::Primary);
   open->setOnClickListener([this] {
-    defer([this] {
+    deferExclusiveAction([this] {
       context.sceneManager->changeScene(
           new StorageManagementScene(context, SceneReturnTarget::Retained(this)), true);
       return true; // Settings remains alive; retire this callback before it resumes.
-    }, 0, true);
+    });
   });
   controls->addView(open);
   controls->addView(makeWrappedText(i18n::message("storage.ui.download_policy"),
