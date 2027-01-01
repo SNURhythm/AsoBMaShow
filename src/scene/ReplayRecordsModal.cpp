@@ -1122,12 +1122,12 @@ void ReplayRecordsModal::showChart(const ChartMetaRecord &record) {
   }
   replayPreferences_.sanitize();
   filters_ = {};
+  root_->setVisible(true);
   reloadRecords(false);
   if (title_ != nullptr) title_->setLocalizedText(i18n::message("records.records.label"));
   showListPage();
   setStatus({});
   resize(rendering::window_width, rendering::window_height);
-  root_->setVisible(true);
   refreshFilterSortButtons();
   refreshExportOptionButtons();
   refreshActions();
@@ -1142,6 +1142,13 @@ void ReplayRecordsModal::hide() {
     return;
   }
   root_->setVisible(false);
+  layout_.reset();
+  if (list_) {
+    list_->clear();
+    list_->restoreSelection(-1);
+  }
+  std::vector<std::size_t>().swap(visibleIndices_);
+  std::vector<ResultRecordSummary>().swap(records_);
   deleteConfirmation_.cancel();
   if (deleteConfirmationContent_ != nullptr) {
     deleteConfirmationContent_->setVisible(false);
@@ -1156,11 +1163,18 @@ void ReplayRecordsModal::hide() {
 }
 
 void ReplayRecordsModal::resize(int width, int height) {
-  if (root_ == nullptr) return;
-  root_->setSize(width, height);
-  const bool compact = rendering::compactMenuCanvasActive;
-  View::LayoutBatchScope layoutBatch;
+  if (!isVisible()) return;
   const auto safe = rendering::uiSafeAreaInsets();
+  const bool compact = rendering::compactMenuCanvasActive;
+  const auto visible = [](const View *view) { return view && view->getVisible(); };
+  const LayoutState next{width, height, safe.top, safe.right, safe.bottom, safe.left,
+                         compact, visible(watchOptionsContent_), visible(exportOptionsContent_),
+                         visible(watchButton_), visible(gbattleButton_), visible(resultButton_),
+                         visible(exportButton_)};
+  if (layout_ == next) return;
+  layout_ = next;
+  View::LayoutBatchScope layoutBatch;
+  root_->setSize(width, height);
   root_->setPadding(Edge::Top, safe.top)->setPadding(Edge::Bottom, safe.bottom);
   root_->setPadding(Edge::Left, safe.left)->setPadding(Edge::Right, safe.right);
   auto *panel = root_->findViewByName("recordsPanel");
@@ -1200,10 +1214,8 @@ void ReplayRecordsModal::resize(int width, int height) {
       }
     }
   }
-  const bool watchOptions = watchOptionsContent_ && watchOptionsContent_->getVisible();
-  const bool exportOptions = exportOptionsContent_ && exportOptionsContent_->getVisible();
-  const std::array<float, 4> widths{watchOptions ? 160.0f : 124.0f, 144.0f,
-                                  142.0f, exportOptions ? 160.0f : 142.0f};
+  const std::array<float, 4> widths{next.watchOptions ? 160.0f : 124.0f, 144.0f,
+                                   142.0f, next.exportOptions ? 160.0f : 142.0f};
   size_t index = 0;
   for (auto *button : {watchButton_, gbattleButton_, resultButton_, exportButton_}) {
     if (button) {
@@ -1242,20 +1254,13 @@ void ReplayRecordsModal::saveReplayPreferences() {
 }
 
 void ReplayRecordsModal::reloadRecords(bool preserveViewState) {
-  std::optional<std::string> preferredStableKey =
-      preserveViewState ? stableKey_ : std::nullopt;
-  const float previousScrollOffset =
-      preserveViewState && list_ != nullptr ? list_->scrollOffset : 0.0F;
-  if (callbacks_.loadRecords) {
-    records_ = callbacks_.loadRecords(record_);
-  } else {
-    records_.clear();
-  }
-  applyFilters(std::move(preferredStableKey));
-  if (preserveViewState && list_ != nullptr) {
-    list_->scrollOffset = previousScrollOffset;
-    list_->rebindVisibleItems();
-  }
+  if (!isVisible()) return;
+  auto loaded = callbacks_.loadRecords ? callbacks_.loadRecords(record_)
+                                       : std::vector<ResultRecordSummary>{};
+  if (!isVisible()) return;
+  if (list_) list_->clear();
+  records_ = std::move(loaded);
+  applyFilters(preserveViewState);
 }
 
 void ReplayRecordsModal::refresh() {
@@ -1305,8 +1310,8 @@ void ReplayRecordsModal::showExportProgress(const i18n::Text &title,
     deleteConfirmationContent_->setVisible(false);
   }
   updateExportProgress(0.0, message);
-  resize(rendering::window_width, rendering::window_height);
   root_->setVisible(true);
+  resize(rendering::window_width, rendering::window_height);
   refreshActions();
   root_->applyYogaLayoutFromRoot();
 }
@@ -1424,12 +1429,12 @@ bool ReplayRecordsModal::dispatchAction(
 void ReplayRecordsModal::select(int index) {
   clearSelection();
   if (index < 0 ||
-      index >= static_cast<int>(visibleRecords_.size())) {
+      index >= static_cast<int>(visibleIndices_.size())) {
     refreshActions();
     return;
   }
   selectedIndex_ = index;
-  selected_ = visibleRecords_[static_cast<std::size_t>(index)];
+  selected_ = records_[visibleIndices_[static_cast<std::size_t>(index)]];
   stableKey_ = selected_->stableKey();
   refreshExportOptionButtons();
   refreshActions();
@@ -1441,20 +1446,20 @@ void ReplayRecordsModal::clearSelection() {
   stableKey_.reset();
 }
 
-void ReplayRecordsModal::applyFilters(
-    std::optional<std::string> preferredStableKey) {
-  if (!preferredStableKey.has_value()) {
-    preferredStableKey = stableKey_;
-  }
-  visibleRecords_ = replay_record_filters::apply(records_, filters_);
-  if (list_ != nullptr) {
-    list_->setResultRecords(visibleRecords_);
+void ReplayRecordsModal::applyFilters(bool preserveViewState) {
+  const auto preferredStableKey = preserveViewState ? stableKey_ : std::nullopt;
+  visibleIndices_ = replay_record_filters::matchingIndices(records_, filters_);
+  if (list_) {
+    list_->setResultProvider(static_cast<int>(visibleIndices_.size()),
+        [this](int index) -> const ResultRecordSummary & {
+          return records_[visibleIndices_[static_cast<std::size_t>(index)]];
+        }, preserveViewState);
   }
   clearSelection();
   int restoreIndex = -1;
   if (preferredStableKey.has_value()) {
-    for (std::size_t i = 0; i < visibleRecords_.size(); ++i) {
-      if (visibleRecords_[i].stableKey() == *preferredStableKey) {
+    for (std::size_t i = 0; i < visibleIndices_.size(); ++i) {
+      if (records_[visibleIndices_[i]].stableKey() == *preferredStableKey) {
         restoreIndex = static_cast<int>(i);
         break;
       }
@@ -1462,7 +1467,7 @@ void ReplayRecordsModal::applyFilters(
   }
   if (restoreIndex >= 0) {
     selectedIndex_ = restoreIndex;
-    selected_ = visibleRecords_[static_cast<std::size_t>(restoreIndex)];
+    selected_ = records_[visibleIndices_[static_cast<std::size_t>(restoreIndex)]];
     stableKey_ = selected_->stableKey();
     if (list_ != nullptr) {
       list_->restoreSelection(restoreIndex);
@@ -1567,28 +1572,10 @@ void ReplayRecordsModal::refreshActions() {
     deleteButton_->setVisible(visible);
     deleteButton_->setWidth(visible ? 54.0F : 0.0F);
   }
-  if (watchButton_ != nullptr) {
-    const bool visible = watchVisible;
-    watchButton_->setVisible(visible);
-    watchButton_->setWidth(
-        visible ? (watchOptionsMode ? 160.0F : 124.0F) : 0.0F);
-  }
-  if (gbattleButton_ != nullptr) {
-    const bool visible = gbattleVisible;
-    gbattleButton_->setVisible(visible);
-    gbattleButton_->setWidth(visible ? 144.0F : 0.0F);
-  }
-  if (resultButton_ != nullptr) {
-    const bool visible = resultVisible;
-    resultButton_->setVisible(visible);
-    resultButton_->setWidth(visible ? 142.0F : 0.0F);
-  }
-  if (exportButton_ != nullptr) {
-    const bool visible = exportVisible;
-    exportButton_->setVisible(visible);
-    exportButton_->setWidth(
-        visible ? (optionsMode ? 160.0F : 142.0F) : 0.0F);
-  }
+  if (watchButton_) watchButton_->setVisible(watchVisible);
+  if (gbattleButton_) gbattleButton_->setVisible(gbattleVisible);
+  if (resultButton_) resultButton_->setVisible(resultVisible);
+  if (exportButton_) exportButton_->setVisible(exportVisible);
 
   styleThemedActionButton(closeButton_, closeButtonText_,
                           !modalOperationInProgress, app_theme::control,
@@ -1637,7 +1624,7 @@ void ReplayRecordsModal::refreshActions() {
                           app_theme::violetActionPressed,
                           app_theme::violetActionHover);
 
-  if (rendering::compactMenuCanvasActive) resize(rendering::window_width, rendering::window_height);
+  resize(rendering::window_width, rendering::window_height);
   if (root_ != nullptr) {
     root_->applyYogaLayoutFromRoot();
   }

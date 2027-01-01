@@ -141,7 +141,8 @@ public:
     return currentIrBadgeAccent_;
   }
 
-  void setSummary(const ResultRecordSummary &summary) {
+  void setSummary(const ResultRecordSummary &summary,
+                  std::function<const ResultRecordSummary *()> lookup = {}) {
     // A bind is a complete state replacement: identity and every callback are
     // cleared before any current-record behavior is installed.
     boundStableKey_ = summary.stableKey();
@@ -164,23 +165,20 @@ public:
             summary.isRemote() ? ir::IrRecordState::Uploaded : summary.irState);
     if (badge.visible) {
       irBadgeCallbackStableKey_ = boundStableKey_;
-      const ResultRecordSummary boundSummary = summary;
-      if (summary.isLocal() && summary.capabilities.irUpload &&
-          badge.actionable && irUploadAvailable) {
-        const auto boundHandler = irUploadHandler;
-        irBadge->setOnClickListener([boundSummary, boundHandler]() {
-          if (boundHandler) {
-            boundHandler(boundSummary);
-          }
-        });
-      } else {
-        const auto boundHandler = irStatusFeedbackHandler;
-        irBadge->setOnClickListener([boundSummary, boundHandler]() {
-          if (boundHandler) {
-            boundHandler(boundSummary);
-          }
-        });
-      }
+      // Recycled list rows keep only their lookup key. Standalone rows, which
+      // have no backing collection, still own a snapshot of their binding.
+      if (!lookup) lookup = [snapshot = summary]() { return &snapshot; };
+      const auto handler = summary.isLocal() && summary.capabilities.irUpload &&
+                                   badge.actionable && irUploadAvailable
+                               ? irUploadHandler : irStatusFeedbackHandler;
+      irBadge->setOnClickListener([lookup = std::move(lookup), handler]() {
+        const auto *row = lookup();
+        if (row && handler) {
+          // The owner can reload or close the list during the callback.
+          const auto selected = *row;
+          handler(selected);
+        }
+      });
     }
     irBadge->setVisible(badge.visible);
     irBadge->setWidth(badge.visible ? 62.0F : 0.0F);
@@ -287,13 +285,16 @@ public:
           });
       return itemView;
     };
-    onBind = [](View *view, const ResultRecordSummary &item, int,
+    onBind = [this](View *view, const ResultRecordSummary &item, int index,
                 bool isSelected) {
       auto *itemView = dynamic_cast<ResultRecordListItemView *>(view);
       if (itemView == nullptr) {
         return;
       }
-      itemView->setSummary(item);
+      itemView->setSummary(item, [this, index, key = item.stableKey()]() {
+        const auto *row = index >= 0 && index < size() ? &get(index) : nullptr;
+        return row && row->stableKey() == key ? row : nullptr;
+      });
       if (isSelected) {
         itemView->onSelected();
       } else {
@@ -327,6 +328,16 @@ public:
   void setResultRecords(const std::vector<ResultRecordSummary> &records) {
     lastSelectedIndex = -1;
     setItems(records);
+  }
+
+  void setResultProvider(int count, std::function<const ResultRecordSummary &(int)> lookup,
+                         bool preserveScroll) {
+    restoreSelection(-1);
+    if (preserveScroll) {
+      updateItemProvider(count, std::move(lookup));
+    } else {
+      setItemProvider(count, std::move(lookup));
+    }
   }
 
   void restoreSelection(int index) {

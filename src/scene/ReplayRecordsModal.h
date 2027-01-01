@@ -152,8 +152,7 @@ private:
 
   void select(int index);
   void clearSelection();
-  void applyFilters(std::optional<std::string> preferredStableKey =
-                        std::nullopt);
+  void applyFilters(bool preserveViewState = true);
   void refreshActions();
   void refreshFilterSortButtons();
   void refreshExportOptionButtons();
@@ -246,7 +245,14 @@ private:
   ReplayRecordsModalCallbacks callbacks_;
   ChartMetaRecord record_;
   std::vector<ResultRecordSummary> records_;
-  std::vector<ResultRecordSummary> visibleRecords_;
+  std::vector<std::size_t> visibleIndices_;
+  struct LayoutState {
+    int width, height, top, right, bottom, left;
+    bool compact, watchOptions, exportOptions;
+    bool watch, battle, result, exportVideo;
+    bool operator==(const LayoutState &) const = default;
+  };
+  std::optional<LayoutState> layout_;
   ReplayRecordFilters filters_;
   std::vector<replay_records_modal::ClearFilterButton> clearFilterButtons_;
   std::vector<replay_records_modal::OptionFilterButton>

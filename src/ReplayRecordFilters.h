@@ -226,26 +226,25 @@ supportsScoreRankFilter(const std::vector<ResultRecordSummary> &summaries) {
                      });
 }
 
-inline std::vector<ResultRecordSummary>
-apply(const std::vector<ResultRecordSummary> &summaries,
-      const ReplayRecordFilters &filters) {
+inline std::vector<std::size_t>
+matchingIndices(const std::vector<ResultRecordSummary> &summaries,
+                const ReplayRecordFilters &filters) {
   ReplayRecordFilters effectiveFilters = filters;
   if (effectiveFilters.scoreRank.has_value() &&
       !supportsScoreRankFilter(summaries)) {
     effectiveFilters.scoreRank.reset();
   }
 
-  std::vector<ResultRecordSummary> result;
+  std::vector<std::size_t> result;
   result.reserve(summaries.size());
-  for (const ResultRecordSummary &summary : summaries) {
-    if (matches(summary, effectiveFilters)) {
-      result.push_back(summary);
-    }
-  }
+  for (std::size_t i = 0; i < summaries.size(); ++i)
+    if (matches(summaries[i], effectiveFilters)) result.push_back(i);
 
   std::stable_sort(
       result.begin(), result.end(),
-      [&](const ResultRecordSummary &a, const ResultRecordSummary &b) {
+      [&](std::size_t left, std::size_t right) {
+        const auto &a = summaries[left];
+        const auto &b = summaries[right];
         if (a.autoPlay != b.autoPlay) {
           return a.autoPlay;
         }
@@ -312,6 +311,16 @@ apply(const std::vector<ResultRecordSummary> &summaries,
         }
         return a.stableKey() < b.stableKey();
       });
+  return result;
+}
+
+inline std::vector<ResultRecordSummary>
+apply(const std::vector<ResultRecordSummary> &summaries,
+      const ReplayRecordFilters &filters) {
+  const auto indices = matchingIndices(summaries, filters);
+  std::vector<ResultRecordSummary> result;
+  result.reserve(indices.size());
+  for (const auto index : indices) result.push_back(summaries[index]);
   return result;
 }
 

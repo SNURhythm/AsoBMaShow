@@ -1,5 +1,6 @@
 #include "rendering/ResponsiveUi.h"
 #include "view/ScrollView.h"
+#include "view/ResultRecordListView.h"
 #include "rendering/UniformCache.h"
 #include "rendering/common.h"
 #include "scene/ReplayRecordsModal.h"
@@ -140,6 +141,60 @@ void testRetainedModalActivatesSelectedRecordThroughOwner() {
   modal->hide();
   expect(!modal->isVisible(), "hide dismisses the retained records modal");
 }
+ResultRecordListView *findRecordList(View *view) {
+  if (auto *list = dynamic_cast<ResultRecordListView *>(view)) return list;
+  for (auto *child : view->getChildren())
+    if (auto *found = findRecordList(child)) return found;
+  return nullptr;
+}
+
+void testRecordProviderFollowsSelectionAndReleasesOnHide() {
+  View parent(0, 0, rendering::window_width, rendering::window_height);
+  int loads = 0;
+  std::string watched;
+  auto modal = ReplayRecordsModal::Create(&parent, {
+      .loadRecords = [&](const ChartMetaRecord &) {
+        ++loads;
+        std::vector<ResultRecordSummary> records;
+        for (int i = 0; i < 1'024; ++i) {
+          auto row = modernChartRecord();
+          const auto id = "stage-" + std::to_string(i);
+          row.identity = ModernChartRecordId{.attemptId = id};
+          row.modern->result.attemptId = id;
+          row.modern->result.adoptedGaugeHistory.assign(1'000, 25.0F);
+          row.displayedTimeUnixMillis = loads == 1 ? i : -i;
+          records.push_back(std::move(row));
+        }
+        return records;
+      },
+      .watchModernChart = [&](const ChartMetaRecord &, const ModernChartResultRecord &record) {
+        watched = record.result.attemptId;
+      }});
+  modal->showChart({});
+  auto *list = findRecordList(modal->root());
+  expect(list && list->size() == 1'024, "all loaded rows are addressable");
+  if (!list || list->size() != 1'024) return;
+  expect(list->getItems().empty() && &list->get(4) == &modal->records()[1'019],
+         "newest ordering uses the original history via an index provider");
+  modal->selectRecord(list->get(4));
+  list->scrollOffset = 296.0F;
+  modal->reloadRecords(true);
+  expect(list->selectedResultRecordIndex() == 1'019 &&
+             list->scrollOffset == 296.0F &&
+             modal->activate(ReplayRecordsModalAction::Watch) && watched == "stage-1019",
+         "a reordered provider restores the same action target and viewport");
+  modal->hide();
+  const auto width = modal->root()->getWidth();
+  for (int i = 0; i < 100; ++i) modal->resize(500 + i, 600);
+  modal->reloadRecords(true);
+  expect(modal->root()->getWidth() == width, "a hidden dialog ignores size changes");
+  expect(modal->records().empty() && list->size() == 0 && !modal->selection() && loads == 2,
+         "hide drops the loaded page and ignores late refreshes");
+  modal->showChart({});
+  expect(list->size() == 1'024 && loads == 3 && list->selectedResultRecordIndex() < 0,
+         "reopening uses fresh rows without restoring stale selection");
+}
+
 Button *findVisibleButton(View *view, const std::string &label) {
   if (!view->getVisible()) return nullptr;
   if (auto *button = dynamic_cast<Button *>(view)) {
@@ -522,6 +577,7 @@ int main() {
     std::cerr << "FAIL: headless bgfx did not initialize\n";
     return 1;
   }
+  testRecordProviderFollowsSelectionAndReleasesOnHide();
   testPhoneRecordDialogFitsAndRotates();
   testWideCreatedExportOptionsRemainScrollableAfterShrinking();
   testReplayPreferencesRestoreAcrossModalInstances();
@@ -602,6 +658,7 @@ int main() {
     expect(modal->activate(ReplayRecordsModalAction::VideoExport) && exported,
            "unplayed selector chart exports autoplay through the actual modal loader");
   }
+  rendering::UniformCache::getInstance().destroyAll();
   bgfx::shutdown();
   return failures == 0 ? 0 : 1;
 }

@@ -280,6 +280,11 @@ int main() {
   ReplayRecordFilters resultFilters;
   auto filteredRecords =
       replay_record_filters::apply(resultRecords, resultFilters);
+  const auto order = replay_record_filters::matchingIndices(resultRecords, resultFilters);
+  ASSERT_EQ(filteredRecords.size(), order.size(), "index provider row count");
+  for (std::size_t i = 0; i < order.size(); ++i)
+    ASSERT_EQ(filteredRecords[i].stableKey(), resultRecords[order[i]].stableKey(),
+              "provider uses the same order as materialized rows");
   ASSERT_EQ(true, filteredRecords[0].autoPlay,
             "tagged newest keeps Auto Play first");
   ASSERT_EQ(std::string("remote-missing"),
