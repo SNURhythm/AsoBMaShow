@@ -2860,7 +2860,7 @@ void MusicSelectScene::launchCourseReplay(
   }
 
   const auto inventory =
-      context.replayRepository.ListModernReplayFileReferences();
+      context.replayRepository.FindModernReplayFileReference(slotPath);
   if (inventory.status != ModernReplayFileInventoryStatus::Loaded) {
     SDL_Log("Unable to read course replay slot inventory: %s",
             inventory.diagnostic.c_str());
@@ -2911,7 +2911,7 @@ void MusicSelectScene::launchSelectedReplay(int slot) {
   }
 
   const auto inventory =
-      context.replayRepository.ListModernReplayFileReferences();
+      context.replayRepository.FindModernReplayFileReference(slotPath);
   if (inventory.status != ModernReplayFileInventoryStatus::Loaded) {
     SDL_Log("Unable to read replay slot inventory: %s",
             inventory.diagnostic.c_str());

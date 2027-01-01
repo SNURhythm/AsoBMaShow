@@ -87,7 +87,7 @@ enum class ModernCourseResultReadStatus { Loaded };
 enum class ModernChartResultReadStatus { Loaded };
 struct ReplayRepository {
   auto GetResolvedProfileRoot() { return std::filesystem::path("."); }
-  auto ListModernReplayFileReferences() {
+  auto FindModernReplayFileReference(const Slot &) {
     struct Inventory {
       ModernReplayFileInventoryStatus status = ModernReplayFileInventoryStatus::Loaded;
       std::vector<int> entries;
@@ -153,6 +153,11 @@ struct Selections {
   static Selections fromSettings(const auto &) { return {}; }
 };
 }
+auto musicSelectAutoPlayLayout(const ChartMetaRecord &record,
+                               const main_menu_profile::Selections &, const auto &) {
+  struct Layout { std::string player2; bool flip; };
+  return Layout{record.meta.IsDP ? "MIRROR" : "NORMAL", record.meta.IsDP};
+}
 bool parseAvailable = true;
 FixtureMeta parsedMeta;
 namespace play_options {
@@ -166,8 +171,10 @@ auto parseChart(const auto &meta, std::atomic_bool &, const char *) {
   parsedMeta = meta;
   return parseAvailable ? std::make_unique<bms_parser::Chart>() : nullptr;
 }
-PlayOptionReplayInfo applySelectedPlayOptions(bms_parser::Chart &chart, const std::string &option) {
-  return {option, 12, chart.Meta.IsDP ? option : "NORMAL", 34};
+PlayOptionReplayInfo applySelectedPlayOptions(bms_parser::Chart &chart, const std::string &option,
+                                               const std::string &player2, bool flip) {
+  assert(flip == chart.Meta.IsDP);
+  return {option, 12, player2, 34};
 }
 }
 void applyEffectiveLongNoteModeToChart(bms_parser::Chart &chart, int mode) { chart.longNoteMode = mode; }
@@ -489,8 +496,8 @@ void testAutoPlayAudio() {
     assert(scene.manager.transitions == 0 && scene.modal.loading);
     const auto &initial = scene.initialDecide;
     assert(initial && initial->autoPlay && initial->gaugeType == 3 && scene.suspensions == 1);
-    assert(initial->playOption == "RANDOM" && initial->playOption2 == "RANDOM" &&
-           !initial->doublePlayFlip);
+    assert(initial->playOption == "RANDOM" && initial->playOption2 == "MIRROR" &&
+           initial->doublePlayFlip);
     // A failed foreground operation must restore audio without relying on an
     // unrelated background/foreground notification to request recovery.
     if (outcome != 2) {
@@ -521,7 +528,8 @@ void testAutoPlayAudio() {
       assert(!parsedMeta.RandomSeed && !parsedMeta.RandomPrng && parsedMeta.RandomValues.empty());
     }
     assert(options.playOption == "RANDOM" && options.playOptionSeed == 12);
-    assert(options.playOption2 == initial->playOption2 && options.playOption2Seed == 34);
+    assert(options.playOption2 == initial->playOption2 && options.playOption2Seed == 34 &&
+           options.doublePlayFlip == initial->doublePlayFlip);
     assert(options.gaugeType == 3 && options.gaugeAutoShift == 4 && options.gaugeAutoShiftLowerBound == 5);
     assert(options.longNoteMode == 2 && options.assistOption == 6 && options.ruleset == 7);
     assert(options.pacemakerTarget == pacemaker::kTargetOff);

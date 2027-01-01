@@ -54,7 +54,7 @@ std::optional<int> musicSelectChartReplayResultId(
     const replay::ReplayPathIdentity &slot) {
   const auto found = std::ranges::find_if(entries, [&](const auto &entry) {
     return entry.owner == ModernReplayOwnerKind::ChartResult &&
-           entry.reference.identity == slot;
+           !entry.reference.userDeleted && entry.reference.identity == slot;
   });
   if (found == entries.end()) return std::nullopt;
   return found->reference.resultId;
@@ -105,7 +105,7 @@ std::optional<int> musicSelectCourseReplayResultId(
     const replay::ReplayPathIdentity &slot) {
   const auto found = std::ranges::find_if(entries, [&](const auto &entry) {
     return entry.owner == ModernReplayOwnerKind::CourseResult &&
-           entry.reference.identity == slot;
+           !entry.reference.userDeleted && entry.reference.identity == slot;
   });
   if (found == entries.end()) return std::nullopt;
   return found->reference.resultId;

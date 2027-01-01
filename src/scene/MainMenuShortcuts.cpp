@@ -148,7 +148,8 @@ bool MainMenuScene::playSelectedReplay(const ChartMetaRecord &record) {
     if (!complete) openReplayRecordsForSelection();
     return !complete;
   }
-  const auto inventory = context.replayRepository.ListModernReplayFileReferences();
+  const auto inventory =
+      context.replayRepository.FindModernReplayFileReference(*selectedReplaySlot_);
   if (inventory.status == ModernReplayFileInventoryStatus::Loaded) {
     if (record.courseStart) {
       if (auto id = musicSelectCourseReplayResultId(inventory.entries, *selectedReplaySlot_)) {

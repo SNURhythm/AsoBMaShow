@@ -86,6 +86,9 @@ void testFindsOnlyTheExactModernChartReference() {
           "slot lookup matches owner kind and the complete canonical path identity");
   require(!musicSelectChartReplayResultId(entries, (*paths)[3]).has_value(),
           "slot lookup never substitutes another replay history entry");
+  chart.reference.userDeleted = true;
+  require(!musicSelectChartReplayResultId(std::array{course, chart}, (*paths)[1]),
+          "a replacement file cannot revive a deleted chart replay");
 }
 
 void testCourseLongNoteConstraintOverridesSelection() {
@@ -157,6 +160,10 @@ void testUsesExactSourceCoursePathsAndCourseOwnership() {
           "course slot lookup matches course ownership and exact path identity");
   require(!musicSelectCourseReplayResultId(entries, (*paths)[2]).has_value(),
           "course slot lookup never substitutes another history entry");
+  savedCourse.reference.userDeleted = true;
+  require(!musicSelectCourseReplayResultId(std::array{chart, savedCourse},
+                                          (*paths)[1]),
+          "a replacement file cannot revive a deleted course replay");
   std::filesystem::remove_all(root);
 }
 
