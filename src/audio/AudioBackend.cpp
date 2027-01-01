@@ -584,7 +584,7 @@ public:
 
   ~PortAudioStream() override {
     if (stream_ != nullptr) {
-      if (observeState().state != audio::playback::BackendRunState::Stopped) {
+      if (!stopped_ && observeState().state != audio::playback::BackendRunState::Stopped) {
         (void)Pa_AbortStream(stream_);
       }
       (void)Pa_CloseStream(stream_);
@@ -598,13 +598,15 @@ public:
       errorMessage = "PortAudio stream is unavailable";
       return false;
     }
-    const auto observed = observeState();
-    if (observed.state == audio::playback::BackendRunState::Running) {
-      return true;
-    }
-    if (observed.state == audio::playback::BackendRunState::Unknown) {
-      errorMessage = observed.diagnostic;
-      return false;
+    // Pa_OpenStream creates a stopped stream. An unrelated detached
+    // device can temporarily make status queries fail even on a fresh one.
+    if (!stopped_) {
+      const auto observed = observeState();
+      if (observed.state == audio::playback::BackendRunState::Running) return true;
+      if (observed.state == audio::playback::BackendRunState::Unknown) {
+        errorMessage = observed.diagnostic;
+        return false;
+      }
     }
     // Calibrate API clock epochs outside the callback. DAC time itself comes
     // from PortAudio; outputLatency is never added to the playback clock.
@@ -614,6 +616,7 @@ public:
     nativeEpochSeconds_ = nativeNow;
     steadyEpochMicros_ = before + (after - before) / 2;
     nativeEpochValid_ = std::isfinite(nativeNow) && nativeNow > 0.0;
+    stopped_ = false;
     const PaError result = Pa_StartStream(stream_);
     if (result != paNoError) {
       errorMessage =
@@ -629,18 +632,19 @@ public:
     }
     const auto observed = observeState();
     if (observed.state == audio::playback::BackendRunState::Stopped) {
+      stopped_ = true;
       return true;
     }
-    if (observed.state == audio::playback::BackendRunState::Unknown) {
-      errorMessage = observed.diagnostic;
-      return false;
-    }
-    const PaError result = Pa_StopStream(stream_);
-    if (result != paNoError) {
+    // A disconnected device may reject status queries indefinitely.
+    // Wait for abort to quiesce its callback before the caller closes it.
+    const PaError result = observed.state == audio::playback::BackendRunState::Unknown
+                               ? Pa_AbortStream(stream_) : Pa_StopStream(stream_);
+    if (result != paNoError && result != paStreamIsStopped) {
       errorMessage =
           std::string("PortAudio stop failed: ") + Pa_GetErrorText(result);
       return false;
     }
+    stopped_ = true;
     return true;
   }
 
@@ -713,6 +717,7 @@ private:
   double nativeEpochSeconds_ = 0.0;
   std::int64_t steadyEpochMicros_ = 0;
   bool nativeEpochValid_ = false;
+  bool stopped_ = true;
   PaStream *stream_ = nullptr;
   RuntimeState state_;
 };
