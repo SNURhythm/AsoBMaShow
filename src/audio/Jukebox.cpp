@@ -1075,8 +1075,8 @@ void Jukebox::render() {
       if (videoIt != videoPlayerTable.end()) {
         auto *videoPlayer = videoIt->second.get();
         videoPlayer->update();
-        const auto rect = calculateBgaRect(videoPlayer->getFrameWidth(),
-                                           videoPlayer->getFrameHeight());
+        const auto rect = calculateBgaRect(videoPlayer->getDisplayWidth(),
+                                           videoPlayer->getDisplayHeight());
         videoPlayer->render(rendering::bga_view, rect.x, rect.y, rect.width,
                             rect.height);
         rendered = true;
@@ -1099,8 +1099,8 @@ void Jukebox::render() {
       if (videoIt != videoPlayerTable.end()) {
         auto *videoPlayer = videoIt->second.get();
         videoPlayer->update();
-        const auto rect = calculateBgaRect(videoPlayer->getFrameWidth(),
-                                           videoPlayer->getFrameHeight());
+        const auto rect = calculateBgaRect(videoPlayer->getDisplayWidth(),
+                                           videoPlayer->getDisplayHeight());
         videoPlayer->render(rendering::bga_layer_view, rect.x, rect.y,
                             rect.width, rect.height);
         rendered = true;
@@ -1752,8 +1752,8 @@ Jukebox::prepareGameplayBgaSurface(
         preparedGameplayBgaVideoUpdates.fetch_add(1,
                                                    std::memory_order_relaxed);
       }
-      const int width = video->second->getFrameWidth();
-      const int height = video->second->getFrameHeight();
+      const int width = video->second->getDisplayWidth();
+      const int height = video->second->getDisplayHeight();
       if (width <= 0 || height <= 0) {
         return std::nullopt;
       }

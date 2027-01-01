@@ -1,4 +1,5 @@
 #include "HardwareVideoFrame.h"
+#include "VideoPresentation.h"
 #import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
@@ -106,23 +107,11 @@ bool makeViews(const AVFrame &frame, id<MTLDevice> device, SurfaceViews &out,
       CVPixelBufferGetWidth(pixels) != static_cast<size_t>(frame.width) ||
       CVPixelBufferGetHeight(pixels) != static_cast<size_t>(frame.height)) return false;
 
-  float kr = 0.299F, kb = 0.114F;
-  if (frame.colorspace == AVCOL_SPC_BT709) { kr = 0.2126F; kb = 0.0722F; }
-  else if (frame.colorspace == AVCOL_SPC_BT2020_NCL) { kr = 0.2627F; kb = 0.0593F; }
-  else if (frame.colorspace != AVCOL_SPC_UNSPECIFIED && frame.colorspace != AVCOL_SPC_BT470BG &&
-           frame.colorspace != AVCOL_SPC_SMPTE170M) return false;
+  if (frame.colorspace != AVCOL_SPC_BT709 && frame.colorspace != AVCOL_SPC_BT2020_NCL &&
+      frame.colorspace != AVCOL_SPC_UNSPECIFIED && frame.colorspace != AVCOL_SPC_BT470BG &&
+      frame.colorspace != AVCOL_SPC_SMPTE170M) return false;
   if (frame.color_trc == AVCOL_TRC_SMPTE2084 || frame.color_trc == AVCOL_TRC_ARIB_STD_B67) return false;
-  const float ys = fullRange ? 1.0F : 255.0F / 219.0F;
-  const float cs = fullRange ? 1.0F : 255.0F / 224.0F;
-  const float yo = fullRange ? 0.0F : 16.0F / 255.0F;
-  const float co = 128.0F / 255.0F;
-  const float rv = 2.0F * (1.0F - kr) * cs;
-  const float bu = 2.0F * (1.0F - kb) * cs;
-  const float gu = -2.0F * kb * (1.0F - kb) / (1.0F - kr - kb) * cs;
-  const float gv = -2.0F * kr * (1.0F - kr) / (1.0F - kr - kb) * cs;
-  rows = {{{ys, 0, rv, -ys * yo - rv * co},
-           {ys, gu, gv, -ys * yo - (gu + gv) * co},
-           {ys, bu, 0, -ys * yo - bu * co}}};
+  rows = video::videoColorRows(frame.colorspace, fullRange);
 
   thread_local TextureCache cache;
   if (!cache.use(device)) return false;

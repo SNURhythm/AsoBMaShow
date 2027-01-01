@@ -15,7 +15,65 @@
 
 #include <thread>
 
+extern "C" {
+#include <libavutil/display.h>
+}
+
 namespace {
+
+video::DisplayGeometry displayGeometry(AVFormatContext *input, AVStream *stream,
+                                       int width, int height) {
+  video::DisplayGeometry display{width, height};
+  const auto aspect = av_guess_sample_aspect_ratio(input, stream, nullptr);
+  if (aspect.num > 0 && aspect.den > 0 && aspect.num != aspect.den) {
+    // Keep exact display proportions in the integer layout API. The actual
+    // textures and decoder allocation continue to use the coded dimensions.
+    const auto scaled = static_cast<std::int64_t>(width) * aspect.num;
+    const auto vertical = static_cast<std::int64_t>(height) * aspect.den;
+    if (scaled % aspect.den == 0 && scaled / aspect.den <= UINT16_MAX) {
+      display.width = static_cast<int>(scaled / aspect.den);
+    } else {
+      int w, h;
+      av_reduce(&w, &h, scaled, vertical, UINT16_MAX);
+      if (w > 0 && h > 0) {
+        const int factor = std::max(1, std::min((height + h / 2) / h, UINT16_MAX / w));
+        display.width = w * factor;
+        display.height = h * factor;
+      }
+    }
+  }
+  const auto *codec = stream->codecpar;
+  const auto *side = av_packet_side_data_get(codec->coded_side_data, codec->nb_coded_side_data,
+                                              AV_PKT_DATA_DISPLAYMATRIX);
+  if (side && side->size == 9 * sizeof(std::int32_t)) {
+    const double turns = -av_display_rotation_get(
+        reinterpret_cast<const std::int32_t *>(side->data)) / 90.0;
+    if (std::isfinite(turns) && std::abs(turns - std::round(turns)) < 0.001) {
+      display.clockwiseTurns = static_cast<unsigned>(std::lround(turns) + 4) % 4;
+      if (display.clockwiseTurns % 2) std::swap(display.width, display.height);
+    }
+  }
+  return display;
+}
+
+bool bindVideoQuad(rendering::QuadBounds bounds, const video::DisplayGeometry &display) {
+  if (!display.clockwiseTurns) return rendering::bindTexturedQuad(bounds);
+  const auto &layout = rendering::PosTexCoord0Vertex::ms_decl;
+  if (!bounds.isFinite() || layout.getStride() != sizeof(rendering::PosTexCoord0Vertex)) return false;
+  bgfx::TransientVertexBuffer vertices{};
+  bgfx::TransientIndexBuffer indices{};
+  if (!rendering::allocateTransientQuad(vertices, indices, layout)) return false;
+  rendering::PosTexCoord0Vertex quad[] = {
+      {bounds.left, bounds.bottom, 0, 0, 1}, {bounds.right, bounds.bottom, 0, 1, 1},
+      {bounds.left, bounds.top, 0, 0, 0}, {bounds.right, bounds.top, 0, 1, 0}};
+  for (auto &vertex : quad) display.sourceUv(vertex.u, vertex.v);
+  constexpr std::uint16_t order[]{0, 1, 2, 1, 3, 2};
+  std::memcpy(vertices.data, quad, sizeof(quad));
+  std::memcpy(indices.data, order, sizeof(order));
+  bgfx::setVertexBuffer(0, &vertices);
+  bgfx::setIndexBuffer(&indices);
+  return true;
+}
 
 struct EmbeddedYuvVertex {
   float x;
@@ -111,41 +169,24 @@ VideoRenderResources::VideoRenderResources() {
   auto &uniforms = rendering::UniformCache::getInstance();
   s_texY = uniforms.getSampler("s_texY");
   s_texU = uniforms.getSampler("s_texU");
-  s_texV = uniforms.getSampler("s_texV");
+  videoColorUniforms = {uniforms.getVec4("u_videoColor0"),
+                        uniforms.getVec4("u_videoColor1"),
+                        uniforms.getVec4("u_videoColor2")};
   try {
-    fullscreenProgram =
-        rendering::ShaderManager::getInstance().getProgram(SHADER_YUVRGB);
-  } catch (...) {
-    fullscreenProgram = BGFX_INVALID_HANDLE;
-  }
-  try {
+    fullscreenProgram = rendering::ShaderManager::getInstance().getProgram(
+        "vs_yuvrgb.bin", "fs_video_nv12.bin");
     embeddedProgram = rendering::ShaderManager::getInstance().getProgram(
-        "vs_skin_yuvrgb.bin", "fs_skin_yuvrgb.bin");
+        "vs_skin_yuvrgb.bin", "fs_skin_video_nv12.bin");
   } catch (...) {
-    embeddedProgram = BGFX_INVALID_HANDLE;
-  }
-  if (video::hardwareVideoRenderingAvailable()) {
-    try {
-      nativeFullscreenProgram = rendering::ShaderManager::getInstance().getProgram(
-          "vs_yuvrgb.bin", "fs_video_nv12.bin");
-      nativeEmbeddedProgram = rendering::ShaderManager::getInstance().getProgram(
-          "vs_skin_yuvrgb.bin", "fs_skin_video_nv12.bin");
-      videoColorUniforms = {uniforms.getVec4("u_videoColor0"),
-                            uniforms.getVec4("u_videoColor1"),
-                            uniforms.getVec4("u_videoColor2")};
-    } catch (...) {
-      nativeFullscreenProgram = nativeEmbeddedProgram = BGFX_INVALID_HANDLE;
-    }
+    fullscreenProgram = embeddedProgram = BGFX_INVALID_HANDLE;
   }
   if (bgfx::getRendererType() == bgfx::RendererType::Metal) {
     try {
       tintedFullscreenProgram = rendering::ShaderManager::getInstance().getProgram(
-          "vs_yuvrgb.bin", "fs_yuvrgb_tint.bin");
-      tintedNativeFullscreenProgram = rendering::ShaderManager::getInstance().getProgram(
           "vs_yuvrgb.bin", "fs_video_nv12_tint.bin");
       fullscreenTint = uniforms.getVec4("u_tintColor");
     } catch (...) {
-      tintedFullscreenProgram = tintedNativeFullscreenProgram = BGFX_INVALID_HANDLE;
+      tintedFullscreenProgram = BGFX_INVALID_HANDLE;
     }
   }
 }
@@ -184,14 +225,11 @@ void VideoPlayer::destroyVideoTextures() {
     bgfx::destroy(videoTextureY);
     videoTextureY = BGFX_INVALID_HANDLE;
   }
-  if (bgfx::isValid(videoTextureU)) {
-    bgfx::destroy(videoTextureU);
-    videoTextureU = BGFX_INVALID_HANDLE;
+  if (bgfx::isValid(videoTextureUV)) {
+    bgfx::destroy(videoTextureUV);
+    videoTextureUV = BGFX_INVALID_HANDLE;
   }
-  if (bgfx::isValid(videoTextureV)) {
-    bgfx::destroy(videoTextureV);
-    videoTextureV = BGFX_INVALID_HANDLE;
-  }
+  display = {};
   videoFrameWidth = 0;
   videoFrameHeight = 0;
   hasVideoFrame = false;
@@ -220,7 +258,7 @@ void VideoPlayer::unloadVideo() {
       codecContext = nullptr;
     }
     videoStreamIndex = -1;
-    seekPositionSeconds = 0.0;
+    seekPositionMicros = 0;
   }
   destroyVideoTextures();
   hardwareDecoderConfigured = false;
@@ -349,8 +387,8 @@ bool VideoPlayer::loadVideo(const std::string &videoPath,
     }
     // Bounded skin movies keep their established CPU allocation contract.
     // Native decoder pools have platform-owned allocations outside that bound.
-    if (!limits.requirePreallocationBounds && bgfx::isValid(nativeFullscreenProgram) &&
-        bgfx::isValid(nativeEmbeddedProgram)) {
+    if (!limits.requirePreallocationBounds && video::hardwareVideoRenderingAvailable() &&
+        bgfx::isValid(fullscreenProgram) && bgfx::isValid(embeddedProgram)) {
       hardwareDecoderConfigured = video::configureHardwareVideoDecoder(codecContext);
     }
     if (avcodec_open2(codecContext, codec, nullptr) < 0) {
@@ -385,6 +423,7 @@ bool VideoPlayer::loadVideo(const std::string &videoPath,
       return fail();
     }
 
+    display = displayGeometry(tempFormatContext, videoStream, videoFrameWidth, videoFrameHeight);
     formatContext = tempFormatContext;
     tempFormatContext = nullptr;
     if (isCancelled.load(std::memory_order_relaxed)) {
@@ -434,9 +473,9 @@ bool VideoPlayer::hasPendingPresentation() const {
   // A paused clock cannot make a future frame due. Empty queues still need
   // polling until a worker supplies a frame or confirms EOF for this seek.
   const auto pts = frameBuffer[bufferHead]->pts;
-  const double next = (pts - startPTS) *
-      av_q2d(formatContext->streams[videoStreamIndex]->time_base);
-  return (stopwatch->elapsedMicros() - startTime) / 1000000.0 >= next;
+  const auto next = av_rescale_q(pts - startPTS,
+      formatContext->streams[videoStreamIndex]->time_base, {1, AV_TIME_BASE});
+  return stopwatch->elapsedMicros() - startTime >= next;
 }
 
 void VideoPlayer::update() {
@@ -460,18 +499,20 @@ void VideoPlayer::update() {
   double frameTime = 0.0;
   {
     std::lock_guard<std::mutex> lock(bufferMutex);
-    const double elapsedTime = (stopwatch->elapsedMicros() - startTime) / 1000000.0;
+    const auto elapsedTime = stopwatch->elapsedMicros() - startTime;
     // Select the newest due frame from this bounded queue snapshot. Even when
     // decoding is late, keep one image to present instead of dropping every
     // frame and waiting for the decoder to catch the advancing audio clock.
     while (bufferSize > 0) {
       AVFrame *nextFrame = frameBuffer[bufferHead];
-      const double nextTime = (nextFrame->pts - startPTS) *
-          av_q2d(formatContext->streams[videoStreamIndex]->time_base);
+      // Compare in the same integer timebase as the audio clock. Rounding
+      // 950 ms in two different double expressions can strand a paused frame.
+      const auto nextTime = av_rescale_q(nextFrame->pts - startPTS,
+          formatContext->streams[videoStreamIndex]->time_base, {1, AV_TIME_BASE});
       if (elapsedTime < nextTime) break;
       if (currentFrame != nullptr) recycleFrame(currentFrame);
       currentFrame = nextFrame;
-      frameTime = nextTime;
+      frameTime = static_cast<double>(nextTime) / AV_TIME_BASE;
       frameBuffer[bufferHead] = nullptr;
       bufferHead = (bufferHead + 1) % maxBufferSize;
       --bufferSize;
@@ -509,8 +550,7 @@ void VideoPlayer::update() {
       currentFrame->linesize[1], currentFrame->linesize[2]);
   if (!layout || currentFrame->data[0] == nullptr ||
       currentFrame->data[1] == nullptr || currentFrame->data[2] == nullptr ||
-      !bgfx::isValid(videoTextureY) || !bgfx::isValid(videoTextureU) ||
-      !bgfx::isValid(videoTextureV)) {
+      !bgfx::isValid(videoTextureY) || !bgfx::isValid(videoTextureUV)) {
     presentedContentIdentity = 0;
     SDL_Log("Rejected invalid decoded YUV420 frame layout");
     recycleFrame(currentFrame);
@@ -520,14 +560,16 @@ void VideoPlayer::update() {
   bgfx::updateTexture2D(
       videoTextureY, 0, 0, 0, 0, layout->width, layout->height,
       bgfx::copy(currentFrame->data[0], layout->yBytes), layout->yPitch);
-  bgfx::updateTexture2D(
-      videoTextureU, 0, 0, 0, 0, layout->chromaWidth,
-      layout->chromaHeight,
-      bgfx::copy(currentFrame->data[1], layout->uBytes), layout->uPitch);
-  bgfx::updateTexture2D(
-      videoTextureV, 0, 0, 0, 0, layout->chromaWidth,
-      layout->chromaHeight,
-      bgfx::copy(currentFrame->data[2], layout->vBytes), layout->vPitch);
+  // Interleave directly into bgfx's upload storage. Preserve both decoded
+  // chroma samples and row strides without allocating another frame.
+  const auto uv = bgfx::alloc(2U * layout->chromaWidth * layout->chromaHeight);
+  video::interleaveChroma(uv->data, currentFrame->data[1], currentFrame->data[2],
+                          layout->chromaWidth, layout->chromaHeight,
+                          layout->uPitch, layout->vPitch);
+  bgfx::updateTexture2D(videoTextureUV, 0, 0, 0, 0, layout->chromaWidth,
+                        layout->chromaHeight, uv, UINT16_MAX);
+  softwareColorRows = video::videoColorRows(
+      currentFrame->colorspace, currentFrame->color_range == AVCOL_RANGE_JPEG);
 
   lastFramePTS = frameTime;
   hasVideoFrame = true;
@@ -575,39 +617,29 @@ bool VideoPlayer::renderFullscreen(
   if (!isPlaying) {
     return false;
   }
-  const auto program = brightness
-      ? (presentingHardwareFrame ? tintedNativeFullscreenProgram : tintedFullscreenProgram)
-      : (presentingHardwareFrame ? nativeFullscreenProgram : fullscreenProgram);
+  const auto program = brightness ? tintedFullscreenProgram : fullscreenProgram;
+  const auto y = presentingHardwareFrame ? hardwareTextures.planes[0] : videoTextureY;
+  const auto uv = presentingHardwareFrame ? hardwareTextures.planes[1] : videoTextureUV;
   if (!bgfx::isValid(program) || (brightness && !bgfx::isValid(fullscreenTint)) ||
       !std::isfinite(viewWidth) || !std::isfinite(viewHeight) ||
       viewWidth <= 0.0F || viewHeight <= 0.0F ||
       !bgfx::isValid(s_texY) || !bgfx::isValid(s_texU) ||
-      (presentingHardwareFrame
-          ? (!bgfx::isValid(hardwareTextures.planes[0]) ||
-             !bgfx::isValid(hardwareTextures.planes[1]) ||
-             !std::all_of(videoColorUniforms.begin(), videoColorUniforms.end(),
-                          [](auto handle) { return bgfx::isValid(handle); }))
-          : (!bgfx::isValid(s_texV) || !bgfx::isValid(videoTextureY) ||
-             !bgfx::isValid(videoTextureU) || !bgfx::isValid(videoTextureV)))) {
+      !bgfx::isValid(y) || !bgfx::isValid(uv) ||
+      !std::all_of(videoColorUniforms.begin(), videoColorUniforms.end(),
+                   [](auto handle) { return bgfx::isValid(handle); })) {
     return false;
   }
 
-  if (!rendering::bindTexturedQuad(
-          {viewX, viewY, viewX + viewWidth, viewY + viewHeight})) {
+  if (!bindVideoQuad({viewX, viewY, viewX + viewWidth, viewY + viewHeight}, display)) {
     return false;
   }
   bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                  BGFX_STATE_BLEND_ALPHA);
-  if (presentingHardwareFrame) {
-    bgfx::setTexture(0, s_texY, hardwareTextures.planes[0]);
-    bgfx::setTexture(1, s_texU, hardwareTextures.planes[1]);
-    for (size_t row = 0; row < 3; ++row)
-      bgfx::setUniform(videoColorUniforms[row], hardwareTextures.colorRows[row].data());
-  } else {
-    bgfx::setTexture(0, s_texY, videoTextureY);
-    bgfx::setTexture(1, s_texU, videoTextureU);
-    bgfx::setTexture(2, s_texV, videoTextureV);
-  }
+  bgfx::setTexture(0, s_texY, y);
+  bgfx::setTexture(1, s_texU, uv);
+  const auto &rows = presentingHardwareFrame ? hardwareTextures.colorRows : softwareColorRows;
+  for (size_t row = 0; row < 3; ++row)
+    bgfx::setUniform(videoColorUniforms[row], rows[row].data());
 
   if (brightness) {
     const float tint[4] = {*brightness, *brightness, *brightness, 1.0F};
@@ -641,30 +673,24 @@ VideoPlayer::prepareEmbeddedSubmission(
     const video::EmbeddedYuvQuadLayout &quad, std::uint64_t state,
     std::optional<rendering::DrawableScissor> scissor) const {
   std::lock_guard<std::mutex> frameLock(videoFrameMutex);
-  if (presentingHardwareFrame) {
-    if (!hasVideoFrame || !isPlaying || !bgfx::isValid(nativeEmbeddedProgram) ||
-        !bgfx::isValid(hardwareTextures.planes[0]) || !bgfx::isValid(hardwareTextures.planes[1]))
-      return std::nullopt;
-    return PreparedEmbeddedSubmission{
-        .quad = quad, .state = state, .scissor = scissor,
-        .program = nativeEmbeddedProgram,
-        .textures = {hardwareTextures.planes[0], hardwareTextures.planes[1], BGFX_INVALID_HANDLE},
-        .samplers = {s_texY, s_texU, s_texV},
-        .colorRows = hardwareTextures.colorRows};
-  }
+  const auto y = presentingHardwareFrame ? hardwareTextures.planes[0] : videoTextureY;
+  const auto uv = presentingHardwareFrame ? hardwareTextures.planes[1] : videoTextureUV;
   if (!hasVideoFrame || !isPlaying || !bgfx::isValid(embeddedProgram) ||
-      !bgfx::isValid(videoTextureY) || !bgfx::isValid(videoTextureU) ||
-      !bgfx::isValid(videoTextureV) || !bgfx::isValid(s_texY) ||
-      !bgfx::isValid(s_texU) || !bgfx::isValid(s_texV)) {
-    return std::nullopt;
-  }
+      !bgfx::isValid(y) || !bgfx::isValid(uv) ||
+      !bgfx::isValid(s_texY) || !bgfx::isValid(s_texU) ||
+      !std::all_of(videoColorUniforms.begin(), videoColorUniforms.end(),
+                   [](auto handle) { return bgfx::isValid(handle); })) return std::nullopt;
+  auto oriented = quad;
+  for (auto &vertex : oriented.vertices) display.sourceUv(vertex.u, vertex.v);
   return PreparedEmbeddedSubmission{
-      .quad = quad,
+      .quad = oriented,
       .state = state,
       .scissor = scissor,
       .program = embeddedProgram,
-      .textures = {videoTextureY, videoTextureU, videoTextureV},
-      .samplers = {s_texY, s_texU, s_texV}};
+      .textures = {y, uv},
+      .samplers = {s_texY, s_texU},
+      .colorRows = presentingHardwareFrame ? hardwareTextures.colorRows : softwareColorRows,
+      .nativeSurface = presentingHardwareFrame};
 }
 
 void VideoPlayer::commitPreparedEmbedded(
@@ -713,12 +739,8 @@ void VideoPlayer::submitPreparedEmbedded(
                    samplerFlags);
   bgfx::setTexture(1, submission.samplers[1], submission.textures[1],
                    samplerFlags);
-  if (submission.colorRows) {
-    for (size_t row = 0; row < 3; ++row)
-      bgfx::setUniform(videoColorUniforms[row], (*submission.colorRows)[row].data());
-  } else {
-    bgfx::setTexture(2, submission.samplers[2], submission.textures[2], samplerFlags);
-  }
+  for (size_t row = 0; row < 3; ++row)
+    bgfx::setUniform(videoColorUniforms[row], submission.colorRows[row].data());
   bgfx::submit(viewId, submission.program);
 }
 
@@ -810,44 +832,31 @@ bool VideoPlayer::updateVideoTexture(int width, int height) {
       bgfx::destroy(videoTextureY);
       videoTextureY = BGFX_INVALID_HANDLE;
     }
-    if (bgfx::isValid(videoTextureU)) {
-      bgfx::destroy(videoTextureU);
-      videoTextureU = BGFX_INVALID_HANDLE;
-    }
-    if (bgfx::isValid(videoTextureV)) {
-      bgfx::destroy(videoTextureV);
-      videoTextureV = BGFX_INVALID_HANDLE;
+    if (bgfx::isValid(videoTextureUV)) {
+      bgfx::destroy(videoTextureUV);
+      videoTextureUV = BGFX_INVALID_HANDLE;
     }
 
     videoFrameWidth = layout->width;
     videoFrameHeight = layout->height;
 
-    // Create textures for Y, U, and V planes
+    // Create textures for Y and interleaved UV planes
     videoTextureY = bgfx::createTexture2D(
         layout->width, layout->height, false, 1,
         bgfx::TextureFormat::R8, BGFX_TEXTURE_NONE | BGFX_SAMPLER_NONE);
 
-    videoTextureU = bgfx::createTexture2D(
+    videoTextureUV = bgfx::createTexture2D(
         layout->chromaWidth, layout->chromaHeight, false, 1,
-        bgfx::TextureFormat::R8, BGFX_TEXTURE_NONE | BGFX_SAMPLER_NONE);
-
-    videoTextureV = bgfx::createTexture2D(
-        layout->chromaWidth, layout->chromaHeight, false, 1,
-        bgfx::TextureFormat::R8, BGFX_TEXTURE_NONE | BGFX_SAMPLER_NONE);
-    if (!bgfx::isValid(videoTextureY) || !bgfx::isValid(videoTextureU) ||
-        !bgfx::isValid(videoTextureV)) {
+        bgfx::TextureFormat::RG8, BGFX_TEXTURE_NONE | BGFX_SAMPLER_NONE);
+    if (!bgfx::isValid(videoTextureY) || !bgfx::isValid(videoTextureUV)) {
       if (bgfx::isValid(videoTextureY)) {
         bgfx::destroy(videoTextureY);
       }
-      if (bgfx::isValid(videoTextureU)) {
-        bgfx::destroy(videoTextureU);
-      }
-      if (bgfx::isValid(videoTextureV)) {
-        bgfx::destroy(videoTextureV);
+      if (bgfx::isValid(videoTextureUV)) {
+        bgfx::destroy(videoTextureUV);
       }
       videoTextureY = BGFX_INVALID_HANDLE;
-      videoTextureU = BGFX_INVALID_HANDLE;
-      videoTextureV = BGFX_INVALID_HANDLE;
+      videoTextureUV = BGFX_INVALID_HANDLE;
       videoFrameWidth = 0;
       videoFrameHeight = 0;
       return false;
@@ -880,7 +889,7 @@ void VideoPlayer::seek(int64_t micro) {
     return;
   }
   avcodec_flush_buffers(codecContext);
-  seekPositionSeconds = static_cast<double>(micro) / 1000000.0;
+  seekPositionMicros = micro;
 
   {
     std::lock_guard<std::mutex> lock(bufferMutex);
@@ -989,6 +998,23 @@ void VideoPlayer::predecodeFrames() {
         recycleFrame(targetFrame);
         return;
       }
+      // sws_scale writes pixels, not frame metadata. Explicitly configure
+      // both ends even when a recycled context previously carried other tags.
+      const auto space = decodedFrame->colorspace;
+      const auto matrix = space == AVCOL_SPC_BT709 ? SWS_CS_ITU709
+          : space == AVCOL_SPC_BT2020_NCL ? SWS_CS_BT2020 : SWS_CS_ITU601;
+      const auto *coefficients = sws_getCoefficients(matrix);
+      const auto *description = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(decodedFrame->format));
+      const bool rgb = description && (description->flags & AV_PIX_FMT_FLAG_RGB);
+      const bool fullRange = !rgb && decodedFrame->color_range == AVCOL_RANGE_JPEG;
+      if (sws_setColorspaceDetails(swsContext, coefficients, rgb || fullRange,
+                                   coefficients, fullRange, 0, 1 << 16, 1 << 16) < 0) {
+        SDL_Log("Could not configure video color conversion");
+        recycleFrame(targetFrame);
+        return;
+      }
+      targetFrame->colorspace = space;
+      targetFrame->color_range = fullRange ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
       if (sws_scale(swsContext, decodedFrame->data, decodedFrame->linesize, 0,
                     decodedFrame->height, targetFrame->data,
                     targetFrame->linesize) <= 0) {
@@ -1006,7 +1032,7 @@ void VideoPlayer::predecodeFrames() {
       // Round down: a fraction of a stream tick in the future can also stall
       // an export whose microsecond clock is held at the seek target.
       const auto seekTimestamp = startPTS + av_rescale_q_rnd(
-          static_cast<int64_t>(std::llround(seekPositionSeconds * AV_TIME_BASE)),
+          seekPositionMicros,
           {1, AV_TIME_BASE}, formatContext->streams[videoStreamIndex]->time_base,
           AV_ROUND_DOWN);
       targetFrame->pts = std::min(timestamp, seekTimestamp);
@@ -1102,16 +1128,16 @@ void VideoPlayer::predecodeFrames() {
           decodeState.onReceive(video::VideoReceiveResult::Frame);
           const auto timestamp = decodedFrame->best_effort_timestamp != AV_NOPTS_VALUE
               ? decodedFrame->best_effort_timestamp : decodedFrame->pts;
-          const double frameTime = timestamp == AV_NOPTS_VALUE ? seekPositionSeconds
-              : (timestamp - startPTS) *
-                    av_q2d(formatContext->streams[videoStreamIndex]->time_base);
-          if (frameTime < seekPositionSeconds) {
+          const auto frameTime = timestamp == AV_NOPTS_VALUE ? seekPositionMicros
+              : av_rescale_q(timestamp - startPTS,
+                             formatContext->streams[videoStreamIndex]->time_base, {1, AV_TIME_BASE});
+          if (frameTime < seekPositionMicros) {
             // Retain only the latest predecessor, without converting or filling
             // the output queue. Sparse/VFR intervals can be much longer than
             // 100 ms, and a frozen export clock cannot wait for a future image.
             av_frame_unref(seekPrerollFrame);
             av_frame_move_ref(seekPrerollFrame, decodedFrame);
-          } else if (frameTime > seekPositionSeconds && seekPrerollFrame->format != AV_PIX_FMT_NONE) {
+          } else if (frameTime > seekPositionMicros && seekPrerollFrame->format != AV_PIX_FMT_NONE) {
             std::swap(decodedFrame, seekPrerollFrame);
             queueDecodedFrame();
             av_frame_unref(decodedFrame);
@@ -1223,7 +1249,7 @@ bool VideoPlayer::restartSoftwareDecoder() {
   codecContext = replacement;
   hardwareDecoderConfigured = false;
   softwareFallbackRequested = false;
-  seekPositionSeconds = static_cast<double>(position) / 1000000.0;
+  seekPositionMicros = position;
   decodeGeneration.fetch_add(1, std::memory_order_release);
   isEOF = false;
   predecodingActive = true;

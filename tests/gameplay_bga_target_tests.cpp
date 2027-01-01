@@ -1547,7 +1547,7 @@ void testNativeVideoPlaybackSelectsSurfaceRendering() {
   require(submission.has_value(), "native BGA decoder presents a frame");
   const auto nativeProgram = rendering::ShaderManager::getInstance().getProgram(
       "vs_skin_yuvrgb.bin", "fs_skin_video_nv12.bin");
-  require(submission->program.idx == nativeProgram.idx,
+  require(submission->nativeSurface && submission->program.idx == nativeProgram.idx,
           "H264 playback samples native decoder surfaces instead of CPU-uploaded YUV planes");
   const auto nativeIdentity = player.contentIdentity();
   for (int repeat = 0; repeat < 8; ++repeat) player.update();
@@ -1627,9 +1627,7 @@ void testNativeVideoPlaybackSelectsSurfaceRendering() {
     submission = player.prepareEmbeddedSubmission(*quad, BGFX_STATE_WRITE_RGB);
     if (!submission) std::this_thread::yield();
   }
-  const auto softwareProgram = rendering::ShaderManager::getInstance().getProgram(
-      "vs_skin_yuvrgb.bin", "fs_skin_yuvrgb.bin");
-  require(submission && submission->program.idx == softwareProgram.idx,
+  require(submission && !submission->nativeSurface && submission->program.idx == nativeProgram.idx,
           "failed native surface import resumes software playback at the current clock");
   const auto softwareIdentity = player.contentIdentity();
   for (int repeat = 0; repeat < 8; ++repeat) player.update();

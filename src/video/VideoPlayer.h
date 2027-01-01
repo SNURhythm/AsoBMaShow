@@ -10,6 +10,7 @@
 #include <optional>
 #include <vector>
 #include "VideoFrameLayout.h"
+#include "VideoPresentation.h"
 #include "VideoMemoryBudget.h"
 #include "HardwareVideoFrame.h"
 #include "../utils/Stopwatch.h"
@@ -30,14 +31,10 @@ struct VideoRenderResources {
   VideoRenderResources();
   bgfx::UniformHandle s_texY = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_texU = BGFX_INVALID_HANDLE;
-  bgfx::UniformHandle s_texV = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle fullscreenProgram = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle tintedFullscreenProgram = BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle tintedNativeFullscreenProgram = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle fullscreenTint = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle embeddedProgram = BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle nativeFullscreenProgram = BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle nativeEmbeddedProgram = BGFX_INVALID_HANDLE;
   std::array<bgfx::UniformHandle, 3> videoColorUniforms{
       bgfx::UniformHandle{bgfx::kInvalidHandle},
       bgfx::UniformHandle{bgfx::kInvalidHandle},
@@ -66,17 +63,16 @@ public:
     std::uint64_t state = 0;
     std::optional<rendering::DrawableScissor> scissor;
     bgfx::ProgramHandle program = BGFX_INVALID_HANDLE;
-    std::array<bgfx::TextureHandle, 3> textures{
-        bgfx::TextureHandle{bgfx::kInvalidHandle},
+    std::array<bgfx::TextureHandle, 2> textures{
         bgfx::TextureHandle{bgfx::kInvalidHandle},
         bgfx::TextureHandle{bgfx::kInvalidHandle}};
-    std::array<bgfx::UniformHandle, 3> samplers{
-        bgfx::UniformHandle{bgfx::kInvalidHandle},
+    std::array<bgfx::UniformHandle, 2> samplers{
         bgfx::UniformHandle{bgfx::kInvalidHandle},
         bgfx::UniformHandle{bgfx::kInvalidHandle}};
     bgfx::TransientVertexBuffer vertexBuffer{};
     bgfx::TransientIndexBuffer indexBuffer{};
-    std::optional<std::array<std::array<float, 4>, 3>> colorRows;
+    video::VideoColorRows colorRows{};
+    bool nativeSurface = false;
   };
 
   struct LoadLimits {
@@ -132,6 +128,8 @@ public:
   long long getDurationMicros() const;
   int getFrameWidth() const { return videoFrameWidth; }
   int getFrameHeight() const { return videoFrameHeight; }
+  int getDisplayWidth() const { return display.width; }
+  int getDisplayHeight() const { return display.height; }
   std::size_t getReservedDecodedBytes() const noexcept {
     return reservedDecodedBytes;
   }
@@ -167,7 +165,7 @@ private:
 
   long long startTime;       // Start time for playback
   double lastFramePTS = 0.0; // Last decoded frame's PTS for synchronization
-  double seekPositionSeconds = 0.0; // Protected by videoMutex.
+  std::int64_t seekPositionMicros = 0; // Protected by videoMutex.
 
   std::mutex eofMutex;
   std::condition_variable eofCV; // Condition variable for eof signaling
@@ -181,6 +179,7 @@ private:
   bool restartSoftwareDecoder();
   mutable std::mutex videoFrameMutex;
 
+  video::DisplayGeometry display;
   int videoFrameWidth;
   int videoFrameHeight;
   bool hasVideoFrame;
@@ -198,8 +197,8 @@ private:
   int64_t startPTS = 0;
   unsigned int getPrecisePosition();
   bgfx::TextureHandle videoTextureY = BGFX_INVALID_HANDLE;
-  bgfx::TextureHandle videoTextureU = BGFX_INVALID_HANDLE;
-  bgfx::TextureHandle videoTextureV = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle videoTextureUV = BGFX_INVALID_HANDLE;
+  video::VideoColorRows softwareColorRows{};
 
   std::vector<AVFrame *> recyclePool;
   std::mutex recycleMutex;

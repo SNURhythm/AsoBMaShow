@@ -2,6 +2,7 @@
 #include "rendering/ShaderManager.h"
 #include "rendering/UniformCache.h"
 #include "visual_catch_up_video_fixture.h"
+#include "StorageVideoTestSupport.h"
 
 #include <filesystem>
 #include <future>
@@ -471,6 +472,76 @@ void testTimelineEdges(const std::filesystem::path &clip) {
   std::cout << "timeline edges: zero/single, missing/image, shared ID, backward/rapid, eager readiness\n";
 }
 
+void testSoftwareColorAndDisplayGeometry() {
+  std::array<std::uint8_t, 8> packed{};
+  const std::uint8_t u[]{1, 2, 90, 3, 4, 91}, v[]{5, 6, 92, 93, 7, 8, 94, 95};
+  video::interleaveChroma(packed.data(), u, v, 2, 2, 3, 4);
+  require(packed == std::array<std::uint8_t, 8>{1, 5, 2, 6, 3, 7, 4, 8},
+          "upload preserves each chroma sample, excluding independent row padding");
+  storage_test::TempDirectory temp;
+  for (const bool full : {false, true}) {
+    for (const int angle : {0, 90, 180, 270}) {
+      const auto path = temp.root / "oriented.mp4";
+      storage_test::VideoFixture source;
+      source.h264 = true;
+      source.timestamps = {0, 1, 2};
+      source.colorSpace = full ? AVCOL_SPC_BT470BG : AVCOL_SPC_BT709;
+      source.colorRange = full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+      source.sampleAspectRatio = full ? AVRational{1, 1} : AVRational{4, 3};
+      source.rotation = angle;
+      storage_test::makeVideo(path, source);
+      Stopwatch stopwatch;
+      Jukebox jukebox(&stopwatch, std::make_unique<TestFactory>());
+      fixture::Session session(false);
+      bms_parser::Chart chart;
+      chart.Meta.Folder = temp.root;
+      chart.ReferencedBmpTable.emplace(1, path.filename().string());
+      appendEvent(chart, 0, 1, -1);
+      std::atomic_bool cancelled = false;
+      require(jukebox.loadVisuals(chart, cancelled), "oriented software movie loads");
+      jukebox.seekVisualsToSongTime(0);
+      const auto *owner = seekEvents().at(0).player;
+      require(owner->getFrameWidth() == 160 && owner->getFrameHeight() == 120,
+              "display metadata cannot change the decoded pixel allocation");
+      std::optional<VideoPlayer::PreparedEmbeddedSubmission> submission;
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+      while (!submission && std::chrono::steady_clock::now() < deadline) {
+        jukebox.render();
+        submission = owner->prepareEmbeddedSubmission({}, 0);
+        bgfx::frame();
+        if (!submission) std::this_thread::yield();
+      }
+      require(submission && !submission->nativeSurface, "software output ready");
+      const auto frame = jukebox.prepareVisualFrameAt(1, 0, {});
+      const int w = full ? 4 : 16, h = full ? 3 : 9;
+      const bool swapped = angle % 180 != 0;
+      require(frame.base && frame.base->sourceWidth * (swapped ? w : h) ==
+                               frame.base->sourceHeight * (swapped ? h : w),
+              "BGA layout uses the oriented display ratio");
+      jukebox.finalizePrepared(frame);
+      const auto &topLeft = submission->quad.vertices.front();
+      require(topLeft.u == (angle >= 180 ? 1.0F : 0.0F) &&
+                  topLeft.v == (angle == 90 || angle == 180 ? 1.0F : 0.0F),
+              "texture coordinates compensate the display matrix once");
+      const auto &rows = submission->colorRows;
+      for (const auto &row : rows) {
+        const auto neutral = [&](float y) {
+          return row[0] * y + (row[1] + row[2]) * 128.0F + row[3] * 255.0F;
+        };
+        require(std::abs(neutral(full ? 0 : 16)) < 0.01F &&
+                std::abs(neutral(full ? 255 : 235) - 255.0F) < 0.01F &&
+                std::abs(neutral(full ? 127.5F : 125.5F) - 127.5F) < 0.01F,
+                "software black, white and neutral gray follow the decoded range");
+      }
+      const auto red = [&](float y, float cr) {
+        return rows[0][0] * y + rows[0][2] * cr + rows[0][3] * 255.0F;
+      };
+      require(std::abs(red(full ? 76 : 63, full ? 255 : 240) - 255.0F) < 2.0F,
+              "saturated red follows the BT.601 or BT.709 coefficients");
+    }
+  }
+}
+
 void testMissAndExternalClock(const std::filesystem::path &clip) {
   for (const bool shared : {false, true}) {
     Stopwatch stopwatch;
@@ -752,6 +823,7 @@ int main(int argc, char **argv) {
     testAdmissionRecheckedUnderVideoMutex(argv[1]);
     testTimelineEdges(argv[1]);
     testMissAndExternalClock(argv[1]);
+    testSoftwareColorAndDisplayGeometry();
     testEofAndShutdown(argv[1]);
   } catch (const std::exception &error) {
     std::cerr << "visual_catch_up_tests: " << error.what() << '\n';
