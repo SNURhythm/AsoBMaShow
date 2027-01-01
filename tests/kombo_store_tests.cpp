@@ -174,6 +174,7 @@ int main() {
     try { (void)load(db); } catch (const std::exception &) { rejected = true; }
     CHECK(rejected);
   }
+  auto history = legacy;
   auto versionThree = legacy;
   versionThree["version"] = 3;
   const auto removeScoreFilter = [](auto &assignment) {
@@ -434,6 +435,31 @@ int main() {
   savedPlay.chart = "partial-one";
   recordSavedPlay(db, chartPath, savedPlay, "", "2023-11-14 22:15:20", 1);
   CHECK(load(db).days.at(importedDay).points == 2);
+  // A v6 document with multiple dates is split only after successful validation.
+  history["configurations"][0][0] = importedDay - 1;
+  auto archivedDay = history["days"][0];
+  archivedDay[0] = importedDay - 1;
+  auto activeDay = archivedDay;
+  activeDay[0] = importedDay;
+  history["days"] = nlohmann::json::array({archivedDay, activeDay});
+  replaceBody(history);
+  CHECK(load(db).days.size() == 2);
+  CHECK(sqlite3_exec(db, "CREATE TRIGGER interrupt_header BEFORE UPDATE ON kombo_state "
+      "BEGIN SELECT RAISE(ABORT,'interrupted'); END", nullptr, nullptr, nullptr) == SQLITE_OK);
+  bool interrupted = false;
+  try { recordSavedPlay(db, chartPath, savedPlay, "", "2023-11-14 22:15:20", 1); }
+  catch (const std::exception &) { interrupted = true; }
+  CHECK(interrupted && load(db).days.at(importedDay - 1).points == archivedDay[1]["points"]);
+  CHECK(sqlite3_exec(db, "DROP TRIGGER interrupt_header", nullptr, nullptr, nullptr) == SQLITE_OK);
+  recordSavedPlay(db, chartPath, savedPlay, "", "2023-11-14 22:15:20", 1);
+  const auto protect = "CREATE TRIGGER protect_archive BEFORE UPDATE ON kombo_days WHEN OLD.id=" +
+      std::to_string(importedDay - 1) + " BEGIN SELECT RAISE(ABORT,'old day rewritten'); END";
+  CHECK(sqlite3_exec(db, protect.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+  recordSavedPlay(db, chartPath, savedPlay, "", "2023-11-14 22:16:20", 1);
+  const auto reloaded = load(db);
+  CHECK(reloaded.days.size() == 2 && reloaded.days.at(importedDay - 1).points == archivedDay[1]["points"]);
+  CHECK(reloaded.days.at(importedDay - 1).assignments.front().usedCharts ==
+        earned.days.begin()->second.assignments.front().usedCharts);
   std::filesystem::remove(chartPath);
 
   // Unsupported or damaged state must be reported, never silently replaced.

@@ -43,8 +43,11 @@ void require(bool condition, sqlite3 *db) {
 void execute(sqlite3 *db, const char *sql) {
   require(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK, db);
 }
-}
-State load(sqlite3 *db) {
+
+// A delayed play can return a freeze and move it to another day. Only that
+// flag can change outside the played day, so those ledgers need not be decoded.
+using UnloadedDays = std::map<DayId, bool>;
+State readState(sqlite3 *db, std::optional<DayId> playDay, UnloadedDays &unloaded) {
   SqliteStatementHandle exists;
   require(prepareSqliteStatement(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kombo_state'", exists) == SQLITE_OK, db);
   const int existence = sqlite3_step(exists);
@@ -128,6 +131,43 @@ State load(sqlite3 *db) {
     }
   }
   auto state = json.get<State>();
+  if (json.contains("dayCount")) {
+    if (version != 6 || !state.days.empty() || !json.at("dayCount").is_number_unsigned() ||
+        json.at("dayCount").get<std::uint64_t>() < 2)
+      throw std::runtime_error("Invalid Kombo day index.");
+    SqliteStatementHandle rows;
+    require(prepareSqliteStatement(db,
+        "SELECT id,played,frozen,points,daily_goal,weekly_goal,monthly_goal,"
+        "CASE WHEN ?1 IS NULL OR id=?1 THEN ledger END FROM kombo_days ORDER BY id",
+        rows) == SQLITE_OK, db);
+    if (playDay) require(sqlite3_bind_int(rows, 1, *playDay) == SQLITE_OK, db);
+    int rc = 0;
+    while ((rc = sqlite3_step(rows)) == SQLITE_ROW) {
+      for (int i = 0; i < 7; ++i) {
+        if (sqlite3_column_type(rows, i) != SQLITE_INTEGER ||
+            (i != 3 && sqlite3_column_int64(rows, i) != sqlite3_column_int(rows, i)))
+          throw std::runtime_error("Invalid Kombo day values.");
+      }
+      const auto id = sqlite3_column_int(rows, 0);
+      auto &day = state.days[id];
+      day.played = sqlite3_column_int(rows, 1) != 0;
+      day.frozen = sqlite3_column_int(rows, 2) != 0;
+      day.points = sqlite3_column_int64(rows, 3);
+      day.config.dailyGoal = sqlite3_column_int(rows, 4);
+      day.config.weeklyGoal = sqlite3_column_int(rows, 5);
+      day.config.monthlyGoal = sqlite3_column_int(rows, 6);
+      if (playDay && *playDay != id) {
+        unloaded.emplace(id, day.frozen);
+      } else {
+        const auto ledger = nlohmann::json::parse(sqliteColumnTextView(rows, 7));
+        ledger.at("assignments").get_to(day.config.assignments);
+        ledger.at("progress").get_to(day.assignments);
+      }
+    }
+    require(rc == SQLITE_DONE, db);
+    if (state.days.size() != json.at("dayCount").get<std::uint64_t>())
+      throw std::runtime_error("Incomplete Kombo history.");
+  }
   normalizeLamps(state);
   if (state.savings < 0 || state.freezes < 0 || state.bestKombo < 0 || state.freezePurchases < 0)
     throw std::runtime_error("Invalid kombo balances.");
@@ -135,14 +175,15 @@ State load(sqlite3 *db) {
     if (auto error = validate(config); !error.empty()) throw std::runtime_error(error);
   for (const auto &[id, day] : state.days) {
     if (auto error = validate(day.config); !error.empty()) throw std::runtime_error(error);
-    if (day.points < 0 || (day.frozen && day.played) ||
+    if (day.points < 0 || (!day.played && day.points != 0) || (day.frozen && day.played) ||
         day.assignments.size() != day.config.assignments.size())
       throw std::runtime_error("Invalid daily kombo progress.");
+    if (unloaded.contains(id)) continue;
     std::int64_t earned = 0;
     for (std::size_t i = 0; i < day.assignments.size(); ++i) {
       const auto &progress = day.assignments[i];
       const auto &base = day.config.assignments[i];
-      Config active = day.config;
+      Config active;
       active.assignments = {progress.requirement};
       if (auto error = validate(active); !error.empty()) throw std::runtime_error(error);
       active.assignments = {progress.originalRequirement};
@@ -172,7 +213,7 @@ State load(sqlite3 *db) {
         throw std::runtime_error("Counted chart is missing its daily eligibility.");
       earned += progress.earnedPoints;
     }
-    if (earned != day.points || (!day.played && day.points != 0))
+    if (earned != day.points)
       throw std::runtime_error("Daily points do not match completed assignments.");
   }
   if (version < 6) {
@@ -192,34 +233,89 @@ State load(sqlite3 *db) {
   }
   return state;
 }
-void save(sqlite3 *db, const State &state) {
+void writeState(sqlite3 *db, State &state, const UnloadedDays &unloaded) {
+  std::string error;
+  SqliteTransactionHandle tx(db, "SAVEPOINT kombo_write", error, "RELEASE kombo_write",
+                             "ROLLBACK TO kombo_write; RELEASE kombo_write");
+  if (!tx.active()) throw std::runtime_error(error);
   execute(db, "CREATE TABLE IF NOT EXISTS kombo_state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)");
+  execute(db, "CREATE TABLE IF NOT EXISTS kombo_days (id INTEGER PRIMARY KEY,"
+              "played INTEGER NOT NULL CHECK(played IN(0,1)),frozen INTEGER NOT NULL CHECK(frozen IN(0,1)),"
+              "points INTEGER NOT NULL,daily_goal INTEGER NOT NULL,weekly_goal INTEGER NOT NULL,"
+              "monthly_goal INTEGER NOT NULL,ledger TEXT NOT NULL)");
+  if (unloaded.empty()) execute(db, "DELETE FROM kombo_days");
+  normalizeLamps(state);
+  const auto count = state.days.size();
+  if (state.version == 6 && count > 1) {
+    SqliteStatementHandle put, freeze;
+    require(prepareSqliteStatement(db,
+        "INSERT INTO kombo_days(id,played,frozen,points,daily_goal,weekly_goal,monthly_goal,ledger) "
+        "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET played=excluded.played,"
+        "frozen=excluded.frozen,points=excluded.points,daily_goal=excluded.daily_goal,"
+        "weekly_goal=excluded.weekly_goal,monthly_goal=excluded.monthly_goal,ledger=excluded.ledger",
+        put) == SQLITE_OK, db);
+    require(prepareSqliteStatement(db, "UPDATE kombo_days SET frozen=? WHERE id=?", freeze) == SQLITE_OK, db);
+    for (const auto &[id, day] : state.days) {
+      if (const auto previous = unloaded.find(id); previous != unloaded.end()) {
+        if (previous->second != day.frozen)
+          require(sqlite3_reset(freeze) == SQLITE_OK &&
+                  sqlite3_bind_int(freeze, 1, day.frozen) == SQLITE_OK &&
+                  sqlite3_bind_int(freeze, 2, id) == SQLITE_OK &&
+                  sqlite3_step(freeze) == SQLITE_DONE && sqlite3_changes(db) == 1, db);
+        continue;
+      }
+      const nlohmann::json ledger{{"assignments", day.config.assignments},
+                                  {"progress", day.assignments}};
+      require(sqlite3_reset(put) == SQLITE_OK &&
+              sqlite3_bind_int(put, 1, id) == SQLITE_OK &&
+              sqlite3_bind_int(put, 2, day.played) == SQLITE_OK &&
+              sqlite3_bind_int(put, 3, day.frozen) == SQLITE_OK &&
+              sqlite3_bind_int64(put, 4, day.points) == SQLITE_OK &&
+              sqlite3_bind_int(put, 5, day.config.dailyGoal) == SQLITE_OK &&
+              sqlite3_bind_int(put, 6, day.config.weeklyGoal) == SQLITE_OK &&
+              sqlite3_bind_int(put, 7, day.config.monthlyGoal) == SQLITE_OK &&
+              bindSqliteText(put, 8, ledger.dump()) && sqlite3_step(put) == SQLITE_DONE &&
+              sqlite3_changes(db) == 1, db);
+    }
+    state.days.clear();
+  }
+  auto header = nlohmann::json(state);
+  if (state.version == 6 && count > 1) header["dayCount"] = count;
   SqliteStatementHandle query;
   require(prepareSqliteStatement(db, "INSERT INTO kombo_state(id,body) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body", query) == SQLITE_OK, db);
+  require(bindSqliteText(query, 1, header.dump()), db);
+  require(sqlite3_step(query) == SQLITE_DONE && sqlite3_changes(db) == 1, db);
+  if (!tx.commit(error)) throw std::runtime_error(error);
+}
+} // namespace
+State load(sqlite3 *db) {
+  UnloadedDays unused;
+  return readState(db, {}, unused);
+}
+void save(sqlite3 *db, const State &state) {
   auto canonical = state;
-  normalizeLamps(canonical);
-  require(bindSqliteText(query, 1, nlohmann::json(canonical).dump()), db);
-  require(sqlite3_step(query) == SQLITE_DONE, db);
+  writeState(db, canonical, {});
 }
 void recordSavedPlay(sqlite3 *db, const std::filesystem::path &chartPath,
                      Play play, const std::string &md5,
                      const std::string &createdAt, std::uint32_t randomChoice, PlayProgress *progress) {
   if (!play.manual) return;
-  auto state = load(db);
-  if (state.configurations.empty()) return;
   SqliteStatementHandle time;
   require(prepareSqliteStatement(db, "SELECT CAST(strftime('%s', ?1) AS INTEGER), strftime('%Y-%m-%d %H:%M:%f', ?1)", time) == SQLITE_OK, db);
   require(bindSqliteText(time, 1, createdAt), db);
   require(sqlite3_step(time) == SQLITE_ROW && sqlite3_column_type(time, 0) != SQLITE_NULL, db);
   play.day = localDay(sqlite3_column_int64(time, 0));
   play.createdAt = sqliteColumnString(time, 1);
+  UnloadedDays unloaded;
+  auto state = readState(db, play.day, unloaded);
+  if (state.configurations.empty()) return;
   if (play.day < state.configurations.begin()->first) return;
   advance(state, play.day);
   auto &day = state.days.at(play.day);
   if (std::all_of(day.assignments.begin(), day.assignments.end(),
                   [](const auto &p) { return isGoalsAssignment(p.requirement); })) {
     record(state, play, randomChoice, progress);
-    save(db, state);
+    writeState(db, state, unloaded);
     return;
   }
 
@@ -292,6 +388,6 @@ void recordSavedPlay(sqlite3 *db, const std::filesystem::path &chartPath,
     }
   }
   record(state, play, randomChoice, progress);
-  save(db, state);
+  writeState(db, state, unloaded);
 }
 } // namespace kombo
