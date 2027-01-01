@@ -27,6 +27,17 @@ struct LibraryOperations {
   std::string submittedUrl;
   int updatedId = 0, deletedId = 0, imports = 0;
   Gate *importGate = nullptr;
+  Gate *stopGate = nullptr;
+  bool stopSeen = false;
+  bool checkpoint(const std::function<bool()> &proceed) {
+    assert(proceed && proceed());
+    if (!stopGate) return true;
+    stopGate->entered.set_value();
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (proceed() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    stopSeen = !proceed();
+    return !stopSeen;
+  }
   std::thread::id applicationThread = std::this_thread::get_id();
   bool DeleteDifficultyTable(int id) { deletedId = id; return succeed; }
 };
@@ -46,16 +57,20 @@ struct LibraryRepository {
 struct DifficultyTableImporter {
   bool ImportFromUrl(LibrarySession &session, const std::string &url,
                      std::string *error,
-                     std::function<void(const DifficultyTableImportProgress &)> progress) {
+                     std::function<void(const DifficultyTableImportProgress &)> progress,
+                     const std::function<bool()> &proceed) {
     auto &operations = session.operations;
     ++operations.imports;
     operations.submittedUrl = url;
     progress({2, 3, "Downloading table"});
     if (operations.importGate) { operations.importGate->block(); }
+    if (!operations.checkpoint(proceed)) return false;
     *error = operations.error;
     return operations.succeed;
   }
-  bool UpdateFromSourceUrl(LibrarySession &session, int id, std::string *error) {
+  bool UpdateFromSourceUrl(LibrarySession &session, int id, std::string *error,
+                           const std::function<bool()> &proceed) {
+    if (!session.operations.checkpoint(proceed)) return false;
     session.operations.updatedId = id;
     *error = session.operations.error;
     return session.operations.succeed;
@@ -216,6 +231,24 @@ void testSceneImportProgressAndSuccessfulUrlCompletion() {
   assert(scene.modalRefreshes == refreshes && scene.tableReloads == 1);
   scene.hideDifficultyTableImportModal();
   assert(!scene.difficultyTableImportModalVisible);
+}
+
+void testSceneStopReachesBothImporterCheckpoints() {
+  for (const bool update : {false, true}) {
+    Gate gate;
+    LibraryOperations operations;
+    operations.stopGate = &gate;
+    SettingsScene scene(operations);
+    scene.input.text = scene.tableUrlText = "submitted-url";
+    if (update) scene.updateDifficultyTableFromSource(7);
+    else scene.addDifficultyTableFromUrl();
+    gate.wait();
+    scene.libraryTask.stopAndWait();
+    assert(operations.stopSeen && operations.updatedId == 0);
+    const auto pending = scene.libraryTask.takeUpdates();
+    assert(!pending.tableStatus && !pending.importProgress && !pending.reload);
+    assert(scene.tableReloads == 0 && scene.input.text == "submitted-url");
+  }
 }
 
 void testScenePreservesEditedUrlAndReportsDatabaseFailure() {

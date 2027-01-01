@@ -145,6 +145,7 @@ int main() {
   testStopJoinsUncancellableWorkAndDiscardsLateAndQueuedUpdates();
   testOwnerDestructionJoinsBeforeWorkCapturesAreReleased();
   testSceneImportProgressAndSuccessfulUrlCompletion();
+  testSceneStopReachesBothImporterCheckpoints();
   testScenePreservesEditedUrlAndReportsDatabaseFailure();
   testSceneTableUpdateDeletionConfirmationAndAbsentViews();
 }
