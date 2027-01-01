@@ -7,6 +7,7 @@
 #include "replay/ChartReplayConsumer.h"
 #include "ResultRecordSummary.h"
 #include "scene/ChartRecordActions.h"
+#include "tests/support/TestFlight166Fixture.h"
 
 
 namespace fs = std::filesystem;
@@ -66,7 +67,21 @@ static void observePms(ReplayRepository &repository, const ModernChartResultReco
             << " notes-ghost-sounds=1 changed-file-blocked=1";
 }
 
-static void observeCase(const fs::path &root, const Case &c) {
+static testflight166::Rows snapshotRows(const fs::path &path, int version) {
+  sqlite3 *db = nullptr;
+  const int rc = sqlite3_open_v2(path.string().c_str(), &db, SQLITE_OPEN_READONLY, nullptr);
+  SqliteConnectionHandle connection(db);
+  require(rc == SQLITE_OK, "Cannot open synthetic profile for inspection");
+  require(testflight166::strings(db, "PRAGMA user_version") ==
+              std::vector<std::string>{std::to_string(version)}, "Wrong profile schema");
+  require(testflight166::strings(db, "PRAGMA integrity_check") ==
+              std::vector<std::string>{"ok"} &&
+              testflight166::strings(db, "PRAGMA foreign_key_check").empty(),
+          "Synthetic profile failed the database integrity checks");
+  return testflight166::snapshot(db);
+}
+
+static void observeCase(const fs::path &root, const Case &c, bool upgrade) {
   const auto historical = readJson(root / (std::string(c.name) + ".json"));
   const auto saved = resultFromJson(historical["saved"]);
   const auto path = root / "charts" / c.chart;
@@ -80,7 +95,8 @@ static void observeCase(const fs::path &root, const Case &c) {
   require(decoded.chart.has_value(), decoded.diagnostic);
   const auto &doc = *decoded.chart;
   // The archived harness reuses one synthetic attempt ID across cases.
-  const auto directory = fs::current_path() / c.name;
+  const auto directory = fs::current_path() /
+                         (std::string(c.name) + (upgrade ? "-release166" : "-current"));
   require(fs::create_directory(directory), "Non-empty case directory");
   ReplayRepository repository(directory / "replay.db");
   require(repository.EnsureSchema(), "Cannot initialize temporary DB");
@@ -105,7 +121,30 @@ static void observeCase(const fs::path &root, const Case &c) {
   require(staged.status == ModernChartStageStatus::Staged, staged.diagnostic);
   auto before = repository.LoadModernChartResultByAttempt(saved.attemptId);
   require(before.record.has_value(), "Cannot read staged facts");
-  require(before.record->result.resultFingerprint == saved.resultFingerprint, "Saved facts changed");
+  // The archived fixture has no local SQLite row ID. Once assigned, compare
+  // that ID and every field for the rest of the experiment.
+  auto stored = saved;
+  stored.resultId = before.record->result.resultId;
+  require(saved.resultId == 0 && stored.resultId > 0 &&
+          before.record->result == stored, "Staging changed saved result fields");
+  if (upgrade) {
+    // Move only the synthetic rows into the pinned release DDL. Keep the
+    // original historical BRD, then exercise the actual upgrade and reader.
+    repository.Shutdown();
+    const auto database = directory / "replay.db";
+    testflight166::install(database, "replays.sql");
+    const auto previous = snapshotRows(database, 19);
+    require(repository.EnsureSchema(), "Cannot migrate the release schema");
+    repository.Shutdown();
+    const auto migrated = snapshotRows(database, ReplayRepository::kCurrentSchemaVersion);
+    testflight166::preserved(previous, migrated);
+    require(repository.EnsureSchema(), "Cannot reopen the migrated profile");
+    const auto restored = repository.LoadModernChartResultByAttempt(saved.attemptId);
+    require(before.record == restored.record, "Migration changed the saved record or reference");
+    before = restored;
+    require(snapshotRows(database, ReplayRepository::kCurrentSchemaVersion) == migrated,
+            "Reopening a migrated profile changed stored facts");
+  }
   std::atomic_bool cancelled{false};
   const auto consumer = makeRuntimeChartReplayConsumer(repository);
   auto watch = consumer.load(*before.record, path, cancelled);
@@ -115,7 +154,12 @@ static void observeCase(const fs::path &root, const Case &c) {
   const auto judged = ReplayPlaybackMaterializer::materializeForConsumers(doc, saved, *watch.chart);
   require(judged.playable() && judged.consumerIdentityCompatible &&
           watch.replayData->staleResult == !judged.matched(), "Inconsistent Watch comparison");
-  std::cout << c.name << " key=" << watch.chart->Meta.KeyMode;
+  const std::string_view name(c.name);
+  const bool expectedDrift = name == "orphan" || name == "detached_head" ||
+                             name == "detached_tail";
+  require(watch.replayData->staleResult == expectedDrift, "Unexpected judgement difference");
+  std::cout << (upgrade ? "release166 " : "current ") << c.name
+            << " key=" << watch.chart->Meta.KeyMode;
   auto summary = makeModernChartResultRecord(*before.record, watch.replayState(),
                                                ir::IrRecordState::Hidden);
   require(summary.score == saved.score.score && summary.maxScore == saved.score.maxScore,
@@ -133,8 +177,7 @@ static void observeCase(const fs::path &root, const Case &c) {
     const auto graph = recall.completion->gameplayGraph();
     require(!graph.chart && !graph.dynamic, "changed graph displayed against historical note count");
   }
-  require(view.result.resultFingerprint == saved.resultFingerprint,
-          "Recall substituted a newly judged fingerprint");
+  require(view.result == stored, "Recall changed the saved result or its local row ID");
   if (path.extension() == ".pms")
     observePms(repository, *before.record, path, directory, historical);
   // Only move our installed copy. Never touch the checked-in evidence.
@@ -145,7 +188,7 @@ static void observeCase(const fs::path &root, const Case &c) {
   auto withoutFile = chart_records::prepareChartResult(repository, selected, saved.attemptId, cancelled);
   require(withoutFile.completion && withoutFile.completion->view.state.getScore() == saved.score.score,
           "result not available without BRD: " + withoutFile.diagnostic);
-  require(withoutFile.completion->view.result.resultFingerprint == saved.resultFingerprint &&
+  require(withoutFile.completion->view.result == stored &&
           withoutFile.completion->view.state.gaugeRules().totalNotes == meta.TotalNotes,
           "Missing attachment changed the denominator or result");
   require(!absent.ready() && absent.replayState() == ReplayState::Missing, "Missing file became playable");
@@ -183,12 +226,34 @@ static void observeCase(const fs::path &root, const Case &c) {
     require(snapshot.at(field) == expected.at(field), std::string("DB-only mismatch: ") + field);
   std::cout << " db-only-facts=1 gauge-samples=" << snapshot.at("gaugeHistory").size()
             << " no-chart-recall=0 no-brd-actions=0";
+  // A same-length damaged copy must disable Watch without erasing the
+  // saved result, unlinking the file or replacing the historical judgement.
+  require(!original.empty(), "Empty historical attachment");
+  fs::copy_file(held, installedPath);
+  {
+    std::fstream altered(installedPath, std::ios::binary | std::ios::in | std::ios::out);
+    altered.put(static_cast<char>(original.front() ^ 1));
+    altered.close();
+    require(altered.good(), "Cannot write the temporary damaged BRD");
+  }
+  auto damaged = consumer.load(*persisted.record, path, cancelled);
+  require(!damaged.ready() && damaged.replayState() == ReplayState::Corrupt,
+          "Damaged attachment was presented as playable");
+  selected.meta.BmsPath = path;
+  auto damagedView = chart_records::prepareChartResult(repository, selected, saved.attemptId, cancelled);
+  require(damagedView.completion != nullptr, "Damaged attachment blocked result recall");
+  require(damagedView.completion->view.result == stored, "Damaged attachment changed saved facts");
+  require(!damagedView.completion->retryData, "Damaged attachment enabled input replay");
+  require(fs::remove(installedPath), "Damaged test file was removed by recall");
   fs::rename(held, installedPath);
   auto after = repository.LoadModernChartResultByAttempt(saved.attemptId);
   auto check = store.readVerified(metadata);
   require(before.record == after.record && check.bytes &&
           std::ranges::equal(*check.bytes, bytes), "The read path changed the record or BRD");
-  std::cout << " total=" << meta.TotalNotes << "->" << watch.chart->Meta.TotalNotes
+  const auto recovered = consumer.load(*after.record, path, cancelled);
+  require(recovered.ready() && recovered.replayData->staleResult == expectedDrift,
+          "Restoring the original attachment did not restore Watch");
+  std::cout << " corrupt-blocked=1 recovered=1 total=" << meta.TotalNotes << "->" << watch.chart->Meta.TotalNotes
             << " stored=" << summary.score << "/" << summary.maxScore
             << " linked=" << watch.context.replayAvailable() << " ready=" << watch.ready()
             << " stale=" << watch.replayData->staleResult << " recall="
@@ -208,6 +273,7 @@ int main(int argc, char **argv) {
     auto digest = file_checksum::sha256File(root / it.key(), error);
     require(digest && *digest == it.value().get<std::string>(), "Fixture differs from manifest");
   }
-  for (const auto &c : cases) observeCase(root, c);
+  for (const bool upgrade : {false, true})
+    for (const auto &c : cases) observeCase(root, c, upgrade);
   return 0;
 }

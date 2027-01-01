@@ -20,7 +20,7 @@ def main():
         objects = []
         for source in (HERE / "historical_results.cpp", ROOT / "src/scene/play/ReplayKeysoundSchedule.cpp"):
             obj = work / (source.stem + ".o")
-            subprocess.run([*compiler, f"-I{ROOT / 'yoga/lib'}", "-c", source, "-o", obj],
+            subprocess.run([*compiler, "-UNDEBUG", f"-I{ROOT / 'yoga/lib'}", "-c", source, "-o", obj],
                            cwd=BUILD, check=True)
             objects.append(obj)
         link = original.copy()
