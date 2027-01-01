@@ -157,6 +157,21 @@ TextInputBox::EditingDraft TextInputBox::editingDraft() const {
   return {editingText, cursorPos, selectionAnchor};
 }
 
+std::optional<TextInputBox::EditingDraft> TextInputBox::takeDraftForRebuild() {
+  if (!isSelected || finishing_) return std::nullopt;
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  bool submit = false;
+  if (!detachNativeTextEditor(submit) || !isSelected) return std::nullopt;
+  // A Return already accepted by UIKit ends this edit exactly once. Closing
+  // the editor for layout alone must preserve the draft without submitting.
+  if (submit) {
+    finishEditing(true);
+    return std::nullopt;
+  }
+#endif
+  return editingDraft();
+}
+
 void TextInputBox::restoreEditingDraft(const EditingDraft &draft) {
   setEditingText(draft.text);
   cursorPos = graphemes.atOrAfter(draft.cursor);
@@ -1197,23 +1212,31 @@ void TextInputBox::handlePointerDownOutside(const SDL_Event &event) {
   }
 }
 
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+bool TextInputBox::detachNativeTextEditor(bool &submit) {
+  if (nativeTextEditorVisible) {
+    nativeTextEditorVisible = false;
+    // A button press or a layout reset can arrive after the UIKit mailbox
+    // poll. Read the final state before any caller copies or submits it.
+    if (auto final = HideIOSNativeTextEditor(this, true)) {
+      submit = submit || final->event == IOSNativeTextEditorEvent::Submitted;
+      bool selectionChanged = false;
+      const bool changed = syncNativeTextEditorState(final->state, selectionChanged);
+      EventDispatchLifetime lifetime(*this);
+      if (changed || selectionChanged) refreshDisplay(changed);
+      return lifetime.alive();
+    }
+  }
+  return true;
+}
+#endif
+
 void TextInputBox::finishEditing(bool submit) {
   if (!isSelected || finishing_) return;
   finishing_ = true;
   EventDispatchLifetime lifetime(*this);
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  if (nativeTextEditorVisible) {
-    nativeTextEditorVisible = false;
-    // An outside press can arrive after this frame's UIKit mailbox poll.
-    // Settle the editor before the pressed button reads the draft.
-    if (auto final = HideIOSNativeTextEditor(this, true)) {
-      submit = submit || final->event == IOSNativeTextEditorEvent::Submitted;
-      bool selectionChanged = false;
-      const bool changed = syncNativeTextEditorState(final->state, selectionChanged);
-      if (changed || selectionChanged) refreshDisplay(changed);
-      if (!lifetime.alive()) return;
-    }
-  }
+  if (!detachNativeTextEditor(submit)) return;
 #endif
   commitComposition();
   if (submit) {

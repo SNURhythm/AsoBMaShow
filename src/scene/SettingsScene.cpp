@@ -235,13 +235,17 @@ std::function<void()> SettingsScene::captureLayoutEdit() {
         layoutEditMilliseconds != context.settings.visibleTimeUseMilliseconds) return {};
     if ((field == &offsetInput || field == &visualOffsetInput) &&
         layoutEditBluetooth != context.settings.bluetoothAudioTimingActive()) return {};
-    return [field, draft = (*field)->editingDraft()]() {
+    auto draft = (*field)->takeDraftForRebuild();
+    if (!draft) return {};
+    return [field, draft = std::move(*draft)]() {
       if (*field) (*field)->restoreEditingDraft(draft);
     };
   }
   for (const auto &[input, member] : volumeInputs) {
     if (!input || !input->getSelected()) continue;
-    return [this, member, draft = input->editingDraft()]() {
+    auto draft = input->takeDraftForRebuild();
+    if (!draft) return {};
+    return [this, member, draft = std::move(*draft)]() {
       for (const auto &replacement : volumeInputs) {
         if (replacement.member == member && replacement.input) {
           replacement.input->restoreEditingDraft(draft);

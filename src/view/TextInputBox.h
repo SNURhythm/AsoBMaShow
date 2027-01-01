@@ -10,6 +10,7 @@
 #include <string>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class Button;
@@ -30,6 +31,7 @@ public:
     size_t anchor = 0;
   };
   [[nodiscard]] EditingDraft editingDraft() const;
+  [[nodiscard]] std::optional<EditingDraft> takeDraftForRebuild();
   void restoreEditingDraft(const EditingDraft &draft);
   void setEditingHint(const i18n::Text &hint);
   [[nodiscard]] std::string editingHint() const { return editingHint_.resolve(); }
@@ -132,6 +134,7 @@ private:
   SDL_Rect nativeRectFromUiRect(int x, int y, int width, int height) const;
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
   void showNativeTextEditor();
+  bool detachNativeTextEditor(bool &submit);
   bool syncNativeTextEditorState(const IOSNativeTextEditorState &state,
                                  bool &selectionChanged);
   void syncNativeTextEditorSelection();

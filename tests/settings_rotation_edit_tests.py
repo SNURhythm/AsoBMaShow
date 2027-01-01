@@ -21,6 +21,8 @@ class SettingsRotationEditTests(unittest.TestCase):
         methods += "\n" + extract(scene, "std::function<void()> SettingsScene::captureLayoutEdit()")
         text_input = (root / "src/view/TextInputBox.cpp").read_text()
         for signature in ("void TextInputBox::endEditing()",
+                          "std::optional<TextInputBox::EditingDraft> TextInputBox::takeDraftForRebuild()",
+                          "bool TextInputBox::detachNativeTextEditor(",
                           "void TextInputBox::finishEditing(bool submit)",
                           "void TextInputBox::notifyEditingFinished()"):
             methods += "\n" + extract(text_input, signature)
@@ -41,6 +43,7 @@ template <typename F> decltype(auto) onMain(F &&operation) {
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 struct SDL_Window {};
@@ -61,13 +64,26 @@ struct ScrollView : View {
   PRODUCTION_CONTENT_ACCESSOR
   void refreshContentLayout() {}
 };
+enum class IOSNativeTextEditorEvent { Submitted, Finished };
+struct NativeState { std::string text; size_t selectionStart, selectionEnd; };
+struct Delivery { IOSNativeTextEditorEvent event; NativeState state; };
+std::optional<Delivery> pending;
+std::optional<Delivery> HideIOSNativeTextEditor(void *, bool capture) {
+  if (!capture) std::abort();
+  return std::exchange(pending, std::nullopt);
+}
 struct TextInputBox : View {
   bool isSelected = true;
   bool finishing_ = false;
+  bool nativeTextEditorVisible = false;
+  int changes = 0;
   std::string draft = "37";
   size_t cursor = 1, anchor = 2;
   struct Draft { std::string text; size_t cursor, anchor; };
+  using EditingDraft = Draft;
   Draft editingDraft() const { return {draft, cursor, anchor}; }
+  std::optional<EditingDraft> takeDraftForRebuild();
+  bool detachNativeTextEditor(bool &submit);
   void restoreEditingDraft(const Draft &value) {
     isSelected = true;
     draft = value.text;
@@ -79,6 +95,13 @@ struct TextInputBox : View {
   bool getSelected() const { return isSelected; }
   std::string getText() const { return draft; }
   std::string displayedText() const { return draft; }
+  void refreshDisplay(bool notify) { changes += notify; }
+  bool syncNativeTextEditorState(const NativeState &state, bool &selectionChanged) {
+    selectionChanged = cursor != state.selectionEnd || anchor != state.selectionStart;
+    cursor = state.selectionEnd;
+    anchor = state.selectionStart;
+    return std::exchange(draft, state.text) != state.text;
+  }
   void commitComposition() {}
   void onUnselected() { isSelected = false; }
   void endEditing();
@@ -120,8 +143,28 @@ struct SettingsScene {
   struct Volume { TextInputBox *input; int member; };
   std::vector<Volume> volumeInputs;
 };
+#define TARGET_OS_IOS 1
 PRODUCTION_METHODS
 int main() {
+  for (bool submitted : {false, true}) {
+    SettingsScene scene;
+    TextInputBox old, replacement;
+    old.nativeTextEditorVisible = true;
+    replacement.isSelected = false;
+    scene.tableUrlInput = &old;
+    int saves = 0, submissions = 0;
+    old.onEditingFinishedCallbacks.push_back([&](const auto &) { ++saves; });
+    old.onSubmitCallbacks.push_back([&](const auto &text) { submissions += text == "new"; });
+    pending = Delivery{submitted ? IOSNativeTextEditorEvent::Submitted
+                                 : IOSNativeTextEditorEvent::Finished, {"new", 0, 2}};
+    const auto restore = scene.captureLayoutEdit();
+    if (pending || old.nativeTextEditorVisible || old.changes != 1) return 20;
+    if (submissions != submitted || saves != submitted || bool(restore) == submitted) return 21;
+    scene.tableUrlInput = &replacement;
+    if (restore) restore();
+    if (!submitted && (!replacement.isSelected || replacement.draft != "new" ||
+                       replacement.cursor != 2 || replacement.anchor != 0)) return 22;
+  }
   for (bool newRoute : {false, true}) {
     SettingsScene scene;
     scene.context.settings.bluetooth = newRoute;
