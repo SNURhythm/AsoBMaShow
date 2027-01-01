@@ -139,6 +139,15 @@ struct ResultScene {
   std::unordered_map<int,int> resultSkinTouchCaptures{{1,1}};
   std::optional<long long> resultSkinFadeoutStartedMillis = 900;
   long long resultSkinStartedMicros = 0, komboSkinResumeMillis_ = 0;
+  struct Modal {
+    bool getVisible() const { return true; }
+    bool isOpen() const { return true; }
+  };
+  Modal *courseExitConfirmation = nullptr, *rankingsModal = nullptr;
+  std::optional<long long> resultModalOpenedMicros_;
+  long long resultPausedMicros_ = 0;
+  bool resultModalOpen() const;
+  long long resultTimerMicros();
   bool komboDismissGesture_ = false;
   std::optional<std::uint64_t> komboInputBlockedThroughFrame_;
   bool komboOwnsInput() const;
@@ -266,9 +275,19 @@ int main() {
   assert(button.komboSkinResumeMillis_ == static_cast<long long>(ticks));
 
   ResultScene escape;
+  ResultScene::Modal rankings;
+  escape.resultSkinStartedMicros = nowMicros();
+  ticks += 100;
+  escape.rankingsModal = &rankings;
+  const auto frozen = escape.resultTimerMicros();
+  ticks += 6'000;
+  escape.rankingsModal = nullptr;
+  assert(escape.resultTimerMicros() == frozen);
+  ticks += 250;
   escape.komboPresentation_.arm({.saved=true, .manual=true, .currentDay=true, .activeRoutine=true}, ticks);
   SDL_Event key{.type=SDL_EVENT_KEY_DOWN}; key.key.key=SDLK_ESCAPE;
   assert(escape.handleKomboProgressEvent(key));
+  assert(escape.komboSkinResumeMillis_ == 350);
   key.type=SDL_EVENT_KEY_UP;
   assert(escape.handleKomboProgressEvent(key));
   assert(!escape.handleKomboProgressEvent(key));

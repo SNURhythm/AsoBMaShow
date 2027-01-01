@@ -189,6 +189,8 @@ int main() {
         root = Path(__file__).resolve().parents[1]
         source = (root / "src/scene/ResultScene.cpp").read_text()
         methods = "\n".join(extract(source, signature) for signature in (
+            "bool ResultScene::resultModalOpen() const",
+            "long long ResultScene::resultTimerMicros()",
             "void ResultScene::prepareGoalAchievement()",
             "void ResultScene::prepareKomboProgress()",
             "void ResultScene::updateKomboProgress()",
