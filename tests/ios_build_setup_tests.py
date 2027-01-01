@@ -1074,6 +1074,39 @@ int main() {
             "directory.URLByResolvingSymlinksInPath", implementation
         )
 
+    def test_ios_folder_picker_owner_can_cancel_without_a_delegate_callback(self):
+        source = IOS_NATIVES_SOURCE.read_text(encoding="utf-8")
+        wait = source[source.index("static bool WaitForIOSFolderPicker("):source.index("bool PickIOSFolder(")]
+        harness = r"""
+#include <Foundation/Foundation.h>
+#include <cassert>
+#include <future>
+#include <stop_token>
+using namespace std::chrono_literals;
+IMPLEMENTATION
+int main() {
+  std::stop_source owner;
+  auto old = dispatch_semaphore_create(0);
+  auto result = std::async(std::launch::async, [&] { return WaitForIOSFolderPicker(old, owner.get_token()); });
+  assert(result.wait_for(20ms) == std::future_status::timeout);
+  owner.request_stop();
+  assert(result.wait_for(1s) == std::future_status::ready && !result.get());
+  auto current = dispatch_semaphore_create(0);
+  auto second = std::async(std::launch::async, [&] { return WaitForIOSFolderPicker(current, {}); });
+  dispatch_semaphore_signal(old);
+  assert(second.wait_for(20ms) == std::future_status::timeout);
+  dispatch_semaphore_signal(current);
+  assert(second.get());
+}
+""".replace("IMPLEMENTATION", wait)
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "picker.mm"
+            fixture.write_text(harness)
+            binary = fixture.with_suffix("")
+            subprocess.run(["clang++", "-std=c++23", "-fobjc-arc", "-framework", "Foundation",
+                            str(fixture), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=15)
+
     def test_ios_deferred_reveal_failure_owns_path(self):
         source = IOS_NATIVES_SOURCE.read_text(encoding="utf-8")
         start = source.index("bool RevealIOSFileInFiles(")

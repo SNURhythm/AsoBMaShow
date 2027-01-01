@@ -1295,6 +1295,7 @@ void RestoreIOSViewportAfterKeyboardFocus() {
 @private
   dispatch_semaphore_t _semaphore;
 }
+@property(nonatomic, weak) UIDocumentPickerViewController *picker;
 @property(nonatomic, copy) NSString *selectedPath;
 @property(nonatomic, copy) NSString *bookmarkBase64;
 @property(nonatomic, copy) NSString *errorMessage;
@@ -2600,23 +2601,32 @@ ir::PerformIrHttpRequestIOS(const IrHttpRequest &request,
   }
 }
 
+static bool WaitForIOSFolderPicker(dispatch_semaphore_t semaphore,
+                                   std::stop_token stopToken) {
+  std::stop_callback cancel(stopToken, [semaphore] { dispatch_semaphore_signal(semaphore); });
+  dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
+  return !stopToken.stop_requested();
+}
+
 bool PickIOSFolder(std::string &path, std::string &bookmark,
-                   std::string &errorMessage) {
+                   std::string &errorMessage, std::stop_token stopToken) {
   path.clear();
   bookmark.clear();
   errorMessage.clear();
 
+  if (stopToken.stop_requested()) return false;
   if ([NSThread isMainThread]) {
     errorMessage = "PickIOSFolder must be called off the main thread";
     return false;
   }
 
   dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-  __block AsoFolderPickerDelegate *delegate =
+  AsoFolderPickerDelegate *delegate =
       [[AsoFolderPickerDelegate alloc] initWithSemaphore:semaphore];
 
   dispatch_async(dispatch_get_main_queue(), ^{
     @autoreleasepool {
+      if (stopToken.stop_requested()) return;
       UIWindow *window = FindActiveWindow();
       UIViewController *presenting =
           window != nil ? TopViewController(window.rootViewController) : nil;
@@ -2630,6 +2640,7 @@ bool PickIOSFolder(std::string &path, std::string &bookmark,
           [[UIDocumentPickerViewController alloc]
               initWithDocumentTypes:@[ @"public.folder" ]
                               inMode:UIDocumentPickerModeOpen];
+      delegate.picker = picker;
       picker.delegate = delegate;
       picker.allowsMultipleSelection = NO;
       picker.modalPresentationStyle = UIModalPresentationFormSheet;
@@ -2637,12 +2648,20 @@ bool PickIOSFolder(std::string &path, std::string &bookmark,
     }
   });
 
-  dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
+  if (!WaitForIOSFolderPicker(semaphore, stopToken)) {
+    // Keep UIKit and the weak picker on main. The worker must be able to
+    // return even if the application owner is waiting for it to join.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      UIDocumentPickerViewController *picker = delegate.picker;
+      picker.delegate = nil;
+      [picker dismissViewControllerAnimated:NO completion:nil];
+    });
+    return false;
+  }
   const bool picked = delegate.picked == YES;
   path = NSStringToString(delegate.selectedPath);
   bookmark = NSStringToString(delegate.bookmarkBase64);
   errorMessage = NSStringToString(delegate.errorMessage);
-  delegate = nil;
   return picked;
 }
 

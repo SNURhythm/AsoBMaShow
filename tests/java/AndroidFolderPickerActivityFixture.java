@@ -1,5 +1,6 @@
 package com.snurhythm.asobmashow;
 
+import com.snurhythm.asobmashow.AndroidArchiveMetadataFixture.ArchiveImportMetadata;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -31,19 +32,48 @@ public final class AndroidFolderPickerActivityFixture {
             }
             return;
         }
+        if (scenario.equals("share-intent")) {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setData(Uri.parse("content://slow/without-extension"));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.acceptSharedArchive(intent);
+            if (!intent.getData().equals(activity.importUri) || activity.grantFlags != intent.getFlags()
+                    || activity.resolver.queries != 0)
+                throw new AssertionError("UI handler must enqueue only the URI and grant flags");
+            return;
+        }
         if (scenario.startsWith("import-")) {
             boolean tree = !scenario.equals("import-archive");
+            boolean move = scenario.equals("import-move");
+            AtomicReference<String> result = new AtomicReference<>();
+            Runnable pick = () -> result.set(tree ? activity.pickFolderForImport(move ? "move" : "copy", "1")
+                    : activity.pickArchiveForImport("1"));
+            Thread first = new Thread(pick);
+            first.start();
+            activity.ui.poll(2, TimeUnit.SECONDS).run();
+            int abandonedCode = activity.lastCode;
+            activity.ownerStopped = true;
+            first.join(1000);
+            if (first.isAlive() || !PickerActivity.CANCELLED_RESULT.equals(result.get()))
+                throw new AssertionError("native owner must stop a pending import picker");
+            activity.ownerStopped = false;
+            Thread second = new Thread(pick);
+            second.start();
+            activity.ui.poll(2, TimeUnit.SECONDS).run();
             Intent returned = new Intent("result");
             returned.setData(Uri.parse(tree ? "content://tree" : "content://archive.zip"));
             returned.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-            if (scenario.equals("import-move")) returned.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            activity.onActivityResult(tree ? PickerActivity.REQUEST_OPEN_IMPORT_FOLDER
-                    : PickerActivity.REQUEST_OPEN_ARCHIVE, Activity.RESULT_OK, returned);
-            if (activity.archivePickerUri.get() != returned.getData()
-                    || activity.archivePickerTree.get() != tree || !activity.archivePickerError.get().isEmpty()) {
+            if (move) returned.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            activity.onActivityResult(abandonedCode, Activity.RESULT_OK, returned);
+            if (activity.lastCode == abandonedCode || activity.importUri != null || !second.isAlive())
+                throw new AssertionError("late callback reached a new picker");
+            activity.onActivityResult(activity.lastCode, Activity.RESULT_OK, returned);
+            second.join(1000);
+            if (second.isAlive() || !returned.getData().equals(activity.importUri)
+                    || activity.importTree != tree || activity.moveSource != move
+                    || activity.grantFlags != returned.getFlags() || !"queued".equals(result.get()))
                 throw new AssertionError("Transient import selection was not delivered");
-            }
             if (activity.resolver.persisted) throw new AssertionError("One-shot import retained permanent access");
             // Imports must not consume slots needed for durable Add Folder access.
             testStorageAccess(activity, "storage-30-denied");
@@ -384,12 +414,18 @@ class PickerActivity extends FakeSdlActivity {
     void nativeGyroscopeActivityPaused() { ++sensorCallbacks; }
     final DocumentHandoffRequestCodeAllocator DOCUMENT_HANDOFF_REQUEST_CODES =
             new DocumentHandoffRequestCodeAllocator(0x5300, 0xffff);
-    static final int REQUEST_OPEN_ARCHIVE = 3, REQUEST_OPEN_IMPORT_FOLDER = 4;
-    final AtomicReference<Uri> archivePickerUri = new AtomicReference<>();
-    final AtomicReference<String> archivePickerName = new AtomicReference<>("");
-    final AtomicReference<String> archivePickerError = new AtomicReference<>("");
-    final AtomicReference<Boolean> archivePickerTree = new AtomicReference<>(false);
-    final AtomicInteger archivePickerGrantFlags = new AtomicInteger();
+    void acceptSharedArchive(Intent intent) { handleArchiveImportIntent(intent); }
+    volatile boolean ownerStopped, pendingArchiveImportsDestroyed;
+    volatile Uri importUri;
+    int grantFlags;
+    boolean importTree, moveSource;
+    String startPendingImportCopy(Uri uri, boolean tree, boolean move, int flags) {
+        importUri = uri;
+        importTree = tree;
+        moveSource = move;
+        grantFlags = flags;
+        return "queued";
+    }
     void completeDocumentSelectionLocked(DocumentHandoffOperation operation, Uri uri, String result) {}
     final Dummy resolver = new Dummy();
     boolean copyNotice;
@@ -403,9 +439,6 @@ class PickerActivity extends FakeSdlActivity {
         throw new AssertionError("Missing cached ID for " + name);
     }
     String normalizeRelativePath(String path) { return path; }
-    String displayNameForUri(Uri uri) { return "archive"; }
-    boolean isSupportedArchiveUri(Uri uri, String name) { return true; }
-    void finishArchivePicker() {}
     void cancelPendingChartImports() {}
     void nativeGyroscopeActivityDestroyed() { ++sensorCallbacks; }
     void cancelDocumentHandoffLocked(DocumentHandoffOperation operation) {}
@@ -413,7 +446,7 @@ class PickerActivity extends FakeSdlActivity {
     void dismissDocumentHandoffPicker(DocumentHandoffOperation operation) {}
     void stopMidiInput() {}
     void releaseNativeMusicPlayerLocked() {}
-    static boolean nativeChartFolderPickerCancelled(String token) { return false; }
+    boolean nativeChartFolderPickerCancelled(String token) { return ownerStopped; }
     void startDocumentsLibraryRefresh() {}
     void stopDocumentsLibraryRefresh() {}
     ACTIVITY_FIELDS
@@ -531,12 +564,20 @@ class Intent {
     int flags;
     Uri getData() { return data; }
     int getFlags() { return flags; }
-    static final String ACTION_OPEN_DOCUMENT_TREE = "tree";
+    static final String ACTION_OPEN_DOCUMENT_TREE = "tree", ACTION_OPEN_DOCUMENT = "document";
+    static final String CATEGORY_OPENABLE = "openable", EXTRA_MIME_TYPES = "mime-types";
+    void setType(String type) {}
+    void addCategory(String category) {}
+    void putExtra(String key, String[] data) {}
     static final int FLAG_GRANT_READ_URI_PERMISSION = 1;
     static final int FLAG_GRANT_WRITE_URI_PERMISSION = 2;
     static final int FLAG_GRANT_PERSISTABLE_URI_PERMISSION = 64;
     static final int FLAG_GRANT_PREFIX_URI_PERMISSION = 128;
-    Intent(String action) {}
+    static final String ACTION_VIEW = "view", ACTION_SEND = "send", EXTRA_STREAM = "stream";
+    String action;
+    Intent(String action) { this.action = action; }
+    String getAction() { return action; }
+    Object getParcelableExtra(String key) { return data; }
     void setData(Uri uri) { data = uri; }
     void addFlags(int flags) { this.flags |= flags; }
 }

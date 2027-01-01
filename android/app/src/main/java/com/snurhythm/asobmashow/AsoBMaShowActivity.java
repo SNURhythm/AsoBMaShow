@@ -205,8 +205,6 @@ public class AsoBMaShowActivity extends SDLActivity {
         }
     }
 
-    private static final int REQUEST_OPEN_ARCHIVE = 0x41534f44;
-    private static final int REQUEST_OPEN_IMPORT_FOLDER = 0x41534f46;
     private static final int REQUEST_POST_NOTIFICATIONS = 0x41534f47;
     private static final int FIRST_DOCUMENT_HANDOFF_REQUEST = 0x5300;
     private static final int LAST_DOCUMENT_HANDOFF_REQUEST = 0xffff;
@@ -274,13 +272,6 @@ public class AsoBMaShowActivity extends SDLActivity {
 
     private final NativeFolderPickerRequests folderPickerRequests =
             new NativeFolderPickerRequests();
-    private final Object archivePickerLock = new Object();
-    private CountDownLatch archivePickerLatch;
-    private final AtomicReference<Uri> archivePickerUri = new AtomicReference<>(null);
-    private final AtomicReference<String> archivePickerName = new AtomicReference<>("");
-    private final AtomicReference<Boolean> archivePickerTree = new AtomicReference<>(false);
-    private final AtomicInteger archivePickerGrantFlags = new AtomicInteger();
-    private final AtomicReference<String> archivePickerError = new AtomicReference<>("");
     private final Object documentHandoffLock = new Object();
     private DocumentHandoffOperation documentHandoffOperation;
     private static final DocumentHandoffTokenRegistry DOCUMENT_HANDOFF_TOKENS =
@@ -337,23 +328,16 @@ public class AsoBMaShowActivity extends SDLActivity {
     private static class PendingImportRequest {
         final String token = UUID.randomUUID().toString();
         final Uri uri;
-        final String displayName;
         final boolean isTree;
         final boolean moveSource;
-        final String error;
         final int grantFlags;
+        String displayName; // Resolved by the import worker only.
 
-        PendingImportRequest(Uri uri, String displayName, boolean isTree, String error, boolean moveSource) {
-            this(uri, displayName, isTree, error, moveSource, 0);
-        }
-
-        PendingImportRequest(Uri uri, String displayName, boolean isTree, String error, boolean moveSource, int grantFlags) {
+        PendingImportRequest(Uri uri, boolean isTree, boolean moveSource, int grantFlags) {
             this.grantFlags = grantFlags;
             this.uri = uri;
-            this.displayName = displayName;
             this.isTree = isTree;
             this.moveSource = isTree && moveSource;
-            this.error = error;
         }
     }
 
@@ -815,6 +799,9 @@ public class AsoBMaShowActivity extends SDLActivity {
         String result = folderPickerRequests.await(request);
         if (result.equals(CANCELLED_RESULT) || result.startsWith(ERROR_PREFIX)) return result;
         Uri treeUri = Uri.parse(result);
+        // Only the final, permission-checked direct path can span lines.
+        if (!DocumentsContract.isTreeUri(treeUri) || result.indexOf('\n') >= 0 || result.indexOf('\0') >= 0)
+            return ERROR_PREFIX + "Invalid folder URI.";
         String directPath = directPathForTree(treeUri);
         if (directPath.isEmpty()) {
             int requiredFlags = Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
@@ -877,59 +864,10 @@ public class AsoBMaShowActivity extends SDLActivity {
                 return;
             }
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
-                Uri treeUri = data.getData();
-                // The native picker reads the URI and label as two lines. Only
-                // the final, permission-checked direct path can span lines.
-                if (!DocumentsContract.isTreeUri(treeUri) || treeUri.toString().indexOf('\n') >= 0
-                        || treeUri.toString().indexOf('\0') >= 0) {
-                    folderPickerRequests.complete(requestCode, ERROR_PREFIX + "Invalid folder URI.");
-                    return;
-                }
-                folderPickerRequests.complete(requestCode, treeUri.toString(), data.getFlags());
+                folderPickerRequests.complete(requestCode, data.getData().toString(), data.getFlags());
             } else {
                 folderPickerRequests.complete(requestCode, CANCELLED_RESULT);
             }
-            return;
-        }
-        if (requestCode == REQUEST_OPEN_ARCHIVE ||
-                requestCode == REQUEST_OPEN_IMPORT_FOLDER) {
-            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
-                Uri importUri = data.getData();
-                boolean isTree = DocumentsContract.isTreeUri(importUri);
-                boolean wantsTree = requestCode == REQUEST_OPEN_IMPORT_FOLDER;
-                if (isTree != wantsTree) {
-                    archivePickerUri.set(null);
-                    archivePickerName.set("");
-                    archivePickerTree.set(false);
-                    archivePickerError.set(wantsTree
-                            ? "Selected item is not a folder."
-                            : "Selected item is not an archive file.");
-                    finishArchivePicker();
-                    return;
-                }
-                String displayName = isTree ? displayNameForTree(importUri)
-                        : displayNameForUri(importUri);
-                if (!isTree && !isSupportedArchiveUri(importUri, displayName)) {
-                    archivePickerUri.set(null);
-                    archivePickerName.set("");
-                    archivePickerTree.set(false);
-                    archivePickerError.set("Selected file is not a supported archive.");
-                    finishArchivePicker();
-                    return;
-                }
-                // Retain the grant only if the user chooses to use the archive directly.
-                archivePickerGrantFlags.set(data.getFlags());
-                archivePickerUri.set(importUri);
-                archivePickerName.set(displayName);
-                archivePickerTree.set(isTree);
-                archivePickerError.set("");
-            } else {
-                archivePickerUri.set(null);
-                archivePickerName.set("");
-                archivePickerTree.set(false);
-                archivePickerError.set("");
-            }
-            finishArchivePicker();
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
@@ -1022,134 +960,45 @@ public class AsoBMaShowActivity extends SDLActivity {
         }
     }
 
-    public String pickArchiveForImport() {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return ERROR_PREFIX + "Archive picker cannot block the UI thread.";
-        }
-
-        CountDownLatch latch;
-        synchronized (archivePickerLock) {
-            if (pendingArchiveImportsDestroyed) {
-                return ERROR_PREFIX + "Chart import cancelled.";
-            }
-            if (archivePickerLatch != null) {
-                return ERROR_PREFIX + "Archive picker is already open.";
-            }
-            archivePickerUri.set(null);
-            archivePickerName.set("");
-            archivePickerTree.set(false);
-            archivePickerError.set("");
-            latch = new CountDownLatch(1);
-            archivePickerLatch = latch;
-        }
-
-        runOnUiThread(() -> {
-            if (pendingArchiveImportsDestroyed) {
-                finishArchivePicker();
-                return;
-            }
-            Intent archiveIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            archiveIntent.addCategory(Intent.CATEGORY_OPENABLE);
-            archiveIntent.setType("*/*");
-            archiveIntent.putExtra(Intent.EXTRA_MIME_TYPES, archiveMimeTypes());
-            archiveIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-
-            try {
-                startActivityForResult(archiveIntent, REQUEST_OPEN_ARCHIVE);
-            } catch (Exception e) {
-                archivePickerUri.set(null);
-                archivePickerName.set("");
-                archivePickerTree.set(false);
-                archivePickerError.set("Could not open archive picker.");
-                finishArchivePicker();
-            }
-        });
-
-        try {
-            latch.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return ERROR_PREFIX + "Archive picker was interrupted.";
-        }
-
-        synchronized (archivePickerLock) {
-            archivePickerLatch = null;
-        }
-
-        Uri uri = archivePickerUri.get();
-        if (uri == null) {
-            String pickerError = archivePickerError.get();
-            if (!pickerError.isEmpty()) {
-                return ERROR_PREFIX + pickerError;
-            }
-            return ERROR_PREFIX + "Archive selection was cancelled.";
-        }
-        return startPendingImportCopy(uri, archivePickerName.get(), archivePickerTree.get(), "",
-                false, archivePickerGrantFlags.get());
+    public String pickArchiveForImport(String cancellationToken) {
+        return pickForImport(false, false, cancellationToken);
     }
 
-    public String pickFolderForImport(String operation) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return ERROR_PREFIX + "Folder import picker cannot block the UI thread.";
-        }
+    public String pickFolderForImport(String operation, String cancellationToken) {
+        return pickForImport(true, "move".equals(operation), cancellationToken);
+    }
 
-        CountDownLatch latch;
-        synchronized (archivePickerLock) {
-            if (pendingArchiveImportsDestroyed) {
-                return ERROR_PREFIX + "Chart import cancelled.";
+    private String pickForImport(boolean tree, boolean moveSource, String cancellationToken) {
+        if (Looper.myLooper() == Looper.getMainLooper())
+            return ERROR_PREFIX + "Import picker cannot block the UI thread.";
+        NativeFolderPickerRequests.Request request = folderPickerRequests.begin(false,
+                () -> pendingArchiveImportsDestroyed || nativeChartFolderPickerCancelled(cancellationToken));
+        if (request == null) return CANCELLED_RESULT;
+        runOnUiThread(() -> folderPickerRequests.dispatch(request, () -> {
+            Intent intent = new Intent(tree ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (tree) {
+                intent.addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                if (moveSource) intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } else {
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, ArchiveImportMetadata.archiveMimeTypes());
+                intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             }
-            if (archivePickerLatch != null) {
-                return ERROR_PREFIX + "Import picker is already open.";
-            }
-            archivePickerUri.set(null);
-            archivePickerName.set("");
-            archivePickerTree.set(false);
-            archivePickerError.set("");
-            latch = new CountDownLatch(1);
-            archivePickerLatch = latch;
-        }
-
-        runOnUiThread(() -> {
-            if (pendingArchiveImportsDestroyed) {
-                finishArchivePicker();
-                return;
-            }
-            Intent folderIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            folderIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-            if ("move".equals(operation)) folderIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             try {
-                startActivityForResult(folderIntent, REQUEST_OPEN_IMPORT_FOLDER);
-            } catch (Exception e) {
-                archivePickerUri.set(null);
-                archivePickerName.set("");
-                archivePickerTree.set(false);
-                archivePickerError.set("Could not open folder picker.");
-                finishArchivePicker();
+                startActivityForResult(intent, request.code);
+            } catch (Exception error) {
+                folderPickerRequests.complete(request.code, ERROR_PREFIX + "Could not open import picker.");
             }
-        });
-
-        try {
-            latch.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return ERROR_PREFIX + "Folder import picker was interrupted.";
-        }
-
-        synchronized (archivePickerLock) {
-            archivePickerLatch = null;
-        }
-
-        Uri uri = archivePickerUri.get();
-        if (uri == null) {
-            String pickerError = archivePickerError.get();
-            if (!pickerError.isEmpty()) {
-                return ERROR_PREFIX + pickerError;
-            }
-            return ERROR_PREFIX + "Folder selection was cancelled.";
-        }
-        return startPendingImportCopy(uri, archivePickerName.get(), true, "", "move".equals(operation));
+        }));
+        String result = folderPickerRequests.await(request);
+        if (result.equals(CANCELLED_RESULT) || result.startsWith(ERROR_PREFIX)) return result;
+        Uri uri = Uri.parse(result);
+        if (DocumentsContract.isTreeUri(uri) != tree)
+            return ERROR_PREFIX + (tree ? "Selected item is not a folder." : "Selected item is not an archive file.");
+        if (folderPickerRequests.cancelled(request.cancelled)) return CANCELLED_RESULT;
+        return startPendingImportCopy(uri, tree, moveSource, request.grantFlags);
     }
 
     public AutoCloseable reserveStorageSubtrees(String[] paths) throws IOException {
@@ -3068,14 +2917,6 @@ public class AsoBMaShowActivity extends SDLActivity {
         }
     }
 
-    private void finishArchivePicker() {
-        synchronized (archivePickerLock) {
-            if (archivePickerLatch != null) {
-                archivePickerLatch.countDown();
-            }
-        }
-    }
-
     private String displayNameForTree(Uri treeUri) {
         String treeDocumentId = DocumentsContract.getTreeDocumentId(treeUri);
         int separator = treeDocumentId.lastIndexOf(':');
@@ -3347,101 +3188,15 @@ public class AsoBMaShowActivity extends SDLActivity {
         return treeUri.toString() + "\n" + relativePath;
     }
 
-    private String[] archiveMimeTypes() {
-        return new String[] {
-                "application/zip",
-                "application/x-zip-compressed",
-                "application/x-7z-compressed",
-                "application/vnd.rar",
-                "application/x-rar-compressed",
-                "application/x-lha",
-                "application/x-lzh-compressed",
-                "application/x-lzh",
-                "application/x-tar",
-                "application/gzip",
-                "application/x-gzip",
-                "application/x-bzip2",
-                "application/x-xz",
-                "application/zstd",
-                "application/x-zstd"
-        };
-    }
-
-    private boolean isSupportedArchiveMimeType(String mimeType) {
-        if (mimeType == null) {
-            return false;
-        }
-        String lower = mimeType.toLowerCase(Locale.US);
-        for (String archiveMimeType : archiveMimeTypes()) {
-            if (lower.equals(archiveMimeType)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean isSupportedArchiveFileName(String displayName) {
-        if (displayName == null) {
-            return false;
-        }
-        String lower = displayName.toLowerCase(Locale.US);
-        String[] archiveExtensions = new String[] {
-                ".tar.bz2", ".tar.gz", ".tar.xz", ".tar.zst", ".tbz2",
-                ".tgz", ".txz", ".tzst", ".zip", ".zipx", ".cbz", ".7z",
-                ".cb7", ".rar", ".cbr", ".lzh", ".lha", ".tar", ".gz",
-                ".bz2", ".xz", ".zst"
-        };
-        for (String extension : archiveExtensions) {
-            if (lower.endsWith(extension)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean isSupportedArchiveUri(Uri uri, String displayName) {
-        if (isSupportedArchiveFileName(displayName)) {
-            return true;
-        }
-        try {
-            return isSupportedArchiveMimeType(getContentResolver().getType(uri));
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
     private void handleArchiveImportIntent(Intent intent) {
-        Uri archiveUri = archiveUriFromIntent(intent);
-        if (archiveUri == null) {
-            return;
-        }
-        String displayName = displayNameForUri(archiveUri);
-        if (!isSupportedArchiveUri(archiveUri, displayName)) {
-            startPendingImportCopy(archiveUri, displayName, false,
-                    "Selected file is not a supported archive.");
-            return;
-        }
-        startPendingImportCopy(archiveUri, displayName, false, "", false, intent.getFlags());
+        Uri uri = archiveUriFromIntent(intent);
+        if (uri != null) startPendingImportCopy(uri, false, false, intent.getFlags());
     }
 
-    private String startPendingImportCopy(Uri importUri, String displayName,
-                                          boolean isTree, String error) {
-        return startPendingImportCopy(importUri, displayName, isTree, error, false);
-    }
-
-    private String startPendingImportCopy(Uri importUri, String displayName,
-                                          boolean isTree, String error, boolean moveSource) {
-        return startPendingImportCopy(importUri, displayName, isTree, error, moveSource, 0);
-    }
-
-    private String startPendingImportCopy(Uri importUri, String displayName,
-                                          boolean isTree, String error, boolean moveSource, int grantFlags) {
+    private String startPendingImportCopy(Uri uri, boolean tree, boolean moveSource, int grantFlags) {
         synchronized (pendingArchiveImportLock) {
-            if (pendingArchiveImportsDestroyed) {
-                return ERROR_PREFIX + "Chart import cancelled.";
-            }
-            pendingArchiveImportRequests.addLast(
-                    new PendingImportRequest(importUri, displayName, isTree, error, moveSource, grantFlags));
+            if (pendingArchiveImportsDestroyed) return ERROR_PREFIX + "Chart import cancelled.";
+            pendingArchiveImportRequests.addLast(new PendingImportRequest(uri, tree, moveSource, grantFlags));
             startNextPendingImportCopyLocked();
         }
         return PENDING_IMPORT_RESULT;
@@ -3478,12 +3233,13 @@ public class AsoBMaShowActivity extends SDLActivity {
                     }
                     Thread.sleep(20);
                 }
-                if (!request.error.isEmpty()) {
-                    throw new IOException(request.error);
-                }
                 ChartImportCopyControl control = new ChartImportCopyControl(
                         () -> nativeChartImportCopyState(request.token),
                         () -> pendingArchiveImportsDestroyed);
+                control.checkpoint();
+                request.displayName = request.isTree ? displayNameForTree(request.uri)
+                        : ArchiveImportMetadata.read(getApplicationContext().getContentResolver(),
+                                request.uri, control);
                 control.checkpoint();
                 if (request.isTree) {
                     File output = uniqueDirectory(documentsBmsDirectory(), sanitizeFileName(request.displayName));
@@ -3705,9 +3461,6 @@ public class AsoBMaShowActivity extends SDLActivity {
                 pendingArchiveImportWorker.interrupt();
             }
         }
-        archivePickerUri.set(null);
-        archivePickerError.set("Chart import cancelled.");
-        finishArchivePicker();
     }
 
     private Uri archiveUriFromIntent(Intent intent) {
@@ -3723,30 +3476,6 @@ public class AsoBMaShowActivity extends SDLActivity {
             return stream instanceof Uri ? (Uri) stream : null;
         }
         return null;
-    }
-
-    private String displayNameForUri(Uri uri) {
-        if (uri == null) {
-            return "imported-archive";
-        }
-        if (ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
-            try (Cursor cursor = getContentResolver().query(
-                    uri, new String[] { OpenableColumns.DISPLAY_NAME },
-                    null, null, null)) {
-                if (cursor != null && cursor.moveToFirst()) {
-                    int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    if (column >= 0) {
-                        String name = cursor.getString(column);
-                        if (name != null && !name.isEmpty()) {
-                            return name;
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        String last = uri.getLastPathSegment();
-        return last == null || last.isEmpty() ? "imported-archive" : last;
     }
 
     private String copyArchiveUriToInternalStorage(Uri uri, String displayName,

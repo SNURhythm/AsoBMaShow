@@ -32,7 +32,9 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
         cls.output = tempfile.TemporaryDirectory()
         activity = (JAVA_ROOT / "AsoBMaShowActivity.java").read_text()
         signatures = ["protected void onResume()", "protected void onPause()",
-                      "protected void onActivityResult(",
+                      "protected void onActivityResult(", "public String pickArchiveForImport(",
+                      "public String pickFolderForImport(", "private String pickForImport(",
+                      "private Uri archiveUriFromIntent(", "private void handleArchiveImportIntent(",
                       "protected void onDestroy()", "public String pickChartFolder(",
                       "public String ensureManageExternalStorageAccess(",
                       "private boolean hasManageExternalStorageAccess()",
@@ -66,7 +68,12 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
         fixture = (ROOT / "tests/java/AndroidKomboNotificationFixture.java").read_text()
         kombo = Path(cls.output.name) / "AndroidKomboNotificationFixture.java"
         kombo.write_text(fixture.replace("NOTIFICATION_METHODS", methods))
-        subprocess.run([javac, "-d", cls.output.name, str(generated), str(kombo), *sources], check=True)
+        metadata = (JAVA_ROOT / "ArchiveImportMetadata.java").read_text()
+        fixture = (ROOT / "tests/java/AndroidArchiveMetadataFixture.java").read_text()
+        archive = Path(cls.output.name) / "AndroidArchiveMetadataFixture.java"
+        archive.write_text(fixture.replace("ARCHIVE_IMPORT_METADATA", metadata[metadata.index("final class "):]))
+        subprocess.run([javac, "-d", cls.output.name, str(generated), str(kombo), str(archive),
+                        str(JAVA_ROOT / "ChartImportCopyControl.java"), *sources], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -76,6 +83,11 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
         subprocess.run([self.java, "-cp", self.output.name,
                         "com.snurhythm.asobmashow.AndroidFolderPickerActivityFixture",
                         scenario], check=True, timeout=15)
+
+    def test_metadata_cancellation_stops_blocked_name_and_type_queries(self):
+        subprocess.run([self.java, "-ea", "-cp", self.output.name,
+                        "com.snurhythm.asobmashow.AndroidArchiveMetadataFixture"],
+                       check=True, timeout=15)
 
     def test_notification_lifecycle_limits_cancellation_and_tracks_permissions(self):
         subprocess.run([self.java, "-ea", "-cp", self.output.name,
@@ -118,7 +130,7 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
         self.run_scenario("result-deny")
 
     def test_imports_use_transient_grants_and_preserve_durable_add_folder(self):
-        for scenario in ("import-copy", "import-move", "import-archive"):
+        for scenario in ("import-copy", "import-move", "import-archive", "share-intent"):
             self.run_scenario(scenario)
 
     def test_chart_discovery_accepts_pms_and_existing_formats(self):

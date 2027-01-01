@@ -175,13 +175,13 @@ struct FolderActionService::Impl {
     try {
       if (pickerThread.joinable()) pickerThread.join();
       pickerThread = std::jthread(
-          [this, folder, moveSource](const std::stop_token &) {
+          [this, folder, moveSource](const std::stop_token &stopToken) {
             ScopeExit reset([this] { pickerActive.store(false); });
             std::filesystem::path path;
             std::string error;
             const bool picked = folder
-                                    ? PickAndroidFolderForImport(path, error, moveSource)
-                                    : PickAndroidArchiveForImport(path, error);
+                                    ? PickAndroidFolderForImport(path, error, moveSource, stopToken)
+                                    : PickAndroidArchiveForImport(path, error, stopToken);
             if (!picked) {
               if (!error.empty()) {
                 SDL_Log("Failed to pick Android %s: %s",
@@ -239,7 +239,7 @@ void FolderActionService::requestAddFolder() {
           std::string folder;
           std::string bookmark;
           std::string error;
-          if (!PickIOSFolder(folder, bookmark, error)) {
+          if (!PickIOSFolder(folder, bookmark, error, stopToken)) {
             if (!error.empty()) {
               SDL_Log("Failed to pick iOS library folder: %s", error.c_str());
             }
@@ -372,7 +372,7 @@ struct SoundSetFolderPicker::Impl {
     SoundSetFolderPick result;
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
     std::string error;
-    if (PickIOSFolder(result.path, result.bookmark, error)) {
+    if (PickIOSFolder(result.path, result.bookmark, error, stopToken)) {
       result.succeed = true;
     } else if (!error.empty()) {
       SDL_Log("Failed to pick the music-select sound-set folder: %s",

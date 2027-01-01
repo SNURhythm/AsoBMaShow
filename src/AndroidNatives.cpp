@@ -1486,8 +1486,11 @@ bool PickAndroidChartFolder(std::filesystem::path &rootPath,
 }
 
 bool PickAndroidArchiveForImport(std::filesystem::path &archivePath,
-                                 std::string &errorMessage) {
+                                 std::string &errorMessage,
+                                 std::stop_token stopToken) {
   archivePath.clear();
+  if (stopToken.stop_requested()) return false;
+  AndroidFolderPickerCancellation cancellation(stopToken);
   RequestAndroidExternalActivityRenderPause();
   struct ExternalActivityPauseReset {
     ~ExternalActivityPauseReset() { FinishAndroidExternalActivityRenderPause(); }
@@ -1495,7 +1498,9 @@ bool PickAndroidArchiveForImport(std::filesystem::path &archivePath,
 
   std::string callError;
   const std::string result = callActivityStringMethod(
-      "pickArchiveForImport", "()Ljava/lang/String;", nullptr, callError);
+      "pickArchiveForImport", "(Ljava/lang/String;)Ljava/lang/String;",
+      cancellation.token.c_str(), callError);
+  if (stopToken.stop_requested() || result == "__CANCELLED__") return false;
   if (!callError.empty()) {
     errorMessage = callError;
     return false;
@@ -1513,17 +1518,21 @@ bool PickAndroidArchiveForImport(std::filesystem::path &archivePath,
 }
 
 bool PickAndroidFolderForImport(std::filesystem::path &folderPath,
-                                std::string &errorMessage, bool moveSource) {
+                                std::string &errorMessage, bool moveSource,
+                                std::stop_token stopToken) {
   folderPath.clear();
+  if (stopToken.stop_requested()) return false;
+  AndroidFolderPickerCancellation cancellation(stopToken);
   RequestAndroidExternalActivityRenderPause();
   struct ExternalActivityPauseReset {
     ~ExternalActivityPauseReset() { FinishAndroidExternalActivityRenderPause(); }
   } externalActivityPauseReset;
 
   std::string callError;
-  const std::string result = callActivityStringMethod(
-      "pickFolderForImport", "(Ljava/lang/String;)Ljava/lang/String;",
-      moveSource ? "move" : "copy", callError);
+  const std::string result = callActivityStringMethod2(
+      "pickFolderForImport", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+      moveSource ? "move" : "copy", cancellation.token.c_str(), callError);
+  if (stopToken.stop_requested() || result == "__CANCELLED__") return false;
   if (!callError.empty()) {
     errorMessage = callError;
     return false;

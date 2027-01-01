@@ -75,10 +75,12 @@ bool PickAndroidChartFolder(std::filesystem::path &rootPath,
                             std::string &errorMessage,
                             std::stop_token stopToken = {});
 bool PickAndroidArchiveForImport(std::filesystem::path &archivePath,
-                                 std::string &errorMessage);
+                                 std::string &errorMessage,
+                                 std::stop_token stopToken = {});
 bool PickAndroidFolderForImport(std::filesystem::path &folderPath,
                                 std::string &errorMessage,
-                                bool moveSource = false);
+                                bool moveSource = false,
+                                std::stop_token stopToken = {});
 bool RegisterAndroidDocumentHandoff(std::uint64_t operationToken,
                                     std::string &errorMessage);
 void RetireAndroidDocumentHandoff(std::uint64_t operationToken);

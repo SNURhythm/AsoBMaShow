@@ -167,16 +167,19 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
             )
 
     def test_destroyed_import_picker_cannot_wait_or_enqueue(self):
-        for method, next_method in (
-            ("pickArchiveForImport", "pickFolderForImport"),
-            ("pickFolderForImport", "importDocument"),
-        ):
-            picker = self.activity.split(f"public String {method}(", 1)[1]
-            picker = picker.split(f"public String {next_method}", 1)[0]
-            self.assertIn("pendingArchiveImportsDestroyed", picker)
-            cancelled = picker.split("if (uri == null)", 1)[1]
-            self.assertLess(cancelled.index("return ERROR_PREFIX"),
-                            cancelled.index("startPendingImportCopy"))
+        picker = method(self.activity, "private String pickForImport(")
+        self.assertIn("pendingArchiveImportsDestroyed", picker)
+        self.assertLess(picker.index("folderPickerRequests.cancelled(request.cancelled)"),
+                        picker.index("startPendingImportCopy"))
+        queue = method(self.activity, "private String startPendingImportCopy(")
+        self.assertLess(queue.index("pendingArchiveImportsDestroyed"), queue.index(".addLast("))
+        for callback in ("protected void onActivityResult(", "private void handleArchiveImportIntent("):
+            body = method(self.activity, callback)
+            self.assertNotIn("getContentResolver()", body)
+            self.assertNotIn("ArchiveImportMetadata.read", body)
+        worker = method(self.activity, "private void startNextPendingImportCopyLocked(")
+        self.assertLess(worker.index("new Thread("), worker.index("ArchiveImportMetadata.read"))
+        self.assertLess(worker.index("ArchiveImportMetadata.read"), worker.index("prepareArchiveImport("))
 
     def test_android_release_entrypoints_use_repository_wrapper(self):
         expected_wrapper = "android/gradlew"

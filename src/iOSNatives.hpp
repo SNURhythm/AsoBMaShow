@@ -112,7 +112,7 @@ void RestoreIOSViewportAfterKeyboardFocus();
 int GetIOSNativeTextEditorHeight();
 std::vector<std::string> ListDocumentFilesRecursively();
 bool PickIOSFolder(std::string &path, std::string &bookmark,
-                   std::string &errorMessage);
+                   std::string &errorMessage, std::stop_token stopToken = {});
 std::string ImportIOSDocument(std::uint64_t operationToken,
                               const std::string &mimeType,
                               std::uint64_t maxBytes,

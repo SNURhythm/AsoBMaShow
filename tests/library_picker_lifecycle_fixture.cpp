@@ -55,26 +55,33 @@ struct NativeState {
 };
 NativeState *native = nullptr;
 bool allFilesAccess = true;
-std::string pick() {
+std::string pick(const std::stop_token &stop) {
   const int call = ++native->calls;
   if (native->blocked && call == 1) {
     native->entered.set_value();
-    native->released.wait();
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (native->released.wait_for(5ms) != std::future_status::ready) {
+      if (stop.stop_requested()) return {};
+      require(std::chrono::steady_clock::now() < deadline, "owner destruction must stop its picker");
+    }
   }
   return "folder-" + std::to_string(call);
 }
-bool PickIOSFolder(std::string &path, std::string &bookmark, std::string &) {
-  path = pick(); bookmark = "bookmark"; return true;
+bool PickIOSFolder(std::string &path, std::string &bookmark, std::string &,
+                   std::stop_token stop = {}) {
+  path = pick(stop); bookmark = "bookmark"; return true;
 }
 bool PickAndroidChartFolder(std::filesystem::path &path, std::string &bookmark,
-                           std::string &, const std::stop_token &) {
-  path = pick(); bookmark = "tree-uri"; return true;
+                           std::string &, const std::stop_token &stop) {
+  path = pick(stop); bookmark = "tree-uri"; return true;
 }
-bool PickAndroidFolderForImport(std::filesystem::path &path, std::string &, bool) {
-  path = pick(); return true;
+bool PickAndroidFolderForImport(std::filesystem::path &path, std::string &, bool,
+                                std::stop_token stop = {}) {
+  path = pick(stop); return true;
 }
-bool PickAndroidArchiveForImport(std::filesystem::path &path, std::string &) {
-  path = pick(); return true;
+bool PickAndroidArchiveForImport(std::filesystem::path &path, std::string &,
+                                 std::stop_token stop = {}) {
+  path = pick(stop); return true;
 }
 bool AndroidBuildHasManageExternalStorage() { return allFilesAccess; }
 struct LibraryTasks { bool maintenanceReserved() const { return false; } };
@@ -131,7 +138,24 @@ void checkFailedLaunchCanRetry(Picker &picker, Request request) {
   waitForIdle(picker);
   require(native->calls == 1, "a later request should reach the native picker");
 }
+template <typename Picker, typename Request>
+void checkOwnerCancellation(Request request) {
+  NativeState state;
+  native = &state;
+  state.blocked = true;
+  auto picker = std::make_unique<Picker>();
+  request(*picker);
+  require(state.entered.get_future().wait_for(3s) == std::future_status::ready,
+          "the owner has a pending native selection");
+  const auto start = std::chrono::steady_clock::now();
+  picker.reset();
+  require(std::chrono::steady_clock::now() - start < 1s,
+          "owner shutdown must return without a user response");
+}
+
 void testSoundStartup() {
+  checkOwnerCancellation<chart_library_platform::SoundSetFolderPicker>(
+      [](auto &picker) { picker.request(); });
   NativeState state;
   native = &state;
   chart_library_platform::SoundSetFolderPicker picker;
@@ -150,6 +174,11 @@ void testFolderStartup() {
     NativeState state;
     native = &state;
     allFilesAccess = route == 0;
+    checkOwnerCancellation<chart_library_platform::FolderActionService>([&](auto &picker) {
+      if (route == 2) picker.requestImportArchive();
+      else picker.requestAddFolder();
+    });
+    native = &state;
     chart_library_platform::FolderActionService picker;
     checkFailedLaunchCanRetry(picker, [&] {
       if (route == 2) picker.requestImportArchive();
