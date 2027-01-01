@@ -46,14 +46,13 @@ ResultModel::ResultModel(const bms_parser::Chart &chart,
                          std::span<const ReplayData> completedAttempts,
                          std::size_t abandonedAttempts)
     : abandonedCount(abandonedAttempts) {
-  attemptAnalyses.reserve(completedAttempts.size());
   autoAttempts.reserve(completedAttempts.size());
   for (const auto &attempt : completedAttempts) {
-    attemptAnalyses.push_back(analyze(chart, attempt));
     autoAttempts.push_back(attempt.autoPlay);
   }
 
-  analysisGroups = analyzeCompatibleAttempts(chart, completedAttempts);
+  analysisGroups = analyzeCompatibleAttempts(chart, completedAttempts,
+                                              &attemptAnalyses);
   resultGroups.reserve(analysisGroups.size());
   for (std::size_t groupIndex = 0; groupIndex < analysisGroups.size();
        ++groupIndex) {

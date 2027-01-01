@@ -213,10 +213,9 @@ TimingConditions conditionsFor(const bms_parser::Chart &chart,
   return result;
 }
 
-Analysis analyzeAttempts(const bms_parser::Chart &chart,
+Analysis analyzeAttempts(const ChartLayout &layout,
                          std::span<const ReplayData *const> attempts,
                          const audio::PlaybackRate &playback) {
-  const ChartLayout layout = buildChartLayout(chart);
   Accumulator overall;
   std::map<int, Accumulator> lanes;
   std::vector<Accumulator> sections(layout.sections.size());
@@ -305,17 +304,29 @@ Analysis analyzeAttempts(const bms_parser::Chart &chart,
 
 Analysis analyze(const bms_parser::Chart &chart, const ReplayData &replay) {
   const ReplayData *attempt = &replay;
-  return analyzeAttempts(chart, std::span(&attempt, 1),
+  return analyzeAttempts(buildChartLayout(chart), std::span(&attempt, 1),
                          replay.provenance.playback);
 }
 
 std::vector<AnalysisGroup>
 analyzeCompatibleAttempts(const bms_parser::Chart &chart,
-                          std::span<const ReplayData> attempts) {
+                          std::span<const ReplayData> attempts,
+                          std::vector<Analysis> *individual) {
   std::vector<AnalysisGroup> result;
+  if (individual) {
+    individual->clear();
+    individual->reserve(attempts.size());
+  }
+  if (attempts.empty()) return result;
+  const ChartLayout layout = buildChartLayout(chart);
   std::vector<std::vector<const ReplayData *>> groupedAttempts;
   for (std::size_t index = 0; index < attempts.size(); ++index) {
     const TimingConditions conditions = conditionsFor(chart, attempts[index]);
+    if (individual) {
+      const ReplayData *attempt = &attempts[index];
+      individual->push_back(analyzeAttempts(layout, std::span(&attempt, 1),
+                                            conditions.playback));
+    }
     const auto found =
         conditions.windowResolution == TimingWindowResolution::Unresolved
             ? result.end()
@@ -335,8 +346,13 @@ analyzeCompatibleAttempts(const bms_parser::Chart &chart,
   }
 
   for (std::size_t index = 0; index < result.size(); ++index) {
-    result[index].aggregate = analyzeAttempts(
-        chart, groupedAttempts[index], result[index].conditions.playback);
+    auto &group = result[index];
+    if (individual && group.attemptIndices.size() == 1) {
+      group.aggregate = (*individual)[group.attemptIndices.front()];
+    } else {
+      group.aggregate = analyzeAttempts(layout, groupedAttempts[index],
+                                        group.conditions.playback);
+    }
   }
   return result;
 }

@@ -122,6 +122,45 @@ void testAttemptSelectionAndAutoLabels() {
           "invalid attempt selection returns to aggregate");
 }
 
+void testLoopStatisticsShareOnlyTheChartLayout() {
+  auto chart = makeChart();
+  auto *timeline = chart.Measures[1]->TimeLines.front();
+  auto *tail = new bms_parser::LongNote(1, bms_parser::LongNoteType::ChargeNote);
+  tail->Lane = 1;
+  tail->Timeline = timeline;
+  timeline->Notes.push_back(tail);
+  auto loop = makeAttempt(1, 0, -5'000);
+  loop.events.push_back({.action = ReplayEventAction::Release,
+                         .lane = 1,
+                         .noteTimeMicros = 1'000'000,
+                         .judgement = PGreat,
+                         .diffMicros = 15'000});
+  std::vector<ReplayData> attempts(4, loop);
+  attempts[1].autoPlay = true;
+  attempts[2].provenance.playback.percent = 50;
+  attempts[3].provenance.stages.front().effectiveJudgeWindows = windows(-12'000);
+  practice::ResultModel model(chart, attempts, 0);
+  require(model.compatibilityGroups().size() == 3 &&
+              model.displayedContainsAuto() &&
+              model.displayedAnalysis().overall.samples == 4 &&
+              model.displayedAnalysis().sections.at(1).timing.samples == 2 &&
+              model.displayedAnalysis().overall.meanMillis == 5,
+          "only compatible loops contribute to each section and group");
+  for (std::size_t i = 0; i < attempts.size(); ++i) {
+    model.selectAttempt(i);
+    const auto &analysis = model.displayedAnalysis();
+    require(analysis.overall.samples == 2 &&
+                analysis.overall.meanMillis == (i == 2 ? 10 : 5) &&
+                analysis.sections.at(1).timing.samples == 1 &&
+                model.displayedIsAuto() == (i == 1),
+            "individual loops retain their own rates and release samples");
+  }
+  model.selectAggregateGroup(1);
+  require(model.displayedAnalysis().overall.meanMillis == 10 &&
+              model.displayedAnalysis().overall.samples == 2,
+          "single-attempt group agrees with the slowed loop");
+}
+
 void testSectionSelectionUsesExactMeasureBoundaries() {
   auto chart = makeChart();
   std::vector<ReplayData> attempts = {makeAttempt(1, 0, -5'000)};
@@ -145,6 +184,7 @@ void testSectionSelectionUsesExactMeasureBoundaries() {
 int main() {
   testAggregatesOnlyCompatibleCompletedAttempts();
   testAttemptSelectionAndAutoLabels();
+  testLoopStatisticsShareOnlyTheChartLayout();
   testSectionSelectionUsesExactMeasureBoundaries();
   return 0;
 }

@@ -78,6 +78,7 @@ struct AnalysisGroup {
 
 [[nodiscard]] std::vector<AnalysisGroup>
 analyzeCompatibleAttempts(const bms_parser::Chart &chart,
-                          std::span<const ReplayData> attempts);
+                          std::span<const ReplayData> attempts,
+                          std::vector<Analysis> *individual = nullptr);
 
 } // namespace practice
