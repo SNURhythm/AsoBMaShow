@@ -429,6 +429,29 @@ void selectedArchiveFoldersAreEligible() {
       "archive review reports logical group sizes and a deduplicated union");
   require(result.EligibleRoots() == std::vector<fs::path>{archive}, "archive admission reserves the container once");
 }
+void archiveReviewSharesAccessRootsAndHonorsCancellation() {
+  storage_test::TempDirectory temp;
+  const auto archive = temp.root / "library.zip";
+  std::vector<std::pair<std::string, std::string>> files;
+  InventoryRequest request{.policy = {.bga = BgaAction::Delete}, .pathAccessRoots = {archive},
+      .scanScratchRoot = temp.root / "scan"};
+  for (int i = 0; i < 200; ++i) {
+    const auto name = std::to_string(i);
+    files.emplace_back(name + "/movie.avi", "video");
+    request.groups.push_back({name, archive / name, false, false, StorageSourceKind::Archive});
+    request.pathAccessRoots.push_back(temp.root / name);
+  }
+  writeArchive(archive, files);
+  request.groups.push_back({"outside", temp.root / "outside.zip", false, false, StorageSourceKind::Archive});
+  StorageScanMetrics metrics;
+  const auto stopped = BuildStoragePreflight(request, [] { return false; }, &metrics);
+  require(stopped.cancelled && !stopped.complete && stopped.groups.empty() &&
+      !metrics.rootIndexSteps && !metrics.archiveIndexVisits, "cancel precedes root classification and indexing");
+  const auto review = BuildStoragePreflight(request, {}, &metrics);
+  require(review.complete && review.eligibleCount == 200 && metrics.archiveIndexVisits == 1 &&
+      metrics.archiveEntries == 200 && review.groups.back().reason.code == StorageReason::UnsafePath,
+      "one archive and grant cover all selected songs without authorizing unrelated paths");
+}
 void archiveFoldersRequireDirectoryEvidence() {
   for (bool tar : {false, true}) {
     storage_test::TempDirectory temp;
@@ -2112,6 +2135,7 @@ void storageArchiveTests(const char *executable) {
       {"measurement-deltas", archiveChangesUpdateCachedInnerMeasurements},
       {"sparse-prefix-recovery", sparsePrefixRecovery}, {"large-batch-recovery", archiveLargeRecordRecovery}, {"delete-batches", archiveConsecutiveDeletesAreBatched},
       {"manifest", manifestsExtractEntries}, {"preflight", selectedArchiveFoldersAreEligible},
+      {"review-grants", archiveReviewSharesAccessRootsAndHonorsCancellation},
       {"directory-evidence", archiveFoldersRequireDirectoryEvidence},
       {"case-sensitive-selection", archiveFolderSelectionPreservesCase},
       {"deflate-boundary", deflatedPayloadRefillsAtExactOutputBoundary},

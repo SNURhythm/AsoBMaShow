@@ -67,11 +67,14 @@ std::optional<AssetCandidate> StorageCandidateForEntry(const StorageDirectoryEnt
 StoragePreflight BuildStoragePreflight(const InventoryRequest &request, Checkpoint check,
     StorageScanMetrics *metrics, StorageScanDependencies deps) {
   StoragePreflight result;
+  const auto checkpoint = [&] { return !deps.limits.stopToken.stop_requested() && (!check || check()); };
+  if (!checkpoint()) { result.cancelled = true; result.complete = false; return result; }
   result.request = request; result.totalBytes = 0;
   std::vector<fs::path> roots;
   std::map<fs::path, std::vector<std::size_t>, StoragePathLess> positions;
   const StoragePathIndex access(request.pathAccessRoots);
   for (const auto &group : request.groups) {
+    if (!checkpoint()) { result.cancelled = true; result.complete = false; result.totalBytes.reset(); return result; }
     GroupStorageMeasurement measured{.groupId = group.groupId, .root = group.path, .sourceKind = group.sourceKind};
     auto root = group.chartPathFallback ? group.path.parent_path() : group.path;
     if (group.sourceKind == StorageSourceKind::Archive) {
@@ -101,7 +104,6 @@ StoragePreflight BuildStoragePreflight(const InventoryRequest &request, Checkpoi
     if (!ancestors.empty()) boundary = request.pathAccessRoots[ancestors.back()];
     jobs.push_back({.path = root, .accessRoot = boundary});
   }
-  const auto checkpoint = [&] { return !deps.limits.stopToken.stop_requested() && (!check || check()); };
   const bool complete = RunStorageScan(jobs, deps.limits, [&](const auto &job, auto active, auto sink) {
     StorageScanBatch batch;
     auto summary = std::make_shared<StorageDirectorySummary>();
@@ -188,7 +190,7 @@ StoragePreflight BuildStoragePreflight(const InventoryRequest &request, Checkpoi
     return true;
   }, checkpoint);
   result.cancelled = !checkpoint(); result.complete = complete && !result.cancelled;
-  AppendStorageArchivePreflight(result, checkpoint, metrics);
+  if (!result.cancelled) AppendStorageArchivePreflight(result, access, checkpoint, metrics);
   for (auto &group : result.groups) if (!group.totalBytes) {
     result.totalBytes.reset();
     if (group.reason.code == StorageReason::None) {

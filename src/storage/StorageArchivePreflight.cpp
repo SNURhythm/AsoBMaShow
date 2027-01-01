@@ -65,16 +65,33 @@ void indexEntries(Database &db, const fs::path &path, Checkpoint check, StorageS
   db.exec("COMMIT;");
 }
 }
-void AppendStorageArchivePreflight(StoragePreflight &result, Checkpoint check, StorageScanMetrics *metrics) {
+void AppendStorageArchivePreflight(StoragePreflight &result, const StoragePathIndex &access,
+    Checkpoint check, StorageScanMetrics *metrics) {
   std::map<fs::path, std::vector<std::size_t>> batches;
   for (std::size_t i = 0; i < result.groups.size(); ++i) {
+    if (check && !check()) { result.cancelled = true; result.complete = false; return; }
     auto &group = result.groups[i]; if (group.sourceKind != StorageSourceKind::Archive) continue;
-    fs::path archive, inner;
-    if (!result.request.pathAccessRoots.empty() && StoragePathIndex(result.request.pathAccessRoots).Ancestors(group.root).empty())
+    const auto grants = access.Ancestors(group.root, metrics ? &metrics->rootIndexSteps : nullptr);
+    if (!result.request.pathAccessRoots.empty() && grants.empty()) {
       group.reason = {StorageReason::UnsafePath, "Archive is outside authorized storage roots"};
-    else if (!FindStorageArchive(group.root, archive, inner, result.request.pathAccessRoots))
+      continue;
+    }
+    // A previously resolved local archive is a boundary for every song in
+    // this review. Never reuse that decision across requests or after Apply.
+    auto known = batches.end();
+    if (group.root.is_absolute() && group.root == group.root.lexically_normal()) {
+      for (auto path = group.root; path != path.root_path(); path = path.parent_path()) {
+        known = batches.find(path);
+        if (known != batches.end()) break;
+      }
+    }
+    if (known != batches.end()) { known->second.push_back(i); continue; }
+    std::vector<fs::path> roots;
+    for (const auto grant : grants) roots.push_back(result.request.pathAccessRoots[grant]);
+    fs::path archive, inner;
+    if (!FindStorageArchive(group.root, archive, inner, roots))
       group.reason = {StorageReason::UnsupportedSource, "Archive is not a writable local file"};
-    else if (!result.request.pathAccessRoots.empty() && StoragePathIndex(result.request.pathAccessRoots).Ancestors(archive).empty())
+    else if (!roots.empty() && access.Ancestors(archive).empty())
       group.reason = {StorageReason::UnsafePath, "Archive is outside authorized storage roots"};
     else { group.root = inner.empty() ? archive : archive / inner; batches[archive].push_back(i); }
   }
