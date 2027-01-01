@@ -2,9 +2,9 @@
 
 [감사 항목](../findings.csv)과 [구버전 자료에 미치는 영향](../compatibility/matrix.csv)을 [수정 이력](status.csv)에 대조했다. 코드 변경의 출발점은 `cec7b762`다. 호환성은 새 앱에서 이전 기록을 읽는 방향으로 점검한다.
 
-## 플랫폼별 빌드·배포 도구
+## 플랫폼별 빌드·배포 도구와 외부 스킨 검증
 
-macOS에서 각 스크립트를 `python3 -B`로 실행했다. 아래의 163개 검사는 모두 통과했다. 워크플로 테스트는 임시 프로젝트와 대역을 사용한다. 외부 서비스에 빌드나 자격 증명을 보내지 않았다.
+macOS에서 각 스크립트를 `python3 -B`로 실행했다. 아래의 226개 검사는 모두 통과했다. 워크플로 테스트는 임시 프로젝트와 대역을 사용한다. Android 서명 검사는 일회용 키를 생성하며 스킨 검사는 외부 자료를 들여오지 않고 검증 도구 자체를 시험한다. 외부 서비스에 빌드나 자격 증명을 보내지 않았다.
 
 | 검사 | 통과 |
 | --- | ---: |
@@ -14,6 +14,9 @@ macOS에서 각 스크립트를 `python3 -B`로 실행했다. 아래의 163개 �
 | [Android 릴리스 절차](../../../../tests/android_release_workflow_tests.py) | 21 |
 | [Android Play 절차](../../../../tests/android_play_workflow_tests.py) | 31 |
 | [macOS 패키지 검사](../../../../tests/macos_artifact_audit_tests.py) | 9 |
+| [플랫폼 공통 릴리스 조건](../../../../tests/cross_platform_release_contract_tests.py) | 33 |
+| [Android 번들 서명](../../../../tests/android_bundle_signing_tests.py) | 4 |
+| [스킨 검증 도구](../../../../tests/skin_acceptance_contract_tests.py) | 26 |
 
 ## 서로 다른 수정이 만나는 지점
 
