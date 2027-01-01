@@ -111,6 +111,12 @@ int main() {
   insert("(10,'c',0,'',10,0,5,200,0,0,0,0,0,'{}',0,0,'2026-11-02 12:00:00')");
   auto separate = recap::sessionRange(db,*end);
   assert(separate && separate->start==*start+12*3600);
+  sql("UPDATE scores SET created_at='2026-11-02 11:00:00.001' WHERE id=7");
+  auto contiguous = recap::sessionRange(db,*end);
+  assert(contiguous && contiguous->start==*start+10*3600);
+  sql("UPDATE scores SET created_at='2026-11-02 12:00:00.001' WHERE id=10");
+  separate = recap::sessionRange(db,*end);
+  assert(separate && separate->start==*start+12*3600);
   auto aborted = recap::load(db, {*start+12*3600,*end}, "s.eligibility=0", "s.eligibility=0", "s.clear_type");
   assert(aborted.sections[2].empty() && aborted.sections[1][0].title=="c");
   auto monday = recap::calendarRange(*start+12*3600,true);
@@ -137,6 +143,21 @@ int main() {
       "(4,'',0,'Unknown B',190,200,0,200,100,0,0,0,0,'{}',0,0,'2026-11-02 11:00:00')");
   auto legacy = recap::load(db, {*start,*end}, "1", "1", "s.clear_type");
   assert(legacy.sections[0].empty() && legacy.sections[1].empty() && legacy.sections[2].empty());
+  sql("CREATE INDEX recap_time ON scores(created_at)");
+  sql("CREATE INDEX recap_identity ON scores(" +
+      asobmshow::chart_sql::normalizedSqlHash("chart_sha256") + ",ln_mode)");
+  sql("UPDATE scores SET chart_sha256=char(9)||'LEGACY ' WHERE id=1");
+  sql("WITH RECURSIVE t(i) AS (VALUES(10) UNION ALL SELECT i+1 FROM t WHERE i<1010) "
+      "INSERT INTO scores(id,chart_sha256,ln_mode,score_source,created_at) "
+      "SELECT i,'old-'||i,0,0,'2026-11-01 01:00:00' FROM t");
+  int ticks = 0;
+  sqlite3_progress_handler(db, 1000, [](void *value) -> int {
+    return ++*static_cast<int *>(value) > 10;
+  }, &ticks);
+  legacy = recap::load(db, {*start,*end}, "1", "1", "s.clear_type");
+  sqlite3_progress_handler(db, 0, nullptr, nullptr);
+  assert(legacy.error.empty() && legacy.sections[0].empty() &&
+         legacy.sections[1].empty() && legacy.sections[2].empty());
   sql("DELETE FROM scores");
   insert("(1,'pms',0,'PMS',100,0,8,200,90,0,0,10,10,'{\"ruleset\":{\"id\":\"beatoraja\"},\"gaugeProfile\":\"standard-9-keys\"}',0,0,'2026-11-02 10:00:00'),"
       "(2,'other',0,'Other',100,0,8,200,90,0,0,10,10,'broken',0,0,'2026-11-02 10:00:00')");

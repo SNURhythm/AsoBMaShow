@@ -1,6 +1,7 @@
 #pragma once
 #include "PlayRecap.h"
 #include "../ClearLampOrder.h"
+#include "../repositories/ChartSqlExpressions.h"
 #include <algorithm>
 #include "../sqlite3.h"
 #include <memory>
@@ -28,7 +29,8 @@ inline std::string utcTime(std::int64_t seconds) {
 inline std::optional<Range> sessionRange(sqlite3 *db, std::int64_t before,
                                         std::string *error = nullptr) {
   sqlite3_stmt *raw = nullptr;
-  const char *sql = "SELECT CAST(strftime('%s',created_at) AS INTEGER) FROM scores "
+  const char *sql = "SELECT CAST(strftime('%s',created_at) AS INTEGER), "
+      "CAST(substr(strftime('%f',created_at),4,3) AS INTEGER) FROM scores "
       "WHERE score_source=0 AND created_at<? ORDER BY created_at DESC,id DESC";
   const int prepared = sqlite3_prepare_v2(db, sql, -1, &raw, nullptr);
   Statement stmt(raw, sqlite3_finalize);
@@ -36,13 +38,16 @@ inline std::optional<Range> sessionRange(sqlite3 *db, std::int64_t before,
   const auto cutoff = utcTime(before);
   sqlite3_bind_text(raw, 1, cutoff.c_str(), -1, SQLITE_TRANSIENT);
   std::optional<Range> range;
+  std::int64_t nextMillis = 0;
   int rc;
   while ((rc = sqlite3_step(raw)) == SQLITE_ROW) {
     if (sqlite3_column_type(raw, 0) == SQLITE_NULL) continue;
     const auto played = sqlite3_column_int64(raw, 0);
+    const auto millis = played * 1000 + sqlite3_column_int(raw, 1);
     if (!range) range = Range{played, played + 1};
-    else if (range->start - played >= 3600) return range;
+    else if (nextMillis - millis >= 3'600'000) return range;
     else range->start = played;
+    nextMillis = millis;
   }
   if (rc != SQLITE_DONE && error) *error = sqlite3_errmsg(db);
   return range;
@@ -68,16 +73,18 @@ inline Snapshot load(sqlite3 *db, Range range, const std::string &scoreEligible,
   // Never replace a malformed stored BP with a potentially smaller fallback.
   const std::string badPoints = "(CASE WHEN s.bad_points IS NOT NULL THEN s.bad_points "
       "WHEN " + completed + " THEN s.bad+s.poor+s.kpoor END)";
+  const auto hash = asobmshow::chart_sql::normalizedSqlHash("s.chart_sha256");
   const std::string query =
-      "WITH touched AS (SELECT DISTINCT lower(trim(chart_sha256)) hash,ln_mode FROM scores "
-      "WHERE score_source=0 AND trim(chart_sha256)<>'' AND created_at>=?1 AND created_at<?2), "
-      "attempts AS (SELECT lower(trim(s.chart_sha256)) hash,t.ln_mode,s.chart_title,s.created_at,"
+      "WITH touched AS MATERIALIZED (SELECT DISTINCT " + hash + " hash,ln_mode FROM scores s "
+      "WHERE score_source=0 AND " + hash + "<>'' AND created_at>=?1 AND created_at<?2), "
+      "attempts AS (SELECT t.hash,t.ln_mode,s.chart_title,s.created_at,"
       "CASE WHEN " + lampEligible + " THEN " + clearRank + " END lamp,"
       "CASE WHEN " + scoreEligible + " THEN s.score END ex,"
       "CASE WHEN (" + scoreEligible + ") AND typeof(" + badPoints + ")='integer' "
       "AND " + badPoints + " BETWEEN 0 AND 2147483647 THEN " + badPoints + " END bp "
-      "FROM scores s JOIN touched t ON lower(trim(s.chart_sha256))=t.hash AND (s.ln_mode=t.ln_mode OR (s.ln_mode=-1 AND s.created_at<?1)) "
-      "WHERE s.score_source=0 AND s.created_at<?2) "
+      "FROM touched t CROSS JOIN scores s WHERE " + hash + "=t.hash "
+      "AND (s.ln_mode=t.ln_mode OR (s.ln_mode=-1 AND s.created_at<?1)) "
+      "AND s.score_source=0 AND s.created_at<?2) "
       "SELECT hash,ln_mode,COALESCE(MAX(CASE WHEN created_at>=?1 THEN chart_title END),MAX(chart_title),hash),"
       "MAX(CASE WHEN created_at<?1 THEN lamp END),MAX(CASE WHEN created_at>=?1 THEN lamp END),"
       "MAX(CASE WHEN created_at<?1 THEN ex END),MAX(CASE WHEN created_at>=?1 THEN ex END),"
