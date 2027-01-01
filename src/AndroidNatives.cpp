@@ -4,6 +4,7 @@
 #if TARGET_OS_ANDROID
 
 #include "StableHash.h"
+#include "AppSettingsStore.h"
 #include "nlohmann/json.hpp"
 #include "ArchiveFile.h"
 #include "archive/ArchiveReferenceRegistry.h"
@@ -178,8 +179,7 @@ constexpr const char *kErrorPrefix = "__ERROR__:";
 constexpr const char *kSuccessResult = "__OK__";
 constexpr const char *kPendingImportResult = "__PENDING_ARCHIVE_IMPORT__";
 
-std::mutex gAndroidTreeMutex;
-std::unordered_map<std::string, std::string> gTreeUrisById;
+android_tree_access::Registry gAndroidTrees;
 std::mutex gExternalActivityPauseMutex;
 std::condition_variable gExternalActivityPauseCv;
 unsigned gExternalActivityPauseRequests = 0;
@@ -322,15 +322,6 @@ bool splitAndroidTreePath(const std::filesystem::path &path,
     relativePath /= parts[i];
   }
   return true;
-}
-
-std::optional<std::string> treeUriForId(const std::string &treeId) {
-  std::lock_guard<std::mutex> lock(gAndroidTreeMutex);
-  const auto it = gTreeUrisById.find(treeId);
-  if (it == gTreeUrisById.end()) {
-    return std::nullopt;
-  }
-  return it->second;
 }
 
 void appendUtf8(std::string &output, std::uint32_t codePoint) {
@@ -1480,8 +1471,13 @@ bool PickAndroidChartFolder(std::filesystem::path &rootPath,
   }
   treeUri = value.substr(0, separator);
   const auto displayName = value.substr(separator + 1, secondSeparator - separator - 1);
-  rootPath = makeAndroidTreeRootPath(treeUri, displayName);
-  RegisterAndroidChartFolder(rootPath, treeUri);
+  const auto proposed = makeAndroidTreeRootPath(treeUri, displayName);
+  rootPath = gAndroidTrees.remember(proposed.parent_path().filename().string(),
+                                    treeUri, proposed, true);
+  if (rootPath.empty()) {
+    errorMessage = "Android folder conflicts with an existing registration.";
+    return false;
+  }
   return true;
 }
 
@@ -1909,8 +1905,47 @@ void RegisterAndroidChartFolder(const std::filesystem::path &rootPath,
       !relativePath.empty() || treeUri.empty()) {
     return;
   }
-  std::lock_guard<std::mutex> lock(gAndroidTreeMutex);
-  gTreeUrisById[treeId] = treeUri;
+  gAndroidTrees.remember(treeId, treeUri, rootPath);
+}
+
+void RetireAndroidChartFolder(const std::filesystem::path &rootPath,
+                              const std::string &treeUri) {
+  std::string id;
+  std::filesystem::path relative;
+  if (splitAndroidTreePath(rootPath, id, relative) && relative.empty() &&
+      id == stable_hash::hex64(stable_hash::fnv1a64(treeUri)))
+    gAndroidTrees.retire(id, treeUri);
+}
+
+bool AndroidTreeReleasesPending() { return gAndroidTrees.pending(); }
+
+void ReleaseUnusedAndroidTrees(ChartRepository &repository,
+                               const android_tree_access::ProfileUsers &users,
+                               std::stop_token stop) {
+  auto session = repository.OpenSession();
+  if (!session) return;
+  for (const auto &candidate : gAndroidTrees.candidates()) {
+    if (stop.stop_requested()) return;
+    if (!session->FolderBookmarkUnused(candidate.uri) ||
+        !android_tree_access::profilesAllowRelease(candidate, users,
+            [&](const auto &path) -> std::optional<AppSettings> {
+              if (stop.stop_requested()) return {};
+              auto loaded = AppSettingsStore::Load(path);
+              if (loaded.status != AppSettingsLoadStatus::Loaded || !loaded.diagnostics.empty())
+                return {};
+              return std::move(loaded.settings);
+            }))
+      continue;
+    // Do not race a picker adopting an existing grant before registering it.
+    std::lock_guard pickerLock(gAndroidFolderPickerMutex);
+    if (!gAndroidFolderPickerStops.empty() || stop.stop_requested()) return;
+    gAndroidTrees.release(candidate, [&] {
+      std::string error;
+      const auto result = callActivityStringMethod("releaseTreePermission",
+          "(Ljava/lang/String;)Ljava/lang/String;", candidate.uri.c_str(), error);
+      return error.empty() && result == kSuccessResult;
+    });
+  }
 }
 
 bool IsAndroidTreePath(const std::filesystem::path &path) {
@@ -1928,8 +1963,8 @@ bool ExistsAndroidTreeFile(const std::filesystem::path &path,
     errorMessage = "Android file path is invalid.";
     return false;
   }
-  const auto treeUri = treeUriForId(treeId);
-  if (!treeUri.has_value()) {
+  const auto treeUri = gAndroidTrees.acquire(treeId);
+  if (!treeUri) {
     errorMessage = "Android file permission is not registered.";
     return false;
   }
@@ -2025,8 +2060,8 @@ bool VisitAndroidTreeChartFiles(
     errorMessage = "Android chart folder path is invalid.";
     return false;
   }
-  const auto treeUri = treeUriForId(treeId);
-  if (!treeUri.has_value()) {
+  const auto treeUri = gAndroidTrees.acquire(treeId);
+  if (!treeUri) {
     errorMessage = "Android chart folder permission is not registered.";
     return false;
   }
@@ -2062,7 +2097,7 @@ bool ListAndroidTreeTextFiles(const std::filesystem::path &directoryPath,
     errorMessage = "Android directory path is invalid.";
     return false;
   }
-  const auto uri = treeUriForId(treeId);
+  const auto uri = gAndroidTrees.acquire(treeId);
   if (!uri) { errorMessage = "Android directory permission is not registered."; return false; }
   const auto result = callActivityStringMethod2(
       "listTreeTextFiles", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
@@ -2107,8 +2142,8 @@ bool CacheAndroidTreeDirectory(const std::filesystem::path &directoryPath,
     errorMessage = "Android directory path is invalid.";
     return false;
   }
-  const auto treeUri = treeUriForId(treeId);
-  if (!treeUri.has_value()) {
+  const auto treeUri = gAndroidTrees.acquire(treeId);
+  if (!treeUri) {
     errorMessage = "Android directory permission is not registered.";
     return false;
   }
@@ -2167,8 +2202,8 @@ std::optional<int> OpenAndroidTreeFileDescriptor(const std::filesystem::path &pa
     errorMessage = "Android file path is invalid.";
     return std::nullopt;
   }
-  const auto treeUri = treeUriForId(treeId);
-  if (!treeUri.has_value()) {
+  const auto treeUri = gAndroidTrees.acquire(treeId);
+  if (!treeUri) {
     errorMessage = "Android file permission is not registered.";
     return std::nullopt;
   }

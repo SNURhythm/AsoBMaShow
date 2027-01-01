@@ -4,7 +4,9 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class AndroidResourcePathFixture {
-    private static final String ERROR_PREFIX = "ERROR:";
+    private static final String ERROR_PREFIX = "ERROR:", SUCCESS_RESULT = "OK";
+    private static class Intent { static final int FLAG_GRANT_READ_URI_PERMISSION = 1; }
+    boolean hasPersistedReadPermission(Uri uri) { return resolver.persisted; }
     private static final class JsonNames {
         final List<String> names = new ArrayList<>();
         JsonNames() {}
@@ -35,6 +37,7 @@ public final class AndroidResourcePathFixture {
     }
     private static final class DocumentsContract {
         static final String EXTRA_LOADING = "loading", EXTRA_ERROR = "error";
+        static boolean isTreeUri(Uri uri) { return uri.value.equals("tree"); }
         static String getTreeDocumentId(Uri tree) { return "root"; }
         static Uri buildChildDocumentsUriUsingTree(Uri tree, String id) { return new Uri(tree.value + ":" + id); }
     }
@@ -54,7 +57,14 @@ public final class AndroidResourcePathFixture {
     }
     private static final class Resolver {
         final Map<String, List<String[]>> children = new HashMap<>();
-        int queries;
+        int queries, releases;
+        boolean persisted = true;
+        void releasePersistableUriPermission(Uri uri, int flags) {
+            check(isValid(uri, flags), "only the requested read grant may be released");
+            persisted = false;
+            ++releases;
+        }
+        boolean isValid(Uri uri, int flags) { return uri.value.equals("tree") && flags == 1; }
         String gatedUri, issue;
         CountDownLatch queryEntered, releaseQuery;
         Cursor query(Uri uri, String[] columns, Object a, Object b, Object c) {
@@ -98,6 +108,23 @@ public final class AndroidResourcePathFixture {
         check(!listing.isAlive() && !clearing.isAlive(), "Listing and clear finish");
         f.resolver.gatedUri = null;
         check("new".equals(f.resolveDocumentId(tree, "Sounds/Readme.TXT")), "In-flight listing cannot resurrect aliases after clear");
+    }
+
+    private static void testReleaseClearsOnlyRemovedChartIndex() {
+        var f = new AndroidResourcePathFixture();
+        f.chartIdsByTree.put("tree", Map.of("first.bms", "stale"));
+        f.chartIdsByTree.put("other", Map.of("second.bms", "retained"));
+        f.resourceDirectoryCache.rememberAlias("tree:asset", "old");
+        f.resourceDirectoryCache.rememberAlias("other:asset", "other");
+        f.resourceDirectoryCache.remember("tree:root", new ResourceDirectoryCache.Directory(null));
+        f.resourceDirectoryCache.remember("other:root", new ResourceDirectoryCache.Directory(null));
+        check(f.releaseTreePermission("tree").equals(SUCCESS_RESULT), "Released tree");
+        check(!f.chartIdsByTree.containsKey("tree") && f.chartIdsByTree.containsKey("other")
+                && f.resourceDirectoryCache.alias("tree:asset") == null && f.resourceDirectoryCache.get("tree:root") == null
+                && f.resourceDirectoryCache.alias("other:asset").equals("other") && f.resourceDirectoryCache.get("other:root") != null,
+                "Removed only obsolete chart index and aliases");
+        check(f.releaseTreePermission("tree").equals(SUCCESS_RESULT)
+                && f.resolver.releases == 1, "Already revoked grants need no second release");
     }
 
     private static void testIncompleteListings() {
@@ -148,6 +175,7 @@ public final class AndroidResourcePathFixture {
     public static void main(String[] args) throws Exception {
         testClearDuringTextListing();
         testIncompleteListings();
+        testReleaseClearsOnlyRemovedChartIndex();
         testLargePreparation();
         var f = new AndroidResourcePathFixture();
         var tree = new Uri("tree");

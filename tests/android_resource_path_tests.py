@@ -22,7 +22,7 @@ class AndroidResourcePathTests(unittest.TestCase):
         signatures = ["private String resolveDocumentId(", "private String findChildDocumentId(",
                       "static void requireChartFilesCursor(", "public String clearTransientTreeFileCache(",
                       "private String normalizeRelativePath(", "public String listTreeTextFiles(",
-                      "public String cacheTreeDirectory("]
+                      "public String cacheTreeDirectory(", "public String releaseTreePermission("]
         for optional in ["private String readResourceDirectory("]:
             if optional in activity:
                 signatures.append(optional)

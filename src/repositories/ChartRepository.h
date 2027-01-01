@@ -439,6 +439,7 @@ public:
     bool InsertEntry(const std::filesystem::path &path,
                      const std::string &iosBookmark = "");
     std::vector<ChartEntry> SelectAllEntries();
+    bool FolderBookmarkUnused(const std::string &bookmark);
     std::vector<ChartEntry> SelectEffectiveEntries();
     bool SetPrimaryStorageEntry(const std::filesystem::path &path);
     std::optional<ChartEntry> SelectPrimaryStorageEntry();

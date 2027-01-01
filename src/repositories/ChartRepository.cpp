@@ -1234,6 +1234,21 @@ std::vector<ChartEntry> ChartRepository::Session::SelectAllEntries() {
   return selectAllEntries(impl_->database());
 }
 
+bool ChartRepository::Session::FolderBookmarkUnused(const std::string &bookmark) {
+  if (bookmark.empty()) return false;
+  // An empty entry list can also represent a failed read. Grant release needs
+  // positive confirmation that the query completed with no remaining users.
+  SqliteStatementHandle statement;
+  if (!prepareSqliteStatementLogged(
+          impl_->database(), "SELECT 1 FROM entries WHERE ios_bookmark = ?1 "
+                             "OR ios_bookmark = 'android-archive-uri:' || ?1 LIMIT 1",
+          statement, "checking folder bookmark references", logSqlErrorText))
+    return false;
+  return sqlite3_bind_text64(statement.get(), 1, bookmark.data(), bookmark.size(),
+                             SQLITE_TRANSIENT, SQLITE_UTF8) == SQLITE_OK &&
+         sqlite3_step(statement.get()) == SQLITE_DONE;
+}
+
 std::vector<ChartEntry> ChartRepository::Session::SelectEffectiveEntries() {
   return selectEffectiveEntries(impl_->database());
 }

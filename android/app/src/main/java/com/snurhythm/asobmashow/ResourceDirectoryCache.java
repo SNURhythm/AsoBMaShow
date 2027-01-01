@@ -1,5 +1,6 @@
 package com.snurhythm.asobmashow;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -142,6 +143,13 @@ final class ResourceDirectoryCache {
         directories.put(key, directory);
         names += directory.count;
         chars += length;
+    }
+
+    void forgetTree(String prefix) {
+        for (String key : new ArrayList<>(aliases.keySet()))
+            if (key.startsWith(prefix)) forgetAlias(key);
+        for (String key : new ArrayList<>(directories.keySet()))
+            if (key.startsWith(prefix)) forgetDirectory(key);
     }
 
     int retainedNames() { return names; }

@@ -3,6 +3,7 @@
 #if TARGET_OS_ANDROID
 
 #include "ThreadCompat.h"
+#include "AndroidTreeAccess.h"
 
 #include <atomic>
 #include <cstdint>
@@ -117,6 +118,13 @@ void DiscardAndroidArchiveReference(const std::filesystem::path &path,
                                     const std::string &newGrantUri = {});
 void RegisterAndroidChartFolder(const std::filesystem::path &rootPath,
                                 const std::string &treeUri);
+class ChartRepository;
+void RetireAndroidChartFolder(const std::filesystem::path &rootPath,
+                              const std::string &treeUri);
+bool AndroidTreeReleasesPending();
+void ReleaseUnusedAndroidTrees(ChartRepository &repository,
+                               const android_tree_access::ProfileUsers &users,
+                               std::stop_token stop);
 bool IsAndroidTreePath(const std::filesystem::path &path);
 bool ExistsAndroidTreeFile(const std::filesystem::path &path,
                            std::string &errorMessage);

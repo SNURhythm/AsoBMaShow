@@ -3006,7 +3006,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                     // miss during discovery falls back to the live provider.
                     synchronized (resourceDirectoryCache) {
                         chartIdsByTree.put(treeUriText, chartIds);
-                        resourceDirectoryCache.clear();
+                        resourceDirectoryCache.forgetTree(cacheKey(treeUri, ""));
                     }
                 }
                 for (ChartTreeEntry entry : entries.values()) {
@@ -3132,12 +3132,12 @@ public class AsoBMaShowActivity extends SDLActivity {
             while (cursor.moveToNext()) directory.add(cursor.getString(nameColumn), cursor.getString(idColumn));
             requireChartFilesCursor(cursor);
         }
-        return childrenUri.toString();
+        return cacheKey(treeUri, parentDocumentId);
     }
 
     private String findChildDocumentId(Uri treeUri, String parentDocumentId, String childName) {
         synchronized (resourceDirectoryCache) {
-            String key = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId).toString();
+            String key = cacheKey(treeUri, parentDocumentId);
             ResourceDirectoryCache.Directory directory = resourceDirectoryCache.get(key);
             if (directory == null || !directory.covers(childName)) {
                 directory = new ResourceDirectoryCache.Directory(childName);
@@ -3317,6 +3317,22 @@ public class AsoBMaShowActivity extends SDLActivity {
                 return preferences.edit().putStringSet("owned", uris).commit();
             }
         };
+    }
+
+    public String releaseTreePermission(String uri) {
+        try {
+            Uri tree = Uri.parse(uri);
+            if (!DocumentsContract.isTreeUri(tree)) return ERROR_PREFIX + "Invalid tree URI.";
+            if (hasPersistedReadPermission(tree))
+                getContentResolver().releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            synchronized (resourceDirectoryCache) {
+                chartIdsByTree.remove(uri);
+                resourceDirectoryCache.forgetTree(cacheKey(tree, ""));
+            }
+            return SUCCESS_RESULT;
+        } catch (RuntimeException error) {
+            return ERROR_PREFIX + "Could not release folder access.";
+        }
     }
 
     public String releaseArchivePermission(String uri) {

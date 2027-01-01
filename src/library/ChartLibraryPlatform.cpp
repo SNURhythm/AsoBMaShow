@@ -55,6 +55,8 @@ void removeFolderAccess(const ChartEntry &entry) {
 #if TARGET_OS_ANDROID
   if (archive_source::validReference(entry.path) && entry.iosBookmark.starts_with("android-archive-uri:"))
     DiscardAndroidArchiveReference(entry.path, entry.iosBookmark.substr(20));
+  else
+    RetireAndroidChartFolder(entry.path, entry.iosBookmark);
 #else
   (void)entry;
 #endif
@@ -170,6 +172,35 @@ struct FolderActionService::Impl {
   }
 
 #if TARGET_OS_ANDROID
+  TreeUsers treeUsers;
+  std::chrono::steady_clock::time_point nextTreeCheck;
+  std::atomic_bool checkingTrees{false};
+  std::jthread treeCleanup;
+
+  void cleanUnusedTrees() {
+    if (!treeUsers || checkingTrees || pickerActive || !AndroidTreeReleasesPending()) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextTreeCheck) return;
+    nextTreeCheck = now + std::chrono::seconds(2);
+    if (tasks->maintenanceReserved() || tasks->snapshot().activeCount != 0) return;
+    auto users = treeUsers();
+    if (!users) return;
+    nextTreeCheck = now + std::chrono::seconds(30);
+    checkingTrees = true;
+    try {
+      treeCleanup = std::jthread([this, users = std::move(*users)](std::stop_token stop) {
+        ScopeExit reset([this] { checkingTrees = false; });
+        try {
+          ReleaseUnusedAndroidTrees(*repository, users, stop);
+        } catch (...) {
+          SDL_Log("Could not verify Android folder references; will retry");
+        }
+      });
+    } catch (...) {
+      checkingTrees = false;
+    }
+  }
+
   void requestImport(bool folder, bool moveSource = false) {
     if (pickerActive.exchange(true)) return;
     try {
@@ -326,8 +357,16 @@ void FolderActionService::requestImportArchive() {
 #endif
 }
 
+#if TARGET_OS_ANDROID
+void FolderActionService::setTreeUsers(TreeUsers users) {
+  impl_->treeUsers = std::move(users);
+}
+#endif
+
 void FolderActionService::poll() {
-#if !TARGET_OS_IOS && !TARGET_OS_SIMULATOR && !TARGET_OS_ANDROID
+#if TARGET_OS_ANDROID
+  if (impl_) impl_->cleanUnusedTrees();
+#elif !TARGET_OS_IOS && !TARGET_OS_SIMULATOR
   if (!impl_ || impl_->tasks->maintenanceReserved()) return;
   std::optional<std::string> folder;
   {

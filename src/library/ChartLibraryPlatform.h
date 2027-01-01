@@ -1,6 +1,11 @@
 #pragma once
 
 #include "../repositories/ChartRepository.h"
+#include "../targets.h"
+#if TARGET_OS_ANDROID
+#include "../AndroidTreeAccess.h"
+#include <functional>
+#endif
 
 #include <filesystem>
 #include <memory>
@@ -71,6 +76,10 @@ public:
   FolderActionService(const FolderActionService &) = delete;
   FolderActionService &operator=(const FolderActionService &) = delete;
 
+#if TARGET_OS_ANDROID
+  using TreeUsers = std::function<std::optional<android_tree_access::ProfileUsers>()>;
+  void setTreeUsers(TreeUsers users);
+#endif
   void requestAddFolder();
   void requestImportFolder(bool moveSource = false);
   void requestImportArchive();

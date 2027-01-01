@@ -172,6 +172,18 @@ bool InitializeStorageServices(ApplicationContext &context, StorageRecoveryProgr
   }
   context.chartLibraryFolderActions = std::make_unique<chart_library_platform::FolderActionService>(
       context.chartRepository, *context.chartLibraryTasks);
+#if TARGET_OS_ANDROID
+  context.chartLibraryFolderActions->setTreeUsers(
+      [&context]() -> std::optional<android_tree_access::ProfileUsers> {
+        if (context.appInBackground || context.profileGameplayActive || context.profileArchiveOperationActive ||
+            context.replayVideoExportActive || context.storageMaintenanceActive ||
+            context.backgroundTasksPausedForForegroundScene || context.musicPlayer.PlaybackState().playing)
+          return {};
+        return android_tree_access::ProfileUsers{context.profileManager.applicationDataRoot() / "profiles",
+                                                context.settings.skinSelectSoundSetPath,
+                                                context.settings.skinSelectSoundSetBookmark};
+      });
+#endif
   auto environment = std::make_shared<Access>();
   context.storageTask = std::make_shared<StorageTask>(StorageTaskDependencies{
     .admit = [&context, environment](const OptimizationRequest &request, std::string &error)

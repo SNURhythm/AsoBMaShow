@@ -1,6 +1,7 @@
 #include "library/ChartLibraryOperations.h"
 #include "library/ChartLibraryPlatform.h"
 #include "ArchiveFile.h"
+#include "AndroidTreeAccess.h"
 #include "ArchiveRAII.h"
 #include "Utils.h"
 #include "NativeDialogMutex.h"
@@ -1204,6 +1205,77 @@ void testDifficultyTableUpdateStopsAtAnImporterCheckpoint() {
          "a paused difficulty-table update does not publish a reload");
 }
 
+void testAndroidTreeReleaseRequiresLastUser() {
+  using namespace android_tree_access;
+  TempDirectory temporary;
+  ChartRepository repository(temporary.path() / "chart.db");
+  expect(repository.EnsureReady(), "shared SAF repository is ready");
+  auto session = repository.OpenSession();
+  const std::string uri = "content://provider/tree/assets";
+  const auto first = temporary.path() / "first", second = temporary.path() / "second";
+  expect(session->InsertEntry(first, uri) && session->InsertEntry(second, uri),
+         "two library entries can own the same grant");
+  int count = -1;
+  expect(session->DeleteEntryAndChartMetaInDirectory(first, count) &&
+             !session->FolderBookmarkUnused(uri),
+         "deleting one of two registrations retains the grant");
+  expect(session->DeleteEntryAndChartMetaInDirectory(second, count) &&
+             session->FolderBookmarkUnused(uri) && !session->FolderBookmarkUnused(""),
+         "only a complete lookup of a specific unused bookmark permits release");
+
+  Registry registry;
+  const std::filesystem::path root = "@androidtree@/id/old-name";
+  registry.remember("id", uri, root);
+  auto reader = registry.acquire("id");
+  registry.retire("id", uri);
+  expect(registry.pending() && registry.candidates().empty(),
+         "an ongoing scan protects its registration until after publishing");
+  reader.reset();
+  const auto candidate = registry.candidates().at(0);
+  ProfileUsers users{.profilesDirectory = temporary.path() / "profiles"};
+  const auto active = users.profilesDirectory / "active";
+  const auto inactive = users.profilesDirectory / "inactive";
+  std::filesystem::create_directories(active);
+  std::filesystem::create_directories(inactive);
+  std::ofstream(active / "settings.json") << "{}";
+  struct Settings {
+    std::string skinSelectSoundSetPath, skinSelectSoundSetBookmark;
+  };
+  Settings saved;
+  const auto allowed = [&] {
+    return profilesAllowRelease(candidate, users, [&](const auto &file) {
+      return std::optional(file.parent_path() == inactive ? saved : Settings{});
+    });
+  };
+  expect(!allowed(), "a missing profile settings file postpones grant release");
+  std::ofstream(inactive / "settings.json") << "{}";
+  saved.skinSelectSoundSetBookmark = uri;
+  expect(!allowed(), "an inactive profile keeps its sound set after restarting");
+  saved = {.skinSelectSoundSetPath = "@androidtree@/id/new-name"};
+  expect(!allowed(), "a different display label cannot bypass path ownership");
+  saved = {};
+  users.soundSetBookmark = uri;
+  expect(!allowed(), "an unsaved active sound-set choice retains its grant");
+  users.soundSetBookmark.clear();
+  expect(allowed(), "all saved and active references have been removed");
+  int releases = 0;
+  auto release = [&] { ++releases; return true; };
+  reader = registry.acquire("id");
+  expect(!registry.release(candidate, release), "a new reader protects its grant");
+  reader.reset();
+  expect(registry.remember("id", uri, "@androidtree@/id/new-name", true) == root &&
+             !registry.release(candidate, release),
+         "reconnecting the same tree preserves its key and cancels stale removal");
+  registry.retire("id", uri);
+  const auto last = registry.candidates().at(0);
+  expect(!registry.release(last, [] { return false; }) && registry.pending(),
+         "provider release failure leaves a retryable registration");
+  expect(registry.release(last, release) && !registry.pending() && releases == 1,
+         "the last owner releases the grant exactly once");
+  registry.remember("id", uri, root);
+  expect(!registry.acquire("id"), "a late scan cannot resurrect a removed tree");
+}
+
 void testDesktopLibraryEntryResolutionPreservesTheStoredPath() {
   const ChartEntry entry{.path = fspath_to_path_t("/tmp/library-entry")};
   expect(chart_library_platform::resolveFolderEntryPath(entry) ==
@@ -1493,6 +1565,7 @@ int main() {
   testBrowserTableImportUsesTheSharedTaskOperation();
   testDifficultyTableUpdateStopsAtAnImporterCheckpoint();
   testDesktopLibraryEntryResolutionPreservesTheStoredPath();
+  testAndroidTreeReleaseRequiresLastUser();
   if (failures != 0) {
     std::cerr << failures << " chart library operation test(s) failed\n";
     return EXIT_FAILURE;
