@@ -14,6 +14,7 @@ inline void active(const Checkpoint &check) {
 inline std::uint64_t plus(std::uint64_t a, std::uint64_t b) {
   require(a <= std::uint64_t(INT64_MAX) && b <= std::uint64_t(INT64_MAX) - a, "Archive size overflow"); return a + b;
 }
+std::uint32_t updateZipCrc32(std::uint32_t crc, std::string_view bytes);
 inline std::uint64_t number(std::string_view bytes, std::size_t offset, std::size_t size) {
   require(size <= 8 && offset <= bytes.size() && size <= bytes.size() - offset, "Truncated archive metadata");
   std::uint64_t value = 0;

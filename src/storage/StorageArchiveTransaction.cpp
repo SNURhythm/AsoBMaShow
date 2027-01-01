@@ -16,7 +16,6 @@
 #include <exception>
 #include <map>
 #include <set>
-#include <zlib.h>
 
 namespace storage_management {
 namespace fs = std::filesystem;
@@ -1001,11 +1000,11 @@ void Update::Prepare(StorageArchiveEntry &entry, const AssetCandidate &candidate
   if (candidate.operation != AssetOperation::LosslessFlac && encodedIdentity->bytes >= entry.bytes) {
     RecordSkip(entry, FileOutcome::Skipped, {StorageReason::NotSmaller, "Encoded archive media is not smaller"}); return;
   }
-  active(check); StorageArchiveIO encodedFile(output, accessRoots, false); auto crc = crc32(0, nullptr, 0);
+  active(check); StorageArchiveIO encodedFile(output, accessRoots, false); std::uint32_t crc = 0;
   if (archive.Format() == StorageArchiveFormat::Zip) {
     for (std::uint64_t position = 0; position < encodedIdentity->bytes;) {
       active(check); auto bytes = encodedFile.Read(position, std::min(chunkSize, encodedIdentity->bytes - position));
-      crc = crc32(crc, reinterpret_cast<const Bytef *>(bytes.data()), bytes.size()); position += bytes.size();
+      crc = updateZipCrc32(crc, bytes); position += bytes.size();
     }
   }
   auto replacement = entry; std::string header;

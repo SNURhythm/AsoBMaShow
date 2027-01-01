@@ -106,6 +106,16 @@ StorageArchiveEntry row(const Statement &q) {
       .name = q.bytes(10), .rawName = q.bytes(11), .metadata = q.bytes(12)};
 }
 }
+std::uint32_t archive_detail::updateZipCrc32(std::uint32_t crc, std::string_view bytes) {
+  // zlib accepts a uInt byte count, even on platforms where size_t is wider.
+  // Keep the ZIP checksum at 32 bits and do not reset it for an empty view.
+  while (!bytes.empty()) {
+    const auto count = static_cast<uInt>(std::min<std::size_t>(bytes.size(), UINT_MAX));
+    crc = static_cast<std::uint32_t>(crc32(crc, reinterpret_cast<const Bytef *>(bytes.data()), count));
+    bytes.remove_prefix(count);
+  }
+  return crc;
+}
 bool FindStorageArchive(const fs::path &virtualPath, fs::path &archive, fs::path &inner,
     const std::vector<fs::path> &accessRoots) {
   archive.clear(); inner.clear();
@@ -299,7 +309,7 @@ void StorageArchive::ParseZip(Checkpoint check) {
         require(!zip64, "Duplicate ZIP64 extra field"); zip64 = true; std::size_t pos = 0;
         for (auto *value : {&entry.bytes, &entry.packed, &entry.offset}) if (*value == 0xffffffff) { *value = number(data, pos, 8); pos += 8; }
       }
-      if (tag == 0x7075 && data.size() >= 5 && data[0] == 1 && number(data, 1, 4) == crc32(0, reinterpret_cast<const Bytef *>(entry.rawName.data()), entry.rawName.size())) {
+      if (tag == 0x7075 && data.size() >= 5 && data[0] == 1 && number(data, 1, 4) == updateZipCrc32(0, entry.rawName)) {
         const std::string unicode(data.substr(5));
         require(asobmashow::text::validUtf8(unicode), "Invalid Unicode ZIP filename");
         require(!unicodeName || *unicodeName == unicode, "Ambiguous Unicode ZIP filename");
@@ -344,7 +354,7 @@ void StorageArchive::ParseZip(Checkpoint check) {
         for (auto *value : {&localBytes, &localPacked}) if (*value == 0xffffffff) { *value = number(data, pos, 8); pos += 8; }
       }
       if (tag == 0x7075 && data.size() >= 5 && data[0] == 1 &&
-          number(data, 1, 4) == crc32(0, reinterpret_cast<const Bytef *>(entry.rawName.data()), entry.rawName.size())) {
+          number(data, 1, 4) == updateZipCrc32(0, entry.rawName)) {
         std::string unicode(data.substr(5));
         require(asobmashow::text::validUtf8(unicode), "Invalid local Unicode ZIP filename");
         safeName(unicode, entry.directory);
@@ -420,7 +430,8 @@ std::optional<StorageArchiveEntry> archive_detail::nextArchiveEntry(Statement &q
   std::optional<StorageArchiveEntry> entry;
   if (q.step()) {
     entry = row(q);
-    for (std::size_t i = 0; i < state.size(); ++i) state[i] = q.integer(13 + i);
+    require(state.size() <= INT_MAX - 13, "Too many archive state columns");
+    for (int column = 13; auto &field : state) field = q.integer(column++);
   }
   q.reset(); return entry;
 }
@@ -499,22 +510,23 @@ void StorageArchive::Extract(const StorageArchiveEntry &entry, const fs::path &o
   std::error_code error; fs::permissions(output, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, error);
   require(!error, "Cannot protect archive media staging file", StorageReason::IoError);
   std::array<char, 128 * 1024> decodedBytes{};
+  static_assert(decodedBytes.size() <= UINT_MAX);
   z_stream stream{};
   struct Inflater { z_stream *stream; ~Inflater() { if (stream) inflateEnd(stream); } } inflater{nullptr};
   if (entry.method == 8) { require(inflateInit2(&stream, -MAX_WBITS) == Z_OK, "Cannot initialize ZIP decoder"); inflater.stream = &stream; }
-  std::uint64_t position = 0, produced = 0; auto crc = crc32(0, nullptr, 0); bool ended = false;
+  std::uint64_t position = 0, produced = 0; std::uint32_t crc = 0; bool ended = false;
   auto write = [&](std::string_view bytes) {
     require(bytes.size() <= entry.bytes - produced, "ZIP output exceeds declared size", StorageReason::ValidationFailed);
     require(std::fwrite(bytes.data(), 1, bytes.size(), raw) == bytes.size(), "Cannot stage archive payload", StorageReason::IoError);
     produced += bytes.size();
-    if (format_ == StorageArchiveFormat::Zip) crc = crc32(crc, reinterpret_cast<const Bytef *>(bytes.data()), bytes.size());
+    if (format_ == StorageArchiveFormat::Zip) crc = updateZipCrc32(crc, bytes);
   };
   while (position < entry.packed) {
     active(check); const auto amount = std::min<std::uint64_t>(decodedBytes.size(), entry.packed - position);
     auto input = io.Read(entry.dataOffset + position, amount); position += amount;
     if (!inflater.stream) write(input);
     else {
-      stream.next_in = reinterpret_cast<Bytef *>(input.data()); stream.avail_in = input.size();
+      stream.next_in = reinterpret_cast<Bytef *>(input.data()); stream.avail_in = static_cast<uInt>(input.size());
       do {
         active(check); stream.next_out = reinterpret_cast<Bytef *>(decodedBytes.data()); stream.avail_out = decodedBytes.size();
         const auto rc = inflate(&stream, Z_NO_FLUSH);
@@ -600,7 +612,7 @@ std::string StorageArchive::Replacement(StorageArchiveEntry &entry, std::string_
     require(entry.name.size() <= 65535 - 9, "Unicode ZIP filename is too long");
     unicode.resize(9, '\0'); put(unicode, 0, 0x7075, 2); put(unicode, 2, 5 + entry.name.size(), 2);
     put(unicode, 4, 1, 1);
-    put(unicode, 5, crc32(0, reinterpret_cast<const Bytef *>(entry.rawName.data()), entry.rawName.size()), 4);
+    put(unicode, 5, updateZipCrc32(0, entry.rawName), 4);
     unicode += entry.name; extra += unicode; localExtra += unicode;
   }
   require(extra.size() <= 65535 && localExtra.size() <= 65535 && entry.rawName.size() <= 65535, "ZIP metadata is too long");

@@ -291,6 +291,20 @@ void manifestsExtractEntries() {
     require(count == files.size(), "manifest visits all stored/deflated/TAR entries");
   }
 }
+void zipChecksumPreservesChunkBoundaries() {
+  using storage_management::archive_detail::updateZipCrc32;
+  std::string payload(512 * 1024 + 17, '\0');
+  for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<char>(i % 251);
+  const auto expected = crc32(0, reinterpret_cast<const Bytef *>(payload.data()), static_cast<uInt>(payload.size()));
+  const std::string_view bytes = payload;
+  for (auto chunk : {128U * 1024, 512U * 1024}) {
+    std::uint32_t checksum = 0;
+    for (std::size_t i = 0; i < bytes.size(); i += chunk)
+      checksum = updateZipCrc32(checksum, bytes.substr(i, chunk));
+    require(checksum == expected && updateZipCrc32(checksum, {}) == checksum,
+            "ZIP checksum includes all bytes across full, partial and empty chunks");
+  }
+}
 void deflatedPayloadRefillsAtExactOutputBoundary() {
   using storage_management::archive_detail::put;
   storage_test::TempDirectory temp; const auto path = temp.root / "boundary.zip";
@@ -2310,6 +2324,7 @@ void storageArchiveTests(const char *executable) {
       {"local-archive-totals", localTotalsIncludePhysicalArchiveChanges},
       {"directory-evidence", archiveFoldersRequireDirectoryEvidence},
       {"case-sensitive-selection", archiveFolderSelectionPreservesCase},
+      {"zip-checksum-chunks", zipChecksumPreservesChunkBoundaries},
       {"deflate-boundary", deflatedPayloadRefillsAtExactOutputBoundary},
       {"sandbox", archiveReviewSeparatesPrivateAndLibraryAccess}, {"sandbox-staging", archiveStagingRespectsPrivateBoundary},
       {"cached-review", reviewUsesCachedIndexAndApplyValidatesLayout},
