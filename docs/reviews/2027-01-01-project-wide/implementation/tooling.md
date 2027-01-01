@@ -47,3 +47,8 @@ Firebase·Play·Gradle·Fastlane 경로는 임시 환경 파일과 실행 파일
 - **H26·H29** 선곡 폴더·페이지·검색 안내는 번역 키와 원래 인수를 보관한다. 언어를 바꿔도 로드 요청 수, 폴더명과 긴 진단 문구는 그대로다. iOS 검색 입력란은 값과 별도로 빈칸 안내와 접근성 이름을 설정하고 사용 중에도 언어를 갱신한다.
 
 [입력란 회귀 테스트](../../../../tests/text_input_box_tests.cpp), [자습서](../../../../tests/newcomer_tutorial_view_tests.cpp), [폴더 로드](../../../../tests/music_select_scene_directory_loading_fixture.cpp), [화면 배율](../../../../tests/ui_scale_tests.py), [네이티브 이벤트 전달](../../../../tests/application_event_queue_tests.cpp)을 직접 실행하거나 해당 사례만 추출해 확인했다. iOS 편집기와 UIKit 연결 구간은 arm64 시뮬레이터 SDK로 구문 검사를 했다. 실제 키보드의 후보창 위치, 기기별 이모지 글꼴과 VoiceOver 음성 출력은 확인하지 않았다. 일부 이모지 조합에서 테스트 글꼴이 폭 0인 대체 글리프 경고를 남겼다. 이 테스트의 판정 기준은 원문 바이트, 선택·커서 경계와 콜백 횟수다.
+
+## 함께 수정한 기능과의 통합 검사
+
+- 화면 배율 검사 17개와 설정 저장소 테스트를 별도로 실행해 통과했다. CTest에서 입력란, 첫 안내, [BPM 필터](../../../../tests/chart_record_filters_tests.cpp)도 통과했다. [iOS 편집기 동기화 검사](../../../../scripts/check_ios_native_text_editor_sync.py)는 정상 코드로 통과하고, 연결을 하나씩 끊은 표본 7개를 모두 거부했다.
+- 선곡 검사 11개가 이전 채보·오디오 인터페이스를 사용해 컴파일 단계에서 멈췄다. 실제 채보 식별 검사와 음량 갱신 함수를 테스트에 연결했다. 채보가 바뀌면 재생 준비를 중단하는지, 미리듣기를 다시 시작하지 않고 음소거하는지, 장치 시작에 실패하면 대체 음악으로 넘어갈 수 있는지 확인했다. 수정 후 [선곡 검사](../../../../tests/music_select_error_flow_contract_tests.py) 65개와 [메인 메뉴 미리듣기 검사](../../../../tests/main_menu_preview_lifecycle_tests.py) 3개가 각각 독립 실행에서 통과했다.
