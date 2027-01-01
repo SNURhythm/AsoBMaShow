@@ -314,19 +314,6 @@ bool isLaneOrderSummaryOption(const std::optional<std::string> &option) {
          normalized == "RANDOM-EX";
 }
 
-bool matchHeader(std::string_view line, std::string_view headerUpper) {
-  if (line.size() < headerUpper.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < headerUpper.size(); ++i) {
-    const auto c = static_cast<unsigned char>(line[i]);
-    if (std::toupper(c) != headerUpper[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
 Button *makeButton(const std::string &label, int width, int fontSize,
                    TextView **textOut = nullptr) {
   auto *button = new Button(0, 0, width, kHeaderButtonHeight);
@@ -3031,11 +3018,8 @@ void ChartViewerScene::rebuildRandomDrawer() {
 
       auto *next = makeButton(">", 52, 20);
       next->setOnClickListener([this, option]() {
-        int value = option.selectedValue + 1;
-        if (value > option.maxValue) {
-          value = 1;
-        }
-        setRandomValue(option.index, value);
+        setRandomValue(option.index, option.selectedValue >= option.maxValue
+                                         ? 1 : option.selectedValue + 1);
       });
       row->addView(next);
 
@@ -3070,13 +3054,6 @@ void ChartViewerScene::hideRandomDrawer() {
 
 void ChartViewerScene::parseAndRefresh(
     std::optional<std::vector<int>> requestedValues) {
-  retainLoadedListenResourcesForChartChange();
-  if (canvasView != nullptr) {
-    canvasView->clearGhostReplay();
-  }
-  loadedGhostReplayId = kNoGhostReplayId;
-  updatePracticeGhostReplayButton();
-  updateGhostControls();
   if (statusText != nullptr) {
     statusText->setText(i18n::tr("chart_viewer.parsing.progress"));
   }
@@ -3087,16 +3064,18 @@ void ChartViewerScene::parseAndRefresh(
   std::string parseDiagnostic;
   try {
     std::string readError;
-    if (!archive_file::readFile(record.meta.BmsPath, sourceBytes, &readError) ||
-        sourceBytes.empty()) {
+    if (chartSourceBytes.empty() &&
+        (!archive_file::readFile(record.meta.BmsPath, sourceBytes, &readError) ||
+         sourceBytes.empty())) {
       SDL_Log("Chart viewer read failed: %s", readError.c_str());
       archive_file::appendDebugLogLine(
           "Chart viewer read failed: " + fspath_to_utf8(record.meta.BmsPath) +
           (readError.empty() ? "" : ": " + readError));
     } else {
       parsed = play_options::parseChartBytes(
-          record.meta.BmsPath, sourceBytes, randomSeed, randomPrng,
-          requestedValues, cancelled, "chart viewer", &parseDiagnostic);
+          record.meta.BmsPath, chartSourceBytes.empty() ? sourceBytes : chartSourceBytes,
+          randomSeed, randomPrng, requestedValues, cancelled, "chart viewer",
+          &parseDiagnostic);
     }
   } catch (const std::exception &e) {
     parseDiagnostic = e.what();
@@ -3107,35 +3086,16 @@ void ChartViewerScene::parseAndRefresh(
   }
 
   if (parsed == nullptr || cancelled) {
-    chart.reset();
-    chartSourceBytes.clear();
-    randomOptions.clear();
-    if (canvasView != nullptr) {
-      canvasView->setChart(nullptr);
-    }
     if (statusText != nullptr) {
       statusText->setText(parseDiagnostic.empty()
           ? i18n::tr("chart_viewer.parse_failed.label") : parseDiagnostic);
     }
-    refreshHeaderText();
-    updateSelectionText();
-    rebuildRandomDrawer();
     return;
   }
 
   if (!applyViewerPlayOptions(*parsed, "chart viewer")) {
-    chart.reset();
-    chartSourceBytes.clear();
-    randomOptions.clear();
-    if (canvasView != nullptr) {
-      canvasView->setChart(nullptr);
-    }
-    if (statusText != nullptr) {
+    if (statusText != nullptr)
       statusText->setText(i18n::tr("chart_viewer.play_option_failed.label"));
-    }
-    refreshHeaderText();
-    updateSelectionText();
-    rebuildRandomDrawer();
     return;
   }
 
@@ -3147,12 +3107,19 @@ void ChartViewerScene::parseAndRefresh(
   }
   applyEffectiveLongNoteModeToChart(*parsed, effectiveLongNoteMode);
 
+  retainLoadedListenResourcesForChartChange();
+  if (canvasView != nullptr) {
+    canvasView->clearGhostReplay();
+  }
+  loadedGhostReplayId = kNoGhostReplayId;
+  updatePracticeGhostReplayButton();
+  updateGhostControls();
   randomSeed = parsed->Meta.RandomSeed;
   randomPrng = parsed->Meta.RandomPrng;
   selectedRandomValues = parsed->Meta.RandomValues;
   chart = std::move(parsed);
-  chartSourceBytes = std::move(sourceBytes);
-  randomOptions = scanActiveRandomOptions(&chartSourceBytes);
+  if (!sourceBytes.empty()) chartSourceBytes = std::move(sourceBytes);
+  randomOptions = chart_source::randomOptions(chartSourceBytes, chart->Meta);
   if (canvasView != nullptr) {
     canvasView->setChart(chart.get());
   }
@@ -3166,71 +3133,14 @@ void ChartViewerScene::parseAndRefresh(
 }
 
 void ChartViewerScene::setRandomValue(size_t index, int value) {
-  if (index >= randomOptions.size()) {
-    return;
-  }
-  const auto option = randomOptions[index];
-  const std::vector<RandomOption> previousOptions = randomOptions;
-  const std::vector<int> previousValues = selectedRandomValues;
-  const int clampedValue = std::clamp(value, 1, option.maxValue);
-  size_t nextSibling = index + 1;
-  while (nextSibling < previousOptions.size() &&
-         previousOptions[nextSibling].depth > option.depth) {
-    ++nextSibling;
-  }
-
-  auto previousSelectedAt = [&](size_t optionIndex) {
-    if (optionIndex < previousValues.size()) {
-      return previousValues[optionIndex];
-    }
-    if (optionIndex < previousOptions.size()) {
-      return previousOptions[optionIndex].selectedValue;
-    }
-    return 1;
-  };
-
-  std::unordered_map<size_t, int> preservedBySourceLine;
-  for (size_t i = 0; i < previousOptions.size(); ++i) {
-    if (i == index || (i > index && i < nextSibling)) {
-      continue;
-    }
-    preservedBySourceLine[previousOptions[i].sourceLine] = previousSelectedAt(i);
-  }
-
-  std::vector<int> seedValues;
-  seedValues.reserve(index + 1);
-  for (size_t i = 0; i < index; ++i) {
-    seedValues.push_back(previousSelectedAt(i));
-  }
-  seedValues.push_back(clampedValue);
-  parseAndRefresh(seedValues);
-  if (chart == nullptr) {
-    return;
-  }
-
-  std::vector<int> nextValues;
-  nextValues.reserve(randomOptions.size());
-  for (size_t i = 0; i < randomOptions.size(); ++i) {
-    const auto &current = randomOptions[i];
-    if (current.sourceLine == option.sourceLine) {
-      nextValues.push_back(std::clamp(clampedValue, 1, current.maxValue));
-      continue;
-    }
-    const auto preserved = preservedBySourceLine.find(current.sourceLine);
-    if (preserved != preservedBySourceLine.end()) {
-      nextValues.push_back(std::clamp(preserved->second, 1, current.maxValue));
-      continue;
-    }
-    if (i < selectedRandomValues.size()) {
-      nextValues.push_back(selectedRandomValues[i]);
-    } else {
-      nextValues.push_back(current.selectedValue);
-    }
-  }
-
-  if (nextValues != selectedRandomValues) {
-    parseAndRefresh(nextValues);
-  }
+  const auto option = std::ranges::find(randomOptions, index,
+                                        &chart_source::RandomOption::index);
+  if (option == randomOptions.end() || index >= selectedRandomValues.size()) return;
+  const int selected = std::clamp(value, 1, option->maxValue);
+  if (selected == selectedRandomValues[index]) return;
+  auto next = selectedRandomValues;
+  next[index] = selected;
+  parseAndRefresh(std::move(next));
 }
 
 void ChartViewerScene::refreshHeaderText() {
@@ -3621,7 +3531,7 @@ bool ChartViewerScene::applyPreparedGhostReplayData(
   randomPrng = preparedChart->Meta.RandomPrng;
   selectedRandomValues = preparedChart->Meta.RandomValues;
   chart = std::move(preparedChart);
-  randomOptions = scanActiveRandomOptions();
+  randomOptions = chart_source::randomOptions(chartSourceBytes, chart->Meta);
   canvasView->setChart(chart.get());
   canvasView->setGhostReplay(replayData);
   loadedGhostReplayId = loadedReplayId;
@@ -4789,189 +4699,6 @@ void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
 void ChartViewerScene::goBack() {
   stopListening();
   (void)returnToScene(*context.sceneManager, returnTarget_);
-}
-
-std::vector<ChartViewerScene::RandomOption>
-ChartViewerScene::scanActiveRandomOptions(
-    const std::vector<unsigned char> *sourceBytes) const {
-  std::vector<RandomOption> options;
-  if ((chart && chart_source::isBmson(chart->Meta)) || record.meta.BmsPath.empty()) {
-    return options;
-  }
-
-  std::vector<unsigned char> bytes;
-  if (sourceBytes == nullptr && !chartSourceBytes.empty()) {
-    sourceBytes = &chartSourceBytes;
-  }
-  if (sourceBytes == nullptr) {
-    if (!archive_file::readFile(record.meta.BmsPath, bytes) || bytes.empty()) {
-      return options;
-    }
-    sourceBytes = &bytes;
-  }
-  if (sourceBytes->empty()) {
-    return options;
-  }
-
-  std::string content;
-  bms_parser::ShiftJISConverter::BytesToUTF8(sourceBytes->data(),
-                                             sourceBytes->size(), content);
-
-  struct ConditionalFrame {
-    bool parentSkipped = false;
-    bool branchMatched = false;
-    bool currentSkipped = false;
-    size_t randomDepth = 0;
-  };
-  struct RandomFrame {
-    bool active = false;
-  };
-  std::vector<int> randomStack;
-  std::vector<RandomFrame> randomFrames;
-  std::vector<ConditionalFrame> conditionalStack;
-  auto isSkipping = [&]() {
-    for (const auto &frame : conditionalStack) {
-      if (frame.currentSkipped) {
-        return true;
-      }
-    }
-    for (const auto &frame : randomFrames) {
-      if (!frame.active) {
-        return true;
-      }
-    }
-    return false;
-  };
-  auto popRandomFrame = [&]() {
-    if (randomFrames.empty()) {
-      return;
-    }
-    const bool wasActive = randomFrames.back().active;
-    randomFrames.pop_back();
-    if (wasActive && !randomStack.empty()) {
-      randomStack.pop_back();
-    }
-  };
-  auto isInsideConditionalBranchOfRandomDepth = [&](size_t randomDepth) {
-    for (auto it = conditionalStack.rbegin(); it != conditionalStack.rend();
-         ++it) {
-      if (it->randomDepth == randomDepth) {
-        return true;
-      }
-      if (it->randomDepth < randomDepth) {
-        return false;
-      }
-    }
-    return false;
-  };
-  auto closeUnbranchedRandomFrames = [&]() {
-    while (!randomFrames.empty() &&
-           !isInsideConditionalBranchOfRandomDepth(randomFrames.size())) {
-      popRandomFrame();
-    }
-  };
-  auto activeRandomDepth = [&]() {
-    int depth = 0;
-    for (const auto &frame : randomFrames) {
-      if (frame.active) {
-        ++depth;
-      }
-    }
-    return depth;
-  };
-
-  std::istringstream stream(content);
-  std::string line;
-  size_t sourceLine = 0;
-  while (std::getline(stream, line)) {
-    ++sourceLine;
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
-    if (line.size() <= 1 || line[0] != '#') {
-      continue;
-    }
-
-    if (matchHeader(line, "#IF")) {
-      const bool parentSkipped = isSkipping();
-      if (randomStack.empty() && !parentSkipped) {
-        continue;
-      }
-      const int currentRandom = parentSkipped ? 0 : randomStack.back();
-      const int n =
-          static_cast<int>(std::strtol(line.substr(4).c_str(), nullptr, 10));
-      const bool matched = !parentSkipped && currentRandom == n;
-      conditionalStack.push_back({parentSkipped, matched,
-                                  parentSkipped || !matched,
-                                  randomFrames.size()});
-      continue;
-    }
-    if (matchHeader(line, "#ELSEIF")) {
-      if (conditionalStack.empty()) {
-        continue;
-      }
-      auto &frame = conditionalStack.back();
-      const int n =
-          static_cast<int>(std::strtol(line.substr(8).c_str(), nullptr, 10));
-      if (frame.parentSkipped || frame.branchMatched || randomStack.empty()) {
-        frame.currentSkipped = true;
-        continue;
-      }
-      const bool matched = randomStack.back() == n;
-      frame.branchMatched = matched;
-      frame.currentSkipped = !matched;
-      continue;
-    }
-    if (matchHeader(line, "#ELSE")) {
-      if (conditionalStack.empty()) {
-        continue;
-      }
-      auto &frame = conditionalStack.back();
-      if (frame.parentSkipped) {
-        frame.currentSkipped = true;
-      } else {
-        frame.currentSkipped = frame.branchMatched;
-        frame.branchMatched = true;
-      }
-      continue;
-    }
-    if (matchHeader(line, "#ENDIF") || matchHeader(line, "#END IF")) {
-      if (!conditionalStack.empty()) {
-        conditionalStack.pop_back();
-      }
-      continue;
-    }
-    if (matchHeader(line, "#RANDOM") || matchHeader(line, "#RONDAM")) {
-      closeUnbranchedRandomFrames();
-      if (isSkipping()) {
-        randomFrames.push_back({false});
-        continue;
-      }
-      const int n =
-          static_cast<int>(std::strtol(line.substr(7).c_str(), nullptr, 10));
-      if (n <= 0) {
-        continue;
-      }
-      const size_t index = options.size();
-      int selected = 1;
-      if (index < selectedRandomValues.size()) {
-        selected = std::clamp(selectedRandomValues[index], 1, n);
-      }
-      options.push_back({index, n, selected, activeRandomDepth(), sourceLine});
-      randomStack.push_back(selected);
-      randomFrames.push_back({true});
-      continue;
-    }
-    if (matchHeader(line, "#ENDRANDOM")) {
-      if (randomFrames.empty()) {
-        continue;
-      }
-      popRandomFrame();
-      continue;
-    }
-  }
-
-  return options;
 }
 
 std::string ChartViewerScene::randomSummary() const {

@@ -18,6 +18,7 @@ void testBmsonSourceUsesParsedFormat() {
         parser.Parse(bytes, &raw, false, false, cancelled, "title.bmson");
         std::unique_ptr<bms_parser::Chart> chart(raw);
         assert(chart && chart_source::isBmson(chart->Meta) && chart->Meta.Title == title);
+        assert(chart_source::randomOptions(bytes, chart->Meta).empty());
         const auto text = chart_source::decode(bytes, chart_source::isBmson(chart->Meta));
         assert(text == document && chart_source::highlights(text, *chart, 0, 2'000'000).empty());
       }
@@ -25,7 +26,73 @@ void testBmsonSourceUsesParsedFormat() {
   }
 }
 
+void testRandomChoicePositionsAndEncodings() {
+  const std::string nested = "#BPM 120\n#RANDOM 2\n#IF 1\n#RANDOM 2\n#IF 1\n"
+      "#00011:01\n#ENDIF\n#ENDRANDOM\n#ENDIF\n#ENDRANDOM\n#RANDOM 3\n"
+      "#IF 1\n#00012:02\n#ENDIF\n#IF 3\n#00013:03\n#ENDIF\n#ENDRANDOM\n";
+  bms_parser::Parser parser;
+  parser.SetRandomValues({2, 1, 3});
+  bms_parser::Chart *raw = nullptr;
+  std::atomic_bool cancelled = false;
+  const std::vector<unsigned char> bytes(nested.begin(), nested.end());
+  parser.Parse(bytes, &raw, false, false, cancelled);
+  std::unique_ptr<bms_parser::Chart> chart(raw);
+  assert(chart && chart->Meta.RandomValues == (std::vector{2, 1, 3}));
+  const auto options = chart_source::randomOptions(bytes, chart->Meta);
+  assert(options.size() == 2 && options[1].index == 2 && options[1].sourceLine == 11 &&
+         options[1].selectedValue == 3 && options[1].maxValue == 3);
+
+  for (const std::string newline : {"\n", "\r", "\r\n"}) {
+    for (const bool utf16 : {false, true}) {
+      std::string source = newline;
+      for (const auto *line : {"#BPM 120", "#RANDOM 2", "#IF 1", "#00011:01",
+                               "#ENDIF", "#IF 2", "#00012:02", "#ENDIF", "#ENDRANDOM"})
+        source += line + newline;
+      std::vector<unsigned char> encoded;
+      if (utf16) encoded = {0xff, 0xfe};
+      for (const char c : source) {
+        encoded.push_back(c);
+        if (utf16) encoded.push_back(0);
+      }
+      const auto original = encoded;
+      raw = nullptr;
+      parser.Parse(encoded, &raw, false, false, cancelled);
+      chart.reset(raw);
+      assert(chart && chart->Meta.RandomValues == std::vector{2});
+      const auto menu = chart_source::randomOptions(encoded, chart->Meta);
+      assert(menu.size() == 1 && menu.front().sourceLine == 3 &&
+             menu.front().selectedValue == 2 && encoded == original);
+      const auto text = chart_source::decode(encoded);
+      const auto ranges = chart_source::highlights(text, *chart, 0, 1);
+      assert(ranges.size() == 1 && text.substr(ranges[0].begin, 2) == "02");
+    }
+  }
+  const std::string bom = "\xef\xbb\xbf#RANDOM 2\n#BPM 120\n#IF 1\n#00011:01\n"
+                          "#ENDIF\n#IF 2\n#00012:02\n#ENDIF\n#ENDRANDOM\n";
+  const std::vector<unsigned char> bomBytes(bom.begin(), bom.end());
+  raw = nullptr;
+  parser.Parse(bomBytes, &raw, false, false, cancelled);
+  chart.reset(raw);
+  assert(chart && chart->Meta.RandomValues == std::vector{2});
+  const auto bomMenu = chart_source::randomOptions(bomBytes, chart->Meta);
+  const auto bomRanges = chart_source::highlights(chart_source::decode(bomBytes), *chart, 0, 1);
+  assert(bomMenu.size() == 1 && bomMenu[0].sourceLine == 1 && bomMenu[0].selectedValue == 2);
+  assert(bomRanges.size() == 1 && bom.substr(bomRanges[0].begin, 2) == "02");
+  const std::string digits = "#CHARSET UTF-8\n#BPM 120\n#RANDOM ２\n#IF １\n"
+      "#00011:01\n#ENDIF\n#IF 2\n#00012:02\n#ENDIF\n#ENDRANDOM\n";
+  const std::vector<unsigned char> unicode(digits.begin(), digits.end());
+  raw = nullptr;
+  parser.Parse(unicode, &raw, false, false, cancelled);
+  chart.reset(raw);
+  assert(chart && chart->Meta.RandomValues == std::vector{2});
+  const auto menu = chart_source::randomOptions(unicode, chart->Meta);
+  const auto ranges = chart_source::highlights(digits, *chart, 0, 1);
+  assert(menu.size() == 1 && menu[0].selectedValue == 2 && menu[0].maxValue == 2);
+  assert(ranges.size() == 1 && digits.substr(ranges[0].begin, 2) == "02");
+}
+
 int main() {
+  testRandomChoicePositionsAndEncodings();
   testBmsonSourceUsesParsedFormat();
   const std::string source =
       "#CHARSET UTF-8\r\n#TITLE 한글\r\n#BPM 120\r\n#STOP01 48\r\n"

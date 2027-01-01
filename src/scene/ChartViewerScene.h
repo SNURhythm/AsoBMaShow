@@ -7,6 +7,7 @@
 #include "../practice/PracticeConfiguration.h"
 #include "../practice/PracticeLaunchRequest.h"
 #include "../practice/PracticePresetStore.h"
+#include "ChartSourceDocument.h"
 #include "Scene.h"
 #include "SceneReturnTarget.h"
 
@@ -89,20 +90,12 @@ public:
   void setPracticeLaunchRequest(practice::LaunchRequest request);
 
 private:
-  struct RandomOption {
-    size_t index = 0;
-    int maxValue = 1;
-    int selectedValue = 1;
-    int depth = 0;
-    size_t sourceLine = 0;
-  };
-
   ChartMetaRecord record;
   SceneReturnTarget returnTarget_;
   std::optional<unsigned int> randomSeed;
   std::optional<std::string> randomPrng;
   std::vector<int> selectedRandomValues;
-  std::vector<RandomOption> randomOptions;
+  std::vector<chart_source::RandomOption> randomOptions;
   std::unique_ptr<bms_parser::Chart> chart;
   std::vector<unsigned char> chartSourceBytes;
 
@@ -234,9 +227,6 @@ private:
   void startPracticeFromSelection(bool autoPlay);
   void goBack();
 
-  [[nodiscard]] std::vector<RandomOption>
-  scanActiveRandomOptions(
-      const std::vector<unsigned char> *sourceBytes = nullptr) const;
   [[nodiscard]] std::string randomSummary() const;
   [[nodiscard]] std::string viewerPlayOptionLabel() const;
 };
