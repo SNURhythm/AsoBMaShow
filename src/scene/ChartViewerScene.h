@@ -158,6 +158,9 @@ private:
   std::optional<long long> viewerPlayOption2Seed;
   int authoredLongNoteMode = 0;
   int viewerLongNoteMode = 0;
+  int replayLongNoteMode = 0;
+  bool viewerDoublePlayFlip = false;
+  std::optional<ScoreProvenance> viewerReplayProvenance;
   std::optional<std::string> viewerLaneOrderSummary;
   std::string viewerAssistOption = assist_options::kOff;
 
@@ -182,9 +185,11 @@ private:
   void loadSelectedGhostReplay();
   bool applyGhostReplayData(const ReplayData &replayData, int loadedReplayId,
                             const std::string &successText);
+  void rememberGhostSetup(const ReplayData &replayData, int fixedLongNoteMode);
   bool applyPreparedGhostReplayData(
       const ReplayData &replayData,
-      std::unique_ptr<bms_parser::Chart> preparedChart, int loadedReplayId,
+      std::unique_ptr<bms_parser::Chart> preparedChart, int fixedLongNoteMode,
+      int loadedReplayId,
       const std::string &successText);
   void clearGhostReplay();
   void rebuildOptionsDrawer();

@@ -97,12 +97,16 @@ struct PreparedViewerFixture {
   struct Canvas {
     void clearGhostReplay() {}
     void setChart(bms_parser::Chart *) {}
+    void setGhostReplay(const ReplayData &) {}
   };
   Canvas *canvasView = nullptr;
   static constexpr int kNoGhostReplayId = -1;
   int loadedGhostReplayId = kNoGhostReplayId;
   int authoredLongNoteMode = 0;
   int viewerLongNoteMode = 0;
+  int replayLongNoteMode = 0;
+  bool viewerDoublePlayFlip = false;
+  std::optional<ScoreProvenance> viewerReplayProvenance;
   std::optional<unsigned int> randomSeed = 1;
   std::optional<std::string> randomPrng;
   std::vector<int> selectedRandomValues;
@@ -110,7 +114,9 @@ struct PreparedViewerFixture {
   std::unique_ptr<bms_parser::Chart> chart;
   std::vector<unsigned char> chartSourceBytes;
   std::vector<std::vector<int>> practiceRefreshes;
-  void loadPracticeConfiguration() { practiceRefreshes.push_back(selectedRandomValues); }
+  void loadPracticeConfiguration(bool = true, std::string = {}) {
+    practiceRefreshes.push_back(selectedRandomValues);
+  }
   void retainLoadedListenResourcesForChartChange() {}
   void updatePracticeGhostReplayButton() {}
   void updateGhostControls() {}
@@ -118,6 +124,14 @@ struct PreparedViewerFixture {
   void refreshOptionsDrawer() {}
   void updateSelectionText() {}
   void rebuildRandomDrawer() {}
+  void hideGhostModal() {}
+  void clearGhostReplay();
+  void rememberGhostSetup(const ReplayData &, int);
+  bool applyGhostReplayData(const ReplayData &, int, const std::string &);
+  bool applyPreparedGhostReplayData(const ReplayData &, std::unique_ptr<bms_parser::Chart>,
+                                   int, int, const std::string &);
+  void setViewerPlayOptions(const std::optional<std::string> &, const std::optional<long long> &,
+                            const std::optional<std::string> &, const std::optional<long long> &);
   void parseAndRefresh(std::optional<std::vector<int>>);
   void setRandomValue(size_t, int);
   std::optional<std::string> viewerPlayOption = "NORMAL";
@@ -204,6 +218,73 @@ std::unique_ptr<bms_parser::Chart> parsePreparationFixture(const std::filesystem
   return chart;
 }
 
+void testViewerGhostPreparation() {
+  AbortTemporaryDirectory temporary;
+  PreparedViewerFixture::Canvas canvas;
+  PreparedViewerFixture viewer;
+  viewer.canvasView = &canvas;
+  const auto path = temporary.path / "ghost.bms";
+  std::ofstream(path) << "#BPM 120\n#00011:01\n#00029:0001\n";
+  viewer.record.meta = parsePreparationFixture(path)->Meta;
+  ReplayData replay;
+  replay.chartMeta = viewer.record.meta;
+  replay.playOption2 = "MIRROR";
+  const auto lanes = [](const bms_parser::Chart &chart) {
+    std::vector<int> result;
+    for (const auto *timeline : chart.Measures.front()->TimeLines)
+      for (const auto *note : timeline->Notes)
+        if (note) result.push_back(note->Lane);
+    return result;
+  };
+  for (const bool flip : {true, false}) {
+    replay.provenance.doublePlayFlip = flip;
+    auto prepared = parsePreparationFixture(path);
+    std::atomic_bool cancelled = false;
+    require(play_options::applyReplayChartSetup(*prepared, replay, cancelled),
+            "Saved DP setup applies");
+    const std::vector<int> expected = flip ? std::vector{14, 6} : std::vector{0, 8};
+    require(viewer.applyPreparedGhostReplayData(replay, std::move(prepared), 0, 1, "ghost") &&
+                viewer.viewerDoublePlayFlip == flip && lanes(*viewer.chart) == expected,
+            "The prepared ghost retains its original side assignment");
+    auto launched = viewer.freshLaunchChart(true);
+    require(launched && lanes(*launched) == expected,
+            "Autoplay applies FLIP once before the second player's MIRROR");
+  }
+
+  std::ofstream(path) << "#BPM 120\n#00051:0101\n#00012:01\n";
+  require(!viewer.freshLaunchChart(true), "A file replacement cannot inherit the viewed ghost");
+  viewer.chart = parsePreparationFixture(path);
+  viewer.record.meta = viewer.chart->Meta;
+  replay.chartMeta = viewer.record.meta;
+  replay.playOption2.reset();
+  replay.events.push_back({.lane = 0, .songTimeMicros = 42});
+  for (const int mode : {3, 1}) {
+    replay.chartMeta.LnMode = mode;
+    require(viewer.applyGhostReplayData(replay, 1, "ghost"),
+            "A practice ghost can be reopened");
+    viewer.clearGhostReplay();
+    require(viewer.authoredLongNoteMode == 0 && viewer.viewerLongNoteMode == mode &&
+                viewer.chart->Meta.LnMode == mode && viewer.chart->Meta.TotalNotes == (mode == 3 ? 3 : 2) &&
+                replay.events.size() == 1 && replay.events[0].songTimeMicros == 42,
+            "Removing the ghost keeps the recorded LN counts and original events");
+  }
+  const std::string source = "\xef\xbb\xbf#00012:01\n#BPM 120\n#00111:01\n";
+  std::ofstream(path) << source;
+  viewer.chart.reset();
+  viewer.record.meta = parsePreparationFixture(path)->Meta;
+  viewer.chartSourceBytes.assign(source.begin(), source.end());
+  for (const bool revised : {false, true}) {
+    viewer.record.meta.UsesRevisedBmsHeaders = revised;
+    viewer.parseAndRefresh(std::nullopt);
+    auto launched = viewer.freshLaunchChart(true);
+    require(viewer.chart && launched && viewer.chart->Meta.TotalNotes == (revised ? 2 : 1) &&
+                launched->Meta.TotalNotes == viewer.chart->Meta.TotalNotes &&
+                launched->Meta.SHA256 == viewer.record.meta.SHA256,
+            "The cached viewer and autoplay agree on the saved BOM decoding mode");
+    viewer.chart.reset();
+  }
+}
+
 void requirePreparedPolicy(const PreparedGamePlayScene &scene, int expectedNotes) {
   require(scene.rulesetPolicyBuild.built(), scene.rulesetPolicyBuild.diagnostic);
   require(scene.chart->Meta.TotalNotes == expectedNotes,
@@ -232,7 +313,10 @@ void requirePreparedPolicy(const PreparedGamePlayScene &scene, int expectedNotes
 }
 
 void testActualChartPreparationOrdering(std::string_view pathToTest) {
-  if (pathToTest == "viewer") testViewerBranchChanges();
+  if (pathToTest == "viewer") {
+    testViewerBranchChanges();
+    testViewerGhostPreparation();
+  }
   AbortTemporaryDirectory temporary;
   const auto path = temporary.path / "undefined-ln.bms";
   {

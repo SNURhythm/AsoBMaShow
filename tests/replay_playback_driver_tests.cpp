@@ -1507,7 +1507,7 @@ void testChartConsumerOwnsTheEntireVerifiedPreparationPipeline() {
       .prepareChart = [&](const std::filesystem::path &path,
                           const ReplaySetup &setup,
                           const ScoreProvenance &provenance,
-                          std::atomic_bool &, std::string &) {
+                          std::atomic_bool &, std::string &, int &authoredMode) {
         calls.emplace_back("prepare");
         expect(path == "selected/chart.bms" &&
                    setup == replay.playback.setup &&
@@ -1515,6 +1515,7 @@ void testChartConsumerOwnsTheEntireVerifiedPreparationPipeline() {
                "consumer passes one verified setup to the sole chart parse");
         auto prepared = oneNoteChartPointer();
         prepared->Meta.LnMode = 0;
+        authoredMode = prepared->Meta.LnMode;
         return prepared;
       },
       .materialize = [&](const ReplayChartDocument &document,
@@ -1560,7 +1561,7 @@ void testChartConsumerOwnsTheEntireVerifiedPreparationPipeline() {
       },
       .prepareChart = [&](const std::filesystem::path &, const ReplaySetup &,
                           const ScoreProvenance &, std::atomic_bool &,
-                          std::string &) {
+                          std::string &, int &) {
         calls.emplace_back("unexpected-prepare");
         return std::unique_ptr<bms_parser::Chart>{};
       },

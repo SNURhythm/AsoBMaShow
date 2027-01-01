@@ -250,13 +250,16 @@ void testReplayPlayOptionsAreCarriedIntoSectionLaunch() {
   replay.playOptionSeed = 1234;
   replay.playOption2 = "MIRROR";
   replay.playOption2Seed = 5678;
+  replay.provenance.doublePlayFlip = true;
+  replay.chartMeta.LnMode = 3;
 
   const auto options = practice::launchPlayOptionsFromReplay(replay);
   require(options.playOption == replay.playOption &&
               options.playOptionSeed == replay.playOptionSeed &&
               options.playOption2 == replay.playOption2 &&
-              options.playOption2Seed == replay.playOption2Seed,
-          "replay section launch retains both players' options and seeds");
+              options.playOption2Seed == replay.playOption2Seed &&
+              options.doublePlayFlip && options.longNoteMode == 3,
+          "replay section launch retains both players' options, seeds, FLIP and HCN");
 }
 
 } // namespace

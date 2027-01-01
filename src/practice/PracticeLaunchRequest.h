@@ -21,6 +21,8 @@ struct ReplayPlayOptions {
   std::optional<long long> playOptionSeed;
   std::optional<std::string> playOption2;
   std::optional<long long> playOption2Seed;
+  bool doublePlayFlip = false;
+  int longNoteMode = 0;
 };
 
 struct LaunchRequest {

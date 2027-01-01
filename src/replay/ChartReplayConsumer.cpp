@@ -59,9 +59,10 @@ ChartReplayConsumerOutcome ChartReplayConsumer::load(
     }
 
     const VerifiedChartReplay &verified = *context.verified;
+    int authoredLongNoteMode = 0;
     auto preparedChart = dependencies_.prepareChart(
         selectedChartPath, verified.document.playback.setup,
-        verified.result.score.provenance, cancelled, diagnostic);
+        verified.result.score.provenance, cancelled, diagnostic, authoredLongNoteMode);
     if (preparedChart == nullptr || cancelled.load()) {
       return failure(ChartReplayConsumerState::SetupUnavailable,
                      diagnostic.empty()
@@ -80,11 +81,11 @@ ChartReplayConsumerOutcome ChartReplayConsumer::load(
         .sha256 = preparedChart->Meta.SHA256,
         .keyMode = preparedChart->Meta.KeyMode,
     };
-    const int authoredLongNoteMode =
+    const int chartLongNoteMode =
         long_note_mode::normalizeValue(preparedChart->Meta.LnMode);
     const int preparedLongNoteMode =
-        authoredLongNoteMode > long_note_mode::kUnknownValue
-            ? authoredLongNoteMode
+        chartLongNoteMode > long_note_mode::kUnknownValue
+            ? chartLongNoteMode
             : *expectedLongNoteMode;
     if (compareReplayChartIdentity(preparedIdentity, savedIdentity) !=
             ReplayChartMatch::Match ||
@@ -110,6 +111,7 @@ ChartReplayConsumerOutcome ChartReplayConsumer::load(
             .context = std::move(context),
             .chart = std::move(preparedChart),
             .replayData = std::move(materialized.replayData),
+            .authoredLongNoteMode = authoredLongNoteMode,
             .diagnostic = std::move(materialized.diagnostic)};
   } catch (...) {
     return failure(ChartReplayConsumerState::MaterializationFailed,

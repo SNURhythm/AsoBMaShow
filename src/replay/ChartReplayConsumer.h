@@ -32,6 +32,8 @@ struct ChartReplayConsumerOutcome {
   ChartReplayContextOutcome context;
   std::unique_ptr<bms_parser::Chart> chart;
   std::shared_ptr<ReplayData> replayData;
+  // The prepared chart can already contain the replay's effective mode.
+  int authoredLongNoteMode = 0;
   std::string diagnostic;
 
   [[nodiscard]] bool ready() const noexcept {
@@ -47,7 +49,7 @@ struct ChartReplayConsumerDependencies {
   std::function<ChartReplayContextOutcome(std::string_view)> loadContext;
   std::function<std::unique_ptr<bms_parser::Chart>(
       const std::filesystem::path &, const ReplaySetup &,
-      const ScoreProvenance &, std::atomic_bool &, std::string &)>
+      const ScoreProvenance &, std::atomic_bool &, std::string &, int &)>
       prepareChart;
   std::function<ReplayPlaybackMaterializationOutcome(
       const ReplayChartDocument &, const result_persistence::ModernChartResult &,

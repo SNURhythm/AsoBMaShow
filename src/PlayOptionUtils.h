@@ -544,7 +544,7 @@ inline std::unique_ptr<bms_parser::Chart> parseChartBytes(
     const std::optional<std::string> &randomPrng,
     const std::optional<std::vector<int>> &randomValues,
     std::atomic_bool &cancelled, std::string_view logContext = "chart",
-    std::string *diagnostic = nullptr) {
+    std::string *diagnostic = nullptr, bool legacyBmsHeaders = false) {
   if (diagnostic != nullptr) diagnostic->clear();
   if (path.empty()) {
     SDL_Log("Cannot parse %.*s: chart path is empty",
@@ -555,6 +555,7 @@ inline std::unique_ptr<bms_parser::Chart> parseChartBytes(
   }
 
   bms_parser::Parser parser;
+  parser.SetLegacyBmsHeaders(legacyBmsHeaders);
   if (!configureParserRandom(parser, randomSeed, randomPrng, randomValues,
                              logContext)) {
     return nullptr;
@@ -678,13 +679,18 @@ inline std::unique_ptr<bms_parser::Chart> parseChartForSavedPlay(
     const std::optional<std::string> &randomPrng,
     const std::optional<std::vector<int>> &randomValues,
     std::atomic_bool &cancelled, std::string_view context,
-    std::string *diagnostic = nullptr) {
+    std::string *diagnostic = nullptr,
+    const std::vector<unsigned char> *cachedSource = nullptr) {
   // A live practice retry can have only its in-memory parsed metadata.
   // For saved plays the stage proof takes precedence over catalogue metadata.
   const auto *stage = score_provenance::uniqueStageForChart(provenance, savedMeta);
   const bool legacyBmsHeaders = stage ? !stage->revisedBmsHeaders
                                       : !savedMeta.UsesRevisedBmsHeaders;
   if (!usesBufferedPmsMapping(path, provenance.ruleset, savedMeta.KeyMode)) {
+    if (cachedSource) {
+      return parseChartBytes(path, *cachedSource, randomSeed, randomPrng,
+                             randomValues, cancelled, context, diagnostic, legacyBmsHeaders);
+    }
     return parseChart(path, randomSeed, randomPrng, randomValues, cancelled,
                       context, diagnostic, legacyBmsHeaders);
   }
@@ -702,9 +708,10 @@ inline std::unique_ptr<bms_parser::Chart> parseChartForSavedPlay(
     return nullptr;
   }
   std::vector<unsigned char> bytes;
-  if (!archive_file::readFile(path, bytes, diagnostic) || cancelled) return nullptr;
+  if ((!cachedSource && !archive_file::readFile(path, bytes, diagnostic)) || cancelled)
+    return nullptr;
   bms_parser::Chart *raw = nullptr;
-  parser.Parse(bytes, &raw, false, false, cancelled);
+  parser.Parse(cachedSource ? *cachedSource : bytes, &raw, false, false, cancelled);
   std::unique_ptr<bms_parser::Chart> chart(raw);
   if (!chart || cancelled) return nullptr;
   const auto &meta = chart->Meta;
@@ -825,11 +832,14 @@ inline bool applyReplayChartSetup(bms_parser::Chart &chart,
 inline std::unique_ptr<bms_parser::Chart>
 prepareReplayChart(const std::filesystem::path &path, const ReplayData &replay,
                    std::atomic_bool &cancelled,
-                   std::string *diagnostic = nullptr) {
+                   std::string *diagnostic = nullptr,
+                   int *authoredLongNoteMode = nullptr) {
   auto chart = parseChartForReplay(path, replay, cancelled, diagnostic);
+  const int authored = chart ? chart->Meta.LnMode : 0;
   if (chart == nullptr || !applyReplayChartSetup(*chart, replay, cancelled)) {
     return nullptr;
   }
+  if (authoredLongNoteMode) *authoredLongNoteMode = authored;
   return chart;
 }
 

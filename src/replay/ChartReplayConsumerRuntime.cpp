@@ -22,7 +22,7 @@ ChartReplayConsumer makeRuntimeChartReplayConsumer(
                          const ReplaySetup &setup,
                          const ScoreProvenance &provenance,
                          std::atomic_bool &cancelled,
-                         std::string &diagnostic) {
+                         std::string &diagnostic, int &authoredLongNoteMode) {
         bms_parser::ChartMeta savedMeta;
         savedMeta.BmsPath = path;
         savedMeta.MD5 = setup.chart.md5;
@@ -35,7 +35,7 @@ ChartReplayConsumer makeRuntimeChartReplayConsumer(
           return std::unique_ptr<bms_parser::Chart>{};
         }
         auto prepared = play_options::prepareReplayChart(
-            path, *runtimeSetup, cancelled, &diagnostic);
+            path, *runtimeSetup, cancelled, &diagnostic, &authoredLongNoteMode);
         if (prepared == nullptr && diagnostic.empty()) {
           diagnostic = "The replay chart setup could not be applied.";
         }

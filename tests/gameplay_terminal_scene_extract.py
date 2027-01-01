@@ -202,10 +202,16 @@ def main():
         .replace('RhythmLaneInputController', 'PreparationLaneController'))
     viewer_source = (args.root / "src/scene/ChartViewerScene.cpp").read_text()
     preparation_methods += '\n' + '\n\n'.join(extract(viewer_source, signature) for signature in [
+        'std::optional<std::string>\nstoredPlayOption(',
         'bool isLaneOrderSummaryOption(',
         'bool ChartViewerScene::applyViewerPlayOptions(',
         'void ChartViewerScene::parseAndRefresh(',
         'void ChartViewerScene::setRandomValue(',
+        'void ChartViewerScene::setViewerPlayOptions(',
+        'void ChartViewerScene::rememberGhostSetup(',
+        'bool ChartViewerScene::applyGhostReplayData(',
+        'bool ChartViewerScene::applyPreparedGhostReplayData(',
+        'void ChartViewerScene::clearGhostReplay(',
     ]).replace('ChartViewerScene::', 'PreparedViewerFixture::')
     viewer_start = viewer_source.index('        std::atomic_bool parseCancelled = false;',
                                         viewer_source.index('chart_viewer.preparing_auto_play.progress'))

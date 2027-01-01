@@ -162,7 +162,7 @@ std::shared_ptr<ReplayData> testDurableAbort(GamePlayScene &scene, bool midway) 
   require(admitted.replayAvailable(), admitted.diagnostic);
   replay::ChartReplayConsumer consumer({
       .loadContext = [&](std::string_view attemptId) { return currentContext.load(attemptId); },
-      .prepareChart = [](const auto &, const auto &, const auto &, auto &, auto &) {
+      .prepareChart = [](const auto &, const auto &, const auto &, auto &, auto &, int &) {
         return freshAbortChart();
       },
       .materialize = [](const auto &document, const auto &result, const auto &chart) {

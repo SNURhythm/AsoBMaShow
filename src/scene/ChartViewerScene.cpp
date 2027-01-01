@@ -2354,6 +2354,13 @@ ChartViewerScene::ChartViewerScene(
       pendingPracticeLaunchRequest->replayPlayOptions.has_value()) {
     const auto &replayOptions =
         *pendingPracticeLaunchRequest->replayPlayOptions;
+    viewerDoublePlayFlip = replayOptions.doublePlayFlip;
+    replayLongNoteMode = normalizeChartLongNoteModeValue(replayOptions.longNoteMode);
+    viewerReplayProvenance.emplace();
+    if (practiceRequiredRulesetDescriptor)
+      viewerReplayProvenance->ruleset = *practiceRequiredRulesetDescriptor;
+    if (practiceReplayRulesetSnapshot)
+      viewerReplayProvenance->stages.push_back(*practiceReplayRulesetSnapshot);
     setViewerPlayOptions(
         replayOptions.playOption, replayOptions.playOptionSeed,
         replayOptions.playOption2, replayOptions.playOption2Seed);
@@ -3071,6 +3078,11 @@ void ChartViewerScene::parseAndRefresh(
       archive_file::appendDebugLogLine(
           "Chart viewer read failed: " + fspath_to_utf8(record.meta.BmsPath) +
           (readError.empty() ? "" : ": " + readError));
+    } else if (viewerReplayProvenance) {
+      parsed = play_options::parseChartForSavedPlay(
+          record.meta.BmsPath, *viewerReplayProvenance, chart ? chart->Meta : record.meta,
+          randomSeed, randomPrng, requestedValues, cancelled, "chart viewer",
+          &parseDiagnostic, chartSourceBytes.empty() ? &sourceBytes : &chartSourceBytes);
     } else {
       parsed = play_options::parseChartBytes(
           record.meta.BmsPath, chartSourceBytes.empty() ? sourceBytes : chartSourceBytes,
@@ -3101,7 +3113,9 @@ void ChartViewerScene::parseAndRefresh(
   }
 
   authoredLongNoteMode = fixedLongNoteMode;
+  if (chart && selectedRandomValues != parsed->Meta.RandomValues) replayLongNoteMode = 0;
   viewerLongNoteMode = fixedLongNoteMode > 0 ? fixedLongNoteMode
+      : replayLongNoteMode > 0 ? replayLongNoteMode
       : long_note_mode::valueFromId(context.settings.selectedLnMode, long_note_mode::kLnValue);
   applyEffectiveLongNoteModeToChart(*parsed, viewerLongNoteMode);
 
@@ -3489,30 +3503,33 @@ bool ChartViewerScene::applyGhostReplayData(const ReplayData &replayData,
     return false;
   }
 
-  const auto previousPlayOption = viewerPlayOption;
-  const auto previousPlayOptionSeed = viewerPlayOptionSeed;
-  const auto previousPlayOption2 = viewerPlayOption2;
-  const auto previousPlayOption2Seed = viewerPlayOption2Seed;
-  setViewerPlayOptions(replayData.playOption, replayData.playOptionSeed,
-                       replayData.playOption2, replayData.playOption2Seed);
-  if (!applyViewerPlayOptions(*replayChart, "ghost replay")) {
-    viewerPlayOption = previousPlayOption;
-    viewerPlayOptionSeed = previousPlayOptionSeed;
-    viewerPlayOption2 = previousPlayOption2;
-    viewerPlayOption2Seed = previousPlayOption2Seed;
+  const int fixedLongNoteMode = replayChart->Meta.LnMode;
+  if (!play_options::applyReplayChartSetup(*replayChart, replayData, parseCancelled)) {
     if (statusText != nullptr) {
       statusText->setText(i18n::tr("chart_viewer.ghost_play_option_failed.label"));
     }
     return false;
   }
 
-  return applyPreparedGhostReplayData(replayData, std::move(replayChart),
+  return applyPreparedGhostReplayData(replayData, std::move(replayChart), fixedLongNoteMode,
                                       loadedReplayId, successText);
+}
+
+void ChartViewerScene::rememberGhostSetup(const ReplayData &replayData, int fixedLongNoteMode) {
+  setViewerPlayOptions(replayData.playOption, replayData.playOptionSeed,
+                       replayData.playOption2, replayData.playOption2Seed);
+  viewerDoublePlayFlip = replayData.provenance.doublePlayFlip;
+  viewerReplayProvenance = replayData.provenance;
+  authoredLongNoteMode = normalizeChartLongNoteModeValue(fixedLongNoteMode);
+  replayLongNoteMode = normalizeChartLongNoteModeValue(replayData.chartMeta.LnMode);
+  viewerLongNoteMode = authoredLongNoteMode > 0 ? authoredLongNoteMode
+      : long_note_mode::normalizeSelectedValue(replayLongNoteMode);
 }
 
 bool ChartViewerScene::applyPreparedGhostReplayData(
     const ReplayData &replayData,
-    std::unique_ptr<bms_parser::Chart> preparedChart, int loadedReplayId,
+    std::unique_ptr<bms_parser::Chart> preparedChart, int fixedLongNoteMode,
+    int loadedReplayId,
     const std::string &successText) {
   if (!replayData.consumerIdentityCompatible) {
     if (statusText != nullptr) {
@@ -3523,8 +3540,19 @@ bool ChartViewerScene::applyPreparedGhostReplayData(
   if (canvasView == nullptr || preparedChart == nullptr) {
     return false;
   }
+  const auto &meta = preparedChart->Meta;
+  const auto &recorded = replayData.chartMeta;
+  if ((chart && chart->Meta.SHA256 != meta.SHA256) ||
+      (!recorded.SHA256.empty() && recorded.SHA256 != meta.SHA256) ||
+      (!recorded.MD5.empty() && recorded.MD5 != meta.MD5) ||
+      ((!recorded.SHA256.empty() || !recorded.MD5.empty()) && recorded.KeyMode != meta.KeyMode) ||
+      (!replayData.randomValues.empty() && replayData.randomValues != meta.RandomValues)) {
+    if (statusText) statusText->setText(i18n::tr("chart_viewer.ghost_parse_failed.label"));
+    return false;
+  }
 
   retainLoadedListenResourcesForChartChange();
+  rememberGhostSetup(replayData, fixedLongNoteMode);
 
   randomSeed = preparedChart->Meta.RandomSeed;
   randomPrng = preparedChart->Meta.RandomPrng;
@@ -3540,6 +3568,7 @@ bool ChartViewerScene::applyPreparedGhostReplayData(
   updatePracticeGhostReplayButton();
   updateGhostControls();
   refreshHeaderText();
+  refreshOptionsDrawer();
   updateSelectionText();
   rebuildRandomDrawer();
   return true;
@@ -3581,13 +3610,9 @@ void ChartViewerScene::loadSelectedGhostReplay() {
             }
             return true;
           }
-          setViewerPlayOptions(
-              loaded.replayData->playOption,
-              loaded.replayData->playOptionSeed,
-              loaded.replayData->playOption2,
-              loaded.replayData->playOption2Seed);
           applyPreparedGhostReplayData(*loaded.replayData,
                                        std::move(loaded.chart),
+                                       loaded.authoredLongNoteMode,
                                        kModernGhostReplayId,
                                        i18n::tr("chart_viewer.saved_ghost_loaded.label"));
           return true;
@@ -3786,6 +3811,7 @@ void ChartViewerScene::setViewerLongNoteMode(const std::string &mode) {
   }
   context.settings.selectedLnMode =
       long_note_mode::parseId(mode, AppSettings::kDefaultLnMode);
+  replayLongNoteMode = 0;
   context.settings.sanitize();
   if (!context.saveSettings()) {
     SDL_Log("Failed to save chart viewer long note mode");
@@ -3927,6 +3953,7 @@ void ChartViewerScene::setViewerPlayOptions(
 
 bool ChartViewerScene::applyViewerPlayOptions(bms_parser::Chart &target,
                                               const char *logContext) {
+  if (target.Meta.IsDP && viewerDoublePlayFlip) applyDoublePlayFlipToChart(target);
   const bool shouldSummarizeLaneOrder =
       isLaneOrderSummaryOption(viewerPlayOption) &&
       (!target.Meta.IsDP || isLaneOrderSummaryOption(viewerPlayOption2));
@@ -4224,10 +4251,15 @@ void ChartViewerScene::applyPendingPracticeLaunchRequest() {
           context.replayRepository);
       auto loaded = consumer.load(*exact.record, record.meta.BmsPath,
                                   cancelled);
-      if (loaded.ready() && !cancelled) {
+      if (loaded.ready() && !cancelled && loaded.chart->Meta.SHA256 == chart->Meta.SHA256) {
+        rememberGhostSetup(*loaded.replayData, loaded.authoredLongNoteMode);
         practiceGhostReplay = *loaded.replayData;
         loadedGhostReplayId = kModernGhostReplayId;
         chart = std::move(loaded.chart);
+        randomSeed = chart->Meta.RandomSeed;
+        randomPrng = chart->Meta.RandomPrng;
+        selectedRandomValues = chart->Meta.RandomValues;
+        randomOptions = chart_source::randomOptions(chartSourceBytes, chart->Meta);
         practiceChartEndMicros =
             chart_playback_duration::ChartTimelineEndMicros(*chart);
         if (canvasView != nullptr) {
@@ -4583,12 +4615,19 @@ void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
         std::atomic_bool parseCancelled = false;
         std::unique_ptr<bms_parser::Chart> practiceChart;
         try {
-          practiceChart =
-              play_options::parseChart(record.meta.BmsPath, chartRandomSeed,
-                                       chartRandomPrng, chartRandomValues,
-                                       parseCancelled,
-                                       autoPlay ? "practice autoplay"
-                                                : "practice");
+          const char *label = autoPlay ? "practice autoplay" : "practice";
+          const auto &expected = chart ? chart->Meta : record.meta;
+          practiceChart = viewerReplayProvenance
+              ? play_options::parseChartForSavedPlay(
+                    record.meta.BmsPath, *viewerReplayProvenance, expected, chartRandomSeed,
+                    chartRandomPrng, chartRandomValues, parseCancelled, label)
+              : play_options::parseChart(record.meta.BmsPath, chartRandomSeed,
+                                         chartRandomPrng, chartRandomValues, parseCancelled, label);
+          if (practiceChart && (practiceChart->Meta.SHA256 != expected.SHA256 ||
+                                practiceChart->Meta.MD5 != expected.MD5 ||
+                                practiceChart->Meta.KeyMode != expected.KeyMode ||
+                                practiceChart->Meta.RandomValues != expected.RandomValues))
+            practiceChart.reset();
         } catch (const std::exception &e) {
           SDL_Log("Error parsing %s for %s: %s",
                   fspath_to_utf8(record.meta.BmsPath).c_str(),
@@ -4653,6 +4692,7 @@ void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
                     .playOptionSeed = viewerPlayOptionSeed,
                     .playOption2 = chart->Meta.IsDP ? viewerPlayOption2 : std::nullopt,
                     .playOption2Seed = chart->Meta.IsDP ? viewerPlayOption2Seed : std::nullopt,
+                    .doublePlayFlip = chart->Meta.IsDP && viewerDoublePlayFlip,
                     .longNoteMode = selectedLongNoteMode,
                     .assistOption = assistOption,
                     .pacemakerTarget = pacemaker::kTargetOff,
