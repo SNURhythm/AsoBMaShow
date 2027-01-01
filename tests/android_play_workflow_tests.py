@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
+import warnings
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +15,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 AAB = "android/app/build/outputs/bundle/restricted_file_accessRelease/app-restricted_file_access-release.aab"
 APK = "android/app/build/outputs/apk/restricted_file_access/release/app-restricted_file_access-release.apk"
+
+def elf_header(machine=183):
+    return struct.pack("<16sHHI40x", b"\x7fELF\x02\x01\x01", 3, machine, 1)
+
 
 # Substitute only the external Fastlane actions; evaluate the actual lane bodies.
 HARNESS = r'''
@@ -238,6 +244,24 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
         result = subprocess.run(command, cwd=self.root, env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 19)
 
+    def test_native_library_checks_reject_empty_mismatched_or_duplicate_entries(self):
+        checker = ROOT / "tests/android_native_libraries_tests.py"
+        for artifact, prefix in ((APK, "lib"), (AAB, "base/lib")):
+            path = self.root / Path(artifact).name
+            for case, payload in (("empty", b""), ("wrong machine", elf_header(62)),
+                                  ("duplicate", elf_header()), ("valid", elf_header())):
+                with self.subTest(artifact=artifact, case=case):
+                    with zipfile.ZipFile(path, "w") as package:
+                        for name in ("libmain.so", "libtranslate_jni.so", "liblanguage_id_l2c_jni.so"):
+                            entry = f"{prefix}/arm64-v8a/{name}"
+                            package.writestr(entry, payload if name == "libmain.so" else elf_header())
+                        if case == "duplicate":
+                            with warnings.catch_warnings():
+                                warnings.simplefilter("ignore", UserWarning)
+                                package.writestr(entry, elf_header())
+                    result = subprocess.run(["python3", str(checker), str(path)], text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, case == "valid", result.stdout + result.stderr)
+
     def test_workflow_build_uses_one_counter_and_rejects_stale_outputs(self):
         workflow = json.loads(subprocess.check_output(
             ["ruby", "-r", "yaml", "-r", "json", "-e",
@@ -271,7 +295,7 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
             artifact.parent.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(self.root / artifact.name, "w") as package:
                 for library in ("libmain.so", "libtranslate_jni.so", "liblanguage_id_l2c_jni.so"):
-                    package.writestr(f"{prefix}/arm64-v8a/{library}", b"fresh")
+                    package.writestr(f"{prefix}/arm64-v8a/{library}", elf_header())
             script += f'cp "{artifact.name}" "{artifact}"\n'
         gradle.write_text(script)
         result = subprocess.run(["bash", "-e", "-c", build["run"]], cwd=self.root,
