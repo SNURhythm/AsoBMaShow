@@ -18,6 +18,14 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+
+void testProviderAudioCache(const std::filesystem::path &path,
+                            const std::vector<unsigned char> &bytes,
+                            const std::vector<short> &expected);
+#endif
 
 namespace {
 void require(bool condition, const char *message) {
@@ -53,6 +61,60 @@ void zipWav(const std::filesystem::path &zip, const std::vector<unsigned char> &
   require(archive_write_data(writer.get(), bytes.data(), bytes.size()) == static_cast<la_ssize_t>(bytes.size()), "write ZIP bytes");
   require(archive_write_close(writer.get()) == ARCHIVE_OK, "close ZIP");
 }
+#if !defined(_WIN32)
+void testDocumentDescriptors(const std::filesystem::path &root) {
+  const auto path = root / "document.wav";
+  writeWav(path, 1, 32);
+  const auto bytes = bytesAt(path);
+  std::atomic_bool cancelled{false};
+  SF_INFO info{};
+  std::vector<short> expected, pcm;
+  require(decodeAudioBytesToPCMBounded(path.string(), bytes, expected, info, cancelled, 32),
+          "decode document fixture from memory");
+  testProviderAudioCache(path, bytes, expected);
+  const auto decode = [&](int fd, std::size_t limit, std::stop_token stop = {}) {
+    return decodeAudioDescriptorToPCMBounded(path.string(), fd, pcm, info, cancelled,
+        {.maximumEncodedBytes = limit, .maximumPcmSamples = 32}, stop);
+  };
+  {
+    constexpr std::size_t paddedBytes = 8U * 1024U * 1024U;
+    std::filesystem::resize_file(path, paddedBytes);
+    const int fd = open(path.c_str(), O_RDONLY);
+    require(fd >= 0, "open regular document");
+    ScopeExit cleanup([&] { close(fd); });
+    require(!decode(fd, paddedBytes - 1), "regular document respects encoded limit");
+    test_support::AllocationSizeObserver observe;
+    require(decode(fd, paddedBytes) && pcm == expected && fcntl(fd, F_GETFD) != -1,
+            "decode the borrowed file descriptor directly");
+    require(observe.largest() < 1024 * 1024, "regular document avoids a full encoded copy");
+  }
+  for (const auto limit : {bytes.size(), bytes.size() - 1}) {
+    int descriptors[2];
+    require(pipe(descriptors) == 0, "create provider pipe");
+    ScopeExit cleanup([&] { close(descriptors[0]); });
+    const auto sent = write(descriptors[1], bytes.data(), bytes.size());
+    close(descriptors[1]);
+    require(sent == static_cast<ssize_t>(bytes.size()), "write provider bytes");
+    const bool ok = decode(descriptors[0], limit);
+    require(limit == bytes.size() ? ok && pcm == expected : !ok && pcm.empty(),
+            "sequential document obeys the exact limit and returns identical PCM");
+  }
+  int stalled[2];
+  require(pipe(stalled) == 0, "create idle provider pipe");
+  ScopeExit cleanup([&] { close(stalled[0]); });
+  std::stop_source stop;
+  auto worker = std::async(std::launch::async, [&] {
+    return decode(stalled[0], bytes.size(), stop.get_token());
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  stop.request_stop();
+  const auto status = worker.wait_for(std::chrono::milliseconds(500));
+  close(stalled[1]);
+  require(status == std::future_status::ready && !worker.get() && pcm.empty(),
+          "cancellation interrupts a stalled provider without requiring EOF");
+}
+#endif
+
 void testPreparedOutputReplacesNativePerAsset(const std::filesystem::path &root) {
   const auto path = root / "converted.wav";
   writeWav(path, 1, 320);
@@ -441,6 +503,9 @@ int main() {
   const auto root = std::filesystem::temp_directory_path() / ("decoded-asset-tests-" + uuid::generateV4());
   try {
     std::filesystem::create_directories(root);
+#if !defined(_WIN32)
+    testDocumentDescriptors(root);
+#endif
     testPreparedOutputReplacesNativePerAsset(root);
     testCaseFallbackSymlinkParentDecode(root);
     testCaseLookupCancellation(root);

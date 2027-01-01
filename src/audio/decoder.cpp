@@ -9,6 +9,10 @@
 #include "../targets.h"
 #if TARGET_OS_ANDROID
 #include "../AndroidNatives.h"
+#endif
+#if !defined(_WIN32)
+#include <cerrno>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -75,7 +79,8 @@ sf_count_t memoryFileTell(void *userData) {
 bool decodeAudioFile(SNDFILE *file, const path_t &displayPath,
                      std::vector<short> &buffer, SF_INFO &fileInfo,
                      std::atomic<bool> &isCancelled,
-                     AudioDecodeLimits limits, std::uintmax_t encodedBytes) {
+                     AudioDecodeLimits limits, std::uintmax_t encodedBytes,
+                     std::stop_token stop = {}) {
   UniqueResource<SNDFILE, sf_close> fileHandle(file);
   if (!file) {
     SDL_Log("Failed to open audio file %s, error: %s",
@@ -83,7 +88,7 @@ bool decodeAudioFile(SNDFILE *file, const path_t &displayPath,
     return false;
   }
 
-  if (isCancelled) {
+  if (stop.stop_requested() || isCancelled) {
     return false;
   }
   if (fileInfo.frames < 0 || fileInfo.channels <= 0 || fileInfo.samplerate <= 0) {
@@ -137,7 +142,7 @@ bool decodeAudioFile(SNDFILE *file, const path_t &displayPath,
   if (pcm16 && sampleCount <= encodedBytes / sizeof(short)) buffer.reserve(sampleCount);
   sf_count_t numFrames = 0;
   while (numFrames < fileInfo.frames) {
-    if (isCancelled) {
+    if (stop.stop_requested() || isCancelled) {
       return false;
     }
     if (numFrames == maximumFrames) {
@@ -146,7 +151,7 @@ bool decodeAudioFile(SNDFILE *file, const path_t &displayPath,
       // from decoded data that really exceeds the limit.
       std::vector<short> probe(channels);
       const auto extra = sf_readf_short(fileHandle.get(), probe.data(), 1);
-      if (isCancelled || extra != 0) {
+      if (stop.stop_requested() || isCancelled || extra != 0) {
         buffer.clear();
         return false;
       }
@@ -164,7 +169,7 @@ bool decodeAudioFile(SNDFILE *file, const path_t &displayPath,
         pcm16 ? sf_readf_short(fileHandle.get(), output, requested) :
         vorbis ? sf_readf_float(fileHandle.get(), floatBuffer.get(), requested) :
                  sf_readf_double(fileHandle.get(), tempBuffer.get(), requested));
-    if (isCancelled) {
+    if (stop.stop_requested() || isCancelled) {
       return false;
     }
     if (read < 0) {
@@ -196,7 +201,7 @@ bool decodeAudioFile(SNDFILE *file, const path_t &displayPath,
       break;
     }
   }
-  if (isCancelled) {
+  if (stop.stop_requested() || isCancelled) {
     return false;
   }
 
@@ -290,7 +295,7 @@ static bool decodeAudioBytesWithLimits(const path_t &displayPath,
                                   const std::vector<unsigned char> &bytes,
                                   std::vector<short> &buffer, SF_INFO &fileInfo,
                                   std::atomic<bool> &isCancelled,
-                                  AudioDecodeLimits limits) {
+                                  AudioDecodeLimits limits, std::stop_token stop = {}) {
   fileInfo = {};
   MemoryAudioFile memoryFile{
       .data = bytes.data(),
@@ -307,7 +312,7 @@ static bool decodeAudioBytesWithLimits(const path_t &displayPath,
   SNDFILE *file = ASOBM_AUDIO_MEASURE(open,
       sf_open_virtual(&io, SFM_READ, &fileInfo, &memoryFile));
   return decodeAudioFile(file, displayPath, buffer, fileInfo, isCancelled,
-                         limits, bytes.size());
+                         limits, bytes.size(), stop);
 }
 
 bool decodeAudioBytesToPCMBounded(const path_t &displayPath,
@@ -318,6 +323,50 @@ bool decodeAudioBytesToPCMBounded(const path_t &displayPath,
   return decodeAudioBytesWithLimits(displayPath, bytes, buffer, fileInfo,
                                     isCancelled, {.maximumPcmSamples = maximumPcmSamples});
 }
+
+#if !defined(_WIN32)
+bool decodeAudioDescriptorToPCMBounded(const path_t &displayPath, int descriptor,
+                                       std::vector<short> &buffer, SF_INFO &fileInfo,
+                                       std::atomic_bool &cancelled,
+                                       AudioDecodeLimits limits, std::stop_token stop) {
+  fileInfo = {};
+  buffer.clear();
+  struct stat status{};
+  if (cancelled || stop.stop_requested() || fstat(descriptor, &status) != 0) return false;
+  if (S_ISREG(status.st_mode)) {
+    if (status.st_size < 0 || static_cast<std::uintmax_t>(status.st_size) > limits.maximumEncodedBytes)
+      return false;
+    auto *file = ASOBM_AUDIO_MEASURE(open, sf_open_fd(descriptor, SFM_READ, &fileInfo, SF_FALSE));
+    return decodeAudioFile(file, displayPath, buffer, fileInfo, cancelled, limits, status.st_size, stop);
+  }
+  if (!S_ISFIFO(status.st_mode) && !S_ISSOCK(status.st_mode)) return false;
+
+  // Non-seekable document providers cannot be passed to libsndfile's seek
+  // callbacks. Poll so cancellation also works while a writer has stalled.
+  constexpr std::size_t maximumStreamBytes = 256U * 1024U * 1024U;
+  const auto maximum = std::min(limits.maximumEncodedBytes, maximumStreamBytes);
+  limits.maximumPcmSamples = std::min(limits.maximumPcmSamples, maximumStreamBytes / sizeof(short));
+  std::array<unsigned char, 64 * 1024> chunk;
+  std::vector<unsigned char> bytes;
+  pollfd input{descriptor, POLLIN, 0};
+  while (!cancelled && !stop.stop_requested()) {
+    const int ready = poll(&input, 1, 20);
+    if (ready < 0 && errno == EINTR) continue;
+    if (ready < 0 || (input.revents & (POLLERR | POLLNVAL))) return false;
+    if (!ready) continue;
+    const auto available = maximum - bytes.size();
+    const auto count = read(descriptor, chunk.data(), std::min(chunk.size(), available + 1));
+    if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+    if (count < 0 || static_cast<std::size_t>(count) > available) return false;
+    if (count == 0) {
+      return !bytes.empty() && !cancelled && !stop.stop_requested() &&
+          decodeAudioBytesWithLimits(displayPath, bytes, buffer, fileInfo, cancelled, limits, stop);
+    }
+    bytes.insert(bytes.end(), chunk.begin(), chunk.begin() + count);
+  }
+  return false;
+}
+#endif
 
 bool decodeSkinSoundBundleAware(const path_t &displayPath,
                                 std::vector<short> &buffer, SF_INFO &fileInfo,
@@ -401,7 +450,7 @@ bool decodeAudioToPCMBounded(const path_t &filePath,
       return false;
     }
     return decodeAudioBytesWithLimits(filePath, bytes, buffer, fileInfo,
-                                        isCancelled, limits);
+                                        isCancelled, limits, stop);
   }
 
   const auto resolvedPath = resolveAudioFilePath(fsPath);
@@ -410,17 +459,9 @@ bool decodeAudioToPCMBounded(const path_t &filePath,
     std::string error;
     const auto descriptor = OpenAndroidTreeFileDescriptor(resolvedPath, error);
     if (!descriptor) return false;
-    struct stat status{};
-    if (fstat(*descriptor, &status) != 0 || status.st_size < 0 ||
-        static_cast<std::uintmax_t>(status.st_size) > limits.maximumEncodedBytes) {
-      close(*descriptor);
-      return false;
-    }
-    SNDFILE *file = ASOBM_AUDIO_MEASURE(open,
-        sf_open_fd(*descriptor, SFM_READ, &fileInfo, SF_TRUE));
-    if (!file) close(*descriptor);
-    return decodeAudioFile(file, filePath, buffer, fileInfo, isCancelled,
-                           limits, status.st_size);
+    ScopeExit closeDescriptor([&] { close(*descriptor); });
+    return decodeAudioDescriptorToPCMBounded(filePath, *descriptor, buffer, fileInfo,
+                                              isCancelled, limits, stop);
   }
 #endif
   std::error_code sizeError;
@@ -435,5 +476,5 @@ bool decodeAudioToPCMBounded(const path_t &filePath,
   SNDFILE *file = ASOBM_AUDIO_MEASURE(open,
       asobmashow::audio::openSoundFile(resolvedPath, SFM_READ, fileInfo));
   return decodeAudioFile(file, filePath, buffer, fileInfo, isCancelled,
-                         limits, sizeError ? 0 : encodedBytes);
+                         limits, sizeError ? 0 : encodedBytes, stop);
 }

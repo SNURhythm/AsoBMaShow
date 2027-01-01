@@ -34,6 +34,14 @@ bool decodeAudioToPCMBounded(const path_t &filePath,
                              std::atomic<bool> &isCancelled,
                              AudioDecodeLimits limits,
                              std::stop_token stop = {});
+#if !defined(_WIN32)
+// Borrow the provider descriptor until the decode finishes. Regular files
+// are decoded in place, while a pipe is consumed once with bounded reads.
+bool decodeAudioDescriptorToPCMBounded(const path_t &displayPath, int descriptor,
+                                       std::vector<short> &buffer, SF_INFO &fileInfo,
+                                       std::atomic_bool &cancelled,
+                                       AudioDecodeLimits limits, std::stop_token stop = {});
+#endif
 bool decodeAudioBytesToPCM(const path_t &displayPath,
                            const std::vector<unsigned char> &bytes,
                            std::vector<short> &buffer, SF_INFO &fileInfo,

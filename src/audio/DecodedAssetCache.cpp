@@ -66,16 +66,19 @@ std::filesystem::path resolvedPath(const std::filesystem::path &path,
   return normalizeResourcePath(resolved);
 }
 
-std::string fileIdentity(std::filesystem::path source) {
+std::string fileIdentity(std::filesystem::path source, [[maybe_unused]] int *opened = nullptr) {
 #if TARGET_OS_ANDROID
   if (IsAndroidTreePath(source)) {
     std::string error;
     const auto fd = OpenAndroidTreeFileDescriptor(source, error);
     if (!fd) return {};
     struct stat status{};
-    const bool valid = fstat(*fd, &status) == 0 && S_ISREG(status.st_mode);
-    close(*fd);
-    if (!valid) return {};
+    const bool valid = fstat(*fd, &status) == 0;
+    if (valid && opened && (S_ISREG(status.st_mode) || S_ISFIFO(status.st_mode) || S_ISSOCK(status.st_mode)))
+      *opened = *fd;
+    else
+      close(*fd);
+    if (!valid || !S_ISREG(status.st_mode)) return {};
     return std::to_string(status.st_dev) + ':' +
            std::to_string(status.st_ino) + ':' + std::to_string(status.st_size) + ':' +
            std::to_string(status.st_mtim.tv_sec) + ':' + std::to_string(status.st_mtim.tv_nsec) + ':' +
@@ -110,10 +113,11 @@ std::string fileIdentity(std::filesystem::path source) {
   return archive_source_identity::KeyForPath(source);
 }
 
-std::string sourceIdentity(const std::filesystem::path &path) {
+std::string sourceIdentity(const std::filesystem::path &path, int *opened = nullptr) {
   std::filesystem::path source, inner;
-  if (!archive_file::splitVirtualPath(path, source, inner)) source = path;
-  const auto identity = fileIdentity(source);
+  const bool archived = archive_file::splitVirtualPath(path, source, inner);
+  if (!archived) source = path;
+  const auto identity = fileIdentity(source, archived ? nullptr : opened);
   return identity.empty() ? std::string{} : fspath_to_utf8(path) + '|' + identity;
 }
 
@@ -175,11 +179,20 @@ struct DecodedAssetCache::Impl {
         throw CacheFailure(FailureKind::InvalidAsset, "Encoded audio exceeds the byte limit.");
       const auto resolved = batch ? path.lexically_normal() : resolvedPath(path, &cancel);
       checkpoint(cancel, stop);
-      const auto identity = batch ? batchAssetIdentity(*batch, resolved) : sourceIdentity(resolved);
-      if (identity.empty()) throw CacheFailure(FailureKind::InvalidAsset,
-                                               "Audio source is unavailable.");
+      int document = -1;
+#if TARGET_OS_ANDROID
+      ScopeExit closeDocument([&] { if (document >= 0) close(document); });
+#endif
+      const auto identity = batch ? batchAssetIdentity(*batch, resolved)
+                                  : sourceIdentity(resolved, encoded ? nullptr : &document);
+      if (identity.empty() && document < 0)
+        throw CacheFailure(FailureKind::InvalidAsset, "Audio source is unavailable.");
       std::shared_ptr<Entry> entry;
-      {
+      if (identity.empty()) {
+        // A provider pipe has no reusable source identity. Its private
+        // decode never enters the index or the retained PCM list.
+        entry = std::make_shared<Entry>();
+      } else {
         std::lock_guard lock(mutex);
         auto &current = entries[resolved];
         if (!current || current->identity != identity) {
@@ -200,7 +213,7 @@ struct DecodedAssetCache::Impl {
         ++statistics.decoderOpens;
         ++statistics.liveDecoders;
         statistics.peakLiveDecoders = std::max(statistics.peakLiveDecoders, statistics.liveDecoders);
-        if (!encoded && archive_file::isVirtualPath(resolved)) ++statistics.archiveReads;
+        if (!encoded && document < 0 && archive_file::isVirtualPath(resolved)) ++statistics.archiveReads;
       }
       ScopeExit closed([&] {
         std::lock_guard lock(mutex);
@@ -212,13 +225,22 @@ struct DecodedAssetCache::Impl {
           .maximumEncodedBytes = kMaximumEncodedAssetBytes,
           .maximumPcmSamples = kMaximumPcmAssetBytes / sizeof(short)};
       std::vector<short> pcm;
-      const bool decoded = encoded
-          ? decodeAudioBytesToPCMBounded(fspath_to_path_t(resolved), *encoded,
-                pcm, sound->info, decodeCancelled, limits.maximumPcmSamples)
-          : decodeAudioToPCMBounded(fspath_to_path_t(resolved), pcm,
-                                    sound->info, decodeCancelled, limits, stop);
+      bool decoded;
+#if TARGET_OS_ANDROID
+      if (document >= 0) {
+        decoded = decodeAudioDescriptorToPCMBounded(fspath_to_path_t(resolved), document,
+            pcm, sound->info, decodeCancelled, limits, stop);
+      } else
+#endif
+      if (encoded) {
+        decoded = decodeAudioBytesToPCMBounded(fspath_to_path_t(resolved), *encoded,
+            pcm, sound->info, decodeCancelled, limits.maximumPcmSamples);
+      } else {
+        decoded = decodeAudioToPCMBounded(fspath_to_path_t(resolved), pcm,
+            sound->info, decodeCancelled, limits, stop);
+      }
       checkpoint(cancel, stop);
-      if (!batch && sourceIdentity(resolved) != identity)
+      if (!batch && !identity.empty() && sourceIdentity(resolved) != identity)
         throw std::runtime_error("Audio source changed during preparation.");
       if (!decoded || sound->info.samplerate <= 0) throw CacheFailure(FailureKind::InvalidAsset, "Could not decode audio source.");
       sound->pcm = std::move(pcm);

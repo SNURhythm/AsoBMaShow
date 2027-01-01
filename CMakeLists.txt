@@ -4811,7 +4811,8 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     set_tests_properties(progressive_music_source_tests PROPERTIES TIMEOUT 30)
 
     add_executable(decoded_asset_cache_tests
-        tests/decoded_asset_cache_tests.cpp tests/support/AllocationFailure.cpp
+        tests/decoded_asset_cache_tests.cpp tests/android_document_audio_fixture.cpp
+        tests/support/AllocationFailure.cpp
         ${PROGRESSIVE_MUSIC_TEST_SOURCES})
     target_include_directories(decoded_asset_cache_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(decoded_asset_cache_tests PRIVATE cxx_std_23)
