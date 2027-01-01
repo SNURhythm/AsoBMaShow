@@ -1076,18 +1076,20 @@ bool RealtimeGameplayWorker::advanceAutomatic() {
 }
 
 bool RealtimeGameplayWorker::advanceScoringClock(std::int64_t songTimeMicros) {
+  // Terminal simulations retain the last advance's statistics. Only input
+  // feedback or a pending snapshot can require another publication.
+  if (simulation_.terminal()) return false;
   const auto before = simulation_.snapshot();
   const auto remainingTicks = simulation_.quickRetryProjection().hellChargeTicks;
   const std::size_t gaugeSamplesBefore =
       simulation_.skinGameplayGraphState().gaugeHistories.front().size();
   const std::size_t replayCountBefore = simulation_.replayEvents().size();
-  const auto terminalBefore = simulation_.terminalReason();
   const auto practiceEnd = config_.practiceCompletionSongTimeMicros;
   const std::int64_t advanceTime =
       practiceEnd.has_value() && songTimeMicros >= *practiceEnd
           ? *practiceEnd - 1
           : songTimeMicros;
-  if (terminalBefore == GameplayTerminalReason::None) recordLr2Update(advanceTime);
+  recordLr2Update(advanceTime);
   const auto result = simulation_.advanceTo(advanceTime, advanceTime);
   if (!commitAutomaticTransactions(result.transactions)) {
     return true;
@@ -1113,7 +1115,7 @@ bool RealtimeGameplayWorker::advanceScoringClock(std::int64_t songTimeMicros) {
           remainingTicks != simulation_.quickRetryProjection().hellChargeTicks) ||
          gaugeSamplesBefore != gaugeSamplesAfter ||
          replayCountBefore != simulation_.replayEvents().size() ||
-         terminalBefore != simulation_.terminalReason();
+         simulation_.terminal();
 }
 
 void RealtimeGameplayWorker::recordTransaction(

@@ -1395,11 +1395,11 @@ GameplayAdvanceResult GameplaySimulation::finalizePendingNotes(
 GameplayAdvanceResult
 GameplaySimulation::advanceTo(std::int64_t songTimeMicros,
                               std::int64_t visualTimeMicros) {
-  lastAdvanceStats_ = {};
   if (terminal()) {
     return emptyAdvanceResult();
   }
   automaticResults_.clear();
+  lastAdvanceStats_ = {};
   if (hasAdvanced_ && songTimeMicros < lastAdvancedMicros_) {
     return {automaticResults_, lastAdvancedMicros_};
   }
