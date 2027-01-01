@@ -6326,7 +6326,8 @@ void MainMenuScene::buildUnzipProgressModal() {
   callbacks.libraryChanged = [this]() { requestLibraryReload(true); };
   callbacks.finished = [this](const ArchiveUnzipResult &result) {
     if (result.success && !result.chartPath.empty()) {
-      pendingSelectChartPath = result.chartPath;
+      if (result.libraryChanged) pendingSelectChartPath = result.chartPath;
+      else selectChartByPathAfterReload(result.chartPath, AutoSelectionPreview::Suppress);
     }
     archive_file::appendDebugLogLine(
         result.message.resolve() + (result.chartPath.empty()
