@@ -356,6 +356,60 @@ void testTurntable() {
           "a final turn before releasing START belongs to the target selector");
 }
 
+void testGameplayOnlyBindingsKeepGamepadDefaults() {
+  const input::PhysicalControl east{"pad", Device::GameController,
+                                    Control::Button, SDL_GAMEPAD_BUTTON_EAST};
+  for (const auto action : {Kind::Pause, Kind::Retry, Kind::LaneCoverIncrease,
+                            Kind::LaneCoverDecrease}) {
+    InputProfile profile{.bindings = {
+        {.action = {action}, .control = east},
+        {.scope = {2, 7}, .action = {Kind::Start}, .control = east}}};
+    NavigationInput browser(profile, {});
+    browser.consumeController({.control = east, .normalizedValue = 1});
+    require(browser.takeFrame(1).command == Command::Back &&
+                browser.takeFrame(2).command == Command::None,
+            "a gameplay-only binding preserves one default East back action");
+    profile.bindings.push_back({.action = {Kind::Start}, .control = east});
+    NavigationInput mapped(profile, {});
+    mapped.consumeController({.control = east, .normalizedValue = 1});
+    require(mapped.takeFrame(1).command == Command::Confirm,
+            "a valid menu binding still overrides the default");
+  }
+}
+
+void testMixedScratchAndStartAxis() {
+  const input::PhysicalControl axis{"pad", Device::GameController,
+                                    Control::Axis, SDL_GAMEPAD_AXIS_LEFTX};
+  for (const bool inverted : {false, true}) {
+    auto scratch = axis;
+    scratch.direction = inverted ? Direction::Negative : Direction::Positive;
+    auto start = axis;
+    start.direction = Direction::Negative;
+    InputProfile profile{.bindings = {
+        {.action = {Kind::Start}, .control = start},
+        {.action = {Kind::ScratchClockwise}, .control = scratch, .inverted = inverted}}};
+    NavigationInput browser(profile, {});
+    auto tilt = [&](float value, int time) {
+      browser.consumeController({.control = axis, .normalizedValue = value});
+      return browser.takeFrame(time);
+    };
+    tilt(0, 1);
+    const auto confirm = tilt(-0.8F, 2);
+    require(confirm.command == Command::Confirm && confirm.rows == 0,
+            "the opposite side of a mixed axis can confirm without scrolling");
+    require(tilt(-0.9F, 3).command == Command::None &&
+                tilt(0.0F, 4).rows == 0,
+            "holding START and returning to neutral never repeat or scroll");
+    const auto turn = tilt(0.8F, 5);
+    require(turn.command == Command::None && turn.rows < 0,
+            "the scratch direction moves without confirming");
+    require(tilt(0.0F, 6).rows == 0 && browser.takeFrame(999).rows == 0,
+            "neutral clears mixed-axis movement and repeat");
+    require(tilt(-0.8F, 1000).command == Command::Confirm,
+            "a fresh START press is armed after a scratch");
+  }
+}
+
 void testMappedTriggers() {
   input::PhysicalControl axis{"pad", Device::GameController, Control::Axis, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER};
   auto trigger = axis;
@@ -520,6 +574,8 @@ int main() {
   testSelectorShortcuts();
   testCabinetButtons();
   testTurntable();
+  testGameplayOnlyBindingsKeepGamepadDefaults();
+  testMixedScratchAndStartAxis();
   testMappedTriggers();
   testOtherLayoutsAndGamepad();
   testVirtualDeck();

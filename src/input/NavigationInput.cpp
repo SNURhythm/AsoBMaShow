@@ -14,14 +14,16 @@ NavigationInput::NavigationInput(const InputProfile &profile,
   const auto scopes = musicSelectInputScopes(config.layout);
   for (const auto &binding : profile.bindings) {
     if (std::ranges::find(scopes, binding.scope) == scopes.end()) continue;
+    using Kind = input::LogicalActionKind;
+    if (binding.action.kind != Kind::Start && binding.action.kind != Kind::Select &&
+        !musicSelectKeyIndex(config.layout, binding.scope, binding.action)) {
+      continue;
+    }
     if (binding.control.deviceClass == input::DeviceClass::GameController &&
         binding.control.kind == input::ControlKind::Button) {
       mappedPadButtons_.insert(binding.control);
     }
-    using Kind = input::LogicalActionKind;
-    if (binding.control.deviceClass == input::DeviceClass::Keyboard &&
-        (binding.action.kind == Kind::Start || binding.action.kind == Kind::Select ||
-         musicSelectKeyIndex(config.layout, binding.scope, binding.action)))
+    if (binding.control.deviceClass == input::DeviceClass::Keyboard)
       mappedDeckKeys_.insert(binding.control.index);
   }
 }

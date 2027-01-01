@@ -110,11 +110,17 @@ MusicSelectInputBindingAdapter::MusicSelectInputBindingAdapter(
   state_.changed.resize(state_.keys.size());
   state_.analog.resize(state_.keys.size());
   state_.analogDelta.resize(state_.keys.size());
-  for (const auto &binding : profile_.bindings) {
-    const auto index = musicSelectKeyIndex(layout_, binding.scope,
-                                           binding.action);
-    if (index && binding.control.kind == input::ControlKind::Axis) {
-      state_.analog[*index] = true;
+  const auto scopes = musicSelectInputScopes(layout_);
+  for (std::size_t i = 0; i < profile_.bindings.size(); ++i) {
+    const auto &binding = profile_.bindings[i];
+    if (binding.control.kind != input::ControlKind::Axis ||
+        std::ranges::find(scopes, binding.scope) == scopes.end()) continue;
+    const auto index = musicSelectKeyIndex(layout_, binding.scope, binding.action);
+    if (index) state_.analog[*index] = true;
+    using Kind = input::LogicalActionKind;
+    if (binding.action.kind == Kind::Start || binding.action.kind == Kind::Select ||
+        (index && binding.action.kind == Kind::Lane)) {
+      digitalAxisBindings_.push_back(i);
     }
   }
 }
@@ -127,6 +133,16 @@ void MusicSelectInputBindingAdapter::consume(
 
 void MusicSelectInputBindingAdapter::consumeForBrowsing(
     const input::PhysicalInputEvent &event) {
+  // A stick shared with a menu key is directional. The resolver applies
+  // inversion and hysteresis to both halves and releases them at neutral.
+  // Only a dedicated platter should turn a return to center into rotation.
+  if (event.control.kind == input::ControlKind::Axis &&
+      std::ranges::any_of(digitalAxisBindings_, [&](std::size_t index) {
+        return sameEventSource(profile_.bindings[index].control, event.control);
+      })) {
+    resolver_.consume(event);
+    return;
+  }
   if (!consumeAnalog(event, true)) resolver_.consume(event);
 }
 
