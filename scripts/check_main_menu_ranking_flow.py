@@ -35,6 +35,14 @@ if "LoadBestScoreForRuleset(" not in ranking_open or (
     )
     raise SystemExit(1)
 
+skin = (root / "src/scene/MusicSelectScene.cpp").read_text(encoding="utf-8")
+skin_open = skin.partition("void MusicSelectScene::openRankings()")[2].partition("\n}")[0]
+if ("LoadBestScoreForRuleset(" not in skin_open or
+        "RulesetDescriptor::For(GameplayRuleset::LR2)" not in skin_open or
+        "selectedLnMode" not in skin_open or "selected.score" in skin_open):
+    print("FAIL: skin Rankings must compare a local LR2 PB in the selected LN mode", file=sys.stderr)
+    raise SystemExit(1)
+
 callback_start = source.find("const auto selectChart =")
 selection_start = source.find("recyclerView->onSelected =", callback_start)
 selection_end = source.find("recyclerView->onUnselected =", selection_start)

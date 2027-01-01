@@ -4072,8 +4072,12 @@ void MusicSelectScene::openRankings() {
   if (!request) return;
   const auto snapshot = bars_.readView();
   const auto &selected = snapshot.rowAt(snapshot.selectedIndex);
-  if (selected.score) {
-    const auto &best = *selected.score;
+  if (!selected.chart) return;
+  const auto local = context.scoreRepository.LoadBestScoreForRuleset(
+      selected.chart->meta, RulesetDescriptor::For(GameplayRuleset::LR2),
+      long_note_mode::valueFromId(context.settings.selectedLnMode));
+  if (local && local->source == ScoreBestSource::Local) {
+    const auto &best = *local;
     request->localComparison = ir::IrLocalComparison{
         .label = i18n::message("menu.local_pb.label"),
         .score = best.score,
