@@ -526,7 +526,7 @@ std::vector<PortAudioDeviceRecord> enumeratePortAudioDevices(bool queryRates) {
   std::map<std::string, unsigned> labels;
   for (PaDeviceIndex index = 0; index < deviceCount; ++index) {
     const PaDeviceInfo *device = Pa_GetDeviceInfo(index);
-    if (device == nullptr || device->maxOutputChannels < kOutputChannels) {
+    if (device == nullptr || device->maxOutputChannels <= 0) {
       continue;
     }
     const PaHostApiInfo *host = Pa_GetHostApiInfo(device->hostApi);
@@ -558,6 +558,9 @@ std::vector<PortAudioDeviceRecord> enumeratePortAudioDevices(bool queryRates) {
         }
       }
     }
+    // Consume known mono endpoints above so they cannot be mistaken for
+    // newly attached outputs that PortAudio has not enumerated yet.
+    if (device->maxOutputChannels < kOutputChannels) continue;
     if (record.info.id.empty()) {
       // No durable identifier was provided. Allow an explicit choice in
       // this session, never restore a prior catalog's ordinal automatically.
@@ -618,7 +621,7 @@ std::vector<PortAudioDeviceRecord> enumeratePortAudioDevices(bool queryRates) {
   // Hot-plugged devices are visible while the old stream is still live.
   // Automatic rate/buffer are always available. Reopen enumerates PortAudio
   // again after the old stream closes, before using a new native index.
-  if (endpoints) {
+  if (endpoints && queryRates && portAudioCatalog().streams > 0) {
     for (const auto &endpoint : *endpoints) {
       if (endpoint.key.empty()) continue;
       PortAudioDeviceRecord record;

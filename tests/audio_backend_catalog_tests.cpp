@@ -8,14 +8,15 @@
 #include "support/FixtureCheck.h"
 
 namespace fixture {
-struct Output { const char *name; const char *uid; };
+struct Output { const char *name; const char *uid; int channels = 2; };
 std::vector<Output> devices;
+int previousCount = -1;
 int primary = 0, selected = -1, scans = 0, checks = 0, aborts = 0, closes = 0;
 bool detached = false, opened = false, started = false, reverse = false, identified = true;
 const PaDeviceInfo *device(int i) {
   static PaDeviceInfo info{};
   info.name = devices.at(i).name;
-  info.maxOutputChannels = 2;
+  info.maxOutputChannels = devices.at(i).channels;
   info.defaultSampleRate = 44100;
   return &info;
 }
@@ -67,7 +68,7 @@ std::string streamIdentifier(PaStream *) {
 #define portaudio_endpoints fixture_endpoints
 #define Pa_Initialize() paNoError
 #define Pa_Terminate() fixture::terminate()
-#define Pa_GetDeviceCount() (++fixture::scans, static_cast<int>(fixture::devices.size()))
+#define Pa_GetDeviceCount() (++fixture::scans, fixture::previousCount >= 0 ? fixture::previousCount : static_cast<int>(fixture::devices.size()))
 #define Pa_GetDefaultOutputDevice() fixture::primary
 #define Pa_GetDeviceInfo fixture::device
 #define Pa_GetHostApiInfo fixture::host
@@ -91,17 +92,20 @@ std::optional<bool> desktopProcessOutputIsBluetooth(bool) { return std::nullopt;
 int main() {
   using namespace fixture;
   std::string error;
-  devices = {{"A", "a"}, {"B", "b"}};
+  devices = {{"A", "a"}, {"B", "b"}, {"Mono", "m", 1}};
   for (int i = 0; i < 10; ++i) (void)audio::CreatePlatformBackendFactory();
   CHECK_FIXTURE(scans == 0 && checks == 0);
   {
     audio::SharedAudioOutput output(std::make_unique<audio::PortAudioFactory>());
     CHECK_FIXTURE(output.start(error) && selected == 0);
+    previousCount = static_cast<int>(devices.size());
     devices.push_back({"C", "c"});
     primary = 1;
     const auto available = output.capabilities();
     CHECK_FIXTURE(available.outputDevices.size() == 3 && available.outputDevices[1].isDefault);
+    CHECK_FIXTURE(available.outputDevices.back().name == "Fixture — C");
     CHECK_FIXTURE(opened && started && closes == 0);
+    previousCount = -1;
     detached = true;
     CHECK_FIXTURE(output.reopen({}, error) && output.start(error));
     detached = false;
