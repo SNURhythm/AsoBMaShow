@@ -951,9 +951,68 @@ int main() {
                 includes=[root / "src"])
             subprocess.run([str(binary)], check=True)
 
+    def test_same_pixels_refresh_display_and_mouse_scales_without_bgfx_reset(self):
+        root = Path(__file__).resolve().parents[1]
+        production = (root / "src/main.cpp").read_text()
+        scale = extract(production, "void rendering::updateUIScale(int renderW, int renderH)")
+        resize = extract(production, "auto applyWindowResize = [&](int logicalW, int logicalH)")
+        source = r'''
+#include "rendering/ResponsiveUi.h"
+#include "settings/PresentationOrientationState.h"
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <mutex>
+#define APP_DEBUG_LOG(...)
+int s_window=1, activeBgfxResetFlags=0;
+float scale = 1;
+float SDL_GetWindowDisplayScale(int) { return scale; }
+namespace platform { template<auto F> auto sdlMain(int w) { return F(w); } }
+namespace rendering {
+constexpr int design_width=1920, design_height=1080;
+int window_width, window_height, render_width=1280, render_height=720;
+float widthScale=1, heightScale=1, ui_scale_x, ui_scale_y;
+int ui_offset_x, ui_offset_y, ui_view_width, ui_view_height;
+void updateUIScale(int,int);
+}
+SCALE
+void getWindowDrawableSize(int, int, int, int &w, int &h) { w = 1280; h = 720; }
+namespace bgfx { void reset(int,int,int) { assert(false); } }
+struct { void resize(int,int) { assert(false); } } s_postProcess;
+int main() {
+  using namespace rendering;
+  struct {
+    std::atomic_bool replayVideoExportActive{false};
+    std::atomic_int bgfxResetFlags{0};
+    std::mutex bgfxRenderMutex;
+    struct Pacer { void reset(std::chrono::steady_clock::time_point) {} } framePacer;
+    void restoreGameplayRenderViews() {}
+  } context;
+  player_settings::PresentationOrientationState presentationOrientation;
+  struct { void setPresentationOrientation(player_settings::PresentationOrientation) {} } sceneManager;
+  RESIZE;
+  responsiveMenuSceneActive = true;
+  updateUIScale(1280,720);
+  assert(window_width == 1920 && widthScale == 1);
+  scale = 2;
+  assert(applyWindowResize(1280,720));
+  assert(window_width == 960 && compactMenuCanvasActive && widthScale == 1);
+  assert(applyWindowResize(640,360));
+  assert(widthScale * 320 == 640 && heightScale * 180 == 360);
+}
+'''.replace("SCALE", scale).replace("RESIZE", resize)
+        with tempfile.TemporaryDirectory(prefix="asobmashow-same-pixels-") as temp:
+            path = Path(temp) / "test.cpp"
+            compiler = FixtureCompiler.from_environment(shared_headers=True)
+            binary = Path(temp) / ("test" + compiler.executable_suffix)
+            path.write_text(source)
+            compiler.build([path], binary, Path(temp), standard=23, includes=[root / "src"])
+            subprocess.run([str(binary)], check=True)
+
     def test_queued_rotation_precedes_start_input(self):
         root = Path(__file__).resolve().parents[1]
         production = (root / "src/main.cpp").read_text()
+        geometry = extract(production, "bool isWindowGeometryEvent(")
         loop = extract(production, "while (pollApplicationEvent(&e))")
         signature = "auto flushPendingResize = [&]()"
         flush = extract(production, signature) + ";" if signature in production else ""
@@ -964,14 +1023,16 @@ int main() {
 #include <cstdint>
 #include <functional>
 #include <vector>
-constexpr int SDL_EVENT_MOUSE_MOTION=1, SDL_EVENT_FINGER_MOTION=2, SDL_EVENT_WINDOW_FIRST=4, SDL_EVENT_WINDOW_LAST=6,
+constexpr int SDL_EVENT_MOUSE_MOTION=1, SDL_EVENT_FINGER_MOTION=2, SDL_EVENT_WINDOW_FIRST=4, SDL_EVENT_WINDOW_LAST=8,
               SDL_EVENT_WINDOW_RESIZED=4, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED=5,
-              SDL_EVENT_WINDOW_METAL_VIEW_RESIZED=6, SDL_EVENT_KEY_DOWN=7;
+              SDL_EVENT_WINDOW_METAL_VIEW_RESIZED=6, SDL_EVENT_WINDOW_DISPLAY_CHANGED=7,
+              SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED=8, SDL_EVENT_KEY_DOWN=9;
 struct SDL_Event {
   int type=0;
   struct { int data1=0, data2=0; } window;
   struct { int touchID=0, fingerID=0; } tfinger;
 };
+GEOMETRY
 struct Registry {
   std::function<void(const SDL_Event&)> dispatch;
   void handleSdlEventAndDispatch(const SDL_Event &event) { dispatch(event); }
@@ -980,7 +1041,9 @@ struct Context { Registry inputDeviceRegistry; };
 int main() {
   using namespace player_settings;
   for (const int resizeType : {SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED,
-                               SDL_EVENT_WINDOW_METAL_VIEW_RESIZED}) {
+                               SDL_EVENT_WINDOW_METAL_VIEW_RESIZED,
+                               SDL_EVENT_WINDOW_DISPLAY_CHANGED, SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED}) {
+  assert(isWindowGeometryEvent(SDL_Event{.type=resizeType}));
   PresentationOrientationState orientation;
   orientation.updateViewport(1920,1080);
   PresentationOrientation locked = PresentationOrientation::Landscape;
@@ -1013,7 +1076,7 @@ LOOP
   assert(orientation.orientation()==PresentationOrientation::Portrait);
   }
 }
-'''.replace("FLUSH", flush).replace("LOOP", loop)
+'''.replace("GEOMETRY", geometry).replace("FLUSH", flush).replace("LOOP", loop)
         with tempfile.TemporaryDirectory(prefix="asobmashow-rotation-start-") as temp:
             path = Path(temp) / "test.cpp"
             binary = Path(temp) / "test"

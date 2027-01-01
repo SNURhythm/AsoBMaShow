@@ -238,6 +238,14 @@ int scaledDimension(int logicalSize) {
                                       static_cast<double>(s_renderScale))));
 }
 
+bool isWindowGeometryEvent(const SDL_Event &event) {
+  return event.type == SDL_EVENT_WINDOW_RESIZED ||
+         event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+         event.type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED ||
+         event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
+         event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
+}
+
 void getWindowDrawableSize(SDL_Window *window, int logicalW, int logicalH,
                            int &renderW, int &renderH) {
   renderW = 0;
@@ -1333,14 +1341,8 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
       if (targetRenderW <= 0 || targetRenderH <= 0) {
         return true;
       }
-      if (targetRenderW == rendering::render_width &&
-          targetRenderH == rendering::render_height) {
-        presentationOrientation.updateViewport(targetRenderW, targetRenderH);
-        sceneManager.setPresentationOrientation(
-            presentationOrientation.orientation());
-        return true;
-      }
-
+      const bool resizeTargets = targetRenderW != rendering::render_width ||
+                                 targetRenderH != rendering::render_height;
       if (context.replayVideoExportActive.load(std::memory_order_acquire)) {
         return false;
       }
@@ -1357,6 +1359,9 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
       rendering::updateUIScale(targetRenderW, targetRenderH);
       presentationOrientation.updateViewport(targetRenderW, targetRenderH);
       sceneManager.setPresentationOrientation(presentationOrientation.orientation());
+
+      // DPI or logical bounds can change without reallocating any targets.
+      if (!resizeTargets) return true;
 
       // set bgfx resolution
       bgfx::reset(rendering::render_width, rendering::render_height,
@@ -1525,10 +1530,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
       }
 
       // on window resize
-      if ((event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) &&
-          (event.type == SDL_EVENT_WINDOW_RESIZED ||
-           event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
-           event.type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED)) {
+      if (isWindowGeometryEvent(event)) {
         int logicalW = 0, logicalH = 0;
         platform::windowSize(s_window, &logicalW, &logicalH);
         if (!applyWindowResize(logicalW, logicalH)) {
@@ -1595,10 +1597,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
 
       // A later Start/touch callback may enter gameplay and lock orientation.
       // Apply earlier viewport changes before either input dispatch path.
-      const bool resizeEvent = (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST) &&
-          (e.type == SDL_EVENT_WINDOW_RESIZED ||
-           e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
-           e.type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED);
+      const bool resizeEvent = isWindowGeometryEvent(e);
       if (!resizeEvent) flushPendingResize();
       context.inputDeviceRegistry.handleSdlEventAndDispatch(e);
 
@@ -1623,10 +1622,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
 
         continue;
       }
-      if ((e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST) &&
-          (e.type == SDL_EVENT_WINDOW_RESIZED ||
-           e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
-           e.type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED)) {
+      if (isWindowGeometryEvent(e)) {
         pendingResizeEvent = e;
         hasPendingResize = true;
 
