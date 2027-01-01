@@ -1255,6 +1255,7 @@ void MusicPlayerScene::buildTrackBrowserPage(View *page,
   searchLabel->setVAlign(TextView::MIDDLE);
   searchLabel->setThemedColor(app_theme::textSecondary);
   auto *searchInput = new TextInputBox(kFontPath, 18);
+  searchInput->setEditingHint(i18n::message("music_player.search.label"));
   if (isLibrary) {
     librarySearchInput = searchInput;
   } else {

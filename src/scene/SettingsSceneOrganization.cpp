@@ -271,6 +271,7 @@ void SettingsScene::appendSettingsSearch(View *body, const LayoutMetrics &metric
   input->setFlex(1);
   input->setMinWidth(0);
   input->setName("settingsSearch");
+  input->setEditingHint(i18n::message("settings.clarity.search.label"));
   input->setClearable(true);
   input->setEditingText(settingsSearchQuery);
   searchRow->addView(input);

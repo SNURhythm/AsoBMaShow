@@ -2047,6 +2047,7 @@ void MusicSelectScene::buildSearchPrompt() {
   panel->addView(title);
 
   searchInput_ = new TextInputBox(kFontPath, 22);
+  searchInput_->setEditingHint(i18n::message("music_select.search.label"));
   searchInput_->setHeight(58);
   searchInput_->setClearable(true);
   searchInput_->setThemedBackgroundColor(app_theme::insetSurface);
