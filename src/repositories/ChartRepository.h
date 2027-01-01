@@ -304,7 +304,8 @@ public:
           ChartSequenceFeatures sequenceFeatures = {},
           ChartScanFileState file = {});
       bool UpdateChartFolderMetadata(const std::filesystem::path &path,
-                                     bool hasDocument, std::string_view preview);
+                                     bool hasDocument, std::string_view preview,
+                                     const ChartScanFileState &file);
       bool DeleteChart(const std::filesystem::path &path);
       bool DeleteCharts(std::span<const std::filesystem::path> paths);
       bool DeleteChartsInArchive(const std::filesystem::path &path);

@@ -32,7 +32,7 @@
 #endif
 
 namespace {
-constexpr int kChartDatabaseSchemaVersion = 19;
+constexpr int kChartDatabaseSchemaVersion = 20;
 
 std::string columnString(sqlite3_stmt *stmt, int idx);
 
@@ -181,6 +181,7 @@ bool createChartMetaTableSchema(sqlite3 *db) {
       "parser_generation INTEGER NOT NULL DEFAULT 0,"
       "source_file_size INTEGER NOT NULL DEFAULT -1,"
       "source_mtime_ns INTEGER NOT NULL DEFAULT 0,"
+      "source_change_ns INTEGER NOT NULL DEFAULT -1,"
       "explicit_preview INTEGER NOT NULL DEFAULT 0"
       ")";
   return execSql(db, query, "creating chart meta table");
@@ -865,6 +866,14 @@ bool migrateChartDatabaseSchema(sqlite3 *db) {
            if (!exists && !execSql(db, sql.c_str(), "adding chart scan evidence")) return false;
          }
          completed = transaction.commit(error);
+         return completed;
+       }},
+      {20, "track loose chart change timestamps", [](sqlite3 *db, bool &completed) {
+         completed = ensureSqliteTableColumnLogged(
+             db, "chart_meta", "source_change_ns",
+             "ALTER TABLE chart_meta ADD COLUMN source_change_ns INTEGER NOT NULL DEFAULT -1",
+             "checking chart source change timestamp", "adding chart source change timestamp",
+             logSqlErrorText);
          return completed;
        }},
   };

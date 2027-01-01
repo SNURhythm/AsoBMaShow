@@ -7,6 +7,7 @@
 #include "CanonicalDigest.h"
 #include "ChartScanDirectory.h"
 #include "ChartScanWorkScheduler.h"
+#include "FileChecksum.h"
 #include "ThreadCompat.h"
 #include "path.h"
 #include "repositories/ChartMembershipActivity.h"
@@ -14,6 +15,14 @@
 #include "targets.h"
 #if TARGET_OS_ANDROID
 #include "AndroidNatives.h"
+#endif
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
 #endif
 
 #include <SDL3/SDL.h>
@@ -387,14 +396,47 @@ ChartScanFileState ordinaryChartFileState(const std::filesystem::path &path) {
   // Providers can omit or cache timestamps. Re-read these files on refresh.
   if (IsAndroidTreePath(path)) return file;
 #endif
-  std::error_code error;
-  const auto size = std::filesystem::file_size(path, error);
-  if (error) return file;
-  const auto mtime = std::filesystem::last_write_time(path, error);
-  if (!error) {
-    file.size = clampScanInteger(size);
-    file.mtimeNs = fileTimeToSqlNs(mtime);
-  }
+  // Read both timestamps from the same file. A copy tool can restore mtime
+  // after replacing the contents with an equal number of bytes.
+  const auto stamp = [](std::int64_t seconds, std::int64_t nanos) {
+    constexpr std::int64_t scale = 1'000'000'000;
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    if (seconds > (maximum - nanos) / scale) return maximum;
+    if (seconds < minimum / scale) return minimum;
+    return seconds * scale + nanos;
+  };
+#if defined(_WIN32)
+  const auto handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return file;
+  FILE_BASIC_INFO basic{};
+  LARGE_INTEGER size{};
+  const bool valid = GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic)) &&
+                     GetFileSizeEx(handle, &size);
+  CloseHandle(handle);
+  if (!valid || basic.LastWriteTime.QuadPart < 0 || basic.ChangeTime.QuadPart < 0) return file;
+  const auto windowsTime = [&](std::int64_t ticks) {
+    return stamp(ticks / 10'000'000 - 11'644'473'600, ticks % 10'000'000 * 100);
+  };
+  file.size = size.QuadPart;
+  file.mtimeNs = windowsTime(basic.LastWriteTime.QuadPart);
+  file.changeNs = windowsTime(basic.ChangeTime.QuadPart);
+#else
+  struct stat status{};
+  if (::stat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) return file;
+  file.size = status.st_size;
+#if defined(__APPLE__)
+  const auto modified = status.st_mtimespec;
+  const auto changed = status.st_ctimespec;
+#else
+  const auto modified = status.st_mtim;
+  const auto changed = status.st_ctim;
+#endif
+  file.mtimeNs = stamp(modified.tv_sec, modified.tv_nsec);
+  file.changeNs = stamp(changed.tv_sec, changed.tv_nsec);
+#endif
   return file;
 }
 
@@ -1547,16 +1589,28 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     const auto file = ordinaryChartFileState(path);
     if (stored) {
       refreshSourcePreference(*stored);
-      if (reconcileMode == ReconcileMode::Full && file.size >= 0 &&
+      const bool candidate = reconcileMode == ReconcileMode::Full && file.size >= 0 &&
           file.parserGeneration == stored->file.parserGeneration &&
-          file.size == stored->file.size && file.mtimeNs == stored->file.mtimeNs) {
+          file.size == stored->file.size;
+      const bool legacy = candidate && stored->file.changeNs == -1;
+      bool matches = candidate && file.mtimeNs == stored->file.mtimeNs &&
+                     file.changeNs == stored->file.changeNs;
+      if (legacy) {
+        // v19 has no change timestamp. Verify the old digest once on the
+        // background refresh before trusting the new stamp without parsing.
+        std::string error;
+        const auto digest = file_checksum::sha256File(path, error, file.size);
+        if (!digest || ordinaryChartFileState(path) != file) return;
+        matches = *digest == stored->sha256;
+      }
+      if (matches) {
         auto preview = stored->preview;
         if (!stored->file.explicitPreview) {
           const auto found = folderPreviews.find(scanKey(path.parent_path()));
           preview = found == folderPreviews.end() ? "" : path_t_to_utf8(found->second);
         }
-        if ((stored->hasDocument != hasDocument || stored->preview != preview) && ensureBatch()) {
-          recordStorageResult(scanBatch->UpdateChartFolderMetadata(path, hasDocument, preview));
+        if ((legacy || stored->hasDocument != hasDocument || stored->preview != preview) && ensureBatch()) {
+          recordStorageResult(scanBatch->UpdateChartFolderMetadata(path, hasDocument, preview, file));
         }
         return;
       }

@@ -97,9 +97,10 @@ enum class ChartScanSnapshotLoad {
 
 struct ChartScanFileState {
   int parserGeneration = 0;
+  bool explicitPreview = false;
   std::int64_t size = -1;
   std::int64_t mtimeNs = 0;
-  bool explicitPreview = false;
+  std::int64_t changeNs = -1;
   bool operator==(const ChartScanFileState &) const = default;
 };
 

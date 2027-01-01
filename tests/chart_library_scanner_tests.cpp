@@ -794,6 +794,19 @@ void testRefreshDetectsReplacementAndRevalidatesParserGeneration() {
     const auto replaced = session->SelectChartMetaByPaths(paths).records[0].meta;
     assert(replaced.Title == "Replacement" && replaced.SHA256 != initial.SHA256);
     assert(scanner.Scan(*session, {root}) == 0);
+    const auto size = std::filesystem::file_size(path);
+    const auto mtime = std::filesystem::last_write_time(path);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    writeChart(root, "known", "Alternative");
+    std::filesystem::last_write_time(path, mtime);
+    assert(std::filesystem::file_size(path) == size && std::filesystem::last_write_time(path) == mtime);
+    std::atomic_bool cancelled{false};
+    assert(!play_options::parseChart(replaced, cancelled));
+    assert(scanner.Scan(*session, {root}) == 1);
+    const auto alternative = session->SelectChartMetaByPaths(paths).records[0].meta;
+    assert(alternative.Title == "Alternative" && alternative.SHA256 != replaced.SHA256);
+    assert(play_options::parseChart(alternative, cancelled));
+    assert(scanner.Scan(*session, {root}) == 0);
   }
   // Simulate an older app which had no file or parser-generation evidence.
   sqlite3 *database = nullptr;
@@ -803,6 +816,7 @@ void testRefreshDetectsReplacementAndRevalidatesParserGeneration() {
       "ALTER TABLE chart_meta DROP COLUMN parser_generation;"
       "ALTER TABLE chart_meta DROP COLUMN source_file_size;"
       "ALTER TABLE chart_meta DROP COLUMN source_mtime_ns;"
+      "ALTER TABLE chart_meta DROP COLUMN source_change_ns;"
       "ALTER TABLE chart_meta DROP COLUMN explicit_preview;"
       "PRAGMA user_version=18;", nullptr, nullptr, nullptr) == SQLITE_OK);
   assert(sqlite3_close(database) == SQLITE_OK);
@@ -825,6 +839,54 @@ void testRefreshDetectsReplacementAndRevalidatesParserGeneration() {
     return line.find("Chart scan worker stages:") != std::string::npos;
   });
   assert(worker != logs.rend() && worker->find("charts=0 inputReadUs=0") != std::string::npos);
+}
+
+void testV19LooseSourceBackfillKeepsMatchingMetadata() {
+  TempDirectory temporary;
+  const auto root = temporary.path() / "library";
+  const auto stable = writeChart(root, "stable", "Stable");
+  const auto changed = writeChart(root, "changed", "Before");
+  const auto archive = writeZip(root / "packed.zip", {{"inside.bms", chartText("Packed")}});
+  const std::array paths{stable, changed, archive_file::makeVirtualPath(archive, "inside.bms")};
+  const auto dbPath = temporary.path() / "chart.db";
+  ChartLibraryScanner scanner;
+  {
+    TestChartRepository repository(dbPath);
+    auto session = repository.OpenSession();
+    assert(session && session->InsertEntry(root));
+    assert(scanner.ScanWithResult(*session, {root}).completed && session->CountAllChartMeta() == 3);
+  }
+  sqlite3 *database = nullptr;
+  assert(sqlite3_open(dbPath.string().c_str(), &database) == SQLITE_OK);
+  assert(sqlite3_exec(database,
+      "UPDATE chart_meta SET bpm=999, add_date=12345;"
+      "UPDATE folder SET adddate=45678;"
+      "ALTER TABLE chart_meta DROP COLUMN source_change_ns;"
+      "PRAGMA user_version=19;", nullptr, nullptr, nullptr) == SQLITE_OK);
+  assert(sqlite3_close(database) == SQLITE_OK);
+  const auto mtime = std::filesystem::last_write_time(changed);
+  writeChart(root, "changed", "Second");
+  std::filesystem::last_write_time(changed, mtime);
+  TestChartRepository upgraded(dbPath);
+  auto session = upgraded.OpenSession();
+  assert(session && session->CountAllChartMeta() == 3);
+  assert(session->SelectChartMetaByPaths(paths).records[1].meta.Title == "Before");
+  assert(scanner.ScanWithResult(*session, {root}).completed);
+  const auto rows = session->SelectChartMetaByPaths(paths).records;
+  assert(rows.size() == 3 && rows[0].meta.Bpm == 999 && rows[0].addDateSeconds == 12345);
+  assert(rows[1].meta.Title == "Second" && rows[1].meta.Bpm != 999);
+  assert(rows[2].meta.Bpm == 999 && rows[2].addDateSeconds == 12345);
+  const auto folders = session->SelectFolderRecords();
+  assert(!folders.empty() && folders.front().addDateSeconds == 45678);
+  const auto entries = session->SelectEffectiveEntries();
+  assert(std::ranges::any_of(entries, [&](const auto &entry) {
+    return entry.path == fspath_to_path_t(root);
+  }));
+  const auto sources = session->LoadScanReconcileIdentities();
+  assert(std::ranges::count_if(sources, [&](const auto &source) {
+    return (source.path == stable || source.path == changed) && source.file.changeNs != -1;
+  }) == 2);
+  assert(scanner.Scan(*session, {root}) == 0);
 }
 
 void testScopedRefreshUpdatesSameArchivePathAndPreview() {
@@ -3931,6 +3993,7 @@ int main(int argc, char **argv) {
   testUnicodeArchiveInnerPathSurvivesScanning();
   testFolderPreviewFallbackMatchesBeatorajaPerFolderScan();
   testRefreshDetectsReplacementAndRevalidatesParserGeneration();
+  testV19LooseSourceBackfillKeepsMatchingMetadata();
   testArchiveFolderPreviewFallbackMatchesBeatorajaPerFolderScan();
   testScopedRefreshUpdatesSameArchivePathAndPreview();
   testFolderRecordsMatchBeatorajaFolderTraversal();

@@ -164,7 +164,7 @@ const char *insertChartMetaSql() {
          "source_priority,"
          "source_archive_size,"
          "rank_type,total_is_relative,bmson_mode_hint,"
-         "parser_generation,source_file_size,source_mtime_ns,explicit_preview"
+         "parser_generation,source_file_size,source_mtime_ns,explicit_preview,source_change_ns"
          ") VALUES("
          "@path,"
          "@md5,"
@@ -206,7 +206,7 @@ const char *insertChartMetaSql() {
          "@source_priority,"
          "@source_archive_size,"
          "@rank_type,@total_is_relative,@bmson_mode_hint,"
-         "@parser_generation,@source_file_size,@source_mtime_ns,@explicit_preview"
+         "@parser_generation,@source_file_size,@source_mtime_ns,@explicit_preview,@source_change_ns"
          ") ON CONFLICT(path) DO UPDATE SET "
          "md5=excluded.md5,"
          "sha256=excluded.sha256,"
@@ -251,6 +251,7 @@ const char *insertChartMetaSql() {
          "parser_generation=excluded.parser_generation,"
          "source_file_size=excluded.source_file_size,"
          "source_mtime_ns=excluded.source_mtime_ns,"
+         "source_change_ns=excluded.source_change_ns,"
          "explicit_preview=excluded.explicit_preview";
 }
 
@@ -328,6 +329,7 @@ bool bindAndInsertChartMeta(
   sqlite3_bind_int64(statement, 44, file.size);
   sqlite3_bind_int64(statement, 45, file.mtimeNs);
   sqlite3_bind_int(statement, 46, file.explicitPreview);
+  sqlite3_bind_int64(statement, 47, file.changeNs);
   if (sqlite3_step(statement) != SQLITE_DONE) {
     logSdlSqlError("inserting a chart", database);
     return false;
@@ -725,8 +727,9 @@ struct ChartRepository::Session::ScanBatch::Impl {
     chartFolderMetadataUpdateStatementAttempted = true;
     chartFolderMetadataUpdateStatementReady = prepareSqliteStatementLogged(
         database(),
-        "UPDATE chart_meta SET has_document = ?1, preview = ?3 "
-        "WHERE path = ?2 AND (has_document IS NOT ?1 OR preview IS NOT ?3)",
+        "UPDATE chart_meta SET has_document = ?1, preview = ?3, "
+        "source_mtime_ns = ?4, source_change_ns = ?5 WHERE path = ?2 "
+        "AND (has_document IS NOT ?1 OR preview IS NOT ?3 OR source_change_ns IS NOT ?5)",
         chartFolderMetadataUpdateStatement,
         "preparing chart folder metadata update", logSdlSqlErrorText);
     return chartFolderMetadataUpdateStatementReady;
@@ -800,7 +803,8 @@ bool ChartRepository::Session::ScanBatch::UpsertChart(
 }
 
 bool ChartRepository::Session::ScanBatch::UpdateChartFolderMetadata(
-    const std::filesystem::path &path, bool hasDocument, std::string_view preview) {
+    const std::filesystem::path &path, bool hasDocument, std::string_view preview,
+    const ChartScanFileState &file) {
   if (impl_ == nullptr || !impl_->ready || impl_->committed) {
     return false;
   }
@@ -811,6 +815,8 @@ bool ChartRepository::Session::ScanBatch::UpdateChartFolderMetadata(
   sqlite3_clear_bindings(impl_->chartFolderMetadataUpdateStatement.get());
   sqlite3_bind_int(impl_->chartFolderMetadataUpdateStatement.get(), 1,
                    hasDocument ? 1 : 0);
+  sqlite3_bind_int64(impl_->chartFolderMetadataUpdateStatement.get(), 4, file.mtimeNs);
+  sqlite3_bind_int64(impl_->chartFolderMetadataUpdateStatement.get(), 5, file.changeNs);
   if (!bindSqliteText(impl_->chartFolderMetadataUpdateStatement.get(), 2,
                       chart_storage_identity::StoredPathText(path)) ||
       !bindSqliteText(impl_->chartFolderMetadataUpdateStatement.get(), 3,
@@ -1498,7 +1504,7 @@ ChartRepository::Session::LoadScanReconcileIdentities(const std::vector<std::fil
   visitScopedRows(impl_->database(),
       "SELECT path, md5, sha256, has_document, "
       "source_priority IS NOT 0 OR source_archive_size IS NOT 0, preview, "
-      "parser_generation, source_file_size, source_mtime_ns, explicit_preview FROM chart_meta",
+      "parser_generation, source_file_size, source_mtime_ns, explicit_preview, source_change_ns FROM chart_meta",
       roots, [&](sqlite3_stmt *row) {
         identities.push_back({
             .path = storedPathFromDatabase(sqliteColumnString(row, 0)),
@@ -1508,9 +1514,10 @@ ChartRepository::Session::LoadScanReconcileIdentities(const std::vector<std::fil
             .needsSourcePreferenceRefresh = sqlite3_column_int(row, 4) != 0,
             .preview = sqliteColumnString(row, 5),
             .file = {.parserGeneration = sqlite3_column_int(row, 6),
+                     .explicitPreview = sqlite3_column_int(row, 9) != 0,
                      .size = sqlite3_column_int64(row, 7),
                      .mtimeNs = sqlite3_column_int64(row, 8),
-                     .explicitPreview = sqlite3_column_int(row, 9) != 0},
+                     .changeNs = sqlite3_column_int64(row, 10)},
         });
       });
   return identities;
