@@ -1724,7 +1724,8 @@ bool renameTreeNoReplace(const fs::path &source, const fs::path &destination) {
 std::string nextOperationId();
 
 bool quarantineTree(const fs::path &path, const fs::path &quarantineRoot,
-                    std::string_view operationId, std::string_view label) {
+                    std::string_view operationId, std::string_view label,
+                    fs::path *quarantined = nullptr) {
   (void)operationId;
   (void)label;
   std::error_code error;
@@ -1743,6 +1744,7 @@ bool quarantineTree(const fs::path &path, const fs::path &quarantineRoot,
     const fs::path destination =
         quarantineRoot / ("q-" + nextOperationId().substr(3));
     if (renameTreeNoReplace(path, destination)) {
+      if (quarantined) *quarantined = destination;
       return true;
     }
     const auto destinationStatus = fs::symlink_status(destination, error);
@@ -1751,6 +1753,25 @@ bool quarantineTree(const fs::path &path, const fs::path &quarantineRoot,
     }
   }
   return false;
+}
+
+// Run on the storage worker only after the journal deletion is durable.
+// Keep rollback evidence intact on any prior failure. Failed removals are
+// still recognized by the existing bounded cleanup at the next startup.
+void reclaimCommittedBackups(RetainedTreeCapability &visible,
+                             const std::array<fs::path, 2> &metadata,
+                             std::vector<SkinDiagnostic> &diagnostics) {
+  bool clean = !visible.existed() || visible.removeTreeExact();
+  for (const auto &path : metadata) {
+    if (path.empty()) continue;
+    auto retained = RetainedEntryCapability::issue(path);
+    if (!retained || !retained->removeExact()) clean = false;
+  }
+  if (!clean) {
+    diagnostics.push_back(storeDiagnostic(
+        "skin_package_owned_cleanup_failed",
+        "some committed skin backup files will be cleaned at the next startup"));
+  }
 }
 
 bool quarantineTree(RetainedTreeCapability &capability,
@@ -3509,6 +3530,7 @@ PublishPackageResult SkinPackageStore::publish(
   }
   mutationReset.dismiss();
   rollbackGuard.dismiss();
+  std::array<fs::path, 2> quarantinedMetadata;
   const bool cleanupComplete =
       quarantineTree(*visibleCapability,
                      roots_.visiblePackages.parent_path() /
@@ -3516,10 +3538,10 @@ PublishPackageResult SkinPackageStore::publish(
                      operationId, "committed-backup") &&
       quarantineTree(catalogStaging,
                      roots_.privateCatalog / ".recovery-quarantine",
-                     operationId, "committed-catalog-staging") &&
+                     operationId, "committed-catalog-staging", &quarantinedMetadata[0]) &&
       quarantineTree(catalogBackup,
                      roots_.privateCatalog / ".recovery-quarantine",
-                     operationId, "committed-catalog-backup") &&
+                     operationId, "committed-catalog-backup", &quarantinedMetadata[1]) &&
       operationReservation->release();
   bool journalRemoved = false;
   if (cleanupComplete) {
@@ -3533,6 +3555,8 @@ PublishPackageResult SkinPackageStore::publish(
     result.diagnostics.push_back(
         storeDiagnostic("skin_package_journal_cleanup_failed",
                         "published package retained a recovery journal"));
+  } else {
+    reclaimCommittedBackups(*visibleCapability, quarantinedMetadata, result.diagnostics);
   }
   result.published = true;
   return result;
@@ -3580,6 +3604,20 @@ ScanPackagesResult SkinPackageStore::rescanVisibleSources(
     // Older iOS builds placed mutable catalog state below Documents/Skins.
     // Never treat that migration residue as a user skin package.
     if (directoryName == "_runtime") {
+      continue;
+    }
+    if (SkinArchiveImporter::isPendingImport(roots_, directoryName) &&
+        std::ranges::none_of(oldCatalog->packages, [&](const auto &package) {
+          return package.directoryName == directoryName;
+        }) &&
+        std::ranges::none_of(inventory.profiles, [&](const auto &profile) {
+          const auto &settings = profile.settings;
+          return (settings.selected7KeyEntry &&
+                  settings.selected7KeyEntry->package.directoryName == directoryName) ||
+                 std::ranges::any_of(settings.selectedSkinEntries, [&](const auto &item) {
+                   return item.second.package.directoryName == directoryName;
+                 });
+        })) {
       continue;
     }
     const auto packageResult = normalizePackageId(directoryName);
@@ -4672,22 +4710,26 @@ SkinPackageStore::removePackage(const SkinPackageId &package,
   rollbackGuard.dismiss();
   bool cleaned = true;
   if (moved) {
+    std::array<fs::path, 2> quarantinedMetadata;
     cleaned = quarantineTree(*visibleCapability,
                              roots_.visiblePackages.parent_path() /
                                  ".skin-recovery-quarantine",
                              operation, "removed-package") &&
               quarantineTree(catalogStaging,
                              roots_.privateCatalog / ".recovery-quarantine",
-                             operation, "removed-catalog-staging") &&
+                             operation, "removed-catalog-staging", &quarantinedMetadata[0]) &&
               quarantineTree(catalogBackup,
                              roots_.privateCatalog / ".recovery-quarantine",
-                             operation, "removed-catalog-backup") &&
+                             operation, "removed-catalog-backup", &quarantinedMetadata[1]) &&
               operationReservation->release();
     if (cleaned) {
       fs::remove(removalJournal, error);
       std::string syncError;
       cleaned = !error &&
                 atomic_file::syncDirectory(roots_.privateCatalog, syncError);
+      if (cleaned) {
+        reclaimCommittedBackups(*visibleCapability, quarantinedMetadata, result.diagnostics);
+      }
     }
   }
   if (!cleaned) {

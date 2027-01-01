@@ -1956,6 +1956,82 @@ void testLiveSourceRecoveryUsesCatalogMetadataWithoutRevisionCopies() {
          "live-source garbage collection does not create a revision root");
 }
 
+void testUnpublishedImportsStayOutOfRescanAndCommittedBackupsAreReleased() {
+  TempDirectory temp;
+  auto roots = rootsBelow(temp.root());
+  roots.liveSources = true;
+  const auto package = *normalizePackageId("import-2").package;
+  const fs::path source = temp.root() / "picked";
+  writeNewTree(source);
+  writeOldTree(roots.visiblePackages / "import-1");
+  SkinPackageCatalog catalog(roots.privateCatalog);
+  FakeProfileSnapshots profiles;
+  NoAliases aliases;
+  SelectableValidator validator;
+  SkinPackageStore store(roots, catalog, aliases, profiles);
+  expect(store.recoverBeforeServiceStart().disposition == SkinRecoveryDisposition::Recovered,
+         "pending import fixture recovers");
+  auto prepared = store.prepareFolder(source, package, {}, {});
+  if (!prepared.prepared) {
+    expect(false, "pending import fixture prepares visible staging");
+    return;
+  }
+  const auto staging = prepared.prepared->visibleStagingRoot().filename();
+  auto copy = rootsBelow(temp.root() / "restart");
+  copy.liveSources = true;
+  fs::create_directories(copy.visiblePackages.parent_path());
+  fs::create_directories(copy.privateCatalog.parent_path());
+  fs::copy(roots.visiblePackages, copy.visiblePackages, fs::copy_options::recursive);
+  fs::copy(roots.privateCatalog, copy.privateCatalog, fs::copy_options::recursive);
+  for (int pass = 0; pass < 2; ++pass) {
+    SkinPackageCatalog restartedCatalog(copy.privateCatalog);
+    SkinPackageStore restarted(copy, restartedCatalog, aliases, profiles);
+    expect(restarted.recoverBeforeServiceStart().disposition == SkinRecoveryDisposition::Recovered,
+           "pre-journal crash recovers twice");
+    const auto scan = restarted.rescanVisibleSources(
+        {}, {}, ProfileInventorySnapshot{.inventoryGeneration = 1}, validator);
+    const auto snapshot = restartedCatalog.snapshot();
+    expect(!scan.cancelled && snapshot->packages.size() == 1 &&
+               snapshot->packages.front().directoryName == "import-1" &&
+               treeIsOld(copy.visiblePackages / "import-1"),
+           "pre-journal staging is excluded while a manually installed import-1 stays selectable");
+  }
+  auto installed = store.publish(
+      std::move(*prepared.prepared), PackageCollisionPolicy::Reject,
+      ProfileInventorySnapshot{.inventoryGeneration = 1}, validator, {}, {});
+  expect(installed.published && !fs::exists(roots.privateCatalog / ".pending-imports" / staging),
+         "first import of a staging-shaped package succeeds and releases its reservation");
+  auto duplicate = store.prepareFolder(source, package, {}, {});
+  if (!duplicate.prepared) {
+    expect(false, "duplicate prepares");
+    return;
+  }
+  const auto rejected = store.publish(
+      std::move(*duplicate.prepared), PackageCollisionPolicy::Reject,
+      ProfileInventorySnapshot{.inventoryGeneration = 1}, validator, {}, {});
+  expect(!rejected.published && hasDiagnostic(rejected.diagnostics, "skin_package_collision"),
+         "an actual package collision still requires explicit replacement");
+  writeText(source / "new-only.txt", "changed");
+  auto updated = store.prepareFolder(source, package, {}, {});
+  if (!updated.prepared) {
+    expect(false, "replacement prepares");
+    return;
+  }
+  const auto quarantine = roots.visiblePackages.parent_path() / ".skin-recovery-quarantine";
+  const auto empty = [](const fs::path &path) { return !fs::exists(path) || fs::is_empty(path); };
+  const auto replaced = store.publish(
+      std::move(*updated.prepared), PackageCollisionPolicy::Replace,
+      ProfileInventorySnapshot{.inventoryGeneration = 1}, validator, {}, {});
+  expect(replaced.published && empty(quarantine) &&
+             empty(roots.privateCatalog / ".recovery-quarantine"),
+         "committed replacement reclaims the exact old tree and metadata before restart");
+  const auto removed = store.removePackage(package, {});
+  expect(removed.removed && empty(quarantine) &&
+             empty(roots.privateCatalog / ".recovery-quarantine") &&
+             treeIsOld(roots.visiblePackages / "import-1"),
+         "committed removal reclaims quarantine without touching neighboring packages");
+}
+
 void testLiveSourceImportPublishesOnlyIntoDocumentsSkins() {
   TempDirectory temp;
   auto roots = rootsBelow(temp.root());
@@ -3293,6 +3369,7 @@ int main(int argc, char **argv) {
   testLiveSourceStorageBelowSearchOnlyParent();
   testRecoveryStillRejectsLinkedStorageAncestor();
   testLiveSourceRecoveryUsesCatalogMetadataWithoutRevisionCopies();
+  testUnpublishedImportsStayOutOfRescanAndCommittedBackupsAreReleased();
   testLiveSourceImportPublishesOnlyIntoDocumentsSkins();
   testLiveSourceStartupMigratesOnlyLegacyCatalogMetadata();
   testEncoderInvalidSnapshotPerformsZeroPublicationMutation();

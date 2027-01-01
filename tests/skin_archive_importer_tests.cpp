@@ -1703,6 +1703,40 @@ void testFolderAppleDoubleRejectsWithArchiveParity() {
                          "folder AppleDouble sidecars reject like ZIPs");
 }
 
+void testImportReservationPrecedesVisibleFiles() {
+  TempDirectory temp;
+  auto roots = rootsBelow(temp.root());
+  roots.liveSources = true;
+  const auto folder = temp.root() / "import-1";
+  writeBytes(folder / "play.luaskin", "return {type = 0}\n");
+  NoAliases aliases;
+  fs::path reservation;
+  bool reserved = false;
+  auto observer = std::make_shared<ImportIoObserver>(
+      [&](SkinImportIoOperation operation, const fs::path &path) {
+        if (operation == SkinImportIoOperation::VisibleRootIssued) {
+          reservation = roots.privateCatalog / ".pending-imports" / path.filename();
+          reserved = fs::is_directory(reservation) && !fs::is_empty(reservation);
+        }
+      });
+  SkinArchiveImporter importer(roots, aliases, observer);
+  const auto package = *normalizePackageId("import-1").package;
+  auto result = importer.prepareFolder(folder, package, {}, {});
+  expect(result.prepared && reserved,
+         "a private reservation identifies staging before any visible files are written");
+  expect(result.prepared && result.prepared->visibleStagingRoot().filename() != "import-1",
+         "the first temporary folder does not collide with the intended package");
+  if (!result.prepared) return;
+  const auto name = result.prepared->visibleStagingRoot().filename().string();
+  expect(SkinArchiveImporter::isPendingImport(roots, name) &&
+             !SkinArchiveImporter::isPendingImport(roots, "import-1"),
+         "only a paired private reservation identifies temporary names");
+  result.prepared.reset();
+  writeBytes(roots.visiblePackages / name / "play.luaskin", "return {}");
+  expect(!fs::exists(reservation) && !SkinArchiveImporter::isPendingImport(roots, name),
+         "discard removes its reservation and permits a user package with that name");
+}
+
 void testCancellationAndPreparedDestructionCleanAllStaging() {
   {
     TempDirectory temp;
@@ -1753,6 +1787,7 @@ void testCancellationAndPreparedDestructionCleanAllStaging() {
 } // namespace
 
 int main() {
+  testImportReservationPrecedesVisibleFiles();
   testSupportedArchiveFormatsPrepareIdenticalSkins();
   testNonZipArchiveRejectsUnsafeEntries();
   testRarAndLhaSkinArchives();

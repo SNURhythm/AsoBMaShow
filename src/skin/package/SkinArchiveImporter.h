@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <stop_token>
+#include <string_view>
 #include <vector>
 
 namespace skin {
@@ -84,6 +85,9 @@ public:
   PreparePackageResult prepareFolder(const std::filesystem::path &,
                                      const SkinPackageId &, std::stop_token,
                                      SkinProgressCallback);
+  // A user package named import-1 (or even a token-shaped name) is valid.
+  // Only paired private reservations can identify our pre-journal staging.
+  static bool isPendingImport(const SkinStorageRoots &, std::string_view name);
 
 private:
   SkinStorageRoots roots_;

@@ -12,9 +12,11 @@
 #include <atomic>
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <random>
 #include <set>
 #include <string_view>
 #include <system_error>
@@ -1090,8 +1092,89 @@ inventoryArchive(OwnedArchiveFile &owned, const SkinPackageId &package,
 
 std::string uniqueStagingName() {
   static std::atomic_uint64_t serial{0};
-  return "import-" + std::to_string(++serial);
+  std::string seed = std::to_string(++serial) + "-" +
+      std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+  try {
+    std::random_device random;
+    for (int i = 0; i < 4; ++i) seed += "-" + std::to_string(random());
+  } catch (...) {
+    // Both the private reservation and visible allocation are exclusive.
+  }
+  return "import-" + file_checksum::sha256(seed).substr(0, 32);
 }
+
+std::string directoryId(const fs::path &path) {
+#if defined(_WIN32)
+  HANDLE handle = CreateFileW(
+      path.c_str(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return {};
+  BY_HANDLE_FILE_INFORMATION info{};
+  const bool valid = GetFileInformationByHandle(handle, &info) &&
+                     (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                     !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
+  CloseHandle(handle);
+  if (!valid) return {};
+  return std::to_string(info.dwVolumeSerialNumber) + "-" +
+         std::to_string((static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
+                        info.nFileIndexLow);
+#else
+  struct stat info{};
+  if (::lstat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) return {};
+  return std::to_string(info.st_dev) + "-" + std::to_string(info.st_ino);
+#endif
+}
+
+// Directory creation atomically records a token before a visible name can
+// be issued. The same token is the publication journal's stagingToken.
+struct StagingReservation {
+  fs::path directory;
+  fs::path issued;
+
+  void release() noexcept {
+    std::error_code ignored;
+    if (!issued.empty()) fs::remove(issued, ignored);
+    if (!directory.empty()) fs::remove(directory, ignored);
+    issued.clear();
+    directory.clear();
+  }
+
+  bool reserve(const fs::path &root, const SkinPackageId &destination,
+               std::string &name, std::vector<SkinDiagnostic> &diagnostics) {
+    release();
+    std::error_code error;
+    fs::create_directories(root, error);
+    if (!error && !directoryId(root).empty()) {
+      for (int i = 0; i < 16; ++i) {
+        name = uniqueStagingName();
+        const auto id = normalizePackageId(name);
+        if (!id.package || id.package->collisionKey == destination.collisionKey) continue;
+        const auto candidate = root / name;
+        if (fs::create_directory(candidate, error)) {
+          directory = candidate;
+          return true;
+        }
+        if (error && error != std::errc::file_exists) break;
+      }
+    }
+    diagnostics.push_back(diagnostic("skin_import_reservation_failed",
+                                    "unable to reserve private skin import metadata"));
+    return false;
+  }
+
+  bool recordIdentity(const fs::path &path) {
+    const auto parent = directoryId(path.parent_path());
+    const auto child = directoryId(path);
+    if (parent.empty() || child.empty()) return false;
+    std::error_code error;
+    const auto marker = directory / ("issued-" + parent + "_" + child);
+    if (!fs::create_directory(marker, error)) return false;
+    issued = marker;
+    return true;
+  }
+};
 
 #if defined(_WIN32)
 class PrivateWindowsSecurity {
@@ -1236,10 +1319,14 @@ class SecureStagingTree {
 public:
   SecureStagingTree(const SecureStagingTree &) = delete;
   SecureStagingTree &operator=(const SecureStagingTree &) = delete;
-  ~SecureStagingTree() { cleanup(); }
+  ~SecureStagingTree() {
+    cleanup();
+    reservation_.release();
+  }
 
   static std::shared_ptr<SecureStagingTree>
   create(const SkinStorageRoots &roots,
+         const SkinPackageId &destination,
          const std::shared_ptr<const SkinImportIoObserver> &observer,
          std::vector<SkinDiagnostic> &diagnostics) {
     if (roots.visiblePackages.empty() || !roots.visiblePackages.is_absolute()) {
@@ -1254,7 +1341,14 @@ public:
     // the temporary import tree beneath that same root instead of creating a
     // hidden sibling in Documents, which some File Provider implementations
     // reject even when Skins itself is writable.
-    if (!tree->allocate(roots.visiblePackages, diagnostics)) {
+    if (roots.privateCatalog.empty() || !roots.privateCatalog.is_absolute() ||
+        !tree->allocate(roots.visiblePackages, roots.privateCatalog / ".pending-imports",
+                        destination, diagnostics)) {
+      return {};
+    }
+    if (!tree->reservation_.recordIdentity(tree->path_)) {
+      diagnostics.push_back(diagnostic("skin_import_reservation_failed",
+                                       "unable to identify visible skin import staging"));
       return {};
     }
     observe(observer, SkinImportIoOperation::VisibleRootIssued, tree->path_);
@@ -1383,6 +1477,7 @@ public:
   }
 
   void releaseOwnership() noexcept {
+    reservation_.release();
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
     path_.clear();
     return;
@@ -2003,6 +2098,7 @@ private:
 #endif
 
   bool allocate(const fs::path &parentPath,
+                const fs::path &reservationRoot, const SkinPackageId &destination,
                 std::vector<SkinDiagnostic> &diagnostics) {
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
     std::error_code createError;
@@ -2015,7 +2111,7 @@ private:
       return false;
     }
     for (int attempt = 0; attempt < 128; ++attempt) {
-      name_ = uniqueStagingName();
+      if (!reservation_.reserve(reservationRoot, destination, name_, diagnostics)) return false;
       path_ = parentPath / name_;
       createError.clear();
       if (fs::create_directory(path_, createError)) {
@@ -2025,6 +2121,7 @@ private:
       const bool occupied =
           !createError && fs::exists(path_, existsError) && !existsError;
       if (createError == std::errc::file_exists || occupied) {
+        path_.clear();
         continue;
       }
       diagnostics.push_back(diagnostic(
@@ -2086,7 +2183,7 @@ private:
     }
     ancestryHandles_.push_back(stagingParent);
     for (int attempt = 0; attempt < 128; ++attempt) {
-      name_ = uniqueStagingName();
+      if (!reservation_.reserve(reservationRoot, destination, name_, diagnostics)) return false;
       path_ = parentPath_ / name_;
       if (!CreateDirectoryW(path_.c_str(), security_.attributes())) {
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -2132,7 +2229,7 @@ private:
       return false;
     }
     for (int attempt = 0; attempt < 128; ++attempt) {
-      name_ = uniqueStagingName();
+      if (!reservation_.reserve(reservationRoot, destination, name_, diagnostics)) return false;
       path_ = parentPath / name_;
       createError.clear();
       if (!fs::create_directory(path_, createError)) {
@@ -2256,6 +2353,7 @@ private:
   }
 
   fs::path path_;
+  StagingReservation reservation_;
   fs::path parentPath_;
   std::string name_;
   std::shared_ptr<const SkinImportIoObserver> observer_;
@@ -2850,6 +2948,31 @@ void PreparedPackage::releaseVisibleOwnership() noexcept {
   state_->visibleOwner.reset();
 }
 
+bool SkinArchiveImporter::isPendingImport(const SkinStorageRoots &roots,
+                                          std::string_view name) {
+  if (name.size() != 39 || !name.starts_with("import-") ||
+      name.find_first_not_of("0123456789abcdef", 7) != std::string_view::npos) {
+    return false;
+  }
+  const auto reservation = roots.privateCatalog / ".pending-imports" / name;
+  if (directoryId(reservation).empty()) return false;
+  const auto parent = directoryId(roots.visiblePackages);
+  const auto child = directoryId(roots.visiblePackages / name);
+  if (parent.empty() || child.empty()) return false;
+  std::error_code error;
+  const auto prefix = "issued-" + parent + "_";
+  for (fs::directory_iterator it(reservation, error), end;
+       !error && it != end; it.increment(error)) {
+    const auto record = utf8Path(it->path().filename());
+    if (!record.starts_with("issued-") || directoryId(it->path()).empty()) continue;
+    // A backup restored into a new root has new filesystem IDs. Keep its
+    // paired, uncommitted staging out of the catalog without deleting it.
+    // In the original root, a replaced directory belongs to the user.
+    return !record.starts_with(prefix) || record == prefix + child;
+  }
+  return false;
+}
+
 SkinArchiveImporter::SkinArchiveImporter(
     SkinStorageRoots roots, const SkinAliasDetector &aliases,
     std::shared_ptr<const SkinImportIoObserver> observer,
@@ -2918,7 +3041,8 @@ PreparePackageResult SkinArchiveImporter::prepareArchive(
   }
 
   auto visibleStaging =
-      SecureStagingTree::create(roots_, observer_, result.diagnostics);
+      SecureStagingTree::create(roots_, *normalizedPackage.package, observer_,
+                                result.diagnostics);
   if (!visibleStaging) {
     return result;
   }
@@ -3029,7 +3153,8 @@ PreparePackageResult SkinArchiveImporter::prepareFolder(
   std::shared_ptr<SecureStagingTree> visibleStaging;
   const SkinSnapshotCopyTarget target{
       .begin = [&] {
-        visibleStaging = SecureStagingTree::create(roots_, observer_, result.diagnostics);
+        visibleStaging = SecureStagingTree::create(
+            roots_, *normalizedPackage.package, observer_, result.diagnostics);
         return static_cast<bool>(visibleStaging);
       },
       .createDirectory = [&](std::string_view relative) {
