@@ -685,6 +685,28 @@ static void testDisabledSiblingEndsCoveredRecyclerGesture() {
   }
 }
 
+static void testHidingPageCancelsChildPress() {
+  View page(0, 0, 200, 200);
+  auto *button = new Button(0, 0, 200, 200);
+  int clicks = 0;
+  button->setOnClickListener([&] { ++clicks; });
+  page.addView(button);
+  auto down = fingerEvent(SDL_EVENT_FINGER_DOWN, 80, 90);
+  auto up = fingerEvent(SDL_EVENT_FINGER_UP, 80, 90);
+  page.handleEvents(down);
+  page.setVisible(false);
+  page.handleEvents(up);
+  page.setVisible(true);
+  REQUIRE(clicks == 0);
+  for (int id : {8, 9, 10}) {
+    down.tfinger.fingerID = up.tfinger.fingerID = id;
+    page.handleEvents(down);
+    page.setVisible(true);
+    page.handleEvents(up);
+  }
+  REQUIRE(clicks == 3);
+}
+
 static void testRecyclerAllowsTapJitterAtDifferentScreenSizes() {
   const int originalWidth = rendering::render_width;
   const int originalHeight = rendering::render_height;
@@ -1285,6 +1307,7 @@ int main(int argc, char **argv) {
     testDisabledSiblingDoesNotLeaveCoveredButtonGesturesStuck();
     testDisabledSiblingEndsCoveredScrollGestures();
     testDisabledSiblingEndsCoveredRecyclerGesture();
+    testHidingPageCancelsChildPress();
     testRecyclerAllowsTapJitterAtDifferentScreenSizes();
     testDisabledButtonBlocksUnderlyingPointerActions();
     testDisablingCancelsHoverAndActivePointerGestures();

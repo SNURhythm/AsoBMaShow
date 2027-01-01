@@ -621,6 +621,8 @@ public:
   inline void setVisible(bool visible) {
     if (isVisible == visible) return;
     isVisible = visible;
+    // Hidden subtrees will no longer see the matching release.
+    if (!visible) cancelPointerInput();
     ui::invalidate();
   }
   [[nodiscard]] inline bool getVisible() const { return isVisible; }
