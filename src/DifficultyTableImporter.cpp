@@ -2,6 +2,7 @@
 
 #include "BmsMetadataText.h"
 #include "CanonicalDigest.h"
+#include "FileChecksum.h"
 #include "RelativeUrl.h"
 #include "path.h"
 #include "targets.h"
@@ -11,6 +12,7 @@
 #include "../yoga/lib/nlohmann/json.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <fstream>
 #include <future>
@@ -102,14 +104,22 @@ std::optional<std::string> jsonPresentStringAt(const json &object,
   return jsonValueToString(*found);
 }
 
-std::optional<std::string> readTextFile(const std::filesystem::path &path) {
+std::optional<std::string> readTextFile(
+    const std::filesystem::path &path,
+    const DifficultyTableImportCheckpoint &checkpoint) {
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(path, error)) return std::nullopt;
   std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    return std::nullopt;
-  }
-  std::ostringstream stream;
-  stream << file.rdbuf();
-  return stream.str();
+  if (!file) return std::nullopt;
+  std::string text;
+  std::array<char, 65536> buffer;
+  do {
+    if (checkpoint && !checkpoint()) return std::nullopt;
+    file.read(buffer.data(), buffer.size());
+    text.append(buffer.data(), static_cast<std::size_t>(file.gcount()));
+  } while (file);
+  if (file.bad() || !file.eof()) return std::nullopt;
+  return text;
 }
 
 #if !(TARGET_OS_IOS || TARGET_OS_SIMULATOR)
@@ -815,6 +825,71 @@ downloadDifficultyTable(const std::string &tableUrl,
   return result;
 }
 
+bool importLocalTable(ChartRepository::Session &session,
+                      const std::filesystem::path &path,
+                      const DifficultyTableImportCheckpoint &checkpoint,
+                      std::string *errorMessage,
+                      std::unordered_set<std::string> *scannedHeaders = nullptr) {
+  const bool automatic = scannedHeaders != nullptr;
+  const auto fail = [errorMessage](const std::string &reason) {
+    if (errorMessage) *errorMessage = reason;
+    return false;
+  };
+  const auto raw = readTextFile(path, checkpoint);
+  if (!difficultyTableCheckpoint(checkpoint, errorMessage)) return false;
+  if (!raw) return fail("Unable to read local difficulty table");
+  const auto first = raw->find_first_not_of(" \n\t\r");
+  if (first != std::string::npos && (*raw)[first] == '[') {
+    return fail("Expected a difficulty table header");
+  }
+  const std::string source = fspath_to_utf8(path);
+  // Bump this version when the local parser's interpretation changes. Hash
+  // raw contents so same-size edits and coarse timestamps are detected.
+  std::string fingerprint = "v1:" + file_checksum::sha256(*raw);
+  if (automatic && !session.NeedsLocalDifficultyTable(source, fingerprint)) {
+    return false;
+  }
+  const auto header = json::parse(*raw, nullptr, false);
+  if (!header.is_object()) return fail("Invalid local difficulty table header");
+  if (!difficultyTableCheckpoint(checkpoint, errorMessage)) return false;
+
+  std::string parseError;
+  std::optional<difficulty_table::Document> document;
+  if (header.contains("header") &&
+      (header.contains("data") || header.contains("charts"))) {
+    const auto &data = header.contains("data") ? header["data"] : header["charts"];
+    document = difficulty_table::Parse(header["header"].dump(), data.dump(),
+                                       source, parseError);
+  } else {
+    const auto dataUrl = jsonStringAt(header, "data_url");
+    if (!header.contains("name") || !header.contains("symbol") ||
+        dataUrl.empty() || dataUrl.find("://") != std::string::npos ||
+        dataUrl.find('\0') != std::string::npos) {
+      return fail("Expected a local difficulty table data file");
+    }
+    if (automatic) {
+      std::error_code error;
+      const auto canonical = std::filesystem::weakly_canonical(path, error);
+      const auto key = fspath_to_utf8(error ? path.lexically_normal() : canonical);
+      if (!scannedHeaders->insert(key).second) return false;
+    }
+    const auto data = readTextFile(path.parent_path() / utf8_to_path_t(dataUrl),
+                                   checkpoint);
+    if (!difficultyTableCheckpoint(checkpoint, errorMessage)) return false;
+    if (!data) return fail("Unable to read local difficulty table data");
+    fingerprint += ":" + file_checksum::sha256(*data);
+    if (automatic && !session.NeedsLocalDifficultyTable(source, fingerprint)) {
+      return false;
+    }
+    document = difficulty_table::Parse(*raw, *data, source, parseError);
+  }
+  if (!document) return fail(parseError);
+  if (!difficultyTableCheckpoint(checkpoint, errorMessage)) return false;
+  if (!session.ReplaceLocalDifficultyTable(*document, fingerprint, automatic)) {
+    return fail("Unable to store local difficulty table");
+  }
+  return true;
+}
 } // namespace
 
 std::optional<difficulty_table::Document> difficulty_table::Parse(
@@ -1074,6 +1149,12 @@ bool DifficultyTableImporter::ImportFromUrl(
   }
   if (!startsWithAsciiCaseInsensitive(trimmedUrl, "http://") &&
       !startsWithAsciiCaseInsensitive(trimmedUrl, "https://")) {
+    if (trimmedUrl.ends_with(".json") &&
+        trimmedUrl.find("://") == std::string::npos &&
+        trimmedUrl.find('\0') == std::string::npos) {
+      return importLocalTable(session, utf8_to_path_t(trimmedUrl), checkpoint,
+                              errorMessage);
+    }
     if (errorMessage != nullptr) {
       *errorMessage = "Table URL must start with http:// or https://";
     }
@@ -1298,13 +1379,6 @@ bool DifficultyTableImporter::UpdateFromSourceUrl(
     return false;
   }
   const std::string sourceUrl = trimCopy(table->sourceUrl);
-  if (!startsWithAsciiCaseInsensitive(sourceUrl, "http://") &&
-      !startsWithAsciiCaseInsensitive(sourceUrl, "https://")) {
-    if (errorMessage != nullptr) {
-      *errorMessage = "Difficulty table does not have an updateable source URL";
-    }
-    return false;
-  }
   return ImportFromUrl(session, sourceUrl, errorMessage, nullptr,
                        std::move(checkpoint), std::move(pauseRequested));
 }
@@ -1343,80 +1417,7 @@ int DifficultyTableImporter::ImportFromDirectory(
     if (path.extension() != ".json") {
       continue;
     }
-    const auto raw = readTextFile(path);
-    if (!raw.has_value()) {
-      continue;
-    }
-    if (!difficultyTableCheckpoint(checkpoint, nullptr)) {
-      return imported;
-    }
-
-    json parsedJson;
-    try {
-      parsedJson = json::parse(*raw);
-    } catch (...) {
-      continue;
-    }
-    if (!difficultyTableCheckpoint(checkpoint, nullptr)) {
-      return imported;
-    }
-    const std::string sourceUrl = fspath_to_utf8(path);
-    if (parsedJson.is_object() && parsedJson.contains("header") &&
-        (parsedJson.contains("data") || parsedJson.contains("charts"))) {
-      const json header = parsedJson["header"];
-      const json data = parsedJson.contains("data")
-                            ? parsedJson["data"]
-                            : json{{"charts", parsedJson["charts"]}};
-      std::string parseError;
-      const auto document = difficulty_table::Parse(header.dump(), data.dump(),
-                                                    sourceUrl, parseError);
-      if (!difficultyTableCheckpoint(checkpoint, nullptr)) {
-        return imported;
-      }
-      if (document.has_value() && session.ReplaceDifficultyTable(*document)) {
-        ++imported;
-      }
-      continue;
-    }
-
-    if (!parsedJson.is_object() || !parsedJson.contains("name") ||
-        !parsedJson.contains("symbol") || !parsedJson.contains("data_url")) {
-      continue;
-    }
-    std::error_code canonicalError;
-    const auto canonicalPath =
-        std::filesystem::weakly_canonical(path, canonicalError);
-    const std::filesystem::path headerPath =
-        canonicalError ? path.lexically_normal() : canonicalPath;
-    const std::string headerKey = fspath_to_utf8(headerPath);
-    if (canonicalError) {
-      SDL_Log("Failed to canonicalize difficulty table header %s: %s",
-              fspath_to_utf8(path).c_str(), canonicalError.message().c_str());
-    }
-    if (!importedHeaders.insert(headerKey).second) {
-      continue;
-    }
-
-    const std::string dataUrl = jsonStringAt(parsedJson, "data_url");
-    const std::filesystem::path dataPath = path.parent_path() / dataUrl;
-    std::error_code dataPathError;
-    if (!std::filesystem::exists(dataPath, dataPathError) || dataPathError) {
-      continue;
-    }
-    const auto dataRaw = readTextFile(dataPath);
-    if (!dataRaw.has_value()) {
-      continue;
-    }
-    if (!difficultyTableCheckpoint(checkpoint, nullptr)) {
-      return imported;
-    }
-    std::string parseError;
-    const auto document =
-        difficulty_table::Parse(*raw, *dataRaw, sourceUrl, parseError);
-    if (!difficultyTableCheckpoint(checkpoint, nullptr)) {
-      return imported;
-    }
-    if (document.has_value() && session.ReplaceDifficultyTable(*document)) {
+    if (importLocalTable(session, path, checkpoint, nullptr, &importedHeaders)) {
       ++imported;
     }
   }

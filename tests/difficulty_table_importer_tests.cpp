@@ -414,6 +414,68 @@ void testParseAndReplacementRollback() {
   }
 }
 
+void testLocalSourceRefreshAndExplicitRemoval() {
+  for (const bool combined : {false, true}) {
+    TempDirectory temporary;
+    const auto database = temporary.path() / "chart.db";
+    const auto directory = temporary.path() / "tables";
+    std::filesystem::create_directories(directory);
+    const auto source = directory / "header.json";
+    const auto data = directory / "data.json";
+    const Fixture fixture;
+    const auto write = [&](const std::string &body) {
+      if (combined) {
+        std::ofstream(source) << "{\"header\":" << fixture.headerJson
+                              << ",\"data\":" << body << "}";
+      } else {
+        std::ofstream(source) << fixture.headerJson;
+        std::ofstream(data) << body;
+      }
+    };
+    write(fixture.dataJson);
+    ChartRepository repository(database);
+    assert(repository.EnsureReady());
+    DifficultyTableImporter importer([](const std::string &, std::string *)
+                                        -> std::optional<std::string> {
+      assert(false && "local refresh must not fetch from the network");
+      return std::nullopt;
+    });
+    auto session = repository.OpenSession();
+    assert(session);
+    assert(importer.ImportFromDirectory(*session, directory) == 1);
+    const auto first = session->SelectDifficultyTables().at(0);
+    const auto before = snapshotDifficultyTables(database);
+    const auto revision = repository.GetLibraryRevision();
+    assert(importer.ImportFromDirectory(*session, directory) == 0);
+    assert(repository.GetLibraryRevision() == revision);
+    assert(snapshotDifficultyTables(database) == before);
+    write("null");
+    assert(!importer.UpdateFromSourceUrl(*session, first.id));
+    assert(snapshotDifficultyTables(database) == before);
+    auto changed = fixture.dataJson;
+    changed.replace(changed.find("Chart"), 5, "Other");
+    write(changed);
+    assert(importer.ImportFromDirectory(*session, directory) == 1);
+    assert(snapshotTable(database, "difficulty_table_entries").find("Other") !=
+           std::string::npos);
+    write(fixture.dataJson);
+    assert(importer.UpdateFromSourceUrl(*session, first.id));
+    const auto updated = session->SelectDifficultyTables().at(0);
+    assert(updated.id == first.id && updated.sourceUrl == first.sourceUrl);
+    assert(session->DeleteDifficultyTable(first.id));
+    assert(std::filesystem::exists(source));
+    session = repository.OpenSession();
+    write(changed);
+    assert(importer.ImportFromDirectory(*session, directory) == 0);
+    assert(session->SelectDifficultyTables().empty());
+    assert(importer.ImportFromUrl(*session, first.sourceUrl));
+    assert(session->SelectDifficultyTables().at(0).sourceUrl == first.sourceUrl);
+    assert(importer.ImportFromDirectory(*session, directory) == 0);
+    write(fixture.dataJson);
+    assert(importer.ImportFromDirectory(*session, directory) == 1);
+  }
+}
+
 void testCourseRefreshPreservesUnknownPositionsAndHistoricalDefinitions() {
   TempDirectory temporary;
   const auto path = temporary.path() / "chart.db";
@@ -983,6 +1045,7 @@ void testCompletedOnlineRevisionPreventsBundledRestoration() {
 }
 
 int main() {
+  testLocalSourceRefreshAndExplicitRemoval();
   testCourseRefreshPreservesUnknownPositionsAndHistoricalDefinitions();
   testInvalidRefreshPreservesTheWholeTableAndCourseOnlyDataWorks();
   testRelativeListEntriesAndMixedFailures();

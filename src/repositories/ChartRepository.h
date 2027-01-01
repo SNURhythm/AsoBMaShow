@@ -457,6 +457,11 @@ public:
     bool ClearScanCheckpoint();
     bool ClearChartMetadataRebuildRequired();
     bool ReplaceDifficultyTable(const difficulty_table::Document &document);
+    bool NeedsLocalDifficultyTable(const std::string &source,
+                                   const std::string &fingerprint);
+    bool ReplaceLocalDifficultyTable(const difficulty_table::Document &document,
+                                     const std::string &fingerprint,
+                                     bool automatic);
     bool DeleteDifficultyTable(int tableId);
     std::vector<DifficultyTableInfo> SelectDifficultyTables();
     std::vector<std::string>

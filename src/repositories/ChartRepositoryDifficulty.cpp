@@ -318,6 +318,11 @@ bool ensureDifficultySchema(sqlite3 *db) {
       "updated_at TEXT,"
       "UNIQUE(name, symbol, source_url)"
       ")",
+      // A NULL registration records an explicit local removal. No row means
+      // the source is unknown, including tables from older app versions.
+      "CREATE TABLE IF NOT EXISTS local_difficulty_sources ("
+      "source_url TEXT PRIMARY KEY, table_id INTEGER, fingerprint TEXT NOT NULL"
+      ")",
       "CREATE TABLE IF NOT EXISTS difficulty_table_entries ("
       "id INTEGER PRIMARY KEY AUTOINCREMENT,"
       "table_id INTEGER NOT NULL,"
@@ -459,7 +464,43 @@ bool chart_repository_detail::EnsureDifficultySchema(sqlite3 *database) {
 
 namespace {
 bool replaceDifficultyTable(sqlite3 *database,
-                            const difficulty_table::Document &document);
+                            const difficulty_table::Document &document,
+                            const std::string &fingerprint, bool automatic);
+
+bool needsLocalDifficultyTable(sqlite3 *db, const std::string &source,
+                               const std::string &fingerprint) {
+  SqliteStatementHandle stmt;
+  const char *sql =
+      "SELECT s.table_id IS NOT NULL AND "
+      "(d.id IS NULL OR s.fingerprint <> ?2) "
+      "FROM local_difficulty_sources s LEFT JOIN difficulty_tables d "
+      "ON d.id = s.table_id AND d.source_url = s.source_url "
+      "WHERE s.source_url = ?1";
+  if (prepareSqliteStatement(db, sql, stmt) != SQLITE_OK ||
+      !bindSqliteText(stmt.get(), 1, source) ||
+      !bindSqliteText(stmt.get(), 2, fingerprint)) {
+    return false;
+  }
+  const int status = sqlite3_step(stmt.get());
+  return status == SQLITE_DONE ||
+         (status == SQLITE_ROW && sqlite3_column_int(stmt.get(), 0) != 0);
+}
+
+bool saveLocalSource(sqlite3 *db, const std::string &source, int tableId,
+                     const std::string &fingerprint) {
+  if (source.find("://") != std::string::npos || !source.ends_with(".json")) {
+    return true;
+  }
+  SqliteStatementHandle stmt;
+  const char *sql =
+      "INSERT OR REPLACE INTO local_difficulty_sources "
+      "(source_url, table_id, fingerprint) VALUES (?,NULLIF(?,0),?)";
+  return prepareSqliteStatement(db, sql, stmt) == SQLITE_OK &&
+         bindSqliteText(stmt.get(), 1, source) &&
+         sqlite3_bind_int(stmt.get(), 2, tableId) == SQLITE_OK &&
+         bindSqliteText(stmt.get(), 3, fingerprint) &&
+         sqlite3_step(stmt.get()) == SQLITE_DONE;
+}
 bool deleteDifficultyTable(sqlite3 *database, int tableId);
 std::vector<DifficultyTableInfo> selectDifficultyTables(sqlite3 *database);
 std::vector<DifficultyLevelInfo> selectDifficultyLevels(sqlite3 *database,
@@ -477,7 +518,19 @@ selectDifficultyCourseDefinitions(sqlite3 *database);
 
 bool ChartRepository::Session::ReplaceDifficultyTable(
     const difficulty_table::Document &document) {
-  return replaceDifficultyTable(impl_->database(), document);
+  return replaceDifficultyTable(impl_->database(), document, "", false);
+}
+
+bool ChartRepository::Session::NeedsLocalDifficultyTable(
+    const std::string &source, const std::string &fingerprint) {
+  return needsLocalDifficultyTable(impl_->database(), source, fingerprint);
+}
+
+bool ChartRepository::Session::ReplaceLocalDifficultyTable(
+    const difficulty_table::Document &document, const std::string &fingerprint,
+    bool automatic) {
+  return replaceDifficultyTable(impl_->database(), document, fingerprint,
+                                automatic);
 }
 
 bool ChartRepository::Session::DeleteDifficultyTable(int tableId) {
@@ -822,7 +875,8 @@ int insertDifficultyCourse(sqlite3 *database, int tableId,
 }
 
 bool replaceDifficultyTable(sqlite3 *database,
-                            const difficulty_table::Document &document) {
+                            const difficulty_table::Document &document,
+                            const std::string &fingerprint, bool automatic) {
   if (!chart_repository_detail::EnsureDifficultySchema(database)) {
     return false;
   }
@@ -838,6 +892,12 @@ bool replaceDifficultyTable(sqlite3 *database,
     return false;
   }
 
+  // Check again under the write transaction in case the user removed the
+  // source while the directory scanner was parsing it.
+  if (automatic &&
+      !needsLocalDifficultyTable(database, document.sourceUrl, fingerprint)) {
+    return false;
+  }
   RetainedDifficultyCourses retainedCourses;
   const int tableId =
       upsertDifficultyTable(database, document, retainedCourses);
@@ -885,7 +945,8 @@ bool replaceDifficultyTable(sqlite3 *database,
     }
   }
 
-  if (!archiveRemovedCourses(database, tableId, retainedCourses)) {
+  if (!archiveRemovedCourses(database, tableId, retainedCourses) ||
+      !saveLocalSource(database, document.sourceUrl, tableId, fingerprint)) {
     return false;
   }
   if (!transaction.commit(transactionError)) {
@@ -911,6 +972,17 @@ bool deleteDifficultyTable(sqlite3 *db, int tableId) {
     SDL_Log("Failed to start difficulty table delete transaction: %s",
             transactionError.c_str());
     return false;
+  }
+  {
+    SqliteStatementHandle source;
+    if (prepareSqliteStatement(db,
+                               "SELECT source_url FROM difficulty_tables WHERE id=?",
+                               source) != SQLITE_OK ||
+        sqlite3_bind_int(source.get(), 1, tableId) != SQLITE_OK ||
+        sqlite3_step(source.get()) != SQLITE_ROW ||
+        !saveLocalSource(db, columnString(source.get(), 0), 0, "")) {
+      return false;
+    }
   }
   RetainedDifficultyCourses removed;
   if (!readRetainedDifficultyCourses(db, tableId, removed) ||
