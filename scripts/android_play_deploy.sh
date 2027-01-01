@@ -2,6 +2,7 @@
 set -euo pipefail
 export LANG=en_US.UTF-8
 INHERITED_GITHUB_RUN_NUMBER="${GITHUB_RUN_NUMBER:-}"
+INHERITED_ANDROID_VERSION_CODE="${ANDROID_VERSION_CODE:-}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ANDROID_DIR="${ROOT_DIR}/android"
@@ -40,6 +41,7 @@ if [ "${BUILD_ONLY}" -eq 1 ] && [ "${SKIP_BUILD}" -eq 1 ]; then
   exit 2
 fi
 
+readonly BUILD_ONLY SKIP_BUILD LANE
 for env_file in "${ENV_FILES[@]}"; do
   if [ -f "${env_file}" ]; then
     set -a
@@ -53,10 +55,15 @@ done
 if [ -n "${INHERITED_GITHUB_RUN_NUMBER}" ]; then
   export GITHUB_RUN_NUMBER="${INHERITED_GITHUB_RUN_NUMBER}"
 fi
+requested_code="${INHERITED_ANDROID_VERSION_CODE:-${INHERITED_GITHUB_RUN_NUMBER}}"
+if [ -n "${requested_code}" ] && [ "${ANDROID_VERSION_CODE:-}" != "${requested_code}" ]; then
+  echo "Using the invocation's Android version code instead of the env file value." >&2
+fi
+export ANDROID_VERSION_CODE="${requested_code:-${ANDROID_VERSION_CODE:-${GITHUB_RUN_NUMBER:-}}}"
 
 # Local test builds may reuse 1, but uploads must deliberately select a code.
 if [ "${BUILD_ONLY}" -eq 0 ]; then
-  play_version_code="${ANDROID_VERSION_CODE:-${GITHUB_RUN_NUMBER:-}}"
+  play_version_code="${ANDROID_VERSION_CODE}"
   if [ -z "${play_version_code}" ]; then
     echo "Local Play uploads require an explicit, unused ANDROID_VERSION_CODE; use the Play workflow for its automatic GITHUB_RUN_NUMBER, or --build-only for a local test build." >&2
     exit 1

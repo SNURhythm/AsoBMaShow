@@ -449,6 +449,40 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
         return subprocess.run([str(helper), *arguments], cwd=self.root,
                               env=env, text=True, capture_output=True)
 
+    def test_play_wrapper_passes_resolved_version_through_fastlane_to_gradle(self):
+        self.prepare_build_fixture()
+        helper = self.root / "scripts/android_play_deploy.sh"
+        shutil.copy(ROOT / "scripts/android_play_deploy.sh", helper)
+        shutil.copy(ROOT / "android/fastlane/Fastfile", self.root / "android/fastlane")
+        (self.root / "android/.ruby-version").write_text("fixture\n")
+        (self.root / "harness.rb").write_text(HARNESS)
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        for name, body in {
+            "ruby": "exit 0",
+            "bundle": '[ "$1" = check ] && exit 0\n'
+                      'exec "$REAL_RUBY" ../harness.rb fastlane/Fastfile "$4"',
+        }.items():
+            program = binaries / name
+            program.write_text("#!/bin/sh\n" + body + "\n")
+            program.chmod(0o755)
+        gradle = self.root / "android/gradlew"
+        artifact = self.root / AAB
+        artifact.parent.mkdir(parents=True)
+        gradle.write_text(gradle.read_text().replace('exit "${FIXTURE_GRADLE_EXIT:-0}"',
+                                                     f'printf bundle > "{artifact}"'))
+        self.env.update({"HOME": str(self.root), "PATH": f"{binaries}:/usr/bin:/bin",
+                         "REAL_RUBY": shutil.which("ruby"), "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON": "{}"})
+        for exported, counter, expected in (("123", "", "123"), ("", "34", "34")):
+            for saved in ("", "123", "99"):
+                with self.subTest(exported=exported, counter=counter, saved=saved):
+                    (self.root / "android/.env").write_text(f"ANDROID_VERSION_CODE='{saved}'\n")
+                    env = dict(self.env, ANDROID_VERSION_CODE=exported, GITHUB_RUN_NUMBER=counter)
+                    result = subprocess.run([str(helper)], cwd=self.root, env=env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual((self.root / "android/version-code.txt").read_text(), expected)
+                    self.assertTrue((self.root / "android/upload.json").is_file())
+
     def test_local_play_upload_requires_version_before_toolchain_setup(self):
         result = self.run_play_helper()
         self.assertNotEqual(result.returncode, 0)

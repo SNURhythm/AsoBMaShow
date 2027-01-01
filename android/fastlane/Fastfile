@@ -18,8 +18,11 @@ platform :android do
   lane :build_bundle do
     # A successful command must produce this run's artifact, never an old bundle.
     FileUtils.rm_f(bundle_path)
-    sh(File.join(repository_root, "scripts/android_firebase_deploy.sh"),
-       "--build-only", "--bundle", "--variant", "restricted_file_accessRelease")
+    arguments = ["--build-only", "--bundle", "--variant", "restricted_file_accessRelease"]
+    # The shared helper reads the same private files again.
+    version = ENV["ANDROID_VERSION_CODE"].to_s
+    arguments.concat(["--version-code", version]) unless version.empty?
+    sh(File.join(repository_root, "scripts/android_firebase_deploy.sh"), *arguments)
     UI.user_error!("AAB not found or empty: #{bundle_path}") unless File.file?(bundle_path) && File.size?(bundle_path)
     UI.success("Built AAB: #{bundle_path}")
     bundle_path
