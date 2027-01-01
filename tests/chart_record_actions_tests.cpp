@@ -145,6 +145,43 @@ void testResultOnlyFallbackAndLifetime() {
           "completion owns the chart referenced by its rhythm state after input and file removal");
 }
 
+void testHistoricalPmsMappingUsesVerifiedSavedKeyMode() {
+  const auto path = std::filesystem::path(__FILE__).parent_path() /
+                    "fixtures/historical_replays/charts/mapping.pms";
+  std::atomic_bool cancelled{false};
+  const auto current = play_options::parseChart(path, cancelled);
+  require(current && current->Meta.KeyMode == 9, "the path parser keeps PMS at 9 keys");
+  ReplayData saved;
+  saved.chartMeta = current->Meta;
+  saved.randomSeed = 123456;
+  saved.provenance.ruleset = RulesetDescriptor::For(GameplayRuleset::LR2);
+  saved.provenance.ruleset.version = 4;
+  const auto ordinary = play_options::parseChartForReplay(path, saved, cancelled);
+  require(ordinary && ordinary->Meta.KeyMode == 9, "an archived 9-key mapping stays 9-key");
+  saved.chartMeta.KeyMode = 10;
+  std::string detail;
+  const auto buffered = play_options::parseChartForReplay(path, saved, cancelled, &detail);
+  require(buffered && buffered->Meta.KeyMode == 10 && buffered->Meta.IsDP &&
+              buffered->Meta.BmsPath == path && buffered->Meta.Folder == path.parent_path() &&
+              buffered->Meta.SHA256 == saved.chartMeta.SHA256 &&
+              buffered->Meta.TotalNotes == 4,
+          "the archived filename-free mapping remains a ten-key pattern");
+  const auto retry = play_options::parseChartForRetry(saved, {}, cancelled, true);
+  require(retry && retry->Meta.KeyMode == 10 && retry->Meta.IsDP,
+          "Retry Same keeps the historical lane mapping");
+  saved.provenance.ruleset = RulesetDescriptor::Current();
+  const auto modern = play_options::parseChartForReplay(path, saved, cancelled);
+  require(modern && modern->Meta.KeyMode == 9, "current play does not infer a historic mapping");
+  saved.provenance.ruleset.version = 4;
+  saved.chartMeta.SHA256.assign(64, 'f');
+  require(!play_options::parseChartForReplay(path, saved, cancelled),
+          "a replacement file cannot inherit the buffered mapping");
+  saved.chartMeta.SHA256 = current->Meta.SHA256;
+  cancelled = true;
+  require(!play_options::parseChartForReplay(path, saved, cancelled),
+          "cancelled buffered parsing returns no chart");
+}
+
 void testPreparedReplayReuseAndOwnership(bool mismatchingReplay = false) {
   Fixture fixture(true);
   ReplayRepository repository(fixture.directory / "replay.db");
@@ -292,6 +329,7 @@ void testFailuresAndCancellation() {
 int main() {
   try {
 #if HAS_CHART_RECORD_ACTIONS
+    testHistoricalPmsMappingUsesVerifiedSavedKeyMode();
     testResultOnlyFallbackAndLifetime();
     testPreparedReplayReuseAndOwnership();
     testPreparedReplayReuseAndOwnership(true);

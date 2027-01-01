@@ -68,6 +68,7 @@ savedChartSetup(const result_persistence::ChartScoreWrite &score,
 
 std::unique_ptr<bms_parser::Chart>
 loadSavedChart(const std::filesystem::path &path,
+               const result_persistence::ChartScoreWrite &score, int keyMode,
                const SavedChartSetup &setup, std::atomic_bool &cancelled,
                const ModernChartLoader &loader) {
   if (loader) {
@@ -79,9 +80,10 @@ loadSavedChart(const std::filesystem::path &path,
       setup.provenanceBacked && !setup.randomValues.empty()
           ? std::optional(setup.randomValues)
           : std::nullopt;
-  return play_options::parseChart(absolutePath, setup.randomSeed,
-                                  setup.randomPrng, randomValues, cancelled,
-                                  "result recall");
+  return play_options::parseChartForSavedPlay(
+      absolutePath, score.provenance.ruleset,
+      {.md5 = score.chartMd5, .sha256 = score.chartSha256, .keyMode = keyMode},
+      setup.randomSeed, setup.randomPrng, randomValues, cancelled, "result recall");
 }
 
 bool chartSetupAgrees(const SavedChartSetup &setup,
@@ -248,7 +250,8 @@ ModernChartBuildOutcome BuildChartResult(
     if (!setup) {
       return {.diagnostic = validationDiagnostic};
     }
-    auto chart = loadSavedChart(currentPath, *setup, cancelled, loader);
+    auto chart = loadSavedChart(currentPath, result.score, result.keyMode,
+                                *setup, cancelled, loader);
     if (chart == nullptr || cancelled.load()) {
       return {.diagnostic = "saved chart is unavailable"};
     }
@@ -310,8 +313,8 @@ ModernCourseBuildOutcome BuildCourseResult(
       if (!setup) {
         return {.diagnostic = validationDiagnostic};
       }
-      auto loaded =
-          loadSavedChart(currentPaths[index], *setup, cancelled, loader);
+      auto loaded = loadSavedChart(currentPaths[index], stage.score, stage.keyMode,
+                                   *setup, cancelled, loader);
       if (loaded == nullptr || cancelled.load()) {
         return {.diagnostic = "saved course stage is unavailable"};
       }

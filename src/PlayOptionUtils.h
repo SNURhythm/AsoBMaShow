@@ -7,6 +7,7 @@
 #include "CoursePlaySession.h"
 #include "DurablePayloadLimits.h"
 #include "ReplayData.h"
+#include "ResultContracts.h"
 #include "bms_parser.hpp"
 #include "path.h"
 #include "replay/ReplayOption.h"
@@ -655,13 +656,67 @@ parseChart(const bms_parser::ChartMeta &meta, std::atomic_bool &cancelled,
                     logContext, diagnostic);
 }
 
+inline bool usesBufferedPmsMapping(const std::filesystem::path &path,
+                                   const RulesetDescriptor &ruleset,
+                                   int keyMode) {
+  static const RulesetDescriptor historical{
+      "lr2", 4, "asobmashow-v1", "lr2-v1", "lr2-gauge-v1"};
+  if (keyMode != 10 || ruleset != historical) return false;
+  auto extension = fspath_to_utf8(path.extension());
+  std::transform(extension.begin(), extension.end(), extension.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  return extension == ".pms";
+}
+
+inline std::unique_ptr<bms_parser::Chart> parseChartForSavedPlay(
+    const std::filesystem::path &path, const RulesetDescriptor &ruleset,
+    const result_contract::ChartIdentity &identity,
+    const std::optional<unsigned int> &randomSeed,
+    const std::optional<std::string> &randomPrng,
+    const std::optional<std::vector<int>> &randomValues,
+    std::atomic_bool &cancelled, std::string_view context,
+    std::string *diagnostic = nullptr) {
+  if (!usesBufferedPmsMapping(path, ruleset, identity.keyMode)) {
+    return parseChart(path, randomSeed, randomPrng, randomValues, cancelled,
+                      context, diagnostic);
+  }
+
+  // The v4 buffered reader had no source filename. The same bytes loaded
+  // through a .pms path describe a different, nine-key lane assignment.
+  if (diagnostic) diagnostic->clear();
+  bms_parser::Parser parser;
+  if (cancelled || !result_contract::canonicalChartIdentity(identity, false) ||
+      !configureParserRandom(parser, randomSeed, randomPrng, randomValues,
+                             context)) {
+    return nullptr;
+  }
+  std::vector<unsigned char> bytes;
+  if (!archive_file::readFile(path, bytes, diagnostic) || cancelled) return nullptr;
+  bms_parser::Chart *raw = nullptr;
+  parser.Parse(bytes, &raw, false, false, cancelled);
+  std::unique_ptr<bms_parser::Chart> chart(raw);
+  if (!chart || cancelled) return nullptr;
+  const auto &meta = chart->Meta;
+  if (result_contract::compareChartIdentity(
+          identity, {.md5 = meta.MD5, .sha256 = meta.SHA256, .keyMode = meta.KeyMode}) !=
+      result_contract::ChartIdentityMatch::Match) {
+    if (diagnostic) *diagnostic = "The historical PMS chart identity differs.";
+    return nullptr;
+  }
+  assignParsedChartPathMetadata(*chart, path);
+  return chart;
+}
+
 inline std::unique_ptr<bms_parser::Chart>
 parseChartForReplay(const std::filesystem::path &path, const ReplayData &replay,
                     std::atomic_bool &cancelled,
                     std::string *diagnostic = nullptr) {
-  return parseChart(path, replay.randomSeed, replay.randomPrng,
-                    randomValuesOrNull(replay.randomValues), cancelled,
-                    "replay", diagnostic);
+  return parseChartForSavedPlay(
+      path, replay.provenance.ruleset,
+      {.md5 = replay.chartMeta.MD5, .sha256 = replay.chartMeta.SHA256,
+       .keyMode = replay.chartMeta.KeyMode},
+      replay.randomSeed, replay.randomPrng, randomValuesOrNull(replay.randomValues),
+      cancelled, "replay", diagnostic);
 }
 
 inline std::optional<std::vector<result_persistence::ModernCourseEntryFacts>>
@@ -788,8 +843,14 @@ parseChartForRetry(const ReplayData &retrySource,
                        ? randomValuesOrNull(retrySource.randomValues)
                        : randomValuesOrNull(chartMeta.RandomValues);
   }
-  auto chart = parseChart(chartMeta.BmsPath, randomSeed, randomPrng,
-                          randomValues, cancelled, "retry");
+  auto chart = samePattern
+      ? parseChartForSavedPlay(
+            chartMeta.BmsPath, retrySource.provenance.ruleset,
+            {.md5 = chartMeta.MD5, .sha256 = chartMeta.SHA256,
+             .keyMode = chartMeta.KeyMode},
+            randomSeed, randomPrng, randomValues, cancelled, "retry")
+      : parseChart(chartMeta.BmsPath, randomSeed, randomPrng, randomValues,
+                   cancelled, "retry");
   if (chart != nullptr && !cancelled) {
     applyEffectiveLongNoteModeToChart(*chart, chartMeta.LnMode);
   }
