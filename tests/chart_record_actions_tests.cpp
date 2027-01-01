@@ -1,6 +1,7 @@
 // Keep the initial contract runnable before the shared implementation exists.
 #if __has_include("scene/ChartRecordActions.h")
 #include "scene/ChartRecordActions.h"
+#include "ArchiveRAII.h"
 #include "PlayOptionUtils.h"
 #include "scene/play/SkinGameplayGraphState.h"
 #include "repositories/ChartRepository.h"
@@ -9,6 +10,7 @@
 #include "replay/ReplayFileStore.h"
 #include "replay/ReplaySetupAdapter.h"
 #include "replay/ReplaySetupProvenance.h"
+#include <archive_entry.h>
 #define HAS_CHART_RECORD_ACTIONS 1
 #else
 #define HAS_CHART_RECORD_ACTIONS 0
@@ -320,9 +322,44 @@ void testHistoricalPmsMappingUsesVerifiedSavedKeyMode() {
           "cancelled buffered parsing returns no chart");
 }
 
+std::filesystem::path moveChartIntoArchive(Fixture &fixture, std::string_view extension) {
+  const auto archive = fixture.directory / ("pack" + std::string(extension));
+  auto writer = makeArchiveWriteHandle();
+  require(writer && (extension == ".zip" ? archive_write_set_format_zip(writer.get())
+                                         : archive_write_set_format_ustar(writer.get())) == ARCHIVE_OK,
+          "create chart container");
+#ifdef _WIN32
+  const auto opened = archive_write_open_filename_w(writer.get(), archive.c_str());
+#else
+  const auto opened = archive_write_open_filename(writer.get(), archive.c_str());
+#endif
+  require(opened == ARCHIVE_OK, "open chart container");
+  auto &path = fixture.record.meta.BmsPath;
+  std::ifstream source(path, std::ios::binary);
+  const std::string chart(std::istreambuf_iterator<char>{source}, {});
+  source.close();
+  const char *inner = "song/chart.bms";
+  UniqueResource<archive_entry, archive_entry_free> entry(archive_entry_new());
+  archive_entry_set_pathname(entry.get(), inner);
+  archive_entry_set_filetype(entry.get(), AE_IFREG);
+  archive_entry_set_perm(entry.get(), 0644);
+  archive_entry_set_size(entry.get(), chart.size());
+  require(!chart.empty() && archive_write_header(writer.get(), entry.get()) == ARCHIVE_OK &&
+              archive_write_data(writer.get(), chart.data(), chart.size()) == static_cast<la_ssize_t>(chart.size()) &&
+              archive_write_close(writer.get()) == ARCHIVE_OK, "write original chart bytes");
+  std::filesystem::remove(path);
+  path = archive_file::makeVirtualPath(archive, inner);
+  fixture.result.score.chartPath = fspath_to_utf8(path);
+  fixture.result.resultFingerprint = result_persistence::modernResultFingerprint(fixture.result);
+  return archive;
+}
+
 void testPreparedReplayReuseAndOwnership(bool mismatchingReplay = false,
-                                         HeaderVariant headers = HeaderVariant::Ordinary) {
+                                         HeaderVariant headers = HeaderVariant::Ordinary,
+                                         std::string_view archiveExtension = {}) {
   Fixture fixture(true, headers);
+  const auto archive = archiveExtension.empty() ? std::filesystem::path{}
+                                                : moveChartIntoArchive(fixture, archiveExtension);
   const int noteCount = headers == HeaderVariant::RevisedBom ? 6 : 5;
   ReplayRepository repository(fixture.directory / "replay.db");
   require(repository.EnsureSchema(), "repository schema initializes");
@@ -411,6 +448,35 @@ void testPreparedReplayReuseAndOwnership(bool mismatchingReplay = false,
               reopened.record->result.score.provenance.wireSchemaVersion() ==
                   (headers == HeaderVariant::RevisedBom ? 7 : 6),
           "prior and revised header generations retain their saved wire format and facts");
+  if (!archive.empty()) {
+    auto &path = fixture.record.meta.BmsPath;
+    const auto savedPath = path;
+    const auto verify = [&] {
+      const auto watch = replay::makeRuntimeChartReplayConsumer(repository).load(
+          *reopened.record, path, cancelled);
+      require(watch.ready() && !watch.replayData->staleResult && watch.chart->Meta.BmsPath == path,
+              "archived and moved charts replay the same MIRROR inputs: " + watch.diagnostic);
+      const auto retry = play_options::parseChartForRetry(
+          *watch.replayData, fixture.record.meta, cancelled, true);
+      require(retry && retry->Meta.BmsPath == path && retry->Meta.SHA256 == fixture.result.score.chartSha256,
+              "Retry Same verifies the current location");
+      const auto attempt = repository.LoadModernChartResultByAttempt(fixture.result.attemptId);
+      const auto attachment = store.readVerified(installed.file->metadata);
+      require(attempt.record == reopened.record && attempt.record->result.score.chartPath == fspath_to_utf8(savedPath) &&
+                  attachment.bytes && std::ranges::equal(*attachment.bytes, *bytes),
+              "moving a chart preserves the saved archive path, score, fingerprint, reference and BRD bytes");
+    };
+    verify();
+    const auto output = archive_file::unzipArchiveFully(archive, fixture.directory, &diagnostic);
+    require(output.has_value(), "extract replay source: " + diagnostic);
+    std::filesystem::remove(archive);
+    path = output->outputFolder / "song/chart.bms";
+    verify();
+    const auto moved = fixture.directory / "moved.bms";
+    std::filesystem::rename(path, moved);
+    path = moved;
+    verify();
+  }
   // Simulate upgrading with a catalogue that has already refreshed, or the
   // reverse ordering. Playback must use the stage that owns the score.
   if (headers != HeaderVariant::Ordinary) {
@@ -494,6 +560,8 @@ int main() {
     testPreparedReplayReuseAndOwnership(true);
     testPreparedReplayReuseAndOwnership(false, HeaderVariant::PriorBom);
     testPreparedReplayReuseAndOwnership(false, HeaderVariant::RevisedBom);
+    for (const auto extension : {".zip", ".tar"})
+      testPreparedReplayReuseAndOwnership(false, HeaderVariant::Ordinary, extension);
     testFailuresAndCancellation();
 #else
     require(false, "shared chart record actions are not implemented");
