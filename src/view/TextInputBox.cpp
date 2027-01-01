@@ -356,8 +356,7 @@ bool TextInputBox::handleEventsImpl(SDL_Event &event) {
       return false;
     }
     if (shortcutHeld && key == SDLK_X) {
-      copySelectionToClipboard();
-      textChanged = deleteSelection();
+      textChanged = copySelectionToClipboard() && deleteSelection();
       displayChanged = textChanged;
       break;
     }
@@ -784,13 +783,15 @@ void TextInputBox::selectAll() {
   lastRenderedCaretCursor = static_cast<size_t>(-1);
 }
 
-void TextInputBox::copySelectionToClipboard() const {
-  if (!hasSelection()) {
-    return;
-  }
+bool TextInputBox::copySelectionToClipboard() const {
+  if (!hasSelection()) return false;
   const std::string selectedText =
       editingText.substr(selectionStart(), selectionEnd() - selectionStart());
-  platform::sdlMain<SDL_SetClipboardText>(selectedText.c_str());
+  if (platform::sdlMain<SDL_SetClipboardText>(selectedText.c_str())) return true;
+  platform::sdlMain<SDL_ShowSimpleMessageBox>(
+      SDL_MESSAGEBOX_WARNING, "AsoBMaShow", i18n::tr("readme.translation.copy_error"),
+      platform::sdlMain<SDL_GetKeyboardFocus>());
+  return false;
 }
 
 bool TextInputBox::pasteClipboardAtCursor() {

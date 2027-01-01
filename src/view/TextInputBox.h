@@ -116,7 +116,7 @@ private:
   void clearComposition();
   bool commitComposition();
   void selectAll();
-  void copySelectionToClipboard() const;
+  bool copySelectionToClipboard() const;
   bool pasteClipboardAtCursor();
   std::string displayedText() const;
   size_t compositionDisplayStart() const;

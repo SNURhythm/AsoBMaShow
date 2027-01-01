@@ -109,6 +109,9 @@ struct ReminderUIFixture {
 int clearCompositionCalls = 0;
 int stringSizeCalls = 0;
 SDL_Rect nativeInputRect{};
+bool copyAccepted = false;
+int copyAlerts = 0;
+std::string copiedText;
 int pointerChangeCount = 0;
 int textCursorToken, arrowCursorToken, otherCursorToken;
 SDL_Cursor *testPointer = nullptr;
@@ -241,6 +244,30 @@ void testLayoutDraftRestoresCursorAndSelectionWithoutCommitting() {
          "the restored UTF-8 range is replaced at the original caret");
   replacement.endEditing();
   expect(commits == 1, "only an explicit editing finish submits the new text");
+}
+
+void testCutDeletesOnlyAfterClipboardSuccess() {
+  TextInputBox input(app_theme::font, 18);
+  input.setSize(300, 48);
+  input.restoreEditingDraft({"가나다", 6, 3});
+  int changes = 0;
+  input.onTextChanged([&](const std::string &) { ++changes; });
+  SDL_Event cut{};
+  cut.type = SDL_EVENT_KEY_DOWN;
+  cut.key.key = SDLK_X;
+  cut.key.mod = SDL_KMOD_CTRL;
+  copyAccepted = false;
+  input.handleEvents(cut);
+  const auto preserved = input.editingDraft();
+  expect(preserved.text == "가나다" && preserved.cursor == 6 && preserved.anchor == 3 &&
+             changes == 0 && copyAlerts == 1,
+         "failed cut keeps raw text, cursor and selection and reports the failure");
+  copyAccepted = true;
+  input.handleEvents(cut);
+  expect(copiedText == "나" && input.getText() == "가다" &&
+             changes == 1 && copyAlerts == 1,
+         "successful cut copies and removes exactly the selected text once");
+  input.endEditing();
 }
 
 void testEditingGraphemesAndWordBoundaries() {
@@ -1227,6 +1254,17 @@ void testDeferredWrappedTextKeepsRasterizedLineHeight() {
 
 } // namespace
 
+extern "C" bool SDLCALL TextInputBoxTest_SetClipboardText(const char *value) {
+  if (copyAccepted) copiedText = value;
+  return copyAccepted;
+}
+
+extern "C" bool SDLCALL TextInputBoxTest_ShowSimpleMessageBox(
+    SDL_MessageBoxFlags, const char *, const char *, SDL_Window *) {
+  ++copyAlerts;
+  return true;
+}
+
 extern "C" SDL_Cursor *SDLCALL TextInputBoxTest_CreateSystemCursor(SDL_SystemCursor cursor) {
   return reinterpret_cast<SDL_Cursor *>(cursor == SDL_SYSTEM_CURSOR_TEXT
                                             ? &textCursorToken : &arrowCursorToken);
@@ -1816,6 +1854,7 @@ int main() {
   testDefaultHorizontalPadding();
   testLayoutDraftRestoresCursorAndSelectionWithoutCommitting();
   testEditingGraphemesAndWordBoundaries();
+  testCutDeletesOnlyAfterClipboardSuccess();
   testHoverCursorAcrossFieldsAndOverlays();
   testBorrowedSdl3TextIsCopied();
   testClearButtonVisibilityAndCallback();

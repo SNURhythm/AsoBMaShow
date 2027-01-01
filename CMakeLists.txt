@@ -5608,6 +5608,8 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         SDL_DestroyCursor=TextInputBoxTest_DestroyCursor
         SDL_GetCursor=TextInputBoxTest_GetCursor
         SDL_SetCursor=TextInputBoxTest_SetCursor
+        SDL_SetClipboardText=TextInputBoxTest_SetClipboardText
+        SDL_ShowSimpleMessageBox=TextInputBoxTest_ShowSimpleMessageBox
         TTF_GetStringSize=TextInputBoxTest_GetStringSize
     )
     target_link_libraries(text_input_box_tests PRIVATE
