@@ -111,6 +111,8 @@ public:
   bool PlayCurrent(std::string &errorMessage);
   bool PlayNext(std::string &errorMessage);
   bool PlayPrevious(std::string &errorMessage);
+  bool PlayQueueItemAsync(std::size_t index, std::string &statusMessage,
+                          i18n::Text successMessage);
   bool PlayCurrentAsync(i18n::Text &statusMessage,
                         i18n::Text successMessage = i18n::message(
                             "music_player.service.playing.message"));
@@ -162,7 +164,14 @@ private:
   bool StartPlaybackAsync(PlaybackRequest request, i18n::Text &statusMessage,
                           i18n::Text successMessage);
   bool StartPlaybackAsyncAdmitted(PlaybackRequest request, i18n::Text &statusMessage,
-                                  i18n::Text successMessage);
+                                  i18n::Text successMessage,
+                                  std::optional<std::size_t> index = {});
+  music_playlist::MusicTrack NewPlaybackTrackLocked(music_playlist::MusicTrack track);
+  void StartSelectionAdmitted(music_playlist::MusicTrack track, bool requestedClubMode,
+                              i18n::Text successMessage);
+  void CommitPlaybackTrackLocked(music_playlist::MusicTrack track,
+                                 music_preparation::PreparedMusic &prepared,
+                                 bool requestedClubMode);
   void PlaybackWorker(music_playlist::MusicTrack track,
                       std::uint64_t requestRevision,
                       bool requestedClubMode,
@@ -196,7 +205,9 @@ private:
   std::mutex playbackAdmissionMutex;
   std::mutex transportResetMutex;
   std::atomic_bool stopping{false};
-  bool pendingSelection = false;
+  std::optional<music_playlist::MusicTrack> pendingSelection;
+  bool pendingClubMode = false;
+  std::uint64_t nextPlaybackId = 1;
   bool storageMaintenance = false;
   std::atomic<std::uint64_t> contentRevision{0};
   mutable std::mutex nativeControlStatusMutex;

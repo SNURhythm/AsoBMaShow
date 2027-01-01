@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <random>
 #include <thread>
 #include <utility>
 
@@ -1013,6 +1014,7 @@ bool MusicPlayerService::SetStorageMaintenance(bool active, std::string &errorMe
 bool MusicPlayerService::PlayCurrent(std::string &errorMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
   if (storageMaintenance || stopping) { errorMessage = "Storage maintenance is active."; return false; }
+  StopPlaybackWorker();
   std::lock_guard<std::mutex> lock(stateMutex);
   return PlayCurrentLocked(errorMessage);
 }
@@ -1030,37 +1032,51 @@ bool MusicPlayerService::PlayCurrentLocked(std::string &errorMessage) {
 bool MusicPlayerService::PlayNext(std::string &errorMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
   if (storageMaintenance || stopping) { errorMessage = "Storage maintenance is active."; return false; }
+  StopPlaybackWorker();
   std::lock_guard<std::mutex> lock(stateMutex);
   return PlayNextLocked(errorMessage);
 }
 
 bool MusicPlayerService::PlayNextLocked(std::string &errorMessage) {
   errorMessage.clear();
-  const auto *track = queue.Next();
+  const auto *track = queue.PeekNext();
   if (track == nullptr) {
     errorMessage = "No next music track is available.";
     return false;
   }
-  PersistQueueCursorLocked();
   return PlayTrackLocked(*track, errorMessage);
 }
 
 bool MusicPlayerService::PlayPrevious(std::string &errorMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
   if (storageMaintenance || stopping) { errorMessage = "Storage maintenance is active."; return false; }
+  StopPlaybackWorker();
   std::lock_guard<std::mutex> lock(stateMutex);
   return PlayPreviousLocked(errorMessage);
 }
 
 bool MusicPlayerService::PlayPreviousLocked(std::string &errorMessage) {
   errorMessage.clear();
-  const auto *track = queue.Previous();
+  const auto *track = queue.PeekPrevious();
   if (track == nullptr) {
     errorMessage = "No previous music track is available.";
     return false;
   }
-  PersistQueueCursorLocked();
   return PlayTrackLocked(*track, errorMessage);
+}
+
+bool MusicPlayerService::PlayQueueItemAsync(std::size_t index, std::string &statusMessage,
+                                           i18n::Text successMessage) {
+  std::lock_guard admission(playbackAdmissionMutex);
+  if (storageMaintenance || stopping) {
+    statusMessage = "Storage maintenance is active.";
+    return false;
+  }
+  i18n::Text status;
+  const bool started = StartPlaybackAsyncAdmitted(PlaybackRequest::Current, status,
+                                                  std::move(successMessage), index);
+  statusMessage = status.resolve();
+  return started;
 }
 
 bool MusicPlayerService::PlayCurrentAsync(i18n::Text &statusMessage,
@@ -1204,19 +1220,28 @@ bool MusicPlayerService::SetClubMode(bool enabled,
   if (storageMaintenance || stopping) { statusMessage = "Storage maintenance is active."; return false; }
   std::optional<music_playlist::MusicTrack> track;
   bool appliedImmediately = false;
+  bool preparing = false;
   {
     std::lock_guard<std::mutex> lock(stateMutex);
-    if (clubMode == enabled) {
+    if ((pendingSelection ? pendingClubMode : clubMode) == enabled) {
       statusMessage = enabled ? "Club Beat is on." : "Club Beat is off.";
       return true;
     }
-    track = loadedTrack;
+    preparing = pendingSelection.has_value();
+    track = preparing ? pendingSelection : loadedTrack;
+    if (preparing) playbackRequestRevision.fetch_add(1, std::memory_order_acq_rel);
     if (!track) {
       clubMode = enabled;
       appliedImmediately = true;
     }
   }
 
+  if (preparing) {
+    StartSelectionAdmitted(std::move(*track), enabled,
+                           i18n::message("music_player.service.playing.message"));
+    statusMessage = enabled ? "Preparing Club Beat..." : "Preparing original mix...";
+    return true;
+  }
   StopPlaybackWorker();
   if (appliedImmediately) {
     statusMessage = enabled ? "Club Beat on." : "Club Beat off.";
@@ -1389,6 +1414,9 @@ MusicPlayerService::CurrentTrackSnapshot() const {
   if (loadedTrack) {
     return loadedTrack;
   }
+  if (pendingSelection) {
+    return pendingSelection;
+  }
   const auto *track = queue.Current();
   if (track == nullptr) {
     return std::nullopt;
@@ -1413,8 +1441,34 @@ void MusicPlayerService::SetRepeatMode(
   PersistQueueCursorLocked();
 }
 
+music_playlist::MusicTrack MusicPlayerService::NewPlaybackTrackLocked(
+    music_playlist::MusicTrack track) {
+  track.playbackId = nextPlaybackId++;
+  auto &meta = track.representativeChart;
+  if (!meta.RandomSeed && meta.RandomValues.empty()) {
+    // Audio, fullscreen video and an in-flight Club Beat retry may parse
+    // concurrently. Resolve one seed before any of them starts.
+    meta.RandomSeed = std::random_device{}();
+  }
+  return track;
+}
+
+void MusicPlayerService::CommitPlaybackTrackLocked(
+    music_playlist::MusicTrack track, music_preparation::PreparedMusic &prepared,
+    bool requestedClubMode) {
+  if (const auto index = music_playlist::FindTrackIndex(queue.Tracks(), track)) {
+    queue.SelectIndex(*index);
+  }
+  track.representativeChart.RandomValues = std::move(prepared.randomValues);
+  if (prepared.durationMicros > 0) track.durationMicros = prepared.durationMicros;
+  loadedTrack = std::move(track);
+  clubMode = requestedClubMode;
+  PersistQueueCursorLocked();
+}
+
 bool MusicPlayerService::PlayTrackLocked(
-    const music_playlist::MusicTrack &track, std::string &errorMessage) {
+    const music_playlist::MusicTrack &selectedTrack, std::string &errorMessage) {
+  auto track = NewPlaybackTrackLocked(selectedTrack);
   errorMessage.clear();
 
   if (!native_music_player::IsSupported()) {
@@ -1424,7 +1478,8 @@ bool MusicPlayerService::PlayTrackLocked(
 
   bool playing = false;
   ScopeExit releaseFailedSession([this, &playing] {
-    if (!playing && !native_music_player::GetState().playing) {
+    if (!playing && !native_music_player::GetState().playing &&
+        !(loadedTrack && native_music_player::GetState().loaded)) {
       std::string ignored;
       native_music_player::Stop(ignored);
       loadedTrack.reset();
@@ -1455,11 +1510,7 @@ bool MusicPlayerService::PlayTrackLocked(
   }
   playing = native_music_player::Play(errorMessage);
   if (playing) {
-    loadedTrack = track;
-    if (prepared.durationMicros > 0) {
-      loadedTrack->durationMicros = prepared.durationMicros;
-    }
-    SyncNativeQueueLocked();
+    CommitPlaybackTrackLocked(std::move(track), prepared, clubMode);
     EnsureNativeControlEventPump();
   }
   return playing;
@@ -1475,7 +1526,8 @@ bool MusicPlayerService::StartPlaybackAsync(PlaybackRequest request,
 
 bool MusicPlayerService::StartPlaybackAsyncAdmitted(PlaybackRequest request,
                                                     i18n::Text &statusMessage,
-                                                    i18n::Text successMessage) {
+                                                    i18n::Text successMessage,
+                                                    std::optional<std::size_t> index) {
   statusMessage = {};
   if (!native_music_player::IsSupported()) {
     statusMessage = i18n::message("music_player.service.native_unavailable.message");
@@ -1487,15 +1539,18 @@ bool MusicPlayerService::StartPlaybackAsyncAdmitted(PlaybackRequest request,
   {
     std::lock_guard<std::mutex> lock(stateMutex);
     const music_playlist::MusicTrack *selectedTrack = nullptr;
+    const auto from = pendingSelection
+                          ? music_playlist::FindTrackIndex(queue.Tracks(), *pendingSelection)
+                          : std::nullopt;
     switch (request) {
     case PlaybackRequest::Current:
-      selectedTrack = queue.Current();
+      selectedTrack = index ? queue.TrackAt(*index) : queue.Current();
       break;
     case PlaybackRequest::Next:
-      selectedTrack = queue.Next();
+      selectedTrack = queue.PeekNext(from);
       break;
     case PlaybackRequest::Previous:
-      selectedTrack = queue.Previous();
+      selectedTrack = queue.PeekPrevious(from);
       break;
     }
     if (selectedTrack == nullptr) {
@@ -1512,18 +1567,25 @@ bool MusicPlayerService::StartPlaybackAsyncAdmitted(PlaybackRequest request,
       }
       return false;
     }
-    if (request != PlaybackRequest::Current) {
-      PersistQueueCursorLocked();
-    }
-    track = *selectedTrack;
-    requestedClubMode = clubMode;
+    track = NewPlaybackTrackLocked(*selectedTrack);
+    requestedClubMode = pendingSelection ? pendingClubMode : clubMode;
+    playbackRequestRevision.fetch_add(1, std::memory_order_acq_rel);
     native_music_player::InvalidateFinishedEvents();
   }
 
+  StartSelectionAdmitted(std::move(track), requestedClubMode, std::move(successMessage));
+  statusMessage = i18n::message("music_player.service.preparing.progress");
+  return true;
+}
+
+void MusicPlayerService::StartSelectionAdmitted(music_playlist::MusicTrack track,
+                                                bool requestedClubMode,
+                                                i18n::Text successMessage) {
   StopPlaybackWorker();
   {
     std::lock_guard lock(stateMutex);
-    pendingSelection = true;
+    pendingSelection = track;
+    pendingClubMode = requestedClubMode;
   }
 
   const std::uint64_t requestRevision =
@@ -1540,9 +1602,6 @@ bool MusicPlayerService::StartPlaybackAsyncAdmitted(PlaybackRequest request,
                          std::move(successMessage), stopToken);
         });
   }
-
-  statusMessage = i18n::message("music_player.service.preparing.progress");
-  return true;
 }
 
 void MusicPlayerService::PlaybackWorker(
@@ -1579,7 +1638,7 @@ void MusicPlayerService::PlaybackWorker(
     if (!isCurrentRequest()) {
       return;
     }
-    pendingSelection = false;
+    pendingSelection.reset();
     if (!prepared.success) {
       statusMessage = prepared.message.empty()
                           ? i18n::message("music_player.service.render_failed.message")
@@ -1601,11 +1660,7 @@ void MusicPlayerService::PlaybackWorker(
       } else if (!native_music_player::Play(errorMessage)) {
         statusMessage = errorMessage;
       } else {
-        loadedTrack = track;
-        if (prepared.durationMicros > 0) {
-          loadedTrack->durationMicros = prepared.durationMicros;
-        }
-        SyncNativeQueueLocked();
+        CommitPlaybackTrackLocked(std::move(track), prepared, requestedClubMode);
         playing = true;
         statusMessage =
             successMessage.empty() ? i18n::message("music_player.service.playing.message") : successMessage;
@@ -1613,7 +1668,8 @@ void MusicPlayerService::PlaybackWorker(
     }
     // Android keeps focus/foreground eligibility during a queue handoff.
     // Release it when preparation/loading fails with no prior track playing.
-    if (!playing && !native_music_player::GetState().playing) {
+    if (!playing && !native_music_player::GetState().playing &&
+        !(loadedTrack && native_music_player::GetState().loaded)) {
       std::string ignored;
       native_music_player::Stop(ignored);
       loadedTrack.reset();
@@ -1701,7 +1757,7 @@ void MusicPlayerService::StopPlaybackWorker() {
   playbackRequestRevision.fetch_add(1, std::memory_order_acq_rel);
   {
     std::lock_guard lock(stateMutex);
-    pendingSelection = false;
+    pendingSelection.reset();
   }
 
   std::jthread threadToStop;

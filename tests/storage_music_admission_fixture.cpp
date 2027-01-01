@@ -9,7 +9,10 @@
 #include <mutex>
 #include <optional>
 #include <string>
-namespace music_playlist { struct MusicTrack {}; }
+namespace music_playlist {
+struct MusicTrack {};
+std::optional<std::size_t> FindTrackIndex(int, const MusicTrack &) { return {}; }
+}
 namespace native_music_player {
 int plays = 0, unloads = 0, stops = 0, pauses = 0;
 enum class ControlEvent { Previous, Next, Finished };
@@ -41,7 +44,8 @@ bool Unload(std::string &error) { ++unloads; if (failUnload) error = "native unl
 }
 class MusicPlayerService {
 public:
-  bool stopping = false, pendingSelection = false;
+  bool stopping = false, pendingClubMode = false;
+  std::optional<music_playlist::MusicTrack> pendingSelection;
   std::mutex transportResetMutex;
   enum class PlaybackRequest { Current, Next, Previous };
   std::mutex stateMutex, playbackAdmissionMutex, playbackThreadMutex;
@@ -52,7 +56,11 @@ public:
   struct Queue {
     int moves = 0;
     music_playlist::MusicTrack track;
+    int Tracks() { return 0; }
+    const auto *TrackAt(std::size_t) { return &track; }
     const auto *Current() { return &track; }
+    const auto *PeekNext(std::optional<std::size_t>) { ++moves; return &track; }
+    const auto *PeekPrevious(std::optional<std::size_t>) { ++moves; return &track; }
     const auto *Next() { ++moves; return &track; }
     const auto *Previous() { ++moves; return &track; }
   } queue;
@@ -90,7 +98,10 @@ public:
   bool PlayPrevious(std::string &);
   bool Resume(std::string &);
   bool StartPlaybackAsync(PlaybackRequest, i18n::Text &, i18n::Text);
-  bool StartPlaybackAsyncAdmitted(PlaybackRequest, i18n::Text &, i18n::Text);
+  bool StartPlaybackAsyncAdmitted(PlaybackRequest, i18n::Text &, i18n::Text,
+                                  std::optional<std::size_t> = {});
+  music_playlist::MusicTrack NewPlaybackTrackLocked(music_playlist::MusicTrack track) { return track; }
+  void StartSelectionAdmitted(music_playlist::MusicTrack, bool, i18n::Text);
 };
 METHODS
 int main() {

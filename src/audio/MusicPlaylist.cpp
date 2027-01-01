@@ -270,12 +270,12 @@ const MusicTrack *MusicQueue::TrackAt(std::size_t index) const {
   return &tracks[index];
 }
 
-const MusicTrack *MusicQueue::PeekNext() const {
+const MusicTrack *MusicQueue::PeekNext(std::optional<std::size_t> from) const {
   if (tracks.empty()) {
     return nullptr;
   }
 
-  if (detachedCurrentNextIndex) {
+  if (!from && detachedCurrentNextIndex) {
     const std::size_t nextIndex = *detachedCurrentNextIndex;
     if (nextIndex >= tracks.size()) {
       return repeatMode == QueueRepeatMode::All ? TrackAt(0) : nullptr;
@@ -283,25 +283,26 @@ const MusicTrack *MusicQueue::PeekNext() const {
     return TrackAt(nextIndex);
   }
 
+  const auto index = from ? from : currentIndex;
   if (repeatMode == QueueRepeatMode::One) {
-    return Current();
+    return index ? TrackAt(*index) : nullptr;
   }
 
-  if (!currentIndex) {
+  if (!index) {
     return TrackAt(0);
   }
-  if (*currentIndex + 1 >= tracks.size()) {
+  if (*index + 1 >= tracks.size()) {
     return repeatMode == QueueRepeatMode::All ? TrackAt(0) : nullptr;
   }
-  return TrackAt(*currentIndex + 1);
+  return TrackAt(*index + 1);
 }
 
-const MusicTrack *MusicQueue::PeekPrevious() const {
+const MusicTrack *MusicQueue::PeekPrevious(std::optional<std::size_t> from) const {
   if (tracks.empty()) {
     return nullptr;
   }
 
-  if (detachedCurrentNextIndex) {
+  if (!from && detachedCurrentNextIndex) {
     const std::size_t nextIndex = *detachedCurrentNextIndex;
     if (nextIndex == 0) {
       return repeatMode == QueueRepeatMode::All ? TrackAt(tracks.size() - 1)
@@ -310,18 +311,19 @@ const MusicTrack *MusicQueue::PeekPrevious() const {
     return TrackAt(nextIndex - 1);
   }
 
+  const auto index = from ? from : currentIndex;
   if (repeatMode == QueueRepeatMode::One) {
-    return Current();
+    return index ? TrackAt(*index) : nullptr;
   }
 
-  if (!currentIndex) {
+  if (!index) {
     return TrackAt(0);
   }
-  if (*currentIndex == 0) {
+  if (*index == 0) {
     return repeatMode == QueueRepeatMode::All ? TrackAt(tracks.size() - 1)
                                               : nullptr;
   }
-  return TrackAt(*currentIndex - 1);
+  return TrackAt(*index - 1);
 }
 
 MusicQueueSnapshot MusicQueue::Snapshot() const {
@@ -335,69 +337,13 @@ MusicQueueSnapshot MusicQueue::Snapshot() const {
 }
 
 const MusicTrack *MusicQueue::Next() {
-  if (tracks.empty()) {
-    return nullptr;
-  }
-
-  if (detachedCurrentNextIndex) {
-    const std::size_t nextIndex = *detachedCurrentNextIndex;
-    if (nextIndex >= tracks.size()) {
-      if (repeatMode != QueueRepeatMode::All) {
-        return nullptr;
-      }
-      return SelectIndex(0);
-    }
-    return SelectIndex(nextIndex);
-  }
-
-  if (repeatMode == QueueRepeatMode::One) {
-    return Current();
-  }
-
-  if (!currentIndex) {
-    return SelectIndex(0);
-  }
-  if (*currentIndex + 1 >= tracks.size()) {
-    if (repeatMode != QueueRepeatMode::All) {
-      return nullptr;
-    }
-    return SelectIndex(0);
-  }
-  const std::size_t index = *currentIndex + 1;
-  return SelectIndex(index);
+  const auto *track = PeekNext();
+  return track ? SelectIndex(static_cast<std::size_t>(track - tracks.data())) : nullptr;
 }
 
 const MusicTrack *MusicQueue::Previous() {
-  if (tracks.empty()) {
-    return nullptr;
-  }
-
-  if (detachedCurrentNextIndex) {
-    const std::size_t nextIndex = *detachedCurrentNextIndex;
-    if (nextIndex == 0) {
-      if (repeatMode != QueueRepeatMode::All) {
-        return nullptr;
-      }
-      return SelectIndex(tracks.size() - 1);
-    }
-    return SelectIndex(nextIndex - 1);
-  }
-
-  if (repeatMode == QueueRepeatMode::One) {
-    return Current();
-  }
-
-  if (!currentIndex) {
-    return SelectIndex(0);
-  }
-  if (*currentIndex == 0) {
-    if (repeatMode != QueueRepeatMode::All) {
-      return nullptr;
-    }
-    return SelectIndex(tracks.size() - 1);
-  }
-  const std::size_t index = *currentIndex - 1;
-  return SelectIndex(index);
+  const auto *track = PeekPrevious();
+  return track ? SelectIndex(static_cast<std::size_t>(track - tracks.data())) : nullptr;
 }
 
 const MusicTrack *MusicQueue::SelectIndex(std::size_t index) {

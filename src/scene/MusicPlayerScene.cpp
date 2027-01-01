@@ -3831,8 +3831,11 @@ void MusicPlayerScene::playPlaylist() {
         selectedPlaylistIndex >= 0
             ? static_cast<std::size_t>(selectedPlaylistIndex)
             : 0;
-    playNowPlaying(playlistTracks, startIndex, i18n::tr("music_player.playlist.now_playing_empty.message"),
-                   i18n::message("music_player.playlist.playing_now_playing.message"));
+    context.jukebox.stop();
+    std::string status;
+    context.musicPlayer.PlayQueueItemAsync(startIndex, status,
+        i18n::message("music_player.playlist.playing_now_playing.message"));
+    setStatus(status);
     return;
   }
 
@@ -3856,9 +3859,11 @@ void MusicPlayerScene::playSelectedPlaylistTrack() {
     return;
   }
   if (isNowPlayingPlaylistId(selectedPlaylistId)) {
-    playNowPlaying(playlistTracks,
-                   static_cast<std::size_t>(selectedPlaylistIndex),
-                   i18n::tr("music_player.playlist.now_playing_empty.message"), i18n::message("music_player.playlist.playing_now_playing.message"));
+    context.jukebox.stop();
+    std::string status;
+    context.musicPlayer.PlayQueueItemAsync(static_cast<std::size_t>(selectedPlaylistIndex), status,
+        i18n::message("music_player.playlist.playing_now_playing.message"));
+    setStatus(status);
     return;
   }
 
@@ -3879,11 +3884,9 @@ void MusicPlayerScene::playSelectedQueueTrack() {
     return;
   }
   context.jukebox.stop();
-  context.musicPlayer.SetPlaylist(queueTracks,
-                                  static_cast<std::size_t>(selectedQueueIndex),
-                                  queueDisplayName(displayedQueueName));
   std::string status;
-  context.musicPlayer.PlayCurrentAsync(status, i18n::message("music_player.queue.playing_queue_track.message"));
+  context.musicPlayer.PlayQueueItemAsync(static_cast<std::size_t>(selectedQueueIndex), status,
+      i18n::message("music_player.queue.playing_queue_track.message"));
   refreshActiveQueueList(true);
   setStatus(status);
 }
@@ -4388,11 +4391,12 @@ void MusicPlayerScene::watchVideo() {
     context.jukebox.stop();
   }
 
+  if (auto requested = context.musicPlayer.CurrentTrackSnapshot()) track = std::move(requested);
   videoPreviousVisualsEnabled = context.jukebox.getVisualsEnabled();
   videoRestoresVisualsEnabled = true;
   context.jukebox.setVisualsEnabled(true);
 
-  videoTrackId = favoriteKeyForTrack(*track);
+  videoTrackId = favoriteKeyForTrack(*track) + ":" + std::to_string(track->playbackId);
   videoFullscreenActive = true;
   context.ignoreBgaPostOptions.store(true, std::memory_order_release);
   videoSeekMouseDown = false;
@@ -4415,7 +4419,7 @@ void MusicPlayerScene::watchVideo() {
 bool MusicPlayerScene::loadVideoVisualsForTrack(const MusicTrack &track,
                                                 bool showStatusMessage) {
   if (context.storageMaintenanceActive) return false;
-  videoTrackId = favoriteKeyForTrack(track);
+  videoTrackId = favoriteKeyForTrack(track) + ":" + std::to_string(track.playbackId);
   std::atomic_bool cancelled{false};
   auto chart = play_options::parseChart(track.representativeChart, cancelled,
                                         "music video");
@@ -4504,7 +4508,7 @@ void MusicPlayerScene::updateVideoFullscreen() {
 
   const auto current = context.musicPlayer.CurrentTrackSnapshot();
   if (current && !videoTrackId.empty() &&
-      favoriteKeyForTrack(*current) != videoTrackId) {
+      favoriteKeyForTrack(*current) + ":" + std::to_string(current->playbackId) != videoTrackId) {
     loadVideoVisualsForTrack(*current, true);
   }
 

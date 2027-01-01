@@ -69,7 +69,8 @@ PreparedMusic PrepareMusicForPlayback(int, std::atomic_bool &, bool) {
 
 class MusicPlayerService {
 public:
-  bool stopping = false, pendingSelection = false;
+  bool stopping = false;
+  std::optional<music_playlist::MusicTrack> pendingSelection;
   std::mutex transportResetMutex;
   using Status = STATUS_TYPE;
   void PlaybackWorker(music_playlist::MusicTrack, std::uint64_t, bool,
@@ -84,7 +85,10 @@ public:
   }
   void PublishNativeControlStatus(const Status &);
   bool ConsumeNativeControlStatus(Status &);
-  void SyncNativeQueueLocked() {}
+  void CommitPlaybackTrackLocked(music_playlist::MusicTrack track,
+                                 music_preparation::PreparedMusic &, bool) {
+    loadedTrack = std::move(track);
+  }
   void EnsureNativeControlEventPump() {}
   std::atomic<std::uint64_t> playbackRequestRevision{1};
   std::atomic_bool renderCancelled{false};
@@ -255,10 +259,10 @@ int main() {
   native_music_player::events = {native_music_player::ControlEvent::Finished};
   service.ProcessNativeControlEvents(completion);
   native_music_player::currentMessage = true;
-  service.pendingSelection = true;
+  service.pendingSelection.emplace();
   native_music_player::events = {native_music_player::ControlEvent::Finished};
   service.ProcessNativeControlEvents(completion);
-  service.pendingSelection = false;
+  service.pendingSelection.reset();
   expect(service.starts == requests && native_music_player::stops == stopCount,
          "a stale finish or a finish during selection must not skip or stop the new track");
   service.loadedTrack = music_playlist::MusicTrack{.title = "Failed track"};

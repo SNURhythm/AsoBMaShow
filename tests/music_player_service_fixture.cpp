@@ -19,9 +19,17 @@ bool ChartRepository::Session::SetFavorite(const bms_parser::ChartMeta &, bool) 
 void ChartRepository::Session::SelectFavoriteMusicTracks(std::vector<MusicTrackRecord> &) {}
 
 namespace music_preparation {
-PreparedMusic PrepareMusicForPlayback(const bms_parser::ChartMeta &, std::atomic_bool &,
-                                      bool, chart_audio::LogCallback) {
-  return {.success = true, .durationMicros = 10000000};
+std::atomic_bool block{false}, fail{false}, lastClub{false};
+std::atomic_int calls{0};
+std::atomic_uint lastSeed{0};
+PreparedMusic PrepareMusicForPlayback(const bms_parser::ChartMeta &meta, std::atomic_bool &cancelled,
+                                      bool club, chart_audio::LogCallback) {
+  lastSeed = meta.RandomSeed.value_or(0);
+  lastClub = club;
+  ++calls;
+  while (block && !cancelled) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  if (cancelled || fail) return {.message = "Synthetic failure"};
+  return {.success = true, .durationMicros = 10000000, .randomValues = {2}};
 }
 } // namespace music_preparation
 
@@ -192,6 +200,62 @@ void testMusicPlayerService(const std::filesystem::path &path,
     assert(service.Resume(error));
     assert(service.ClearQueue(error));
   }
+
+  const auto await = [](auto predicate) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!predicate()) {
+      assert(std::chrono::steady_clock::now() < deadline);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+  const auto complete = [&] {
+    await([&] { return service.ConsumeNativeControlStatus(error); });
+  };
+  while (service.ConsumeNativeControlStatus(error)) {}
+  using namespace music_preparation;
+  service.SetNowPlaying({a, b, c, d});
+  block = true;
+  const int first = calls;
+  assert(service.PlayCurrentAsync(error));
+  await([&] { return calls > first; });
+  const unsigned seed = lastSeed;
+  assert(service.SetClubMode(true, error));
+  await([&] { return calls > first + 1; });
+  assert(lastSeed == seed && lastClub);
+  block = false;
+  complete();
+  assert(service.ClubMode() && service.CurrentTrackSnapshot()->title == "a");
+  assert(service.CurrentTrackSnapshot()->representativeChart.RandomValues == std::vector<int>{2});
+  fail = true;
+  assert(!service.PlayNext(error));
+  assert(service.PlayNextAsync(error));
+  complete();
+  assert(service.QueueSnapshot().currentIndex == 0 && music.SelectPlayerState().queueCursorIndex == 0);
+  assert(service.PlaybackState().playing && service.CurrentTrackSnapshot()->title == "a");
+  assert(native_music_player::published.currentIndex == 0);
+  fail = false;
+  block = true;
+  assert(service.PlayNextAsync(error));
+  assert(service.SetClubMode(false, error));
+  assert(service.QueueSnapshot().currentIndex == 0);
+  block = false;
+  complete();
+  assert(service.CurrentTrackSnapshot()->title == "b" && !service.ClubMode());
+  block = true;
+  assert(service.PlayNextAsync(error));
+  assert(service.PlayNextAsync(error));
+  assert(service.QueueSnapshot().currentIndex == 1);
+  block = false;
+  complete();
+  assert(service.CurrentTrackSnapshot()->title == "d" && service.QueueSnapshot().currentIndex == 3);
+  assert(service.ShuffleQueue(error));
+  const auto order = service.QueueSnapshot();
+  assert(service.PlayQueueItemAsync(1, error, {}));
+  complete();
+  assert(service.CurrentTrackSnapshot()->queueItemId == order.tracks[1].queueItemId);
+  assert(music.SelectPlayerState().queueCursorIndex == 3);
+  assert(count("SELECT count(*) FROM music_now_playing_items WHERE position=1 AND chart_path LIKE '%b/chart.bms'") == 1);
+  assert(service.ClearQueue(error));
 
   MusicTrackRecord available;
   available.representativeChart = meta;

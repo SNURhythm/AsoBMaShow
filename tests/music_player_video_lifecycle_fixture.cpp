@@ -17,7 +17,7 @@
 using Uint64 = unsigned long long;
 using SDL_FingerID = long long;
 namespace rendering { constexpr int window_width = 800, window_height = 600; }
-struct MusicTrack { std::string id = "track"; };
+struct MusicTrack { std::string id = "track"; std::uint64_t playbackId = 0; };
 struct Evidence { std::vector<std::string> events; int refreshes = 0, views = 0; };
 struct Jukebox {
   Evidence &e;

@@ -793,6 +793,26 @@ void testShortMusicPreparationAlwaysStreams(const std::filesystem::path &root) {
          "a fully prepared short song remains a stream instead of a persistent WAV");
   expect(!std::filesystem::exists(cache),
          "music preparation removes the old cache instead of recreating it");
+  auto random = chartFixture(root, "random-stream", "1200");
+  writeText(random->Meta.BmsPath,
+            "#BPM 1200\n#WAV01 click.wav\n#00011:01\n#RANDOM 2\n"
+            "#IF 1\n#BMP01 a.bmp\n#00004:01\n#ENDIF\n"
+            "#IF 2\n#BMP02 b.bmp\n#00004:02\n#ENDIF\n#ENDRANDOM\n");
+  for (const bool explicitHistory : {true, false}) {
+    auto meta = random->Meta;
+    meta.RandomSeed = 314159u;
+    meta.RandomValues = explicitHistory ? std::vector<int>{2} : std::vector<int>{};
+    auto audio = music_preparation::PrepareMusicForPlayback(meta, cancelled, false);
+    expect(audio.success && audio.randomValues.size() == 1, "music reports the actual parsed branch");
+    if (explicitHistory) expect(audio.randomValues == meta.RandomValues, "explicit branch is honored");
+    auto video = play_options::parseChart(meta, cancelled, "concurrent music video");
+    expect(video && video->Meta.RandomValues == audio.randomValues,
+           "concurrent music video uses the playback request seed");
+    meta.RandomValues = audio.randomValues;
+    auto club = music_preparation::PrepareMusicForPlayback(meta, cancelled, true);
+    expect(club.success && club.randomValues == audio.randomValues,
+           "Club Beat retains this request's random branch");
+  }
   if (prepared.stream) {
     expect(prepared.stream->GetState().complete && prepared.durationMicros == 200000,
            "short source completes before the startup buffer threshold");

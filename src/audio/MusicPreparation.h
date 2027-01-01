@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace music_stream { class Source; }
 
@@ -17,6 +18,7 @@ struct PreparedMusic {
   std::string message;
   long long durationMicros = 0;
   std::shared_ptr<music_stream::Source> stream;
+  std::vector<int> randomValues;
 };
 
 // Returns a stream as soon as its opening buffer is ready, including when a

@@ -65,9 +65,10 @@ PreparedMusic PrepareMusicForPlayback(const bms_parser::ChartMeta &meta,
   if (cancelled.load()) return failure("Music preparation cancelled");
   RemoveLegacyMusicCacheFiles(legacyCacheDirectory());
   if (meta.BmsPath.empty()) return failure("Chart path is empty");
-  auto chart = play_options::parseChart(meta.BmsPath, cancelled, "music stream");
+  auto chart = play_options::parseChart(meta, cancelled, "music stream");
   if (cancelled.load()) return failure("Music preparation cancelled");
   if (!chart) return failure("Could not parse chart for music playback");
+  auto randomValues = chart->Meta.RandomValues;
   auto source = music_stream::Source::Create(
       std::move(chart), std::filesystem::temp_directory_path() / "music-streams", clubMode);
   std::array<short, 2> probe{};
@@ -88,7 +89,8 @@ PreparedMusic PrepareMusicForPlayback(const bms_parser::ChartMeta &meta,
       return {.success = true,
               .message = "Music opening buffer ready",
               .durationMicros = static_cast<long long>(durationMicros),
-              .stream = std::move(source)};
+              .stream = std::move(source),
+              .randomValues = std::move(randomValues)};
     }
     // A bounded source wait also lets a superseding selection cancel preparation.
     source->ReadFrames(state.availableFrames, probe, std::chrono::milliseconds(50));
