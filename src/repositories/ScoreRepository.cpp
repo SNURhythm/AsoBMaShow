@@ -157,6 +157,7 @@ bool ScoreRepository::BindDatabasePath(std::filesystem::path databasePath,
   impl_->folderGoalAchievements.clear();
   impl_->folderGoalProjector.reset();
   impl_->folderGoalCharts.reset();
+  impl_->validatedStamp.reset();
   impl_->sessionDatabase = candidate.release();
   impl_->lastMigrationScan = scan;
   closeSqliteDatabase(previous);
@@ -182,6 +183,7 @@ void ScoreRepository::CloseSessionDatabaseLocked() {
   impl_->folderGoalProjector.reset();
   impl_->folderGoalCharts.reset();
   closeSqliteDatabase(impl_->sessionDatabase);
+  impl_->validatedStamp.reset();
   impl_->sessionDatabase = nullptr;
 }
 
@@ -197,14 +199,43 @@ void ScoreRepository::SetSessionSuspended(bool suspended) {
   if (suspended) CloseSessionDatabaseLocked();
 }
 
+bool ScoreRepository::Impl::currentSchema() {
+  // PRAGMA data_version changes for external commits, including repairs to
+  // migration markers. Track same-connection writes separately. A deferred
+  // duration migration must continue through the scan/retry path below.
+  const auto readStamp = [&]() -> std::optional<SessionStamp> {
+    SessionStamp stamp;
+    const auto read = [&](const char *sql, int &value) {
+      SqliteStatementHandle q;
+      if (prepareSqliteStatement(sessionDatabase, sql, q) != SQLITE_OK ||
+          sqlite3_step(q) != SQLITE_ROW || sqlite3_column_type(q, 0) != SQLITE_INTEGER)
+        return false;
+      value = sqlite3_column_int(q, 0);
+      return true;
+    };
+    if (!read("PRAGMA main.data_version", stamp.dataVersion) ||
+        !read("PRAGMA main.schema_version", stamp.schemaVersion) ||
+        !read("PRAGMA main.user_version", stamp.userVersion)) return std::nullopt;
+    stamp.localChanges = sqlite3_total_changes64(sessionDatabase);
+    return stamp;
+  };
+  const auto stamp = readStamp();
+  if (stamp && validatedStamp == stamp) return true;
+  validatedStamp.reset();
+  if (!score_repository_detail::CurrentSchemaIsValid(sessionDatabase)) return false;
+  if (stamp && stamp == readStamp()) validatedStamp = stamp;
+  return true;
+}
+
 bool ScoreRepository::EnsureSessionDatabaseLocked() {
   if (impl_->sessionSuspended) return false;
+  int moved = 0;
+  if (impl_->sessionDatabase &&
+      sqlite3_file_control(impl_->sessionDatabase, "main", SQLITE_FCNTL_HAS_MOVED, &moved) == SQLITE_OK && moved)
+    CloseSessionDatabaseLocked();
   if (impl_->sessionDatabase != nullptr) {
     if (sqlite3_get_autocommit(impl_->sessionDatabase) != 0) {
-      if (score_repository_detail::CurrentSchemaIsValid(
-              impl_->sessionDatabase)) {
-        return true;
-      }
+      if (impl_->currentSchema()) return true;
       if (score_migration::durationBackfillPending(impl_->sessionDatabase)) {
         const auto scan = score_migration::completedScans.load();
         if (impl_->lastMigrationScan == scan) return true;
@@ -236,6 +267,7 @@ bool ScoreRepository::EnsureSessionDatabaseLocked() {
     return false;
   }
 
+  impl_->validatedStamp.reset();
   impl_->sessionDatabase = candidate.release();
   impl_->lastMigrationScan = scan;
   return true;

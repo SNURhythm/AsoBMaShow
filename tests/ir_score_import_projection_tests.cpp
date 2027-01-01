@@ -957,6 +957,17 @@ void testBatchedGoalIndexUsesTheSameLegacyEvidence() {
   statements = 0;
   const auto index = scores.LoadChartGoalIndex(error);
   assert(index && index->modes.size()==101 && statements > 0 && statements < 40);
+  assert(scores.LoadBestScore(ln.chart, {}, {}, 1));
+  statements = 0;
+  assert(scores.LoadBestScore(ln.chart, {}, {}, 1));
+  assert(statements > 0 && statements <= 6); // Repeat lookup checks the session stamp.
+  const int version = queryInt(path, "PRAGMA user_version");
+  assert(sqlite3_exec(db,"PRAGMA user_version=99999",nullptr,nullptr,nullptr)==SQLITE_OK);
+  assert(!scores.LoadBestScore(ln.chart, {}, {}, 1)); // An external upgrade invalidates the stamp.
+  assert(sqlite3_exec(db,("PRAGMA user_version="+std::to_string(version)).c_str(),nullptr,nullptr,nullptr)==SQLITE_OK);
+  sqlite3_close(db);
+  assert(scores.LoadBestScore(ln.chart, {}, {}, 1));
+  assert(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
   assert(index->achievedModes.at(ln.chart.SHA256)==(1u<<1));
   assert(scores.LoadChartGoal(ln.chart,1,error)->progress.achieved);
   assert(!scores.LoadChartGoal(cn.chart,2,error)->progress.achieved);

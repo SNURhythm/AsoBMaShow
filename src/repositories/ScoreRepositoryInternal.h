@@ -24,6 +24,13 @@ struct ScoreRepository::Impl {
   std::vector<folder_goals::Goal> folderGoalAchievements;
   SqliteConnectionHandle folderGoalCharts;
   std::unique_ptr<folder_goals::Projector> folderGoalProjector;
+  struct SessionStamp {
+    int dataVersion = 0, schemaVersion = 0, userVersion = 0;
+    sqlite3_int64 localChanges = 0;
+    bool operator==(const SessionStamp &) const = default;
+  };
+  std::optional<SessionStamp> validatedStamp;
+  bool currentSchema();
   std::uint64_t lastMigrationScan = 0;
   bool sessionSuspended = false;
   folder_goals::Projector &folderProjector();
