@@ -635,7 +635,8 @@ bool ReplayPlayfieldPresentation::applyReplayEvent(
     return applyHud();
   }
   case ReplayEventAction::Press: {
-    lanePressed_[event.lane] = true;
+    const bool pressed = event.audioLanePressed.value_or(true);
+    lanePressed_[event.lane] = pressed;
     bool suppressHudForLongNoteHead = false;
     if (const auto *note = replayNote(event); note != nullptr) {
       if (isLongNote(*note)) {
@@ -661,21 +662,20 @@ bool ReplayPlayfieldPresentation::applyReplayEvent(
         }
       }
     }
-    if (!suppressHudForLongNoteHead) {
-      const bool appliedHud = applyHud();
-      events_->onLanePressed(event.lane, recordedJudge,
-                             clock.visualTimeMicros);
-      return appliedHud;
-    }
-    if (sampleInputTiming) {
+    const bool appliedHud = !suppressHudForLongNoteHead && applyHud();
+    if (suppressHudForLongNoteHead && sampleInputTiming) {
       events_->onTimingSample(recordedJudge, clock);
     }
-    events_->onLanePressed(event.lane, recordedJudge, clock.visualTimeMicros);
-    return false;
+    if (pressed)
+      events_->onLanePressed(event.lane, recordedJudge, clock.visualTimeMicros);
+    else
+      events_->onLaneReleased(event.lane, clock.visualTimeMicros);
+    return appliedHud;
   }
   case ReplayEventAction::Release: {
-    lanePressed_[event.lane] = false;
-    clearHcnHoldingOnLane(event.lane);
+    const bool pressed = event.audioLanePressed.value_or(false);
+    lanePressed_[event.lane] = pressed;
+    if (!pressed) clearHcnHoldingOnLane(event.lane);
     if (const auto *note = replayNote(event);
         note != nullptr && isLongNote(*note) && event.judgement != None &&
         note->kind == ChartVisualNoteKind::LongTail) {
@@ -692,7 +692,7 @@ bool ReplayPlayfieldPresentation::applyReplayEvent(
       }
     }
     const bool appliedHud = applyHud();
-    events_->onLaneReleased(event.lane, clock.visualTimeMicros);
+    if (!pressed) events_->onLaneReleased(event.lane, clock.visualTimeMicros);
     return appliedHud;
   }
   case ReplayEventAction::Miss:

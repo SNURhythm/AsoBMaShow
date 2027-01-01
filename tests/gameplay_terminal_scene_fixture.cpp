@@ -534,7 +534,7 @@ public:
   bool practiceReplayEventAllowed(const ReplayEvent &) const { return true; }
   long long getVisualTimeMicros(long long time) const { return time; }
   void applyReplayEvent(const ReplayEvent &event, long long visualTimeMicros);
-  void applyReplayGauge(const ReplayEvent &event);
+  void applyReplayGauge(const ReplayEvent &event, bool synchronizeHistory = true);
   void buildReplayNoteLookup();
   bms_parser::Note *findReplayNote(const ReplayEvent &event) const;
   JudgeResult pressNote(bms_parser::Note *, long long, const JudgeResult *, long long, bool = true);
@@ -2960,6 +2960,149 @@ void testBackgroundSameTickFailureStopsScoring() {
   }
 }
 
+void testMaterializedWatchState(std::string_view test) {
+  const bool hazard = test == "hazard";
+  const bool mine = test == "mine";
+  const bool scratch = test == "scratch";
+  const bool hold = test == "hold";
+  const bool pms = test.starts_with("pms");
+  const bool tail = test == "pms-tail";
+  const bool normal = test == "pms-tap";
+  const auto ruleset = hazard || scratch ? GameplayRuleset::LR2 : GameplayRuleset::Beatoraja;
+  const auto gauge = hazard ? GaugeType::Hazard : GaugeType::Normal;
+  GamePlayScene scene;
+  auto &chart = *scene.chart;
+  auto &meta = chart.Meta;
+  meta.KeyMode = pms ? 9 : 7;
+  meta.PlayLength = 3'000'000;
+  meta.TotalLength = 4'000'000;
+  auto *measure = chart.Measures.front();
+  auto &lines = measure->TimeLines;
+  for (auto *line : lines) {
+    line->Notes.resize(pms ? 9 : 8);
+    line->InvisibleNotes.resize(pms ? 9 : 8);
+    line->LandmineNotes.resize(pms ? 9 : 8);
+  }
+  auto row = [&](long long t) {
+    auto *r = new bms_parser::TimeLine(pms ? 9 : 8, false);
+    r->Timing = t;
+    lines.push_back(r);
+    return r;
+  };
+  replay::ReplayChartDocument doc;
+  doc.timeBounds.completionSongTimeMicros = 8'000'000;
+  auto key = [&](int lane, long long t, bool down,
+                 replay::LogicalControlKind kind = replay::LogicalControlKind::Lane) {
+    doc.playback.input.push_back({.songTimeMicros = t, .control = {.kind = kind, .lane = lane},
+                                  .pressed = down});
+  };
+  constexpr long long inspect = 1'600'000;
+  int inspectLane = 1;
+  if (mine) {
+    row(1'000'000)->SetNote(1, new bms_parser::Note(2));
+    row(1'350'000)->SetLandmineNote(1, new bms_parser::LandmineNote(30));
+    meta.TotalLandmineNotes = 1;
+    ++meta.TotalNotes;
+    key(1, 1'000'000, true);
+    key(1, 1'500'000, false);
+  } else if (hazard) {
+    row(1'000'000)->SetNote(1, new bms_parser::Note(2));
+    row(1'150'000)->SetNote(0, new bms_parser::Note(3));
+    meta.TotalNotes += 2;
+    key(0, 1'000'000, true);
+    key(1, 1'000'000, true);
+  } else if (scratch) {
+    row(1'000'000)->SetNote(7, new bms_parser::Note(2));
+    row(1'250'000)->SetNote(7, new bms_parser::Note(3));
+    meta.TotalNotes += 2;
+    meta.TotalScratchNotes = 2;
+    inspectLane = 7;
+    key(-1, 1'000'000, true, replay::LogicalControlKind::ScratchClockwise);
+    key(-1, 1'250'000, true, replay::LogicalControlKind::ScratchCounterClockwise);
+    key(-1, 1'300'000, false, replay::LogicalControlKind::ScratchClockwise);
+    key(-1, 1'900'000, false, replay::LogicalControlKind::ScratchCounterClockwise);
+  } else {
+    if (normal) {
+      row(1'000'000)->SetNote(1, new bms_parser::Note(2));
+    } else {
+      const auto type = tail ? bms_parser::LongNoteType::ChargeNote : bms_parser::LongNoteType::LongNote;
+      auto *head = new bms_parser::LongNote(2, type);
+      auto *end = new bms_parser::LongNote(3, type);
+      head->Tail = end;
+      end->Head = head;
+      row(1'000'000)->SetNote(1, head);
+      row(1'500'000)->SetNote(1, end);
+      meta.TotalLongNotes = 1;
+      if (tail) ++meta.TotalNotes;
+    }
+    ++meta.TotalNotes;
+    if (pms && !tail) {
+      key(1, 850'000, true);
+      key(1, 860'000, false);
+    }
+    key(1, 1'000'000, true);
+    key(1, hold ? 1'900'000 : tail ? 1'250'000 : 1'500'000, false);
+  }
+  std::ranges::sort(lines, {}, &bms_parser::TimeLine::Timing);
+  scene.useProductionJudging = true;
+  scene.options.ruleset = ruleset;
+  scene.options.gaugeType = gauge;
+  scene.options.longNoteMode = 1;
+  scene.options.inputDeviceCategories = {InputDeviceCategory::Keyboard};
+  scene.rulesetPolicyBuild = gameplay::buildGameplayRulesetPolicy(meta,
+      {.ruleset = ruleset, .sourceRank = meta.Rank});
+  require(scene.rulesetPolicyBuild.built(), "policy");
+  auto &policy = *scene.rulesetPolicyBuild.policy;
+  scene.state = std::make_unique<RhythmState>(&chart, false, policy.gauge);
+  scene.state->configureGauge(gauge, GaugeAutoShiftMode::None);
+  scene.state->isPlaying = true;
+  const auto proof = captureScoreProvenanceAtPlayStart(scene.options, meta, policy);
+  std::string diagnostic;
+  const auto setup = replay::captureLocalReplaySetup(
+      {.chart = {meta.MD5, meta.SHA256, meta.KeyMode}, .longNoteMode = 1}, proof, diagnostic);
+  require(setup.has_value(), diagnostic);
+  doc.playback.setup = *setup;
+  require(replay::validateReplayPlayback(doc.playback, replay::ReplaySetupSource::LocalCapture,
+                                         doc.timeBounds).valid(), "valid input");
+  const auto zero = result_persistence::captureModernChartResult(
+      "123e4567-e89b-42d3-a456-426614174000", meta, *scene.state, proof, 1,
+      1'700'000'000'123LL, diagnostic);
+  require(zero.has_value(), diagnostic);
+  const auto derive = replay::ReplayPlaybackMaterializer::materializeForConsumers(doc, *zero, chart);
+  require(derive.judgedResult.has_value(), derive.diagnostic);
+  const auto replay = replay::ReplayPlaybackMaterializer::materializeForConsumers(
+      doc, *derive.judgedResult, chart);
+  require(replay.playable() && replay.matched(), replay.diagnostic);
+  scene.options.replayData = replay.replayData;
+  scene.buildReplayNoteLookup();
+  scene.lanePressed[inspectLane] = false;
+  auto &s = *scene.state;
+  const auto &r = *replay.judgedResult;
+  if (pms && !tail) {
+    scene.context.jukebox.time = 850'000;
+    scene.processReplayEvents(850'000);
+    require(!lines.front()->Notes[1]->IsPlayed && s.judgeCount[Bad] == 1,
+            "a recoverable PMS BAD scores once without consuming the tap or long head");
+  }
+  scene.context.jukebox.time = inspect;
+  scene.processReplayEvents(inspect);
+  if (hold || scratch)
+    require(scene.lanePressed.at(inspectLane), "logical release retains a physically held lane");
+  if (hazard)
+    require(s.isEnding && s.getScore() == 2 && s.stagePassedNotes == 2,
+            "a simultaneous LR2 hazard failure resolves after the entire input update");
+  scene.context.jukebox.time = 8'000'000;
+  scene.processReplayEvents(8'000'000);
+  if (hold || scratch)
+    require(!scene.lanePressed.at(inspectLane), "last physical lift releases the replay lane");
+  require(r.score.score == s.getScore() && r.score.bad == s.judgeCount[Bad] &&
+              replay.replayData->resultPassedNotes == s.stagePassedNotes,
+          "watch judgments and consumed identities match materialization");
+  require(r.adoptedGaugeHistory == s.gaugeHistoryFor(gauge) &&
+              replay.finalGaugeState->gaugeValues == s.gaugeValues,
+          "watch preserves every gauge value and the original samples");
+}
+
 void testBackgroundFailureLatchReplayAndHcnBoundaries() {
   for (const bool recordedAbort : {false, true}) {
     GamePlayScene watch;
@@ -3296,6 +3439,8 @@ int main(int argc, char **argv) {
     testBackgroundFailureLatchReplayAndHcnBoundaries();
     return 0;
   }
+  for (auto test : {"pms-head", "pms-tap", "pms-tail", "hold", "scratch", "mine", "hazard"})
+    testMaterializedWatchState(test);
   testBackgroundSameTickFailureStopsScoring();
   testBackgroundFailureLatchReplayAndHcnBoundaries();
   if (argc > 1 && std::string_view(argv[1]) == "background-final-failure") {

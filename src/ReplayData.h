@@ -52,6 +52,9 @@ struct ReplayEvent {
   // A scratch-key Release can leave the opposite direction held. Historical
   // judgement-only records lack this fact and retain their edge fallback.
   std::optional<bool> audioLanePressed;
+  // Runtime only. LR2 settles survival failure after processing every lane
+  // in the same judgment update, even if its first event depleted the gauge.
+  bool continuesJudgementUpdate = false;
 };
 
 namespace replay_note {

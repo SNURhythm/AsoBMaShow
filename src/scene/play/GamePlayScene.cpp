@@ -8909,29 +8909,36 @@ void GamePlayScene::applyReplayEvent(const ReplayEvent &event,
     }
     break;
   case ReplayEventAction::Press: {
+    const bool pressed = event.audioLanePressed.value_or(true);
     if (auto pressedIt = lanePressed.find(event.lane);
         pressedIt != lanePressed.end()) {
-      pressedIt->second = true;
+      pressedIt->second = pressed;
     }
     updateLaneStateText();
 
     if (auto *note = findReplayNote(event);
         note != nullptr && event.judgement != None) {
+      const auto previousSamples = state->gaugeHistory.size();
       pressNote(note, event.judgeTimeMicros, &recordedJudge,
                 event.songTimeMicros, false);
-      applyReplayGauge(event);
+      // A classic head starts a hold without committing a gauge judgment.
+      applyReplayGauge(event, state->gaugeHistory.size() != previousSamples);
     }
-    presentationEventFanout->onLanePressed(event.lane, recordedJudge,
-                                            visualTimeMicros);
+    if (pressed)
+      presentationEventFanout->onLanePressed(event.lane, recordedJudge, visualTimeMicros);
+    else
+      presentationEventFanout->onLaneReleased(event.lane, visualTimeMicros);
     break;
   }
   case ReplayEventAction::Release: {
+    const bool pressed = event.audioLanePressed.value_or(false);
     if (auto pressedIt = lanePressed.find(event.lane);
         pressedIt != lanePressed.end()) {
-      pressedIt->second = false;
+      pressedIt->second = pressed;
     }
     updateLaneStateText();
-    presentationEventFanout->onLaneReleased(event.lane, visualTimeMicros);
+    if (!pressed)
+      presentationEventFanout->onLaneReleased(event.lane, visualTimeMicros);
 
     if (auto *note = findReplayNote(event);
         note != nullptr && event.judgement != None) {
@@ -8957,6 +8964,8 @@ void GamePlayScene::applyReplayEvent(const ReplayEvent &event,
   }
   case ReplayEventAction::Mine:
     if (auto *note = findReplayNote(event); note != nullptr) {
+      if (auto *mine = dynamic_cast<bms_parser::LandmineNote *>(note))
+        state->applyGaugeDelta(-mine->Damage);
       note->IsPlayed = true;
       expireGimmickNote(note, event.judgeTimeMicros);
     }
@@ -8971,12 +8980,13 @@ void GamePlayScene::applyReplayEvent(const ReplayEvent &event,
     applyReplayGauge(event);
     break;
   }
-  if (event.action != ReplayEventAction::MultiBad) {
+  if (event.action != ReplayEventAction::MultiBad && !event.continuesJudgementUpdate) {
     (void)finishIfGaugeFailed();
   }
 }
 
-void GamePlayScene::applyReplayGauge(const ReplayEvent &event) {
+void GamePlayScene::applyReplayGauge(const ReplayEvent &event,
+                                     bool synchronizeHistory) {
   if (backgroundGaugeFailurePending || !isReplayPlayback() || state == nullptr) {
     return;
   }
@@ -8992,14 +9002,13 @@ void GamePlayScene::applyReplayGauge(const ReplayEvent &event) {
       state->gaugeSurvivalFailed[gaugeIndex] = true;
     }
   }
-  if (!state->gaugeHistory.empty()) {
-    state->gaugeHistory.back() = event.gauge;
-  }
-  auto &typedHistory = state->gaugeHistoryFor(event.gaugeType);
-  if (!typedHistory.empty()) {
-    typedHistory.back() = event.gauge;
-  } else {
-    typedHistory.push_back(event.gauge);
+  if (synchronizeHistory) {
+    if (!state->gaugeHistory.empty()) state->gaugeHistory.back() = event.gauge;
+    auto &typedHistory = state->gaugeHistoryFor(event.gaugeType);
+    if (!typedHistory.empty())
+      typedHistory.back() = event.gauge;
+    else
+      typedHistory.push_back(event.gauge);
   }
   updateSkinGameplayGraph(event.songTimeMicros);
   updateGaugeStatusText();
@@ -9217,7 +9226,12 @@ void GamePlayScene::onJudge(const JudgeResult &judgeResult,
     recordedReplay.provenance = attemptProvenance;
     analyticsReplay.provenance = attemptProvenance;
   }
+  std::optional<bool> replayVanishes;
+  if (isReplayPlayback() && judgeResult.judgement == Bad && rulesetPolicyBuild.built())
+    replayVanishes = rulesetPolicyBuild.policy->judge.rules().vanishBad;
   if (const auto *longNote = dynamic_cast<const bms_parser::LongNote *>(graphNote)) {
+    if (isReplayPlayback() && longNote->IsTail() && longNote->IsPlayed &&
+        judgeResult.isNotePlayed()) replayVanishes = true;
     if (laneInputController != nullptr &&
         ((longNote->IsTail() && longNote->IsPlayed) ||
          (longNote->Tail != nullptr && longNote->Tail->IsPlayed)))
@@ -9225,7 +9239,7 @@ void GamePlayScene::onJudge(const JudgeResult &judgeResult,
     updateQuickRetryHellCharge(longNote->IsTail() ? longNote->Head : longNote, clock.songTimeMicros);
   }
   const int previousCount = state->judgeCount[judgeResult.judgement];
-  state->commitJudge(judgeResult);
+  state->commitJudge(judgeResult, replayVanishes);
   recordSkinGameplayGraphJudge(graphNote, judgeResult, clock.songTimeMicros);
   const int judgementCount = previousCount + 1;
   presentationEventFanout->onLaneJudge(
@@ -9617,7 +9631,10 @@ JudgeResult GamePlayScene::pressNote(bms_parser::Note *note,
                 gameplay::judgeRoleFor(note, chart->Meta, options.longNoteMode),
                 note->Timeline->Timing, pressedTime);
   if (judgeResult.judgement != None) {
-    if (judgeResult.isNotePlayed()) {
+    const bool recoverableBad = isReplayPlayback() && judgeResult.judgement == Bad &&
+                                rulesetPolicyBuild.built() &&
+                                !rulesetPolicyBuild.policy->judge.rules().vanishBad;
+    if (judgeResult.isNotePlayed() && !recoverableBad) {
       if (note->IsLongNote()) {
         if (const auto &longNote = static_cast<bms_parser::LongNote *>(note);
             !longNote->IsTail()) {

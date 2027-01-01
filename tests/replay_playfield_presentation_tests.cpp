@@ -1814,11 +1814,19 @@ void testClassicLongHeadSuppressesJudgeHudAndBgaMissClock() {
   release.judgeTimeMicros = 2'000;
   release.combo = 1;
   release.score = 1;
+  release.audioLanePressed = true;
   expect(created.presentation->applyReplayEvent(release, clock, true),
          "classic LN completion still updates its score HUD");
   expect(created.presentation->scoreProjection().pendingClassicJudgements[Great] == 0,
          "Score minus removes deferred loss once the tail is scored");
   const auto completed = created.presentation->captureVisualStateForTesting({});
+  expect(completed.lanes.at(1).pressed,
+         "a completed hold keeps the lane pressed until the physical lift");
+  (void)created.presentation->applyReplayEvent(
+      {.action = ReplayEventAction::Release, .lane = 1},
+      {.songTimeMicros = 2'100, .visualTimeMicros = 2'100}, false);
+  expect(!created.presentation->captureVisualStateForTesting({}).lanes.at(1).pressed,
+         "a legacy release without physical evidence still lifts the lane");
   expect(completed.judgementIndicatorSampleCount == 1 && completed.combo == 1 &&
              completed.score == 1,
          "classic LN completion does not duplicate its head timing sample");

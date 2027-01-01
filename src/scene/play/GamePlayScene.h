@@ -297,7 +297,7 @@ private:
   void processReplayLaneCoverEvents(long long gameplayTimeMicros);
   void applyReplayEvent(const ReplayEvent &event, long long visualTimeMicros);
   void applyReplayLaneCoverEvent(const ReplayLaneCoverEvent &event);
-  void applyReplayGauge(const ReplayEvent &event);
+  void applyReplayGauge(const ReplayEvent &event, bool synchronizeHistory = true);
   bms_parser::Note *findReplayNote(const ReplayEvent &event) const;
   void resetHellChargeGaugeTracking(long long gameplayTimeMicros);
   void updateHellChargeGauge(long long gameplayTimeMicros);

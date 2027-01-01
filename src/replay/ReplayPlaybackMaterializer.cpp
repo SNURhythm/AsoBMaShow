@@ -299,6 +299,14 @@ ReplayPlaybackMaterializer::materializeForConsumers(
     std::size_t sequence;
   };
   std::vector<GameplayEdge> edges;
+  std::vector<bool> continuesJudgementUpdate;
+  const auto endLr2Update = [&] {
+    const auto count = simulation.replayEvents().size();
+    if (count > continuesJudgementUpdate.size()) {
+      continuesJudgementUpdate.resize(count, true);
+      continuesJudgementUpdate.back() = false;
+    }
+  };
   std::optional<std::int64_t> lastSimulatedTime;
   std::vector<std::pair<std::int64_t, gameplay::NoteId>> classicReleaseDeadlines;
   if (*selectedRuleset == GameplayRuleset::LR2) {
@@ -348,6 +356,7 @@ ReplayPlaybackMaterializer::materializeForConsumers(
             .songTimeMicros = deadline, .laneBeamTimeMicros = deadline};
         retainAudioUpdate(deadline, simulation.beginInputUpdate(physicalStates, context).transactions);
         retainAudioUpdate(deadline, simulation.finishInputUpdate(context).transactions);
+        endLr2Update();
         lastSimulatedTime = deadline;
       }
     }
@@ -449,6 +458,7 @@ ReplayPlaybackMaterializer::materializeForConsumers(
       }
     }
     retainAudioUpdate(currentSongTime, simulation.finishInputUpdate(context).transactions);
+    endLr2Update();
     lastSimulatedTime = currentSongTime;
     return !simulation.replayOverflowed() && !simulation.automaticResultOverflowed() &&
            !simulation.scoreState().gaugeHistoryOverflowed();
@@ -462,6 +472,7 @@ ReplayPlaybackMaterializer::materializeForConsumers(
           simulation.advanceTo(currentSongTime, currentSongTime).transactions);
     }
     acceptedReplayEventCount = simulation.replayEvents().size();
+    if (*selectedRuleset == GameplayRuleset::LR2) endLr2Update();
     if (document.timeBounds.aborted.value_or(false)) {
       simulation.setAutomaticResultSink([](auto) {});
       simulation.finalizeAbortedAttempt(document.timeBounds.completionSongTimeMicros);
@@ -593,7 +604,9 @@ ReplayPlaybackMaterializer::materializeForConsumers(
                              .score = event.score,
                              .releaseByBackspin = event.releaseByBackspin,
                              .releaseByHolding = event.releaseByHolding,
-                             .audioLanePressed = event.audioLanePressed});
+                             .audioLanePressed = event.audioLanePressed,
+                             .continuesJudgementUpdate = !continuesJudgementUpdate.empty() &&
+                                 continuesJudgementUpdate[replay.events.size()]});
   }
   replay.audioUpdates = std::move(audioUpdates);
   replay.touchSamples.reserve(document.playback.touchSamples.size());
