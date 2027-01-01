@@ -1093,6 +1093,36 @@ bool testConstantStopsAtFadeButRetainsLongTails() {
   return true;
 }
 
+bool testConstantTailAtFirstTraversalOvershoot() {
+  PlayfieldChartVisualModel model;
+  model.laneOrder = {0};
+  for (std::uint32_t row = 0; row <= 221; ++row) {
+    const auto beat = row * 0.005;
+    model.timelines.push_back({.id = row + 1, .timeMicros = row * 10'000LL,
+        .beat = beat, .scrollPosition = std::max(0.0, beat - 120 * 0.005),
+        .bpm = 120.0, .scrollRate = row < 120 ? 0.0 : 1.0,
+        .retainedForProjection = true, .authoredOrdinal = row, .retainedOrdinal = row});
+  }
+  model.notes = {{.id = 1, .timelineId = 132, .pairId = 2, .lane = 0,
+                  .kind = ChartVisualNoteKind::LongHead},
+                 {.id = 2, .timelineId = 222, .pairId = 1, .lane = 0,
+                  .kind = ChartVisualNoteKind::LongTail}};
+  PlayfieldProjection projection;
+  PlayfieldVisualState state;
+  state.clock.visualTimeMicros = 955'000;
+  PlayfieldProjectionRequest request{
+      .constantScroll = true, .constantDurationMilliseconds = 500,
+      .constantFadeInMilliseconds = -100, .buildBuiltInPlan = true,
+      .builtInTraversal = BuiltInRendererTraversal{.judgeY = 0, .upperBound = 100,
+          .rxhs = 200, .hispeed = 2, .startRetainedOrdinal = 82}};
+  const auto full = projection.project(model, state, request);
+  request.buildBuiltInPlan = false;
+  const auto skin = projection.project(model, state, request);
+  return full.longNotes.size() == 1 && skin.longNotes.size() == 1 &&
+         closeTo(full.longNotes.front().tailScrollDelta, 0.505) &&
+         full.longNotes.front().tailScrollDelta == skin.longNotes.front().tailScrollDelta;
+}
+
 bool testSkinTransitionsKeepSharedLaneOrderAndCursor() {
   PlayfieldChartVisualModel model;
   model.laneOrder = {1, 0};
@@ -1400,6 +1430,10 @@ int main() {
   }
   if (!testConstantStopsAtFadeButRetainsLongTails()) {
     std::cerr << "Constant must bound flat scroll work without clipping visible long tails\n";
+    return EXIT_FAILURE;
+  }
+  if (!testConstantTailAtFirstTraversalOvershoot()) {
+    std::cerr << "Constant must keep the incremental first overshoot for long tails\n";
     return EXIT_FAILURE;
   }
   if (!testSkinTransitionsKeepSharedLaneOrderAndCursor()) {

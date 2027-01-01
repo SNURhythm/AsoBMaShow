@@ -342,11 +342,27 @@ skin::SkinProjectedLineKind toSkinLineKind(ProjectedLineKind kind) {
 // scroll-position approximation.
 struct TimelinePositionWalk {
   std::size_t startIndex = 0;
-  bool stoppedAtConstant = false;
+  std::optional<double> constantContinuationY;
   std::vector<float> renderYs;
   std::unordered_map<ChartVisualId, std::size_t> renderIndexByTimelineId;
   std::uint32_t nextStartRetainedOrdinal = 0;
 };
+
+double futureTimelineY(const std::vector<const ChartVisualTimeline *> &rows,
+                       std::size_t index, const BuiltInRendererTraversal &traversal,
+                       long long timeMicros, double currentScrollPosition,
+                       double previousY) {
+  const auto *row = rows[index];
+  if (index == 0) {
+    return gameplay_scroll_geometry::initialFutureTimelineY(
+        row->scrollPosition, currentScrollPosition, traversal.rxhs, traversal.judgeY);
+  }
+  const auto *previous = rows[index - 1];
+  return gameplay_scroll_geometry::advanceFutureTimelineY(
+      previousY, row->beat - previous->beat, previous->scrollRate,
+      previous->timeMicros, previous->stopMicros, row->timeMicros,
+      timeMicros, traversal.rxhs);
+}
 
 TimelinePositionWalk walkTimelinePositions(
     const std::vector<const ChartVisualTimeline *> &retainedTimelines,
@@ -397,24 +413,14 @@ TimelinePositionWalk walkTimelinePositions(
     }
     if (future && request.constantScroll && !request.buildBuiltInPlan &&
         !constantOpacity(timeline->timeMicros, timeMicros, request)) {
-      result.stoppedAtConstant = true;
+      result.constantContinuationY = futureY;
       break;
     }
     float y = traversal->judgeY;
     if (future) {
-      if (index == 0U) {
-        y = gameplay_scroll_geometry::initialFutureTimelineY(
-            timeline->scrollPosition, currentScrollPosition, traversal->rxhs,
-            traversal->judgeY);
-        futureY = y;
-      } else {
-        const auto *previous = retainedTimelines[index - 1U];
-        futureY = gameplay_scroll_geometry::advanceFutureTimelineY(
-            futureY, timeline->beat - previous->beat, previous->scrollRate,
-            previous->timeMicros, previous->stopMicros, timeline->timeMicros,
-            timeMicros, traversal->rxhs);
-        y = static_cast<float>(futureY);
-      }
+      futureY = futureTimelineY(retainedTimelines, index, *traversal, timeMicros,
+                                currentScrollPosition, futureY);
+      y = static_cast<float>(futureY);
       futureTraversalStarted = true;
     } else {
       y = gameplay_scroll_geometry::renderY(
@@ -535,9 +541,15 @@ void PlayfieldProjection::rebuildIndex(const PlayfieldChartVisualModel &model) {
       continue;
     }
     if (timeline->retainedOrdinal != kNoRetainedTimelineOrdinal) {
-      if (!index_.retainedTimelines.empty() &&
-          timeline->scrollPosition < index_.retainedTimelines.back()->scrollPosition)
-        index_.nondecreasingScroll = false;
+      const auto index = index_.retainedTimelines.size();
+      if (index && index_.retainedTimelines.back()->scrollRate == 0.0) {
+        // The preceding rate controls travel into this row.
+        auto &runs = index_.flatScrollRuns;
+        if (!runs.empty() && runs.back().end == index)
+          ++runs.back().end;
+        else
+          runs.push_back({index, index + 1});
+      }
       index_.retainedTimelines.push_back(timeline);
     }
   }
@@ -737,7 +749,7 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
       };
   const auto positionedScrollDelta =
       [&timelinePositionWalk, &retainedTimelines, &request, &result,
-       nondecreasing = index_.nondecreasingScroll](
+       timeMicros, &runs = index_.flatScrollRuns](
           const ChartVisualTimeline &timeline) -> std::optional<double> {
     const double absoluteDelta =
         timeline.scrollPosition - result.currentScrollPosition;
@@ -747,27 +759,39 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
     const auto rendered =
         timelinePositionWalk.renderIndexByTimelineId.find(timeline.id);
     const auto &traversal = *request.builtInTraversal;
-    if (rendered == timelinePositionWalk.renderIndexByTimelineId.end()) {
+    float y;
+    if (rendered != timelinePositionWalk.renderIndexByTimelineId.end()) {
+      y = timelinePositionWalk.renderYs[rendered->second];
+    } else {
       if (timeline.retainedOrdinal < traversal.startRetainedOrdinal) return absoluteDelta;
-      if (!timelinePositionWalk.stoppedAtConstant ||
+      if (!timelinePositionWalk.constantContinuationY ||
           timeline.retainedOrdinal == kNoRetainedTimelineOrdinal) return std::nullopt;
-      // A visible long head can extend beyond Constant's fade. Resolve only
-      // its tail, preserving the ordinary walk's first upper-bound overshoot.
-      auto first = retainedTimelines.begin() + timelinePositionWalk.startIndex +
-                   timelinePositionWalk.renderYs.size();
-      const auto tail = std::lower_bound(first, retainedTimelines.end(), timeline.retainedOrdinal,
+      // A visible hold may end beyond Constant's fade. Resume the incremental
+      // walk so rounding at the first upper-bound overshoot stays identical.
+      // Skip entire SCROLL 0 runs without building invisible row descriptors.
+      const auto first = timelinePositionWalk.startIndex + timelinePositionWalk.renderYs.size();
+      const auto tail = std::lower_bound(retainedTimelines.begin() + first,
+          retainedTimelines.end(), timeline.retainedOrdinal,
           [](const auto *row, auto ordinal) { return row->retainedOrdinal < ordinal; });
       if (tail == retainedTimelines.end() || *tail != &timeline) return std::nullopt;
-      if (nondecreasing && first != tail && traversal.rxhs >= 0.0F) first = tail - 1;
-      for (; first != tail; ++first) {
-        const double y = traversal.judgeY +
-            ((*first)->scrollPosition - result.currentScrollPosition) * traversal.rxhs;
-        if (!gameplay_scroll_geometry::futureTimelineTraversalContinues(y, traversal.upperBound))
+      const auto target = static_cast<std::size_t>(tail - retainedTimelines.begin());
+      auto run = std::ranges::upper_bound(runs, first, {}, &CachedModelIndex::FlatScrollRun::end);
+      auto futureY = *timelinePositionWalk.constantContinuationY;
+      for (auto index = first; index <= target; ++index) {
+        if (run != runs.end() && index >= run->first &&
+            retainedTimelines[index - 1]->timeMicros > timeMicros) {
+          index = std::min(target, run->end - 1);
+        } else {
+          futureY = futureTimelineY(retainedTimelines, index, traversal, timeMicros,
+                                    result.currentScrollPosition, futureY);
+        }
+        if (run != runs.end() && index + 1 == run->end) ++run;
+        if (index < target && !gameplay_scroll_geometry::futureTimelineTraversalContinues(
+                                  futureY, traversal.upperBound))
           return std::nullopt;
       }
-      return absoluteDelta;
+      y = static_cast<float>(futureY);
     }
-    const float y = timelinePositionWalk.renderYs[rendered->second];
     if (!std::isfinite(y)) {
       return std::nullopt;
     }

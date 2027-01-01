@@ -291,7 +291,11 @@ private:
         notesByTimeline;
     std::vector<const ChartVisualTimeline *> orderedTimelines;
     std::vector<const ChartVisualTimeline *> retainedTimelines;
-    bool nondecreasingScroll = true;
+    struct FlatScrollRun {
+      std::size_t first;
+      std::size_t end;
+    };
+    std::vector<FlatScrollRun> flatScrollRuns;
     std::vector<const ChartVisualNote *> orderedNotes;
     struct LongHead {
       const ChartVisualNote *note;
