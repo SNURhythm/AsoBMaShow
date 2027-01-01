@@ -224,6 +224,11 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
                         f"{build_type.lower()}/app-{flavor}-{build_type.lower()}.apk",
                     ])
 
+    def test_gradle_configures_only_the_app_without_disabling_host_tests(self):
+        native = self.gradle.split("targets 'main'", 1)[1].split("signingConfigs", 1)[0]
+        self.assertIn("'-DASOBMASHOW_BUILD_TESTS=OFF'", native)
+        self.assertIn("if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)", self.cmake)
+
     def test_android_build_enables_lua_skin_runtime(self):
         self.assertIn(
             "'-DASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS=ON'",
