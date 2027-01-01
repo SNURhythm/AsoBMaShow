@@ -2164,11 +2164,21 @@ void GamePlayScene::startPracticeAttemptFromMenu() {
       options.practiceSession == nullptr) {
     return;
   }
-  const auto attempt = options.practiceSession->beginSkinMenuAttempt();
-  if (!attempt.has_value() ||
-      !preparePracticeAttemptFromMenu(*attempt, "practice")) {
+  const auto attempt = options.practiceSession->skinMenuAttemptPlan();
+  if (!attempt) return;
+  auto configuration = options.practiceSession->configuration();
+  configuration.gaugeType = attempt->gaugeType;
+  configuration.startingGaugePercent = attempt->startingGaugePercent;
+  configuration.gaugeAutoShift = options.gaugeAutoShift;
+  configuration.gaugeAutoShiftLowerBound = options.gaugeAutoShiftLowerBound;
+  if (practice::startsWithFailedGauge(configuration, *chart, options.ruleset,
+                                    attempt->gaugeProfile)) {
+    clearPracticeMenuInput();
+    practiceGaugeWarningUntilMicros = nowMicros() + 2'500'000;
     return;
   }
+  options.practiceSession->beginSkinMenuAttempt(*attempt);
+  if (!preparePracticeAttemptFromMenu(*attempt, "practice")) return;
   clearPracticeMenuInput();
   if (inputHandler != nullptr) inputHandler->cancelInputState();
   practiceMenuActive = false;
@@ -2418,7 +2428,9 @@ void GamePlayScene::updatePracticeMenuControls() {
   const auto safe = rendering::uiSafeAreaInsets();
   practiceMenuControls->setPositionNoLayout(safe.left + 24, safe.top + 24);
   const auto menu = options.practiceSession->skinMenuState();
-  if (menu.cursorPosition < menu.legacyItems.size()) {
+  if (nowMicros() < practiceGaugeWarningUntilMicros) {
+    practiceMenuSelectionText->setText(i18n::tr("practice.controls.raise_start_gauge.message"));
+  } else if (menu.cursorPosition < menu.legacyItems.size()) {
     practiceMenuSelectionText->setText(menu.legacyItems[menu.cursorPosition].text);
   }
 }

@@ -932,6 +932,17 @@ int defaultStartingGaugePercent(const Configuration &configuration,
   return static_cast<int>(state.currentGauge);
 }
 
+bool startsWithFailedGauge(const Configuration &configuration,
+                           const bms_parser::Chart &chart,
+                           GameplayRuleset ruleset, GaugeProfile profile) {
+  if (!configuration.startingGaugePercent) return false;
+  RhythmState state(&chart, false, ruleset, profile);
+  state.configureGauge(configuration.gaugeType, configuration.gaugeAutoShift,
+                       profile, configuration.gaugeAutoShiftLowerBound);
+  state.setStartingGaugePercent(*configuration.startingGaugePercent);
+  return state.activeGaugeFailed();
+}
+
 void RangeSelection::placeActiveMarker(long long timeMicros,
                                        long long chartEndMicros) {
   const long long clamped =

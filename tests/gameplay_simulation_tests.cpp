@@ -3594,6 +3594,29 @@ void testLr2ChargeAndHellChargeCommitHeadAndTailSeparately() {
   }
 }
 
+void testFailedPracticeGaugeStopsBeforeFirstNote() {
+  bms_parser::Chart chart;
+  chart.Meta.KeyMode = 7;
+  chart.Meta.TotalNotes = 1;
+  auto *measure = new bms_parser::Measure();
+  chart.Measures.push_back(measure);
+  addTimeline(*measure, 1'000'000)->SetNote(1, new bms_parser::Note(1));
+  const auto definition = gameplay::buildGameplayDefinition(chart, 1);
+  for (const auto mode : {GaugeAutoShiftMode::None, GaugeAutoShiftMode::Continue}) {
+    gameplay::GameplaySimulation simulation(definition, {
+        .judge = lr2Judge(),
+        .allowedNoteRange = gameplay::GameplayTimeRange{500'000, 2'000'000},
+        .attempt = {.initialGaugeType = GaugeType::Hard, .gaugeAutoShift = mode,
+                    .startingGaugePercent = 1}});
+    simulation.applyPressAt(1, 1, {.songTimeMicros = 1'000'000});
+    const bool stop = mode == GaugeAutoShiftMode::None;
+    require(simulation.snapshot().score == (stop ? 0 : 2) &&
+                (simulation.terminalReason() ==
+                 gameplay::GameplayTerminalReason::SurvivalGaugeFailed) == stop,
+            "bounded practice honors the initial gauge and explicit Continue mode");
+  }
+}
+
 void testPracticeSeekSkipsExcludedLanePrefix() {
   bms_parser::Chart chart;
   chart.Meta.KeyMode = 7;
@@ -4077,6 +4100,7 @@ int main(int argc, char **argv) {
   testLr2ScratchCandidatesUseScratchTimingEdges();
   testLr2ClassicBadReleaseReportsReleaseTiming();
   testLr2ChargeAndHellChargeCommitHeadAndTailSeparately();
+  testFailedPracticeGaugeStopsBeforeFirstNote();
   testPracticeSeekSkipsExcludedLanePrefix();
   testGaugeGraphUsesPreJudgementSamplesAcrossSeek();
   testLr2AutoplayStartsAndDelayedUpdates();

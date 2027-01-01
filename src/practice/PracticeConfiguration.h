@@ -257,6 +257,9 @@ defaultCountInBeatsForChart(int effectiveBeatsPerMeasure) noexcept;
 [[nodiscard]] int defaultStartingGaugePercent(
     const Configuration &configuration,
     GaugeProfile gaugeProfile = GaugeProfile::Standard);
+[[nodiscard]] bool startsWithFailedGauge(
+    const Configuration &configuration, const bms_parser::Chart &chart,
+    GameplayRuleset ruleset, GaugeProfile profile = GaugeProfile::Standard);
 SanitizedConfiguration sanitize(Configuration value, long long chartEndMicros,
                                 int startingGaugeMaximumPercent = 120);
 [[nodiscard]] std::optional<std::string>

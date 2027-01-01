@@ -36,6 +36,29 @@ void testPlaybackRateConversions() {
          "unknown playback modes are invalid");
 }
 
+void testStartingGaugeValidationPreservesPresets() {
+  bms_parser::Chart chart;
+  chart.Meta.KeyMode = 7;
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    for (const int percent : {0, 1, 2}) {
+      practice::Configuration config{.gaugeType = GaugeType::Hard,
+                                     .startingGaugePercent = percent};
+      const auto preset = config;
+      expect(practice::startsWithFailedGauge(config, chart, ruleset) ==
+                 (percent == 0 || (ruleset == GameplayRuleset::LR2 && percent == 1)),
+             "practice applies the selected survival threshold");
+      expect(config == preset, "validation preserves the saved start gauge");
+      config.gaugeAutoShift = GaugeAutoShiftMode::Continue;
+      expect(!practice::startsWithFailedGauge(config, chart, ruleset),
+             "Continue at zero is an explicit playable choice");
+      config.gaugeAutoShift = GaugeAutoShiftMode::None;
+      config.gaugeType = GaugeType::Normal;
+      expect(!practice::startsWithFailedGauge(config, chart, ruleset),
+             "a groove gauge may start empty");
+    }
+  }
+}
+
 void testFreshCountInUsesChartMeasureSize() {
   expect(practice::defaultCountInBeatsForChart(3) == 3,
          "fresh 3/4 practice defaults to three count-in beats");
@@ -967,6 +990,7 @@ void testPlayabilityIssuesExplainBlockingConfiguration() {
 
 int main() {
   testPlaybackRateConversions();
+  testStartingGaugeValidationPreservesPresets();
   testFreshCountInUsesChartMeasureSize();
   testSkinMenuInitialJudgeRankUsesPinnedBmsRuleConversion();
   testFiveKeyPracticeUsesTheNormalRandomOptionDomain();

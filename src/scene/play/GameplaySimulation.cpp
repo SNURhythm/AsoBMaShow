@@ -164,6 +164,12 @@ GameplaySimulation::GameplaySimulation(const GameplayDefinition &definition,
       config_.allowedNoteRange->startMicros > 0) {
     initializeAt(config_.allowedNoteRange->startMicros);
   }
+  if (config_.allowedNoteRange &&
+      config_.allowedNoteRange->endMicros != std::numeric_limits<std::int64_t>::max() &&
+      scoreState_.activeGaugeFailed()) {
+    latchTerminal(GameplayTerminalReason::SurvivalGaugeFailed,
+                  config_.allowedNoteRange->startMicros);
+  }
 }
 
 std::int64_t GameplaySimulation::inputTime(

@@ -459,6 +459,7 @@ private:
   std::optional<int> originalPracticeTotalNotes;
   practice::SkinMenuInputController practiceMenuInput;
   bool practiceMenuStartRequested = false;
+  long long practiceGaugeWarningUntilMicros = 0;
   long long practiceMenuStartBlockedUntilMicros = 0;
   long long practiceMenuPresentationStartMicros = 0;
   std::unique_ptr<gameplay::PracticeMenuTouchInput> practiceMenuTouchInput;

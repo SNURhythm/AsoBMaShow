@@ -299,6 +299,7 @@ public:
   void clearPracticeMenuInput();
   void updatePracticeMenuControls() {}
   bool practiceMenuStartRequested = false;
+  long long practiceGaugeWarningUntilMicros = 0;
   long long practiceMenuStartBlockedUntilMicros = 0;
   bool touchVisualizerLoaded = false;
   bool recordedAttemptCompleted = false;
@@ -781,6 +782,27 @@ void testPracticeMenuPauseClearsStartHold() {
   scene.update(0);
   require(scene.practiceMenuActive && scene.resets == 0,
           "closing setup pause cannot start a held section");
+}
+
+void testPracticeMenuKeepsFailedGaugeEditable() {
+  GamePlayScene scene;
+  scene.options.practiceSession = std::make_shared<practice::Session>(
+      practice::Configuration{.endMicros = 10'000'000,
+                              .gaugeType = GaugeType::Hard,
+                              .startingGaugePercent = 0});
+  scene.options.practiceSession->configureSkinMenu(
+      {.lastTimelineMicros = 10'000'000, .keyMode = 7});
+  scene.practiceMenuActive = true;
+  scene.startPracticeAttemptFromMenu();
+  require(scene.practiceMenuActive && scene.practiceMenuPreparations == 0 &&
+              scene.practiceGaugeWarningUntilMicros > scene.clock &&
+              !scene.options.practiceSession->hasActivatedSkinMenuAttempt() &&
+              scene.options.practiceSession->configuration().startingGaugePercent == 0,
+          "failed starting gauge stays editable without activating or rewriting the preset");
+  scene.options.gaugeAutoShift = GaugeAutoShiftMode::Continue;
+  scene.startPracticeAttemptFromMenu();
+  require(!scene.practiceMenuActive && scene.practiceMenuPreparations == 1,
+          "explicit Continue allows the same start gauge");
 }
 
 void testPracticeFirstKeyWaitsOnlyForStartSelectCooldown() {
@@ -3391,6 +3413,7 @@ int main(int argc, char **argv) {
   }
   std::cout << "COR01 actual scene practice tests passed\n";
   testPracticeMenuPauseClearsStartHold();
+  testPracticeMenuKeepsFailedGaugeEditable();
   testPracticeFirstKeyWaitsOnlyForStartSelectCooldown();
   testRestartStartsPracticeMenuAttempt();
   testQueuedAbortLifetime();

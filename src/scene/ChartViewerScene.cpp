@@ -4631,6 +4631,12 @@ void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
   }
   const practice::Configuration launchConfiguration =
       sanitized.configuration;
+  if (practice::startsWithFailedGauge(launchConfiguration, *chart, practiceRuleset)) {
+    const auto message = i18n::tr("practice.controls.failed_start_gauge.message");
+    if (statusText != nullptr) statusText->setText(message);
+    if (practicePanel != nullptr) practicePanel->setPresetMessage(message, true);
+    return;
+  }
   const long long selectedTime = launchConfiguration.startMicros;
   const auto chartRandomSeed = chart->Meta.RandomSeed;
   const auto chartRandomPrng = chart->Meta.RandomPrng;
