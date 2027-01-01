@@ -24,6 +24,9 @@ bool SettingsCacheMaintenance::start(Operation operation) {
     completion_.reset();
   }
 
+  // Cleanup supersedes the current usage snapshot. Stop callbacks may run
+  // synchronously, so signal the obsolete measurement outside the state lock.
+  if (cleanup) measureThread_.request_stop();
   auto &thread = cleanup ? cleanupThread_ : measureThread_;
   if (thread.joinable()) {
     thread.join();

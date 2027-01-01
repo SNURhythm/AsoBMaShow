@@ -89,7 +89,9 @@ void testOverlapRejectsDuplicatesAndDiscardsLateMeasurement() {
   Maintenance jobs([&](auto &result, auto &error) {
     cleanup.block(); return fixture.cleanup()(result, error);
   }, [&](auto &result, auto &error, const auto &token) {
-    measure.block(); return fixture.measure()(result, error, token);
+    measure.block();
+    assert(token.stop_requested());
+    return fixture.measure()(result, error, token);
   });
   assert(jobs.startMeasure());
   measure.wait();
