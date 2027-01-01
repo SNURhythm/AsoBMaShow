@@ -114,7 +114,30 @@ void workerStartFailureRetainsReview() {
   failedStartAllocation = static_cast<std::size_t>(-1);
 }
 void startupRecoveryKeepsPresentationAlive() {
+  unsigned cleanFrames = 0;
+  require(RunStorageRecoveryPresentation([](auto notify) {
+    notify(StorageRecoveryProgress{});
+    notify(StorageRecoveryProgress{.phase = StorageRecoveryPhase::Files});
+    return true;
+  }, [&](const auto &) { ++cleanFrames; }) && cleanFrames == 0,
+          "a quick journal check should not draw a recovery screen");
+  std::binary_semaphore checkShown{0};
+  std::string firstTitle;
+  unsigned pumps = 0;
+  require(RunStorageRecoveryPresentation([&](auto notify) {
+    notify(StorageRecoveryProgress{.phase = StorageRecoveryPhase::Files});
+    return checkShown.try_acquire_for(std::chrono::seconds(2));
+  }, [&](const auto &progress) {
+    if (firstTitle.empty()) {
+      firstTitle = StorageRecoveryTitle(progress);
+      checkShown.release();
+    }
+  }, [&] { ++pumps; }) && firstTitle == "Checking storage" && pumps > 0,
+          "long folder checks stay responsive and do not imply interruption");
+  require(HasInterruptedOperation({.phase = StorageRecoveryPhase::Files, .currentPath = "journal"}),
+          "a confirmed file journal is distinguished from the initial scan");
   const auto owner = std::this_thread::get_id();
+  firstTitle.clear();
   std::atomic_bool entered = false, completed = false;
   std::binary_semaphore phasePresented{0};
   bool firstFrameBeforeWork = false, onOwner = true, released = false;
@@ -135,7 +158,10 @@ void startupRecoveryKeepsPresentationAlive() {
     completed = true;
     return true;
   }, [&](const StorageRecoveryProgress &progress) {
-    if (++frames == 1) firstFrameBeforeWork = !entered;
+    if (++frames == 1) {
+      firstFrameBeforeWork = !entered;
+      firstTitle = StorageRecoveryTitle(progress);
+    }
     onOwner &= std::this_thread::get_id() == owner;
     if (!released && progress.phase == StorageRecoveryPhase::FinalizingArchive &&
         progress.completedOperations == 19999 && progress.archiveBytesDone == 123456) {
@@ -144,8 +170,9 @@ void startupRecoveryKeepsPresentationAlive() {
     }
     throw std::runtime_error("unavailable progress display");
   });
-  require(recovered && completed && firstFrameBeforeWork && onOwner && released && frames > 1,
-      "startup displays first, preserves renderer ownership, ignores display errors and joins recovery");
+  require(recovered && completed && !firstFrameBeforeWork && onOwner && released && frames >= 1 &&
+          firstTitle == "Recovering interrupted storage operation",
+      "startup checks first, preserves renderer ownership, ignores display errors and joins recovery");
   require(!RunStorageRecoveryPresentation([](auto) { return false; }, [](const auto &) {}),
       "failed recovery never becomes successful through its presentation loop");
   bool propagated = false;

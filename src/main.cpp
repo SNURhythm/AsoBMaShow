@@ -2179,6 +2179,7 @@ static void runReadyApplication(ApplicationContext &context) {
 
 static std::string storageRecoveryMessage(const storage_management::StorageRecoveryProgress &progress) {
   using Phase = storage_management::StorageRecoveryPhase;
+  if (!storage_management::HasInterruptedOperation(progress)) return "Checking registered folders…";
   std::string message;
   switch (progress.phase) {
   case Phase::CheckingFolders: message = "Checking registered folders…"; break;
@@ -2202,7 +2203,7 @@ class StartupRecoveryScreen {
   std::unique_ptr<TextView> title, detail, spinner;
   std::chrono::steady_clock::time_point nextTextUpdate{};
   storage_management::StorageRecoveryPhase lastPhase = storage_management::StorageRecoveryPhase::CheckingFolders;
-  bool failed = false;
+  bool failed = false, interrupted = false;
 public:
   ~StartupRecoveryScreen() {
     // The normal runtime establishes its own view configuration after recovery.
@@ -2248,7 +2249,6 @@ public:
         title = std::make_unique<TextView>(app_theme::boldFont, 30);
         detail = std::make_unique<TextView>(app_theme::font, 22);
         spinner = std::make_unique<TextView>(app_theme::font, 34);
-        title->setText("Recovering interrupted storage operation");
         for (auto *text : {title.get(), detail.get(), spinner.get()}) {
           text->setColor({240, 242, 247, 255}); text->setAlign(TextView::CENTER);
           text->setVAlign(TextView::MIDDLE); text->setWrap(true);
@@ -2256,7 +2256,10 @@ public:
         }
       }
       const auto now = std::chrono::steady_clock::now();
-      if (now >= nextTextUpdate || progress.phase != lastPhase) {
+      const bool recovering = storage_management::HasInterruptedOperation(progress);
+      if (now >= nextTextUpdate || progress.phase != lastPhase || interrupted != recovering) {
+        interrupted = recovering;
+        title->setText(storage_management::StorageRecoveryTitle(progress));
         detail->setText(storageRecoveryMessage(progress));
         nextTextUpdate = now + std::chrono::milliseconds(200);
         lastPhase = progress.phase;
@@ -2321,31 +2324,43 @@ static bool recoverStorageWithProgress(ApplicationContext &context) {
   try { platform::setApplicationInputSuppressed(true); }
   catch (...) { SDL_Log("Could not suppress input during storage recovery"); }
 #if TARGET_OS_IPHONE
-  // The existing application host keeps UIKit pumping independently of this
-  // worker, including while recovery is inside a long filesystem operation.
-  const auto presentationCleanup = makeScopeExit([] {
+  const auto showCheckAfter = std::chrono::steady_clock::now() + storage_management::storageCheckDelay;
+  std::optional<bool> showingRecovery;
+  const auto presentationCleanup = makeScopeExit([&] {
+    if (!showingRecovery.has_value()) return;
     try { RunIOSMainThread([] { HideIOSStorageRecoveryProgress(); }); }
     catch (...) { SDL_Log("Could not dismiss storage recovery progress"); }
   });
-  try { RunIOSMainThread([] { ShowIOSStorageRecoveryProgress(); }); }
-  catch (...) { SDL_Log("Could not show storage recovery progress"); }
+  storage_management::StorageRecoveryProgress latest;
   auto nextUpdate = std::chrono::steady_clock::time_point{};
-  auto lastPhase = storage_management::StorageRecoveryPhase::CheckingFolders;
-  return storage_management::InitializeStorageServices(context, [&](const auto &progress) {
+  auto lastPhase = latest.phase;
+  const auto refresh = [&] {
     const auto now = std::chrono::steady_clock::now();
-    if (now < nextUpdate && progress.phase == lastPhase) return;
+    const bool recovering = storage_management::HasInterruptedOperation(latest);
+    if (!recovering && now < showCheckAfter) return;
+    if (now < nextUpdate && latest.phase == lastPhase && showingRecovery == recovering) return;
     nextUpdate = now + std::chrono::milliseconds(200);
-    lastPhase = progress.phase;
-    const auto message = storageRecoveryMessage(progress);
-    // Synchronous worker -> main dispatch leaves no backlog of queued progress
-    // blocks, and the throttle also bounds updates across thousands of files.
-    RunIOSMainThread([&] { SetIOSStorageRecoveryProgress(message); });
-  }, pumpEvents);
+    lastPhase = latest.phase;
+    const auto message = storageRecoveryMessage(latest);
+    RunIOSMainThread([&] {
+      if (showingRecovery != recovering)
+        ShowIOSStorageRecoveryProgress(storage_management::StorageRecoveryTitle(latest));
+      SetIOSStorageRecoveryProgress(message);
+    });
+    showingRecovery = recovering;
+  };
+  return storage_management::InitializeStorageServices(context, [&](const auto &progress) {
+    latest = progress;
+    refresh();
+  }, [&] {
+    pumpEvents();
+    try { refresh(); } catch (...) { SDL_Log("Could not show storage recovery progress"); }
+  });
 #else
   StartupRecoveryScreen screen;
   return storage_management::RunStorageRecoveryPresentation(
       [&](auto notify) { return storage_management::InitializeStorageServices(context, std::move(notify)); },
-      [&](const auto &progress) { pumpEvents(); screen.present(progress); });
+      [&](const auto &progress) { screen.present(progress); }, pumpEvents);
 #endif
 }
 

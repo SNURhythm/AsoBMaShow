@@ -21,7 +21,7 @@ void SetIOSReplayExportProgress(double fraction, const std::string &message);
 void HideIOSReplayExportProgress();
 
 // UIKit main thread only. Recovery has no user cancellation path.
-void ShowIOSStorageRecoveryProgress();
+void ShowIOSStorageRecoveryProgress(const std::string &titleText);
 void SetIOSStorageRecoveryProgress(const std::string &message);
 void HideIOSStorageRecoveryProgress();
 

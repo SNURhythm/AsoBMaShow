@@ -5669,7 +5669,7 @@ UILabel *replayExportLabel = nil;
 UIProgressView *replayExportProgress = nil;
 }
 
-void ShowIOSStorageRecoveryProgress() {
+void ShowIOSStorageRecoveryProgress(const std::string &titleText) {
   HideIOSStorageRecoveryProgress();
   UIWindow *window = FindActiveWindow();
   if (window == nil) return;
@@ -5683,7 +5683,7 @@ void ShowIOSStorageRecoveryProgress() {
   stack.spacing = 20;
   stack.translatesAutoresizingMaskIntoConstraints = NO;
   UILabel *title = [[UILabel alloc] init];
-  title.text = @"Recovering interrupted storage operation";
+  title.text = NSStringFromUtf8(titleText);
   title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
   title.adjustsFontForContentSizeCategory = YES;
   title.textColor = UIColor.whiteColor;
