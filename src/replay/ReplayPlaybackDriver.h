@@ -15,7 +15,7 @@ namespace replay {
 
 inline constexpr std::size_t kDefaultReplayPlaybackEventBudget =
     kReplayLimits.maxInputTransitions + kReplayLimits.maxTouchSamples +
-    kReplayLimits.maxLaneCoverEvents;
+    kReplayLimits.maxLaneCoverEvents + kReplayLimits.maxJudgementUpdates;
 
 struct ReplayPlaybackSink {
   std::function<bool(const InputTransition &, std::string &)> input;

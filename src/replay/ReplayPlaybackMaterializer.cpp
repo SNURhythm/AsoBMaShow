@@ -174,6 +174,18 @@ ReplayPlaybackMaterializer::materializeForConsumers(
     return {.state = ReplayPlaybackMaterializationState::JudgingFailed,
             .diagnostic = "Replay gameplay policy is unavailable."};
   }
+  const auto &timeline = document.playback.judgementTimeline;
+  const bool timedLr2 = timeline && *selectedRuleset == GameplayRuleset::LR2;
+  const auto updateCount = timeline ? timeline->lr2Updates.size() : 0;
+  if (updateCount > eventBudget) {
+    return {.state = ReplayPlaybackMaterializationState::WorkLimitExceeded,
+            .diagnostic = "Replay clock exceeded its work limit."};
+  }
+  if (timeline && !validateReplayPlayback(document.playback,
+          ReplaySetupSource::AsoExtension, document.timeBounds).valid()) {
+    return {.state = ReplayPlaybackMaterializationState::InvalidReplay,
+            .diagnostic = "Replay judgment timing is invalid."};
+  }
   const bool historicalRules = isObsoleteRulesetDescriptor(setup.ruleset);
   const GaugeProfile gaugeProfile =
       carry.courseGaugeProfile.value_or(setup.gaugeProfile);
@@ -309,7 +321,7 @@ ReplayPlaybackMaterializer::materializeForConsumers(
   };
   std::optional<std::int64_t> lastSimulatedTime;
   std::vector<std::pair<std::int64_t, gameplay::NoteId>> classicReleaseDeadlines;
-  if (*selectedRuleset == GameplayRuleset::LR2) {
+  if (!timedLr2 && *selectedRuleset == GameplayRuleset::LR2) {
     for (const auto id : definition.chronologicalNotes()) {
       const auto &note = definition.note(id);
       if (note.kind == gameplay::NoteKind::LongTail &&
@@ -374,10 +386,22 @@ ReplayPlaybackMaterializer::materializeForConsumers(
     }
     return true;
   };
-  judge.applyInputBatch = [&](std::span<const InputTransition> transitions,
-                              std::string &diagnostic) {
+  const auto applyInputBatch = [&](std::span<const InputTransition> transitions,
+                                   std::string &diagnostic) {
     edges.clear();
-    if (!adapter.applyBatch(transitions, currentSongTime, diagnostic)) return false;
+    if (timedLr2) {
+      // An update can contain several raw timestamps after delay compensation.
+      // Ownership was validated in raw order. Reconstruct the worker's sample.
+      for (std::size_t index = 0; index < transitions.size(); ++index) {
+        const auto &edge = transitions[index];
+        if (edge.control.kind != LogicalControlKind::Lane) continue;
+        const auto lane = physicalChartLaneForLogicalControl(setup.chart.keyMode, edge.control);
+        if (!lane) return false;
+        edges.push_back({*lane, 0, edge.pressed, false, edge.control, index});
+      }
+    } else if (!adapter.applyBatch(transitions, currentSongTime, diagnostic)) {
+      return false;
+    }
     if (*selectedRuleset == GameplayRuleset::LR2) {
       using PhysicalKey = std::tuple<int, int, int>;
       const auto physicalKey = [](const LogicalControl &control) {
@@ -404,6 +428,23 @@ ReplayPlaybackMaterializer::materializeForConsumers(
         scratchHeldKeys[*lane][direction] = transition.pressed;
         edges.push_back({*lane, 0, transition.pressed, false, transition.control, index});
       }
+    }
+    if (timedLr2 && edges.empty()) return true; // Commands do not advance judgment.
+    if (timeline && timeline->activationSongTimeMicros &&
+        transitions.front().songTimeMicros < *timeline->activationSongTimeMicros) {
+      const gameplay::GameplayInputContext context{
+          .songTimeMicros = currentSongTime, .laneBeamTimeMicros = currentSongTime};
+      for (const auto &edge : edges) {
+        if (timedLr2 && isDirectionalScratchControl(edge.control.kind)) {
+          const bool clockwise = edge.control.kind == LogicalControlKind::ScratchClockwise;
+          simulation.applyScratchKeyForPreparation(edge.lane, clockwise, edge.pressed, context);
+        } else if (edge.pressed) {
+          simulation.pressLaneForPreparation(edge.lane, edge.lane, context);
+        } else {
+          simulation.releaseLaneForPreparation(edge.lane, context);
+        }
+      }
+      return !simulation.replayOverflowed();
     }
     if (*selectedRuleset == GameplayRuleset::Beatoraja) {
       retainAudioUpdate(currentSongTime,
@@ -447,6 +488,11 @@ ReplayPlaybackMaterializer::materializeForConsumers(
     for (const auto &edge : edges) {
       auto edgeContext = context;
       edgeContext.inputDelayMicros = edge.delayMicros;
+      if (timedLr2) {
+        edgeContext.songTimeMicros = transitions[edge.sequence].songTimeMicros;
+        edgeContext.inputDelayMicros =
+            chart_timing::subtract(edgeContext.songTimeMicros, currentSongTime);
+      }
       if (isDirectionalScratchControl(edge.control.kind)) {
         const bool clockwise = edge.control.kind == LogicalControlKind::ScratchClockwise;
         if (edge.pressed) simulation.pressScratchKey(edge.lane, clockwise, edgeContext);
@@ -463,13 +509,47 @@ ReplayPlaybackMaterializer::materializeForConsumers(
     return !simulation.replayOverflowed() && !simulation.automaticResultOverflowed() &&
            !simulation.scoreState().gaugeHistoryOverflowed();
   };
+  judge.applyInputBatch = [&](std::span<const InputTransition> transitions,
+                              std::string &diagnostic) {
+    return timedLr2 || applyInputBatch(transitions, diagnostic);
+  };
+  const auto runRecordedUpdates = [&](std::string &diagnostic) {
+    // The BRD raw stream stays sorted by song time for every consumer. Only
+    // judgment restores worker order (including distinct equal-time updates).
+    std::span<const InputTransition> pending = document.playback.input;
+    std::vector<InputTransition> ordered;
+    if (!std::ranges::is_sorted(pending, {}, &InputTransition::lr2UpdateIndex)) {
+      ordered = document.playback.input;
+      std::ranges::stable_sort(ordered, {}, &InputTransition::lr2UpdateIndex);
+      pending = ordered;
+    }
+    for (std::size_t index = 0; index < updateCount; ++index) {
+      if (!judge.advanceTo(timeline->lr2Updates[index], diagnostic)) return false;
+      std::size_t count = 0;
+      while (count < pending.size() && pending[count].lr2UpdateIndex == index + 1) ++count;
+      if (count == 0) {
+        retainAudioUpdate(currentSongTime,
+            simulation.advanceTo(currentSongTime, currentSongTime).transactions);
+        endLr2Update();
+      } else {
+        if (!applyInputBatch(pending.first(count), diagnostic)) return false;
+        pending = pending.subspan(count);
+      }
+    }
+    return pending.empty();
+  };
   std::size_t acceptedReplayEventCount = 0;
   judge.finish = [&](std::string &diagnostic)
       -> std::optional<result_persistence::ModernChartResult> {
-    completeClassicReleasesBefore(currentSongTime, {});
-    if (!lastSimulatedTime || *lastSimulatedTime != currentSongTime) {
-      retainAudioUpdate(currentSongTime,
-          simulation.advanceTo(currentSongTime, currentSongTime).transactions);
+    if (timedLr2) {
+      if (!runRecordedUpdates(diagnostic)) return std::nullopt;
+    } else if (!timeline || !timeline->activationSongTimeMicros ||
+               currentSongTime >= *timeline->activationSongTimeMicros) {
+      completeClassicReleasesBefore(currentSongTime, {});
+      if (!lastSimulatedTime || *lastSimulatedTime != currentSongTime) {
+        retainAudioUpdate(currentSongTime,
+            simulation.advanceTo(currentSongTime, currentSongTime).transactions);
+      }
     }
     acceptedReplayEventCount = simulation.replayEvents().size();
     if (*selectedRuleset == GameplayRuleset::LR2) endLr2Update();
@@ -519,7 +599,7 @@ ReplayPlaybackMaterializer::materializeForConsumers(
     return judged;
   };
 
-  auto outcome = materialize(document, savedResult, judge, eventBudget);
+  auto outcome = materialize(document, savedResult, judge, eventBudget - updateCount);
   if (simulation.replayOverflowed() || simulation.automaticResultOverflowed() ||
       simulation.scoreState().gaugeHistoryOverflowed()) {
     outcome.state = ReplayPlaybackMaterializationState::WorkLimitExceeded;

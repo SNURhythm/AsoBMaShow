@@ -1172,6 +1172,147 @@ void testClassicReplayCompletionPreservesOtherLaneMineInput() {
   }
 }
 
+void testRecordedJudgementUpdates() {
+  using namespace bms_parser;
+  using namespace gameplay;
+  enum class Case { HeldMine, IdleMine, HellCharge, Miss, Guide, BeatorajaGuide };
+  for (const auto test : {Case::HeldMine, Case::IdleMine, Case::HellCharge,
+                          Case::Miss, Case::Guide, Case::BeatorajaGuide}) {
+    const bool guide = test == Case::Guide || test == Case::BeatorajaGuide;
+    const bool hcn = test == Case::HellCharge;
+    const bool earlyPress = test == Case::HeldMine || hcn;
+    const auto ruleset = test == Case::BeatorajaGuide ? GameplayRuleset::Beatoraja
+                                                    : GameplayRuleset::LR2;
+    auto chart = oneNoteChart();
+    auto &meta = chart.Meta;
+    meta.LnMode = hcn ? 3 : 1;
+    meta.TotalNotes = hcn || test == Case::Miss ? 2 : 1;
+    meta.Total = hcn ? 40.0 : test == Case::Miss ? 200.0 : 70.0;
+    auto &rows = chart.Measures.front()->TimeLines;
+    auto *first = rows.front();
+    first->Timing = guide ? 0 : 1'000'000;
+    auto *middle = new TimeLine(8, false);
+    middle->Timing = 1'500'000;
+    rows.push_back(middle);
+    auto *last = new TimeLine(8, false);
+    last->Timing = 2'000'000;
+    rows.push_back(last);
+    if (hcn) {
+      delete first->Notes[0];
+      auto *head = new LongNote(1, LongNoteType::HellChargeNote);
+      auto *tail = new LongNote(2, LongNoteType::HellChargeNote);
+      head->Tail = tail;
+      tail->Head = head;
+      first->SetNote(0, head);
+      last->SetNote(0, tail);
+    } else if (!guide) {
+      if (!earlyPress) {
+        delete first->Notes[0];
+        first->Notes[0] = nullptr;
+        last->SetNote(0, new Note(2));
+      }
+      if (test == Case::Miss) first->SetNote(1, new Note(1));
+      else middle->SetLandmineNote(0, new LandmineNote(30.0F));
+    }
+    const auto policy = buildGameplayRulesetPolicy(meta, {.ruleset = ruleset});
+    expect(policy.built(), "recorded clock fixture has a valid live policy");
+    if (!policy.built()) continue;
+    ScoreProvenanceBuildInput proof;
+    proof.chartMeta = meta;
+    proof.longNoteMode = meta.LnMode;
+    proof.ruleset = RulesetDescriptor::For(ruleset);
+    proof.sourceJudgeRank = meta.Rank;
+    proof.effectiveJudgeContexts = policy.policy->judge.rules().contexts;
+    proof.candidateSelection = policy.policy->judge.rules().candidateSelection;
+    proof.totalNotes = meta.TotalNotes;
+    proof.authoredGaugeTotal = meta.Total;
+    proof.effectiveGaugeTotal = policy.policy->gauge.effectiveTotal;
+    proof.inputDevices = {InputDeviceCategory::Keyboard};
+    const auto definition = buildGameplayDefinition(chart, meta.LnMode);
+    GameplaySimulation live(definition,
+        {.judge = policy.policy->judge, .gaugeRules = policy.policy->gauge});
+    ReplayChartDocument doc;
+    doc.timeBounds = {7'001'000, false};
+    doc.playback.setup.chart = document().playback.setup.chart;
+    doc.playback.setup.ruleset = proof.ruleset;
+    doc.playback.setup.candidateSelection = proof.candidateSelection;
+    doc.playback.setup.longNoteMode = meta.LnMode;
+    auto &timeline = doc.playback.judgementTimeline.emplace();
+    if (guide) timeline.activationSongTimeMicros = 0;
+    const auto sample = [&](std::int64_t time) {
+      if (ruleset == GameplayRuleset::LR2) timeline.lr2Updates.push_back(time);
+      return static_cast<std::uint32_t>(timeline.lr2Updates.size());
+    };
+    const auto update = [&](std::int64_t time) {
+      sample(time);
+      live.advanceTo(time, time);
+    };
+    const auto input = [&](std::int64_t time, bool pressed) {
+      doc.playback.input.push_back({.songTimeMicros = time, .control = {.lane = 0},
+          .pressed = pressed, .lr2UpdateIndex = sample(time)});
+      const GameplayInputContext context{.songTimeMicros = time, .laneBeamTimeMicros = time};
+      if (guide) {
+        if (pressed) live.pressLaneForPreparation(0, 0, context);
+        else live.releaseLaneForPreparation(0, context);
+      } else if (pressed) live.applyPressAt(0, 0, context);
+      else live.applyReleaseAt(0, context);
+    };
+    if (earlyPress) input(first->Timing, true);
+    if (hcn) {
+      for (auto time : {1'201'000, 1'402'000, 1'603'000, 1'804'000}) update(time);
+    } else if (!guide) update(1'501'000);
+    if (!earlyPress) input(guide ? -10'000 : last->Timing, true);
+    input(guide ? -5'000 : earlyPress ? last->Timing : 2'010'000, false);
+    update(doc.timeBounds.completionSongTimeMicros);
+    RhythmState state(&chart, false, ruleset);
+    static_cast<GameplayScoreState &>(state) = live.scoreState();
+    std::string diagnostic;
+    const auto saved = result_persistence::captureModernChartResult(
+        "123e4567-e89b-42d3-a456-426614174000", meta, state,
+        makeScoreProvenance(proof), meta.LnMode, 1'700'000'000'123LL, diagnostic);
+    expect(saved.has_value(), "a live outcome is available for the clock fixture");
+    if (!saved) continue;
+    const auto replay = ReplayPlaybackMaterializer::materializeForConsumers(doc, *saved, chart);
+    expect(replay.matched() && replay.replayData &&
+               replay.replayData->events.size() == live.replayEvents().size() &&
+               replay.judgedResult->adoptedGaugeHistory == saved->adoptedGaugeHistory,
+           "observed updates recover live mines, HCN, miss order and guide inputs");
+    if (!replay.matched()) std::cerr << "clock " << static_cast<int>(test)
+                                      << " " << replay.diagnostic << '\n';
+    if (ruleset == GameplayRuleset::LR2) {
+      const auto limited = ReplayPlaybackMaterializer::materializeForConsumers(
+          doc, *saved, chart, timeline.lr2Updates.size() + doc.playback.input.size() - 1);
+      expect(limited.state == ReplayPlaybackMaterializationState::WorkLimitExceeded,
+             "the work limit counts updates and raw inputs together");
+      auto broken = doc;
+      broken.playback.input.front().lr2UpdateIndex = 0;
+      expect(ReplayPlaybackMaterializer::materializeForConsumers(broken, *saved, chart).state ==
+                 ReplayPlaybackMaterializationState::InvalidReplay,
+             "consumer rejects a detached LR2 input");
+    }
+    if (test == Case::Guide) {
+      auto separate = doc;
+      separate.playback.judgementTimeline->activationSongTimeMicros = -10'000;
+      separate.playback.judgementTimeline->lr2Updates[1] = -10'000;
+      separate.playback.input[1].songTimeMicros = -10'000;
+      const auto played = ReplayPlaybackMaterializer::materializeForConsumers(
+          separate, *saved, chart);
+      expect(played.judgedResult && played.judgedResult->score.score == 2,
+             "an input at activation scores before a distinct equal-time lift");
+      separate.playback.input[1].lr2UpdateIndex = 1;
+      const auto sampled = ReplayPlaybackMaterializer::materializeForConsumers(
+          separate, *saved, chart);
+      expect(sampled.judgedResult && sampled.judgedResult->score.score == 0,
+             "one sampled update sees the final state of the same equal-time edges");
+    }
+    doc.playback.judgementTimeline.reset();
+    for (auto &edge : doc.playback.input) edge.lr2UpdateIndex = 0;
+    const auto old = ReplayPlaybackMaterializer::materializeForConsumers(doc, *saved, chart);
+    expect(old.playable() && old.replayData && old.replayData->staleResult,
+           "missing historical updates stay playable with an honest disagreement");
+  }
+}
+
 void testConcreteMaterializerSettlesExactTimeMineInput() {
   for (bool initiallyPressed : {false, true}) {
     auto chart = oneNoteChart();
@@ -1910,6 +2051,7 @@ int main() {
   testConcurrentLongHcnPlaybackBudget();
   testRawMissedHcnPreviewReconstructsAudio();
   testHeldClassicReplayMatchesLiveJudgementAndBestGhost();
+  testRecordedJudgementUpdates();
   testConcreteMaterializerSettlesExactTimeMineInput();
   testEmptyAbortDriverUsesConfiguredPreRoll();
   testAuthoritativeAbortRejectsPostAbortStreams();
