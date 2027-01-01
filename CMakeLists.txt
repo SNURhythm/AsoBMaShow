@@ -5050,7 +5050,8 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_link_libraries(audio_backend_catalog_tests PRIVATE ${COMMON_LIBS})
 
     add_executable(audio_route_graph_tests tests/audio_route_graph_tests.cpp)
-    target_include_directories(audio_route_graph_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_include_directories(audio_route_graph_tests BEFORE PRIVATE
+        ${CMAKE_SOURCE_DIR}/tests/support/route ${CMAKE_SOURCE_DIR}/src)
     target_compile_features(audio_route_graph_tests PRIVATE cxx_std_23)
 
     add_executable(audio_device_manager_tests
