@@ -571,7 +571,20 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   const auto *pendingUnzips = incompleteOutputs ? &*incompleteOutputs : nullptr;
 
   const auto scanSnapshotLoadStart = scanPhaseStart();
-  const auto scopedRoots = reconcileMode == ReconcileMode::Scoped ? roots : std::vector<std::filesystem::path>{};
+  // A normal refresh may be limited to one import destination. Never stat
+  // charts or reconcile deletions beyond the trees we actually traverse.
+  const auto &scopedRoots = roots;
+  const auto withinScope = [&](const std::filesystem::path &path) {
+    return std::ranges::any_of(roots, [&](const auto &root) {
+      if (root.empty()) return false;
+      const auto relative = path.lexically_normal().lexically_relative(root.lexically_normal());
+      return !relative.empty() && *relative.begin() != "..";
+    });
+  };
+  const bool fullLibraryCoverage = reconcileMode == ReconcileMode::Full &&
+      std::ranges::all_of(session.SelectEffectiveEntries(), [&](const auto &entry) {
+        return withinScope(entry.path);
+      });
   ChartScanSnapshot scanSnapshot = session.LoadScanSnapshot(
       reconcileExisting ? ChartScanSnapshotLoad::Reconcile
                         : ChartScanSnapshotLoad::CheckpointOnly, scopedRoots);
@@ -583,6 +596,11 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   scanPhaseEnd("load-scan-snapshot", scanSnapshotLoadStart);
   const ChartScanCheckpoint checkpoint =
       scanSnapshot.checkpoint.value_or(ChartScanCheckpoint{});
+
+  // The database has one shared resume cursor. A scan of another root can
+  // commit its own progress and completion markers without replacing it.
+  const bool preserveCheckpoint = checkpoint.found && !fullLibraryCoverage &&
+      (checkpoint.archivePath.empty() || !withinScope(checkpoint.archivePath));
 
   // Null means already discovered. Workers only consult the separate immutable
   // set of archive identities during recognition upgrades.
@@ -1961,28 +1979,6 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     }
   };
 
-  // A Full refresh may cover only an import destination or subfolder. Only a
-  // traversal covering every configured entry can finish a metadata rebuild
-  // or discard library-wide migration/cache state.
-  const auto coversFullLibrary = [&] {
-    const std::vector<ChartEntry> effectiveEntries =
-        session.SelectEffectiveEntries();
-    return std::ranges::all_of(effectiveEntries, [&](const ChartEntry &entry) {
-      const std::string entryText = checkpointPathTextForDb(entry.path);
-      const char separator =
-          static_cast<char>(std::filesystem::path::preferred_separator);
-      return std::ranges::any_of(roots, [&](const auto &root) {
-        const std::string rootText = checkpointPathTextForDb(root);
-        if (entryText == rootText) {
-          return true;
-        }
-        return entryText.size() > rootText.size() &&
-               entryText.compare(0, rootText.size(), rootText) == 0 &&
-               entryText[rootText.size()] == separator;
-      });
-    });
-  };
-
   const bool noScanWork =
       !scanBatch && ordinaryCount == 0 &&
       cachedSourcePreferenceUpdates.empty() && solidArchiveDiffs.empty() &&
@@ -2002,11 +1998,9 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     // scan, a successful checkpoint clear) may acknowledge, so a scan that
     // reports completed=false does not claim a flush completion.
     bool finalized = traversalHealthy && !shouldStop();
-    if (reconcileMode == ReconcileMode::Full) {
-      finalized = finalized && session.ClearScanCheckpoint();
-      if (finalized && coversFullLibrary()) {
-        finalized = session.ClearChartMetadataRebuildRequired();
-      }
+    if (fullLibraryCoverage) {
+      finalized = finalized && session.ClearScanCheckpoint() &&
+                  session.ClearChartMetadataRebuildRequired();
     }
     if (finalized) {
       acknowledgeFlushRequest(pendingFlushRequest());
@@ -2224,7 +2218,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     // Only a full-library scan may wipe the resume state. A scoped/added scan
     // operates on a subset of roots and would otherwise destroy the whole
     // library's completed-archive markers on a stale checkpoint row.
-    if (reconcileMode == ReconcileMode::Full && !session.ClearScanCheckpoint()) {
+    if (fullLibraryCoverage && !session.ClearScanCheckpoint()) {
       return {};
     }
     archive_file::appendDebugLogLine(
@@ -2295,7 +2289,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
 
   auto saveCheckpoint = [&](const ChartScanCheckpoint &nextCheckpoint) -> bool {
     if (!storageHealthy || !recordStorageResult(
-            scanBatch->CheckpointAndContinue(nextCheckpoint))) {
+            preserveCheckpoint ? scanBatch->CommitForProgress() :
+                                 scanBatch->CheckpointAndContinue(nextCheckpoint))) {
       archive_file::appendDebugLogLine(
           "Failed to save chart scan checkpoint: phase=" +
           nextCheckpoint.phase +
@@ -3066,7 +3061,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         // that commit would roll the reset back despite the flush-complete
         // signal. The flush request is satisfied at the next durable boundary
         // (a later archive checkpoint or the final commit below).
-        if (!recordStorageResult(
+        if (!preserveCheckpoint && !recordStorageResult(
                 scanBatch->SaveCheckpointInPlace(resetCheckpoint))) {
           archiveStorageHealthy = false;
         }
@@ -3170,12 +3165,8 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   bool committed = commitSucceeded;
   if (!scanInterrupted && committed) {
     bool finalized = true;
-    const bool fullLibraryCoverage = coversFullLibrary();
-    if (reconcileMode == ReconcileMode::Full) {
-      finalized = session.ClearScanCheckpoint();
-      if (finalized && fullLibraryCoverage) {
-        finalized = session.ClearChartMetadataRebuildRequired();
-      }
+    if (fullLibraryCoverage) {
+      finalized = session.ClearScanCheckpoint() && session.ClearChartMetadataRebuildRequired();
     }
     committed = finalized;
     // Drop persisted archive index files for archives that are no longer

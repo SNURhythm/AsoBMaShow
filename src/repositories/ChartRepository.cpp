@@ -1844,7 +1844,7 @@ bool chart_repository_detail::EnsureCoreSchema(sqlite3 *database) {
 
 static bool insertEntry(sqlite3 *db, const std::filesystem::path &path,
                         const std::string &iosBookmark) {
-  createChartScanCheckpointTable(db);
+  if (!createChartScanCheckpointTable(db)) return false;
   auto query = "INSERT INTO entries ("
                "path,"
                "ios_bookmark"
@@ -1869,7 +1869,11 @@ static bool insertEntry(sqlite3 *db, const std::filesystem::path &path,
     logSqlError("inserting an entry", db);
     return false;
   }
-  clearChartScanCheckpoint(db);
+  // Appending a root does not invalidate another archive's physical identity.
+  // Remove only obsolete positional cursors that cannot identify an archive.
+  if (!execSql(db, "DELETE FROM chart_scan_checkpoint WHERE phase != 'archive' "
+                   "OR (archive_path = '' AND scan_signature = '')",
+               "discarding obsolete chart scan position")) return false;
   chart_repository_detail::BumpLibraryRevision();
   return true;
 }

@@ -1680,6 +1680,39 @@ void testRebuildFlagClearFailureDoesNotReportCompletedScan() {
   assert(metadataRebuildRequired(databasePath));
 }
 
+void testImportRefreshPreservesOfflineRootAndArchiveResume() {
+  TempDirectory temporary;
+  const auto root = temporary.path() / "existing";
+  const auto added = temporary.path() / "added";
+  writeChart(root, "retained", "Retained");
+  TestChartRepository repository(temporary.path() / "chart.db");
+  assert(repository.EnsureReady());
+  auto session = repository.OpenSession();
+  assert(session && session->InsertEntry(root));
+  ChartLibraryScanner scanner;
+  assert(scanner.Scan(*session, {root}) == 1);
+  const auto resume = root / "unfinished.zip";
+  {
+    auto batch = session->BeginScanBatch();
+    assert(batch && batch->RecordCompletedArchive(root / "done.zip", 50, 10));
+    assert(batch->CheckpointAndContinue(
+        {.found = true, .phase = "archive", .subIndex = 17, .archivePath = resume}));
+  }
+  std::filesystem::rename(root, temporary.path() / "disconnected");
+  writeChart(added, "imported", "Imported");
+  writeZip(added / "imported.zip", {{"chart.bms", chartText("Inside")}});
+  assert(session->InsertEntry(added));
+  const auto imported = scanner.ScanWithResult(*session, {added});
+  assert(imported.completed && imported.committed);
+  const auto snapshot = session->LoadScanSnapshot();
+  assert(snapshot.charts.size() == 3 && session->SelectAllEntries().size() == 2);
+  assert(snapshot.checkpoint && snapshot.checkpoint->archivePath == resume &&
+         snapshot.checkpoint->subIndex == 17);
+  assert(std::ranges::any_of(snapshot.completedArchives, [&](const auto &done) {
+    return done.path == root / "done.zip" && done.size == 50;
+  }));
+}
+
 void testMissingFullScanRootPreservesMetadataRebuildState() {
   TempDirectory temporary;
   const auto root = temporary.path() / "disconnected-library";
@@ -3807,6 +3840,7 @@ int main(int argc, char **argv) {
   testScopedSamePathRefreshStorageFailureRollsBack();
   testRebuildFlagClearFailureDoesNotReportCompletedScan();
   testMissingFullScanRootPreservesMetadataRebuildState();
+  testImportRefreshPreservesOfflineRootAndArchiveResume();
   testPartialLibraryFullScanPreservesMetadataRebuildState();
   testParserUpgradeRebuildsUnchangedSources();
   testAddedScanStorageFailureDoesNotQualifyExistingChart();
