@@ -925,6 +925,45 @@ void archivePreparationDoesNotReadPayloads() {
   require(metrics.preparationBytesRead < 128 * 1024,
       "confirmation reads archive metadata, not every payload byte");
 }
+void sparseTarSkipsRetainedAndDeletedPayloads() {
+  storage_test::TempDirectory temp;
+  const auto path = temp.root / "sparse.tar";
+  constexpr std::uint64_t payload = 6ULL * 1024 * 1024 * 1024;
+  {
+    // Ordinary USTAR records with holes in the host file. The first payload
+    // stays put, the second disappears, and only the tiny chart moves.
+    const auto seed = temp.root / "template.tar";
+    writeArchive(seed, {{"cover.png", ""}, {"movie.avi", ""}, {"chart.bms", "chart"}}, false, true);
+    StorageArchive archive(seed, temp.root / "template.sqlite", {});
+    std::ofstream out(path, std::ios::binary);
+    for (const auto &name : {"cover.png", "movie.avi"}) {
+      auto entry = archive.Find(name).value();
+      out << archive.Replacement(entry, fs::path(name).extension().string(), payload, 0);
+      out.seekp(payload, std::ios::cur);
+    }
+    out << archive.Find("chart.bms").value().metadata << "chart" << std::string(1536 - 5, '\0');
+    require(out.good(), "create USTAR with sparse media");
+  }
+  InventoryRequest request{.groups = {{"all", path, false, false, StorageSourceKind::Archive}},
+      .policy = {.bga = BgaAction::Delete}, .scanScratchRoot = temp.root / "scan"};
+  const auto review = BuildStoragePreflight(request);
+  require(review.archives.size() == 1 && review.eligibleCount == 1, "review only the sparse video");
+  StorageArchiveMetrics metrics;
+  const auto report = UpdateStorageArchive(review.archives.front(), request.policy,
+      MakeStoragePlatformPaths(temp.root / "private", {temp.root}), {.metrics = &metrics});
+  require(report.deleted == 1 && !report.failed && !report.recoveryRequired &&
+      metrics.sourceBytesRead < 64 * 1024 && metrics.bytesWritten <= 2048 && !metrics.peakScratchBytes,
+      "neither the retained prefix nor deleted video is streamed into memory or scratch");
+  StorageArchive result(path, temp.root / "result.sqlite", {});
+  const auto chart = result.Find("chart.bms").value();
+  require(result.Find("cover.png").value().bytes == payload && !result.Find("movie.avi") &&
+      chart.offset == payload + 512 && result.io.Read(chart.dataOffset, chart.bytes) == "chart",
+      "the retained chart follows the unchanged USTAR prefix");
+  std::cout << "USTAR sparse payload=" << payload << " prepare_bytes=" << metrics.preparationBytesRead
+      << " total_read_bytes=" << metrics.sourceBytesRead << " write_bytes=" << metrics.bytesWritten
+      << " peak_media_scratch=" << metrics.peakScratchBytes << " batches=" << metrics.durableBatches
+      << " total_ms=" << metrics.totalNanoseconds / 1e6 << '\n';
+}
 void archiveTraversal(std::size_t count, bool enforceBudget) {
   using storage_management::archive_detail::number;
   storage_test::TempDirectory temp;
@@ -2293,7 +2332,8 @@ void storageArchiveTests(const char *executable) {
       {"unicode-local-disagreement", differingLocalUnicodePathsArePreserved},
       {"unicode-index-disagreement", differingBrowsingUnicodePathsArePreserved},
       {"unicode-validation", unicodeZipPathsAreValidated},
-      {"zip64", sparseZip64AndLegacyNames}, {"invalid-encoding", malformedLegacyNamesAreRejected},
+      {"zip64", sparseZip64AndLegacyNames}, {"sparse-tar", sparseTarSkipsRetainedAndDeletedPayloads},
+      {"invalid-encoding", malformedLegacyNamesAreRejected},
       {"playback", realArchiveOptimizerPreservesPlayback}, {"existing-destinations", existingArchiveDestinationsAreReused},
       {"case-distinct-destinations", archiveReuseRequiresExactParentAndStem},
       {"boundaries", archivePolicyBoundaries}, {"rejections", unsafeAndStaleArchivesAreRejected},
