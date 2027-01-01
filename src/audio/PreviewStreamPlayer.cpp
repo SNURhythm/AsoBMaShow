@@ -261,10 +261,12 @@ struct PreviewSession {
 } // namespace
 
 struct PreviewStreamPlayer::Impl {
+  Impl() = default;
   explicit Impl(std::unique_ptr<IBackendFactory> value, StreamRequest requested)
-      : factory(std::move(value)), request(std::move(requested)) {}
+      : factory(std::move(value)), request(std::move(requested)), usePlatformFactory(false) {}
   std::unique_ptr<IBackendFactory> factory;
   StreamRequest request;
+  bool usePlatformFactory = true;
   float gain = 1.0f;
   bool monoAudio = false;
   mutable std::mutex mutex;
@@ -274,7 +276,7 @@ struct PreviewStreamPlayer::Impl {
 };
 
 PreviewStreamPlayer::PreviewStreamPlayer()
-    : PreviewStreamPlayer(CreatePlatformBackendFactory()) {}
+    : impl(std::make_unique<Impl>()) {}
 PreviewStreamPlayer::PreviewStreamPlayer(std::unique_ptr<IBackendFactory> factory,
                                          StreamRequest request)
     : impl(std::make_unique<Impl>(std::move(factory), std::move(request))) {}
@@ -285,6 +287,8 @@ bool PreviewStreamPlayer::Start(std::shared_ptr<PagedPreviewSource> source,
   Stop();
   error.clear();
   std::lock_guard lock(impl->mutex);
+  if (source && !impl->factory && impl->usePlatformFactory)
+    impl->factory = CreatePlatformBackendFactory();
   if (!source || !impl->factory) {
     error = "Preview audio source or backend is unavailable";
     return false;

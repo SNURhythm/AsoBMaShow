@@ -158,6 +158,29 @@ bool all(const std::vector<short> &output, short value) {
   return std::all_of(output.begin(), output.end(), [=](short sample) { return sample == value; });
 }
 
+int platformFactories = 0;
+std::shared_ptr<BackendControl> platformDevice;
+
+void testDefaultFactoryWaitsUntilFirstChartPreview() {
+  for (int i = 0; i < 10; ++i) {
+    audio::PreviewStreamPlayer unused;
+    unused.SetRequest({.deviceId = "old"});
+  }
+  audio::PreviewStreamPlayer player;
+  std::string error;
+  CHECK_FIXTURE(!player.Start({}, error));
+  CHECK_FIXTURE(platformFactories == 0);
+  platformDevice = std::make_shared<BackendControl>();
+  player.SetRequest({.deviceId = "new-usb"});
+  auto input = std::make_shared<SourceControl>();
+  input->samples.assign(44100 * 2, 0.25f);
+  input->publishAll();
+  start(player, input, platformDevice);
+  CHECK_FIXTURE(platformFactories == 1 && platformDevice->request.deviceId == "new-usb");
+  player.Stop();
+  platformDevice.reset();
+}
+
 void testStartupUsesActualBackendRateAndDoesNotMixBeforeCallback() {
   for (const auto rate : {44100U, 48000U, 88200U, 22050U}) {
     auto input = std::make_shared<SourceControl>();
@@ -561,10 +584,12 @@ void PagedPreviewSource::Cancel() {
   impl->control->cancelled = true; impl->control->changedState();
 }
 std::unique_ptr<IBackendFactory> CreatePlatformBackendFactory() {
-  return std::make_unique<FakeFactory>(std::make_shared<BackendControl>());
+  ++platformFactories;
+  return std::make_unique<FakeFactory>(platformDevice);
 }
 }
 int main() {
+  testDefaultFactoryWaitsUntilFirstChartPreview();
   testMonoOutputAppliesLiveAndPersistsAcrossSessions();
   testStartupUsesActualBackendRateAndDoesNotMixBeforeCallback();
   testFadeInUsesConsumedFramesAndRestarts();
