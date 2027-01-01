@@ -58,7 +58,7 @@ bool validJudgementTimeline(const ReplayPlaybackData &data, ReplaySetupSource so
                              ReplayTimeBounds bounds, const ReplayLimits &limits) {
   if (!data.judgementTimeline) {
     return std::ranges::none_of(data.input, [](const InputTransition &input) {
-      return input.lr2UpdateIndex != 0;
+      return input.lr2UpdateIndex != 0 || input.beatorajaInputDelayMicros != 0;
     });
   }
   const auto &timeline = *data.judgementTimeline;
@@ -75,6 +75,11 @@ bool validJudgementTimeline(const ReplayPlaybackData &data, ReplaySetupSource so
   std::vector<Phase> phases(timeline.lr2Updates.size(), Phase::Automatic);
   for (const auto &input : data.input) {
     if (lr2 != (input.lr2UpdateIndex != 0) || input.lr2UpdateIndex > phases.size())
+      return false;
+    if (input.beatorajaInputDelayMicros != 0 &&
+        (lr2 || input.replayOnly || input.control.kind == LogicalControlKind::Start ||
+         input.control.kind == LogicalControlKind::Select ||
+         input.songTimeMicros < limits.minimumSongTimeMicros + input.beatorajaInputDelayMicros))
       return false;
     if (!lr2) continue;
     const auto index = input.lr2UpdateIndex - 1;
@@ -290,7 +295,10 @@ void finalizeLocalJudgementTimeline(ReplayPlaybackData &data, ReplayTimeBounds &
     }
   }
   data.judgementTimeline.reset();
-  for (auto &edge : data.input) edge.lr2UpdateIndex = 0;
+  for (auto &edge : data.input) {
+    edge.lr2UpdateIndex = 0;
+    edge.beatorajaInputDelayMicros = 0;
+  }
 }
 
 bool normalizeLocalReplayAuxiliaryStreams(

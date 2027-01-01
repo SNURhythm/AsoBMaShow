@@ -649,7 +649,8 @@ void testJudgementTimelineRoundTripAndLimits() {
            {"/lr2Updates/1", 1.2}, {"/lr2Updates/2", 1'001},
            {"/lr2Updates/6", 8'000'001}, {"/input/0/lr2UpdateIndex", 0},
            {"/input/0/lr2UpdateIndex", 8}, {"/input/1/lr2UpdateIndex", 1},
-           {"/input/2/lr2UpdateIndex", 4'294'967'301LL}}) {
+           {"/input/2/lr2UpdateIndex", 4'294'967'301LL},
+           {"/input/0/beatorajaInputDelayMicros", 1'000}}) {
     auto changed = payload;
     changed["asobmashow"][Json::json_pointer(path)] = value;
     expect(!codec.decode(encodeJson(changed), context(source)).chart,
@@ -660,6 +661,44 @@ void testJudgementTimelineRoundTripAndLimits() {
   beatoraja.timeBounds.aborted = false;
   beatoraja.playback.setup.ruleset = RulesetDescriptor::For(GameplayRuleset::Beatoraja);
   beatoraja.playback.judgementTimeline.emplace();
+  beatoraja.playback.input.front().beatorajaInputDelayMicros = 3'000;
+  const auto single = codec.encodeChart(beatoraja, 1, diagnostic);
+  expect(single && codec.decode(*single, context(beatoraja)).chart == beatoraja,
+         "Beatoraja preserves compensated and raw times independently");
+  if (!single) return;
+  auto changed = outerJson(*single);
+  auto &input = changed["asobmashow"]["input"];
+  expect(input[0]["beatorajaInputDelayMicros"] == 3'000 &&
+             !input[1].contains("beatorajaInputDelayMicros"),
+         "only compensated inputs carry an extra timing field");
+  for (const auto &bad : std::vector<Json>{0, -1, 0.5, "3000", 4'294'967'296LL, 28'000'001}) {
+    input[0]["beatorajaInputDelayMicros"] = bad;
+    expect(!codec.decode(encodeJson(changed), context(beatoraja)).chart,
+           "wire delay must be positive, representable and within pre-roll");
+  }
+  auto boundary = beatoraja;
+  auto &release = boundary.playback.input.back();
+  release.beatorajaInputDelayMicros = 4'294'967'295U;
+  release.songTimeMicros = replay::kReplayLimits.minimumSongTimeMicros +
+                           release.beatorajaInputDelayMicros;
+  boundary.timeBounds.completionSongTimeMicros = release.songTimeMicros;
+  const auto maximum = codec.encodeChart(boundary, 1, diagnostic);
+  expect(maximum && codec.decode(*maximum, context(boundary)).chart == boundary,
+         "maximum wire delay landing exactly at the pre-roll limit round-trips");
+  auto commands = beatoraja;
+  for (auto index : {0, 1})
+    commands.playback.input[index].control = {.kind = replay::LogicalControlKind::Start, .lane = -1};
+  expect(!codec.encodeChart(commands, 1, diagnostic), "commands have no judgment delay");
+  auto fallback = beatoraja;
+  fallback.playback.judgementTimeline.reset();
+  expect(!codec.encodeChart(fallback, 1, diagnostic),
+         "a delay cannot be attached to historical input-only playback");
+  fallback = beatoraja;
+  fallback.playback.input[1].beatorajaInputDelayMicros = 60'000'000;
+  replay::finalizeLocalJudgementTimeline(fallback.playback, fallback.timeBounds);
+  expect(!fallback.playback.judgementTimeline &&
+             fallback.playback.input == chartDocument().playback.input,
+         "invalid supplemental timing is discarded without changing raw input");
   replay::ReplayCourseDocument course{
       .playback = {.stages = {source.playback, beatoraja.playback, source.playback},
                    .restMicrosAfterStage = {0, 0, 0}},

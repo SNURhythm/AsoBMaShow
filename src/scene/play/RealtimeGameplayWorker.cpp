@@ -291,7 +291,10 @@ RealtimeGameplayWorker::copyAcceptedReplayInputWhileQuiescent() const {
   }
   auto input = acceptedReplayInput_;
   if (!judgementTimelineValid_) {
-    for (auto &edge : input) edge.lr2UpdateIndex = 0;
+    for (auto &edge : input) {
+      edge.lr2UpdateIndex = 0;
+      edge.beatorajaInputDelayMicros = 0;
+    }
   }
   return input;
 }
@@ -947,6 +950,19 @@ void RealtimeGameplayWorker::recordAcceptedReplayInput(
     acceptedReplayInput_.clear();
     return;
   }
+  std::uint32_t delay = 0;
+  if (judgementTimelineValid_ && !input.replayOnly && input.inputDelayMicros != 0 &&
+      config_.simulation.judge.rules().ruleset == GameplayRuleset::Beatoraja &&
+      input.replayControl.kind != replay::LogicalControlKind::Start &&
+      input.replayControl.kind != replay::LogicalControlKind::Select) {
+    if (std::in_range<std::uint32_t>(input.inputDelayMicros) &&
+        chart_timing::subtract(songTimeMicros, input.inputDelayMicros) >=
+            replay::kReplayLimits.minimumSongTimeMicros) {
+      delay = static_cast<std::uint32_t>(input.inputDelayMicros);
+    } else {
+      judgementTimelineValid_ = false;
+    }
+  }
   try {
     acceptedReplayInput_.push_back(
         {.songTimeMicros = songTimeMicros,
@@ -954,7 +970,8 @@ void RealtimeGameplayWorker::recordAcceptedReplayInput(
          .pressed = input.type == RealtimeGameplayInputType::Press,
          .replayOnly = input.replayOnly,
          .lr2UpdateIndex = judgementTimelineValid_
-             ? static_cast<std::uint32_t>(judgementTimeline_.lr2Updates.size()) : 0U});
+             ? static_cast<std::uint32_t>(judgementTimeline_.lr2Updates.size()) : 0U,
+         .beatorajaInputDelayMicros = delay});
   } catch (...) {
     replayCaptureValid_ = false;
     acceptedReplayInput_.clear();

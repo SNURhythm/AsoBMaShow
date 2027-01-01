@@ -1688,7 +1688,8 @@ void testWorkerCapturesObservedJudgementTimeline() {
             .inputDelayMicros = delay, .hasReplayControl = true, .replayControl = {.lane = 1}}),
             "timed input enqueues");
       };
-      send(true, -10'000);
+      const bool oversizedDelay = ruleset == GameplayRuleset::Beatoraja && overflow;
+      send(true, -10'000, oversizedDelay ? 4'294'967'296LL : 0);
       send(false, -5'000);
       send(true, 1'003'000, 3'000);
       require(worker.start() && waitUntil([&] {
@@ -1708,17 +1709,22 @@ void testWorkerCapturesObservedJudgementTimeline() {
                     timeline->lr2Updates.size() >= 4 &&
                     timeline->lr2Updates[0] == -10'000 && timeline->lr2Updates[1] == -5'000 &&
                     timeline->lr2Updates[2] == 1'000'000 && timeline->lr2Updates[3] == 1'050'000 &&
-                    raw->front().lr2UpdateIndex == 1 && raw->back().lr2UpdateIndex == 3,
+                    raw->front().lr2UpdateIndex == 1 && raw->back().lr2UpdateIndex == 3 &&
+                    raw->back().beatorajaInputDelayMicros == 0,
                 "raw LR2 inputs reference effective updates before the automatic clock");
       } else {
         require(std::ranges::all_of(*raw, [](const auto &edge) {
                   return edge.lr2UpdateIndex == 0;
                 }), "no detached update indices survive outside a complete LR2 timeline");
-        if (ruleset == GameplayRuleset::LR2) {
-          require(!timeline, "timeline overflow preserves the legacy input-only path");
+        if (overflow) {
+          require(!timeline && std::ranges::all_of(*raw, [](const auto &edge) {
+                    return edge.beatorajaInputDelayMicros == 0;
+                  }), "unrepresentable timing preserves the legacy input-only path");
         } else {
           require(timeline && timeline->activationSongTimeMicros == 1'000'000 &&
-                      timeline->lr2Updates.empty(), "Beatoraja retains only the guide boundary");
+                      timeline->lr2Updates.empty() && raw->front().beatorajaInputDelayMicros == 0 &&
+                      raw->back().beatorajaInputDelayMicros == 3'000,
+                  "Beatoraja retains per-input delay separately from the guide boundary");
         }
       }
     }

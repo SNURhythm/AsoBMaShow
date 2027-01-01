@@ -401,6 +401,10 @@ ReplayPlaybackMaterializer::materializeForConsumers(
       }
     } else if (!adapter.applyBatch(transitions, currentSongTime, diagnostic)) {
       return false;
+    } else if (timeline) {
+      // Dispatch keeps raw order. Only the judge consumes per-edge delay.
+      for (auto &edge : edges)
+        edge.delayMicros += transitions[edge.sequence].beatorajaInputDelayMicros;
     }
     if (*selectedRuleset == GameplayRuleset::LR2) {
       using PhysicalKey = std::tuple<int, int, int>;
@@ -438,9 +442,10 @@ ReplayPlaybackMaterializer::materializeForConsumers(
     if (timedLr2 && edges.empty()) return true; // Commands do not advance judgment.
     if (timeline && timeline->activationSongTimeMicros &&
         transitions.front().songTimeMicros < *timeline->activationSongTimeMicros) {
-      const gameplay::GameplayInputContext context{
-          .songTimeMicros = currentSongTime, .laneBeamTimeMicros = currentSongTime};
       for (const auto &edge : edges) {
+        const gameplay::GameplayInputContext context{
+            .songTimeMicros = currentSongTime, .laneBeamTimeMicros = currentSongTime,
+            .inputDelayMicros = edge.delayMicros};
         if (timedLr2 && isDirectionalScratchControl(edge.control.kind)) {
           const bool clockwise = edge.control.kind == LogicalControlKind::ScratchClockwise;
           simulation.applyScratchKeyForPreparation(edge.lane, clockwise, edge.pressed, context);
@@ -453,8 +458,12 @@ ReplayPlaybackMaterializer::materializeForConsumers(
       return !simulation.replayOverflowed();
     }
     if (*selectedRuleset == GameplayRuleset::Beatoraja) {
-      retainAudioUpdate(currentSongTime,
-          simulation.advanceTo(currentSongTime, currentSongTime).transactions);
+      // beginInputUpdate advances to the compensated time. Advancing to the
+      // raw timestamp first can commit a miss before a delayed hit.
+      if (edges.empty() || edges.front().delayMicros == 0) {
+        retainAudioUpdate(currentSongTime,
+            simulation.advanceTo(currentSongTime, currentSongTime).transactions);
+      }
       for (const auto &edge : edges) {
         const gameplay::GameplayInputContext context{
             .songTimeMicros = currentSongTime, .laneBeamTimeMicros = currentSongTime,
@@ -467,7 +476,8 @@ ReplayPlaybackMaterializer::materializeForConsumers(
         retainAudioUpdate(chart_timing::subtract(currentSongTime, edge.delayMicros),
             simulation.finishInputUpdate(context).transactions);
       }
-      lastSimulatedTime = currentSongTime;
+      lastSimulatedTime = edges.empty() ? currentSongTime
+          : chart_timing::subtract(currentSongTime, edges.back().delayMicros);
       return !simulation.replayOverflowed() && !simulation.automaticResultOverflowed() &&
              !simulation.scoreState().gaugeHistoryOverflowed();
     }

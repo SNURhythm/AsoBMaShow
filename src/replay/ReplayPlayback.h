@@ -96,6 +96,9 @@ struct InputTransition {
   // One-based position in the observed LR2 worker updates. Keep the raw
   // timestamp and carry this association through input normalization.
   std::uint32_t lr2UpdateIndex = 0;
+  // Beatoraja checks activation at the raw timestamp and judges each edge
+  // at its own compensated time. Older recordings have no compensation.
+  std::uint32_t beatorajaInputDelayMicros = 0;
 
   bool operator==(const InputTransition &) const = default;
 };

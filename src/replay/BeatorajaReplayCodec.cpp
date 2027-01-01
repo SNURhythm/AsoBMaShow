@@ -652,6 +652,8 @@ Json encodeInput(std::span<const InputTransition> input) {
     });
     if (transition.lr2UpdateIndex != 0)
       output.back()["lr2UpdateIndex"] = transition.lr2UpdateIndex;
+    if (transition.beatorajaInputDelayMicros != 0)
+      output.back()["beatorajaInputDelayMicros"] = transition.beatorajaInputDelayMicros;
   }
   return output;
 }
@@ -715,6 +717,10 @@ bool decodeInput(const Json &source, std::vector<InputTransition> &output,
         (!readRequired(item, "lr2UpdateIndex", transition.lr2UpdateIndex, diagnostic) ||
          transition.lr2UpdateIndex == 0))
       return fail(diagnostic, "Replay input update index is invalid");
+    if (item.contains("beatorajaInputDelayMicros") &&
+        (!readRequired(item, "beatorajaInputDelayMicros", transition.beatorajaInputDelayMicros,
+                       diagnostic) || transition.beatorajaInputDelayMicros == 0))
+      return fail(diagnostic, "Replay input delay is invalid");
     output.push_back(transition);
   }
   return true;

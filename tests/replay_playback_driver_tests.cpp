@@ -1290,6 +1290,24 @@ void testRecordedJudgementUpdates() {
                  ReplayPlaybackMaterializationState::InvalidReplay,
              "consumer rejects a detached LR2 input");
     }
+    if (test == Case::BeatorajaGuide) {
+      for (const int shift : {-1, 0, 1}) {
+        auto delayed = doc;
+        delayed.playback.judgementTimeline->activationSongTimeMicros = 300'000;
+        delayed.playback.input = {
+            {.songTimeMicros = 300'000 + shift, .control = {.lane = 0}, .pressed = true,
+             .beatorajaInputDelayMicros = 300'000},
+            {.songTimeMicros = 310'000, .control = {.lane = 0},
+             .beatorajaInputDelayMicros = 300'000}};
+        const auto played = ReplayPlaybackMaterializer::materializeForConsumers(
+            delayed, *saved, chart);
+        expect(played.judgedResult && played.judgedResult->score.score == (shift < 0 ? 0 : 2) &&
+                   played.replayData && played.replayData->events.size() >= 2 &&
+                   played.replayData->events.front().songTimeMicros == shift &&
+                   played.replayData->events[1].songTimeMicros == 10'000,
+               "Beatoraja activates at raw time and judges delayed inputs before a miss");
+      }
+    }
     if (test == Case::Guide) {
       auto chord = doc;
       chord.playback.input = {
