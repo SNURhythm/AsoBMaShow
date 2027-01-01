@@ -41,6 +41,9 @@ struct RuntimeState {
   std::uint32_t effectiveBufferFrames = 0;
   double effectiveLatencyMs = 0.0;
   std::uint32_t effectiveCallbackSampleRate = 0;
+  // A saved request and software mix format may outlive the native device.
+  bool outputAvailable = true;
+  std::string activeDeviceId;
   bool operator==(const RuntimeState &) const = default;
 };
 

@@ -3846,6 +3846,35 @@ void testSubmixStopWaitsForItsActiveCallbackWithoutStoppingDevice() {
           "retired gameplay callback is never entered again while system output continues");
 }
 
+void testMissingNativeOutputCanBeRetried() {
+  Stopwatch clock;
+  auto control = std::make_shared<FactoryControl>();
+  control->openResults = {false, true, false, false, true};
+  audio::ApplicationAudio audio(&clock, std::make_unique<FakeConfigurableFactory>(control));
+  require(!audio.runtimeState().outputAvailable && !audio.gameplay().startDevice().success,
+          "initially missing hardware does not claim to play");
+  std::string error;
+  require(audio.restart({}, error) && audio.runtimeState().outputAvailable,
+          "the default output can be opened after an initial failure");
+  auto &system = audio.systemSounds();
+  const auto key = PATH("recovered-output");
+  require(system.loadGeneratedSound(key, std::vector<short>(44100, 4000), 1, 44100),
+          "retain PCM across failed device changes");
+  std::atomic_bool cancelled{false};
+  const auto sound = system.loadSkinSound(key, cancelled, 1024, 200000);
+  require(sound.handle && system.playSkinSound(*sound.handle, 1, true), "start system loop");
+  const auto original = audio.runtimeState();
+  require(!audio.restart({.deviceId = "usb"}, error) && !audio.restore(original, error) &&
+              !audio.runtimeState().outputAvailable && !audio.gameplay().startDevice().success,
+          "a failed open and rollback cannot leave submix startup deferred");
+  require(audio.restart(original.request, error) && audio.runtimeState().outputAvailable &&
+              control->opens.size() == 5 && control->liveStreams == 1,
+          "retry the original output exactly once");
+  std::array<short, 4> pcm{};
+  control->renderCallback(pcm.data(), 2, 2, control->renderUserData);
+  require(pcm[0] == 3599, "the restored native callback renders retained system PCM");
+}
+
 void testApplicationAudioRecoversInitialDeviceStartFailure() {
   Stopwatch clock;
   auto control = std::make_shared<FactoryControl>();
@@ -3995,6 +4024,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--benchmark") return runRenderBenchmark();
     testConvertedCacheHandoffPreservesOriginalDuration();
     testSharedUnknownTimingKeepsNativeCallbackClockOrigin();
+    testMissingNativeOutputCanBeRetried();
     testApplicationAudioRecoversInitialDeviceStartFailure();
     testSharedGameplayMatchesStandaloneSamplesAndTimeline();
     testEncodedAudioReleasedBeforePreparation();

@@ -137,8 +137,8 @@ struct SharedAudioOutput::State {
   bool ensureStarted(std::string &error) {
     // Called with mutex held. During configuration, software nodes may enable
     // only after their PCM commits, but the native device starts last.
-    if (deferStart) return true;
     if (!backend) { error = "Audio output is unavailable"; return false; }
+    if (deferStart) return true;
     return backend->observeState().state == playback::BackendRunState::Running ||
            backend->start(error);
   }
@@ -228,9 +228,14 @@ private:
 SharedAudioOutput::SharedAudioOutput(std::unique_ptr<IBackendFactory> factory)
     : state_(std::make_shared<State>(std::move(factory))) {
   std::string error;
-  if (!state_->factory || state_->factory->renderFormat() != RenderFormat::Signed16 ||
-      !state_->open({}, error))
-    throw std::runtime_error(error.empty() ? "Failed to initialize shared audio output" : error);
+  if (!state_->factory || state_->factory->renderFormat() != RenderFormat::Signed16)
+    throw std::runtime_error("Invalid shared audio output factory");
+  if (!state_->open({}, error)) {
+    // Keep the software graph usable for settings and a later device retry.
+    // Submix startup still fails until a physical stream is opened.
+    state_->lastState.effectiveSampleRate = state_->sampleRate.load();
+    state_->lastState.outputAvailable = false;
+  }
   // Submix startup attempts native start. A transient failure keeps the open
   // device available for later playback or the application's saved settings.
 }
@@ -246,7 +251,10 @@ Capabilities SharedAudioOutput::capabilities() const {
 }
 RuntimeState SharedAudioOutput::runtimeState() const {
   std::lock_guard lock(state_->mutex);
-  return state_->backend ? state_->backend->runtimeState() : state_->lastState;
+  if (!state_->backend) return state_->lastState;
+  auto result = state_->backend->runtimeState();
+  result.outputAvailable = !state_->deferStart && state_->backend->isStarted();
+  return result;
 }
 std::optional<bool> SharedAudioOutput::outputIsBluetooth(bool refresh) const {
   std::lock_guard lock(state_->mutex);
@@ -263,8 +271,10 @@ bool SharedAudioOutput::reopen(const StreamRequest &request, std::string &error)
   if (state_->backend && !state_->backend->stop(error)) return false;
   state_->backend.reset();
   state_->pendingTiming = {};
-  state_->deferStart = true;
-  return state_->open(request, error);
+  state_->lastState.outputAvailable = false;
+  state_->lastState.activeDeviceId.clear();
+  state_->deferStart = state_->open(request, error);
+  return state_->deferStart;
 }
 bool SharedAudioOutput::start(std::string &error) {
   std::lock_guard lock(state_->mutex);

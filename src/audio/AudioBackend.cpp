@@ -211,6 +211,18 @@ public:
                      ma_result_description(result);
       return;
     }
+    // The last implicit miniaudio backend may consume callbacks without
+    // producing audio. Keep it out of real output and preview transactions.
+#if TARGET_OS_IPHONE
+    const bool silent = !device_.pContext || device_.pContext->backend != ma_backend_coreaudio;
+#else
+    const bool silent = !device_.pContext || device_.pContext->backend == ma_backend_null;
+#endif
+    if (silent) {
+      ma_device_uninit(&device_);
+      errorMessage = "No physical audio output is available";
+      return;
+    }
     initialized_ = true;
 #if TARGET_OS_ANDROID
     captureAndroidOutputId();
@@ -560,6 +572,7 @@ public:
       return;
     }
     state_.request = request;
+    state_.activeDeviceId = device.info.id;
     state_.effectiveSampleRate = static_cast<std::uint32_t>(sampleRate + 0.5);
     state_.effectiveBufferFrames = request.bufferFrames;
     if (const PaStreamInfo *info = Pa_GetStreamInfo(stream_); info != nullptr) {

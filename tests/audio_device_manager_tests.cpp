@@ -72,6 +72,7 @@ public:
       return false;
     }
     state.request = request;
+    state.outputAvailable = true;
     state.effectiveSampleRate =
         request.sampleRate == 0 ? 48000 : request.sampleRate;
     state.effectiveBufferFrames =
@@ -336,6 +337,20 @@ void testPlaybackResumeFailureRollsBackNewStream() {
           "effective state returns to the previous stream");
 }
 
+void testSameRequestRetriesAnUnavailableOutput() {
+  FakeRuntime runtime;
+  FakePlayback playback;
+  std::vector<std::string> events;
+  runtime.events = &events;
+  playback.events = &events;
+  runtime.state.outputAvailable = false;
+  audio::AudioDeviceManager manager(runtime, playback, baseSettings());
+  const auto result = manager.apply(baseSettings());
+  require(result.status == audio::ApplyStatus::Applied && result.effective.outputAvailable &&
+              events == std::vector<std::string>{"suspend", "restart", "restore-playback"},
+          "the last request alone cannot satisfy a retry with no physical stream");
+}
+
 void testDoubleFailureLeavesPlaybackStopped() {
   FakeRuntime runtime;
   FakePlayback playback;
@@ -473,6 +488,7 @@ int main() {
   testSuccessfulRestartRestoresPlaybackInOrder();
   testOpenFailureRollsBackAndResumesPreviousPlayback();
   testPlaybackResumeFailureRollsBackNewStream();
+  testSameRequestRetriesAnUnavailableOutput();
   testDoubleFailureLeavesPlaybackStopped();
   testFailedDrainNeverTouchesTheRuntime();
   testFixedRuntimeAcceptsOnlyDefaultStreamIntent();

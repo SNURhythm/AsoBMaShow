@@ -102,7 +102,7 @@ AudioDeviceManager::apply(const player_settings::AudioSettings &candidate) {
                      .message = std::move(validationMessage)});
   }
 
-  if (request == previousRuntime.request) {
+  if (previousRuntime.outputAvailable && request == previousRuntime.request) {
     lastWorkingSettings_ = candidate;
     return remember(
         {.status = ApplyStatus::Applied, .effective = runtime_.runtimeState()});
