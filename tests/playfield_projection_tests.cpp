@@ -490,6 +490,13 @@ bool testPmsDst2DescentInheritsTheLastConstantFade() {
        .retainedForProjection = true,
        .authoredOrdinal = 1,
        .retainedOrdinal = 1},
+      {.id = 3,
+       .timeMicros = 1'100'000,
+       .scrollPosition = 0.5,
+       .bpm = 120.0,
+       .retainedForProjection = true,
+       .authoredOrdinal = 2,
+       .retainedOrdinal = 2},
   };
   model.notes = {{.id = 10, .timelineId = 1, .lane = 0}};
   PlayfieldVisualState state;
@@ -1047,6 +1054,45 @@ bool testPracticeCountInKeepsNotesAtOrAfterStart() {
   return true;
 }
 
+bool testConstantStopsAtFadeButRetainsLongTails() {
+  PlayfieldChartVisualModel model;
+  model.laneOrder = {0, 1, 2};
+  for (std::uint32_t row = 0; row < 8192; ++row) {
+    const bool stopped = row < 6965;
+    model.timelines.push_back({.id = row + 1, .timeMicros = row * 10'000LL,
+        .beat = row * 0.01, .scrollPosition = stopped ? 0 : (row - 6965) * 0.01,
+        .bpm = 120.0, .scrollRate = stopped ? 0.0 : 1.0,
+        .retainedForProjection = true, .authoredOrdinal = row, .retainedOrdinal = row});
+    model.notes.push_back({.id = row + 1, .timelineId = row + 1, .lane = 2,
+                           .authoredOrdinal = row});
+  }
+  model.notes.push_back({.id = 9001, .timelineId = 6, .pairId = 9002, .lane = 0,
+                         .kind = ChartVisualNoteKind::LongHead});
+  model.notes.push_back({.id = 9002, .timelineId = 7001, .pairId = 9001, .lane = 0,
+                         .kind = ChartVisualNoteKind::LongTail});
+  model.notes.push_back({.id = 9003, .timelineId = 7, .pairId = 9004, .lane = 1,
+                         .kind = ChartVisualNoteKind::LongHead});
+  model.notes.push_back({.id = 9004, .timelineId = 8001, .pairId = 9003, .lane = 1,
+                         .kind = ChartVisualNoteKind::LongTail});
+  PlayfieldProjection projection;
+  PlayfieldVisualState state;
+  PlayfieldProjectionRequest request{
+      .constantScroll = true, .constantDurationMilliseconds = 500,
+      .constantFadeInMilliseconds = 100, .buildBuiltInPlan = false,
+      .builtInTraversal = BuiltInRendererTraversal{.judgeY = 0, .upperBound = 100,
+                                                   .rxhs = 200, .hispeed = 2}};
+  for (int fade : {100, 0, -100}) {
+    request.constantFadeInMilliseconds = fade;
+    const auto frame = projection.project(model, state, request);
+    const auto expected = fade > 0 ? 60U : 50U;
+    if (frame.notes.size() != expected || frame.longNotes.size() != 2 ||
+        !closeTo(frame.longNotes[0].tailScrollDelta, 0.35) ||
+        !closeTo(frame.longNotes[1].tailScrollDelta, 0.5) ||
+        projection.lastWorkStatsForTesting().timelineRowsExamined != expected) return false;
+  }
+  return true;
+}
+
 bool testSpanningLongNotesDoNotPinTheRowCursor() {
   PlayfieldChartVisualModel model;
   model.laneOrder = {0, 1, 2};
@@ -1314,6 +1360,10 @@ int main() {
     return EXIT_FAILURE;
   }
   if (!testPracticeCountInKeepsNotesAtOrAfterStart()) {
+    return EXIT_FAILURE;
+  }
+  if (!testConstantStopsAtFadeButRetainsLongTails()) {
+    std::cerr << "Constant must bound flat scroll work without clipping visible long tails\n";
     return EXIT_FAILURE;
   }
   if (!testSpanningLongNotesDoNotPinTheRowCursor()) {
