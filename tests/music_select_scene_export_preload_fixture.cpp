@@ -72,7 +72,7 @@ WORKER_METHODS
 struct Settings {
   struct { std::map<int, int> selectedSkinEntries; } skin;
   const Settings &presentation() const { return *this; }
-  struct { struct { double masterVolume = 1, keysoundVolume = 1, bgmVolume = 1; } audio; } audioVideo;
+  struct { struct { float masterVolume = 1, keysoundVolume = 1, bgmVolume = 1; } audio; } audioVideo;
   int skinPlayer2RandomOption = 0;
   int selectedPlaybackRatePercent = 100;
   int selectedPlaybackMode = 0;
@@ -151,7 +151,10 @@ struct Consumer {
 };
 Consumer makeRuntimeChartReplayConsumer(int) { return {}; }
 }
-namespace audio { struct PlaybackRate { int percent; int mode; }; }
+namespace audio {
+PREVIEW_GAIN_TYPES
+struct PlaybackRate { int percent; int mode; };
+}
 namespace replay_autoplay {
 using Playback = audio::PlaybackRate;
 ReplayData BuildReplayData(bms_parser::Chart &, int, int, Playback,
@@ -467,6 +470,9 @@ struct MusicSelectScene {
   std::optional<std::chrono::steady_clock::time_point> folderStatusRetryAt_;
   Preview previewController_;
   Preview *previewAudio_ = nullptr;
+  const std::shared_ptr<audio::LivePreviewGains> previewGains_ =
+      std::make_shared<audio::LivePreviewGains>();
+  void publishPreviewGains() PUBLISH_PREVIEW_GAINS
   int songBarChangeMicros_ = 0;
   int elapsedMicros() { return 1000; }
   void refreshTasksModal() {}

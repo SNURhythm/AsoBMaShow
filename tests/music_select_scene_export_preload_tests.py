@@ -38,6 +38,7 @@ def export_preload_fixture(source=None):
     worker_header = (ROOT / "src/scene/ChartPreloadWorker.h").read_text()
     worker_source = (ROOT / "src/scene/ChartPreloadWorker.cpp").read_text()
     fixture = (ROOT / "tests/music_select_scene_export_preload_fixture.cpp").read_text()
+    fixture = scene_fixture.bind_preview_gains(fixture, source)
     return (fixture.replace("REPOSITORY_ROOT", ROOT.as_posix()).replace("SCENE_METHODS", "\n".join(methods))
             .replace("WORKER_DECLARATION", worker_header[worker_header.index("class ChartPreloadWorker"):])
             .replace("WORKER_METHODS", worker_source.replace('#include "ChartPreloadWorker.h"', "")))
@@ -163,8 +164,16 @@ void runVolumeCases() {
       };
       const double accepted = mode == 2 ? 1.0 : 0.25;
       const int commits = mode == 2 ? 0 : 1;
+      const auto expectPreviewGains = [&] {
+        const auto gains = scene.previewGains_->load(std::memory_order_relaxed);
+        const auto &audio = scene.context.settings.audioVideo.audio;
+        expect(gains.bgm == audio.masterVolume * audio.bgmVolume &&
+                   gains.keysound == audio.masterVolume * audio.keysoundVolume,
+               "live preview must receive both final channel gains including master volume");
+      };
       manager.pause = [&] {
         expect(scene.sceneActive_, "audio commit must precede actual pause");
+        expectPreviewGains();
         expect(scene.context.audioDeviceManager.applied.size() == commits &&
                    scene.context.savedAudio.size() == commits,
                "accepted volume must apply and save before pause");
@@ -210,6 +219,7 @@ void runVolumeCases() {
              "batch must not start audio staging or launch worker after pause");
       expect(channelValue(scene.context.settings.audioVideo.audio) == accepted,
              "trailing write must not mutate settings");
+      expectPreviewGains();
       std::vector<std::string> expected;
       if (commits) expected = {"apply", "save"};
       if (mode != 4) expected.push_back("pause");
