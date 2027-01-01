@@ -60,7 +60,13 @@ public class AndroidNativeMusicFocusFixture {
         void pause() { playing = false; }
         void close() { closed = true; playing = false; }
         void release() { close(); }
-        void rate(float rate, boolean stretch) {}
+        float speed = 1;
+        boolean timeStretch;
+        void rate(float rate, boolean stretch) {
+            if (rate == 2) throw new IllegalStateException("unsupported rate");
+            speed = rate;
+            timeStretch = stretch;
+        }
         boolean isPlaying() { return playing; }
         boolean acceptsEvent(long generation) { return generation == 7; }
         long durationFrames() { return 44100; }
@@ -256,6 +262,9 @@ public class AndroidNativeMusicFocusFixture {
         if (updateService) { serviceActive = hasNativeMusicLocked(); updateNativeMusicForegroundServiceLocked(playing); }
     }
     void stopNativeMusicForegroundServiceLocked() { serviceActive = false; service.foreground = false; service.platformForeground = false; service.playing = false; }
+    void applyNativeMusicPlaybackRateLocked(NativePcmMusicPlayer player, float rate, boolean stretch) {
+        player.rate(rate, stretch);
+    }
     boolean wantsPlayback = true;
     boolean nativeMusicWantsPlayback() { return wantsPlayback; }
     void nativeMusicControlEvent(String event) {
@@ -326,6 +335,16 @@ public class AndroidNativeMusicFocusFixture {
                 assert !a.service.foreground && !player.playing && !a.nativeMusicHasFocus;
             }
             switch (args[0]) {
+            case "rate":
+                assert a.setNativeMusicPlaybackRate("125\ntime-stretch").equals("OK");
+                assert a.setNativeMusicPlaybackRate("200\npitch-shift").startsWith(ERROR_PREFIX);
+                assert a.nativeMusicPlaybackRate == 1.25f && a.nativeMusicTimeStretch;
+                a.failMetadata = true;
+                assert a.setNativeMusicPlaybackRate("150\npitch-shift").startsWith(ERROR_PREFIX);
+                assert player.speed == 1.25f && player.timeStretch;
+                assert a.loadNativeMusicStream("2", "next", 1000000).equals("OK");
+                assert a.nativeMusicStream.speed == 1.25f && a.nativeMusicStream.timeStretch;
+                break;
             case "artwork":
                 a.ensureNativeMusicSessionLocked();
                 a.nativeMusicQueue.add("first");

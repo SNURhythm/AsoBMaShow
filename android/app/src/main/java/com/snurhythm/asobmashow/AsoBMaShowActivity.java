@@ -2018,6 +2018,9 @@ public class AsoBMaShowActivity extends SDLActivity {
 
     public String setNativeMusicPlaybackRate(String rateText) {
         synchronized (nativeMusicLock) {
+            float oldRate = nativeMusicPlaybackRate;
+            boolean oldStretch = nativeMusicTimeStretch;
+            boolean applying = false;
             try {
                 String[] fields = rateText == null
                         ? new String[0]
@@ -2032,15 +2035,29 @@ public class AsoBMaShowActivity extends SDLActivity {
                 if (!fields[1].equals("pitch-shift") && !fields[1].equals("time-stretch")) {
                     return ERROR_PREFIX + "Invalid music playback mode.";
                 }
-                nativeMusicPlaybackRate = percent / 100.0f;
-                nativeMusicTimeStretch = fields[1].equals("time-stretch");
-                if (hasNativeMusicLocked()) {
-                    if (nativeMusicStream != null) nativeMusicStream.rate(nativeMusicPlaybackRate, nativeMusicTimeStretch);
-                    else applyNativeMusicPlaybackRateLocked(nativeMusicPlayer);
-                    updateNativeMusicSessionLocked(isNativeMusicPlayingLocked());
+                float rate = percent / 100.0f;
+                boolean stretch = fields[1].equals("time-stretch");
+                applying = hasNativeMusicLocked();
+                if (applying) {
+                    if (nativeMusicStream != null) nativeMusicStream.rate(rate, stretch);
+                    else applyNativeMusicPlaybackRateLocked(nativeMusicPlayer, rate, stretch);
                 }
+                nativeMusicPlaybackRate = rate;
+                nativeMusicTimeStretch = stretch;
+                if (applying) updateNativeMusicSessionLocked(isNativeMusicPlayingLocked());
                 return "OK";
             } catch (Exception e) {
+                nativeMusicPlaybackRate = oldRate;
+                nativeMusicTimeStretch = oldStretch;
+                if (applying) {
+                    try {
+                        if (nativeMusicStream != null) nativeMusicStream.rate(oldRate, oldStretch);
+                        else applyNativeMusicPlaybackRateLocked(nativeMusicPlayer, oldRate, oldStretch);
+                        updateNativeMusicSessionLocked(isNativeMusicPlayingLocked());
+                    } catch (Exception restoreFailure) {
+                        e.addSuppressed(restoreFailure);
+                    }
+                }
                 return ERROR_PREFIX + messageForException(
                         e, "Could not change music playback rate.");
             }
@@ -2048,10 +2065,14 @@ public class AsoBMaShowActivity extends SDLActivity {
     }
 
     private void applyNativeMusicPlaybackRateLocked(MediaPlayer player) {
+        applyNativeMusicPlaybackRateLocked(player, nativeMusicPlaybackRate, nativeMusicTimeStretch);
+    }
+
+    private void applyNativeMusicPlaybackRateLocked(MediaPlayer player, float rate, boolean stretch) {
         boolean wasPlaying = player.isPlaying();
         PlaybackParams params = player.getPlaybackParams();
-        params.setSpeed(nativeMusicPlaybackRate);
-        params.setPitch(nativeMusicTimeStretch ? 1.0f : nativeMusicPlaybackRate);
+        params.setSpeed(rate);
+        params.setPitch(stretch ? 1.0f : rate);
         player.setPlaybackParams(params);
         if (!wasPlaying && player.isPlaying()) {
             player.pause();

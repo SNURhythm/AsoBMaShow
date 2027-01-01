@@ -37,6 +37,7 @@ class AndroidNativeMusicFocusTests(unittest.TestCase):
             "public String playNativeMusic()",
             "public String applyNativeMusicIntent()",
             "private void publishNativeMusicContentLocked(",
+            "public String setNativeMusicPlaybackRate(",
             "public String pauseNativeMusic()",
             "public String stopNativeMusic()",
             "private void ensureNativeMusicSessionLocked()",
@@ -75,6 +76,9 @@ class AndroidNativeMusicFocusTests(unittest.TestCase):
                                  "AndroidNativeMusicFocusFixture", name],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejected_rate_does_not_poison_next_load(self):
+        self.run_case("rate")
 
     def test_bounded_artwork_and_session_publication(self):
         self.run_case("artwork")
