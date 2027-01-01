@@ -210,7 +210,11 @@ public class AndroidNativeMusicFocusFixture {
         if (updateService) { serviceActive = hasNativeMusicLocked(); updateNativeMusicForegroundServiceLocked(playing); }
     }
     void stopNativeMusicForegroundServiceLocked() { serviceActive = false; service.foreground = false; service.platformForeground = false; service.playing = false; }
+    boolean wantsPlayback = true;
+    boolean nativeMusicWantsPlayback() { return wantsPlayback; }
     void nativeMusicControlEvent(String event) {
+        if (event.equals("play")) { wantsPlayback = true; return; }
+        if (event.equals("pause") || event.equals("stop")) { wantsPlayback = false; return; }
         if (event.equals("finished")) { ++finished; return; }
         ++skips;
         lastSkip = event;
@@ -272,9 +276,17 @@ public class AndroidNativeMusicFocusFixture {
                 assert a.playNativeMusic().equals("OK"); drain();
                 a.background = true;
                 a.nativeMusicSession.callback.onPause(); drain();
+                assert !a.nativeMusicWantsPlayback();
                 assert !a.service.foreground && !player.playing && !a.nativeMusicHasFocus;
             }
             switch (args[0]) {
+            case "remote-preparing":
+                assert a.applyNativeMusicIntent().equals("OK");
+                drain();
+                assert !a.isNativeMusicPlayingLocked();
+                a.nativeMusicSession.callback.onPlay(); drain();
+                assert a.nativeMusicWantsPlayback() && a.isNativeMusicPlayingLocked();
+                break;
             case "remote-latest":
                 a.nativeMusicSession.callback.onPlay();
                 a.nativeMusicSession.callback.onSkipToNext(); drain();

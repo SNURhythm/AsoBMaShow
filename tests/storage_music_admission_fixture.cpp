@@ -14,6 +14,10 @@ struct MusicTrack {};
 std::optional<std::size_t> FindTrackIndex(int, const MusicTrack &) { return {}; }
 }
 namespace native_music_player {
+enum class PlaybackIntent { Play, Pause, Stop };
+std::atomic<PlaybackIntent> intent{PlaybackIntent::Play};
+void SetPlaybackIntent(PlaybackIntent value) { intent = value; }
+PlaybackIntent RequestedPlaybackIntent() { return intent.load(); }
 int plays = 0, unloads = 0, stops = 0, pauses = 0;
 enum class ControlEvent { Previous, Next, Finished };
 struct State { bool loaded = true, playing = false; };

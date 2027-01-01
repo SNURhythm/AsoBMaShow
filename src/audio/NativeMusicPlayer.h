@@ -12,6 +12,12 @@ namespace music_stream { class Source; }
 
 namespace native_music_player {
 
+enum class PlaybackIntent { Play, Pause, Stop };
+void SetPlaybackIntent(PlaybackIntent intent);
+PlaybackIntent RequestedPlaybackIntent();
+// Read the latest intent under the same platform lock as remote controls.
+bool ApplyPlaybackIntent(std::string &errorMessage);
+
 enum class ControlEvent {
   Previous,
   Next,

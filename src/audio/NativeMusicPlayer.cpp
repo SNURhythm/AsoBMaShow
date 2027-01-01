@@ -10,6 +10,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -18,6 +19,7 @@
 namespace native_music_player {
 namespace {
 
+std::atomic<PlaybackIntent> gPlaybackIntent{PlaybackIntent::Play};
 std::mutex gControlEventsMutex;
 bool gControlEventsEnabled = true;
 std::vector<ControlMessage> gControlEvents;
@@ -306,6 +308,24 @@ bool LoadStream(std::shared_ptr<music_stream::Source> source,
     gLastRawMetadata = normalized;
   }
   return loaded;
+}
+
+void SetPlaybackIntent(PlaybackIntent intent) {
+  gPlaybackIntent.store(intent);
+}
+
+PlaybackIntent RequestedPlaybackIntent() {
+  return gPlaybackIntent.load();
+}
+
+bool ApplyPlaybackIntent(std::string &errorMessage) {
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  return ApplyIOSNativeMusicIntent(errorMessage);
+#elif TARGET_OS_ANDROID
+  return ApplyAndroidNativeMusicIntent(errorMessage);
+#else
+  return RequestedPlaybackIntent() == PlaybackIntent::Play ? Play(errorMessage) : Pause(errorMessage);
+#endif
 }
 
 bool Play(std::string &errorMessage) {

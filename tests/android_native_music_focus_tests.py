@@ -35,6 +35,7 @@ class AndroidNativeMusicFocusTests(unittest.TestCase):
             "private void abandonNativeMusicFocusLocked()",
             "public String loadNativeMusicStream(",
             "public String playNativeMusic()",
+            "public String applyNativeMusicIntent()",
             "public String pauseNativeMusic()",
             "public String stopNativeMusic()",
             "private void ensureNativeMusicSessionLocked()",
@@ -71,6 +72,9 @@ class AndroidNativeMusicFocusTests(unittest.TestCase):
                                  "AndroidNativeMusicFocusFixture", name],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_pause_survives_prepared_stream_until_user_resumes(self):
+        self.run_case("remote-preparing")
 
     def test_latest_queued_remote_request_keeps_foreground_eligibility(self):
         self.run_case("remote-latest")

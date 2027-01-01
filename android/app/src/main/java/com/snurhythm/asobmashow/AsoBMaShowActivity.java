@@ -659,6 +659,7 @@ public class AsoBMaShowActivity extends SDLActivity {
     private static native boolean nativePrepareDocumentExport(int descriptor);
     private static native boolean nativeCommitDocumentHandoff(String operationToken);
     static native void nativeMusicControlEvent(String eventName);
+    static native boolean nativeMusicWantsPlayback();
     private static native void nativeGyroscopeActivityPaused();
     private static native void nativeGyroscopeActivityResumed();
     private static native void nativeGyroscopeActivityDestroyed();
@@ -1867,6 +1868,12 @@ public class AsoBMaShowActivity extends SDLActivity {
         }
     }
 
+    public String applyNativeMusicIntent() {
+        synchronized (nativeMusicLock) {
+            return nativeMusicWantsPlayback() ? playNativeMusic() : pauseNativeMusicLocked(false);
+        }
+    }
+
     public String playNativeMusic() {
         synchronized (nativeMusicLock) {
             if (!hasNativeMusicLocked()) {
@@ -2209,12 +2216,18 @@ public class AsoBMaShowActivity extends SDLActivity {
 
             @Override
             public void onPause() {
-                pauseNativeMusic();
+                synchronized (nativeMusicLock) {
+                    nativeMusicControlEvent("pause");
+                    pauseNativeMusic();
+                }
             }
 
             @Override
             public void onStop() {
-                stopNativeMusic();
+                synchronized (nativeMusicLock) {
+                    nativeMusicControlEvent("stop");
+                    stopNativeMusic();
+                }
             }
 
             @Override
@@ -2256,6 +2269,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                     nativeMusicTransportPending = false;
                     // Only the service dispatches this after startForeground.
                     if (AsoBMaShowMusicService.ACTION_PLAY.equals(action)) {
+                        nativeMusicControlEvent("play");
                         playNativeMusic();
                     } else {
                         nativeMusicHandoff = true;

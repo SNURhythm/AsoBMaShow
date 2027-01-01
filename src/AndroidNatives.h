@@ -175,6 +175,7 @@ bool UpdateAndroidNativeMusicMetadata(
     const AndroidNativeMusicMetadata &metadata, std::string &errorMessage);
 bool UpdateAndroidNativeMusicQueue(const AndroidNativeMusicQueue &queue,
                                    std::string &errorMessage);
+bool ApplyAndroidNativeMusicIntent(std::string &errorMessage);
 bool PlayAndroidNativeMusic(std::string &errorMessage);
 bool PauseAndroidNativeMusic(std::string &errorMessage);
 bool StopAndroidNativeMusic(std::string &errorMessage);

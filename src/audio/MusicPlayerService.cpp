@@ -1125,6 +1125,8 @@ bool MusicPlayerService::Resume(std::string &errorMessage) {
   std::lock_guard admission(playbackAdmissionMutex);
   if (storageMaintenance || stopping) { errorMessage = "Storage maintenance is active."; return false; }
   std::lock_guard<std::mutex> lock(stateMutex);
+  native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Play);
+  if (pendingSelection && !loadedTrack) return true;
   if (!loadedTrack) {
     errorMessage = "No music track is loaded.";
     return false;
@@ -1135,7 +1137,10 @@ bool MusicPlayerService::Resume(std::string &errorMessage) {
 }
 
 bool MusicPlayerService::Pause(std::string &errorMessage) {
+  std::lock_guard admission(playbackAdmissionMutex);
   std::lock_guard<std::mutex> lock(stateMutex);
+  native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Pause);
+  if (pendingSelection && !loadedTrack) return true;
   return native_music_player::Pause(errorMessage);
 }
 
@@ -1154,6 +1159,7 @@ bool MusicPlayerService::StopPlaybackInternal(std::string &errorMessage, bool cl
   {
     std::lock_guard admission(playbackAdmissionMutex);
     stopping = true;
+    native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Stop);
     native_music_player::SetControlEventsEnabled(false);
   }
   // A drained event can be waiting for admission. Let the pump join with
@@ -1443,6 +1449,7 @@ void MusicPlayerService::SetRepeatMode(
 
 music_playlist::MusicTrack MusicPlayerService::NewPlaybackTrackLocked(
     music_playlist::MusicTrack track) {
+  native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Play);
   track.playbackId = nextPlaybackId++;
   auto &meta = track.representativeChart;
   if (!meta.RandomSeed && meta.RandomValues.empty()) {
@@ -1508,7 +1515,7 @@ bool MusicPlayerService::PlayTrackLocked(
   if (!native_music_player::SetPlaybackRate(playbackRate, errorMessage)) {
     return false;
   }
-  playing = native_music_player::Play(errorMessage);
+  playing = native_music_player::ApplyPlaybackIntent(errorMessage);
   if (playing) {
     CommitPlaybackTrackLocked(std::move(track), prepared, clubMode);
     EnsureNativeControlEventPump();
@@ -1639,6 +1646,9 @@ void MusicPlayerService::PlaybackWorker(
       return;
     }
     pendingSelection.reset();
+    if (native_music_player::RequestedPlaybackIntent() == native_music_player::PlaybackIntent::Stop) {
+      return;
+    }
     if (!prepared.success) {
       statusMessage = prepared.message.empty()
                           ? i18n::message("music_player.service.render_failed.message")
@@ -1657,7 +1667,7 @@ void MusicPlayerService::PlaybackWorker(
       } else if (!native_music_player::SetPlaybackRate(playbackRate,
                                                        errorMessage)) {
         statusMessage = errorMessage;
-      } else if (!native_music_player::Play(errorMessage)) {
+      } else if (!native_music_player::ApplyPlaybackIntent(errorMessage)) {
         statusMessage = errorMessage;
       } else {
         CommitPlaybackTrackLocked(std::move(track), prepared, requestedClubMode);
@@ -1728,7 +1738,7 @@ void MusicPlayerService::ClubModeSwitchWorker(
           (previousState.positionMicros > 0 &&
            !native_music_player::Seek(previousState.positionMicros,
                                       errorMessage)) ||
-          (previousState.playing && !native_music_player::Play(errorMessage))) {
+          (previousState.playing && !native_music_player::ApplyPlaybackIntent(errorMessage))) {
         statusMessage = errorMessage;
         if (!native_music_player::GetState().playing) {
           std::string ignored;

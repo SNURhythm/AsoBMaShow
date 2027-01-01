@@ -742,7 +742,11 @@ void ConfigureIOSNativeMusicRemoteCommands() {
   [center.playCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(
                               MPRemoteCommandEvent *) {
     std::string errorMessage;
-    const bool success = PlayIOSNativeMusic(errorMessage);
+    bool success;
+    @synchronized(IOSNativeMusicLock()) {
+      native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Play);
+      success = PlayIOSNativeMusic(errorMessage);
+    }
     NSLog(@"[NativeMusic] Remote play success=%d error=%s", success, errorMessage.c_str());
     return success ? MPRemoteCommandHandlerStatusSuccess
                    : MPRemoteCommandHandlerStatusCommandFailed;
@@ -752,7 +756,11 @@ void ConfigureIOSNativeMusicRemoteCommands() {
   [center.pauseCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(
                                MPRemoteCommandEvent *) {
     std::string errorMessage;
-    const bool success = PauseIOSNativeMusic(errorMessage);
+    bool success;
+    @synchronized(IOSNativeMusicLock()) {
+      native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Pause);
+      success = PauseIOSNativeMusic(errorMessage);
+    }
     NSLog(@"[NativeMusic] Remote pause success=%d error=%s", success, errorMessage.c_str());
     return success ? MPRemoteCommandHandlerStatusSuccess
                    : MPRemoteCommandHandlerStatusCommandFailed;
@@ -765,10 +773,12 @@ void ConfigureIOSNativeMusicRemoteCommands() {
         @synchronized(IOSNativeMusicLock()) {
           std::string errorMessage;
           if (IOSNativeMusicIsPlayingLocked()) {
+            native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Pause);
             return PauseIOSNativeMusic(errorMessage)
                        ? MPRemoteCommandHandlerStatusSuccess
                        : MPRemoteCommandHandlerStatusCommandFailed;
           }
+          native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Play);
           return PlayIOSNativeMusic(errorMessage)
                      ? MPRemoteCommandHandlerStatusSuccess
                      : MPRemoteCommandHandlerStatusCommandFailed;
@@ -779,9 +789,12 @@ void ConfigureIOSNativeMusicRemoteCommands() {
   [center.stopCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(
                               MPRemoteCommandEvent *) {
     std::string errorMessage;
-    return StopIOSNativeMusic(errorMessage)
-               ? MPRemoteCommandHandlerStatusSuccess
-               : MPRemoteCommandHandlerStatusCommandFailed;
+    @synchronized(IOSNativeMusicLock()) {
+      native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Stop);
+      return StopIOSNativeMusic(errorMessage)
+                 ? MPRemoteCommandHandlerStatusSuccess
+                 : MPRemoteCommandHandlerStatusCommandFailed;
+    }
   }];
 
   center.previousTrackCommand.enabled = NO;
@@ -5163,6 +5176,19 @@ bool UpdateIOSNativeMusicQueue(const IOSNativeMusicQueue &queue,
       gIOSNativeMusicQueue = queue;
       UpdateIOSNativeMusicNowPlayingInfoLocked();
       return true;
+    }
+  }
+}
+
+bool ApplyIOSNativeMusicIntent(std::string &errorMessage) {
+  @synchronized(IOSNativeMusicLock()) {
+    switch (native_music_player::RequestedPlaybackIntent()) {
+    case native_music_player::PlaybackIntent::Pause:
+      return PauseIOSNativeMusic(errorMessage);
+    case native_music_player::PlaybackIntent::Stop:
+      return StopIOSNativeMusic(errorMessage);
+    default:
+      return PlayIOSNativeMusic(errorMessage);
     }
   }
 }

@@ -34,6 +34,9 @@ PreparedMusic PrepareMusicForPlayback(const bms_parser::ChartMeta &meta, std::at
 } // namespace music_preparation
 
 namespace native_music_player {
+std::atomic<PlaybackIntent> intent{PlaybackIntent::Play};
+void SetPlaybackIntent(PlaybackIntent value) { intent = value; }
+PlaybackIntent RequestedPlaybackIntent() { return intent.load(); }
 namespace {
 PlaybackState playback;
 bool failUnload = false;
@@ -55,6 +58,9 @@ bool LoadStream(std::shared_ptr<music_stream::Source>, const TrackMetadata &, st
 }
 bool Play(std::string &) { return playback.playing = playback.loaded; }
 bool Pause(std::string &) { playback.playing = false; return true; }
+bool ApplyPlaybackIntent(std::string &error) {
+  return intent == PlaybackIntent::Play ? Play(error) : Pause(error);
+}
 bool Stop(std::string &error) { return Pause(error); }
 bool Unload(std::string &error) {
   if (failUnload) { error = "synthetic unload failure"; return false; }
@@ -248,6 +254,27 @@ void testMusicPlayerService(const std::filesystem::path &path,
   block = false;
   complete();
   assert(service.CurrentTrackSnapshot()->title == "d" && service.QueueSnapshot().currentIndex == 3);
+  for (bool remote : {false, true}) {
+    block = true;
+    assert(service.PlayNextAsync(error));
+    if (remote) {
+      native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Pause);
+      assert(native_music_player::Pause(error));
+    } else {
+      assert(service.Pause(error));
+    }
+    block = false;
+    complete();
+    assert(service.PlaybackState().loaded && !service.PlaybackState().playing);
+    assert(service.Resume(error) && service.PlaybackState().playing);
+    block = true;
+    assert(service.PlayPreviousAsync(error));
+    assert(service.Pause(error));
+    assert(service.Resume(error));
+    block = false;
+    complete();
+    assert(service.PlaybackState().playing);
+  }
   assert(service.ShuffleQueue(error));
   const auto order = service.QueueSnapshot();
   assert(service.PlayQueueItemAsync(1, error, {}));

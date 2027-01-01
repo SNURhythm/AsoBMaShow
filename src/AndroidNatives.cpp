@@ -1240,11 +1240,24 @@ Java_com_snurhythm_asobmashow_AndroidMusicStream_reportError(
   native_music_player::NotifyPlaybackError(jstringToUtf8(env, message));
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeMusicWantsPlayback(JNIEnv *, jclass) {
+  return native_music_player::RequestedPlaybackIntent() == native_music_player::PlaybackIntent::Play
+             ? JNI_TRUE
+             : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeMusicControlEvent(
     JNIEnv *env, jclass, jstring eventName) {
   const std::string event = jstringToUtf8(env, eventName);
-  if (event == "previous") {
+  if (event == "pause") {
+    native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Pause);
+  } else if (event == "stop") {
+    native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Stop);
+  } else if (event == "play") {
+    native_music_player::SetPlaybackIntent(native_music_player::PlaybackIntent::Play);
+  } else if (event == "previous") {
     native_music_player::NotifyControlEvent(
         native_music_player::ControlEvent::Previous);
   } else if (event == "next") {
@@ -2452,10 +2465,10 @@ bool UpdateAndroidNativeMusicQueue(const AndroidNativeMusicQueue &queue,
   return parseBridgeResult(result, ignored, errorMessage);
 }
 
-bool PlayAndroidNativeMusic(std::string &errorMessage) {
+static bool playAndroidNativeMusic(const char *method, std::string &errorMessage) {
   std::string callError;
   const std::string result =
-      callActivityStringMethod("playNativeMusic", "()Ljava/lang/String;",
+      callActivityStringMethod(method, "()Ljava/lang/String;",
                                nullptr, callError);
   if (!callError.empty()) {
     errorMessage = callError;
@@ -2463,6 +2476,14 @@ bool PlayAndroidNativeMusic(std::string &errorMessage) {
   }
   std::string ignored;
   return parseBridgeResult(result, ignored, errorMessage);
+}
+
+bool ApplyAndroidNativeMusicIntent(std::string &errorMessage) {
+  return playAndroidNativeMusic("applyNativeMusicIntent", errorMessage);
+}
+
+bool PlayAndroidNativeMusic(std::string &errorMessage) {
+  return playAndroidNativeMusic("playNativeMusic", errorMessage);
 }
 
 bool PauseAndroidNativeMusic(std::string &errorMessage) {

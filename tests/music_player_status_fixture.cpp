@@ -24,6 +24,10 @@ struct Metadata { long long durationMicros = 0; };
 Metadata MakeNativeMetadata(const MusicTrack &) { return {}; }
 }
 namespace native_music_player {
+enum class PlaybackIntent { Play, Pause, Stop };
+std::atomic<PlaybackIntent> intent{PlaybackIntent::Play};
+void SetPlaybackIntent(PlaybackIntent value) { intent = value; }
+PlaybackIntent RequestedPlaybackIntent() { return intent.load(); }
 int loads = 0, starts = 0, streamLoads = 0;
 int stops = 0, pauses = 0;
 struct State { bool playing = false, loaded = false; } state;
@@ -41,6 +45,10 @@ std::vector<std::string> playbackErrors;
 std::vector<std::string> DrainPlaybackErrors() { return std::exchange(playbackErrors, {}); }
 bool Pause(std::string &) { ++pauses; state.playing = false; return true; }
 State GetState() { return state; }
+bool Play(std::string &);
+bool ApplyPlaybackIntent(std::string &error) {
+  return intent == PlaybackIntent::Play ? Play(error) : Pause(error);
+}
 bool Stop(std::string &) { ++stops; state.playing = false; return true; }
 bool LoadStream(std::shared_ptr<int>, const music_playlist::Metadata &, std::string &) {
   ++streamLoads;

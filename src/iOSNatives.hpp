@@ -217,6 +217,7 @@ bool UpdateIOSNativeMusicMetadata(const IOSNativeMusicMetadata &metadata,
                                   std::string &errorMessage);
 bool UpdateIOSNativeMusicQueue(const IOSNativeMusicQueue &queue,
                                std::string &errorMessage);
+bool ApplyIOSNativeMusicIntent(std::string &errorMessage);
 bool PlayIOSNativeMusic(std::string &errorMessage);
 bool PauseIOSNativeMusic(std::string &errorMessage);
 bool StopIOSNativeMusic(std::string &errorMessage);
