@@ -322,6 +322,14 @@ class CrossPlatformReleaseContractTests(unittest.TestCase):
         )[0]
         self.assertNotRegex(common_non_msvc, r"add_compile_options\([^\)]*\s-g(?:\s|\))")
 
+    def test_windows_executable_location_preserves_wide_paths_and_sdl_utf8_fallback(self):
+        start = self.main.index("#ifdef _WIN32", self.main.index("std::filesystem::path exePath;"))
+        windows = self.main[start:self.main.index("#elif TARGET_OS_IPHONE", start)]
+        self.assertIn("GetModuleFileNameW(", windows)
+        self.assertNotIn("GetModuleFileNameA(", windows)
+        self.assertIn("exePathBuf.resize(", windows)
+        self.assertIn("utf8_to_path_t(args[0])", windows)
+
     def test_msvc_parallel_builds_serialize_compiler_pdb_writes(self):
         msvc = self.cmake.split("if (MSVC)", 1)[1].split("else ()", 1)[0]
         self.assertRegex(msvc, r"add_compile_options\([^\)]*/MP")

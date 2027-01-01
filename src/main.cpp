@@ -465,18 +465,24 @@ int main(int argv, char **args) {
   // Set working directory to executable's directory
   std::filesystem::path exePath;
 #ifdef _WIN32
-  char exePathBuf[MAX_PATH];
-  DWORD len = GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
-  if (len > 0 && len < MAX_PATH) {
-    exePath = std::filesystem::path(exePathBuf);
-  } else {
-    // Fallback to args[0] if GetModuleFileName fails
-    if (argv > 0 && args[0] != nullptr) {
-      exePath = std::filesystem::path(args[0]);
-      if (!exePath.is_absolute()) {
-        exePath = absolutePathOrOriginal(exePath);
-      }
+  std::vector<wchar_t> exePathBuf(MAX_PATH);
+  constexpr std::size_t maxModulePath = 32768;
+  for (;;) {
+    const DWORD len = GetModuleFileNameW(
+        nullptr, exePathBuf.data(), static_cast<DWORD>(exePathBuf.size()));
+    if (len == 0) break;
+    if (len < exePathBuf.size()) {
+      exePath = std::filesystem::path(std::wstring_view(exePathBuf.data(), len));
+      break;
     }
+    if (exePathBuf.size() >= maxModulePath) break;
+    exePathBuf.resize(std::min(maxModulePath, exePathBuf.size() * 2));
+  }
+  if (exePath.empty() && argv > 0 && args[0] != nullptr) {
+    // SDL passes UTF-8 arguments even when the system code page cannot
+    // represent the installation directory.
+    exePath = std::filesystem::path(utf8_to_path_t(args[0]));
+    if (!exePath.is_absolute()) exePath = absolutePathOrOriginal(exePath);
   }
 #elif TARGET_OS_IPHONE
   // iOS: executable is in the app bundle, use bundle path
