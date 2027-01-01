@@ -1938,6 +1938,76 @@ void testSdlDuplicateSerialsKeepIndependentEffectiveIds() {
          "removing one duplicated serial owner leaves the other connected");
 }
 
+void testRealtimeControllerSlotLifetime() {
+  for (const bool drainFirst : {false, true}) {
+    auto provider = std::make_shared<FakeSdlDeviceProvider>();
+    auto map = std::make_shared<RealtimeControllerDeviceMap>();
+    int wakes = 0;
+    map->setPollerWake([&] { ++wakes; });
+    expect(!map->hasAssignedPlayers(), "no XInput slot requests fast polling initially");
+    std::vector<input::PhysicalInputEvent> queued;
+    SDLInputBackend backend(
+        {.enqueueInput = [&](auto event) { queued.push_back(std::move(event)); },
+         .enqueueDevice = [](auto) {}}, provider, map);
+    std::string error;
+    expect(backend.start(error), "overlapping XInput fixture starts");
+    map->setControllerRealtimeAvailable(true);
+    backend.setRealtimeInputClaimed(input::DeviceClass::GameController, true);
+    for (const auto instance : {42U, 77U}) {
+      auto device = controllerInfo(instance, "XInput#0", "shared");
+      device.playerIndex = 0;
+      provider->devices.push_back(device);
+      SDL_Event added{};
+      added.type = SDL_EVENT_JOYSTICK_ADDED;
+      added.jdevice.which = instance;
+      backend.handleSdlEvent(added);
+    }
+    const auto id = map->stableId(0);
+    expect(id && map->hasAssignedPlayers() && wakes == 1 && map->generation(0) == 1,
+           "an overlapping reconnect retains the poller's existing identity");
+    if (!id) return;
+    SDL_Event old{}, last{};
+    old.type = last.type = SDL_EVENT_JOYSTICK_REMOVED;
+    old.jdevice.which = 42;
+    last.jdevice.which = 77;
+    expect(!backend.realtimeDisconnectedDeviceId(old),
+           "a superseded instance cannot release its replacement's controls");
+    if (drainFirst) {
+      backend.handleSdlEvent(old);
+      expect(map->stableId(0) == id && wakes == 1,
+             "removing the old SDL instance keeps the slot mapped");
+      SDL_Event button{};
+      button.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+      button.gbutton.which = 77;
+      std::array<input::PhysicalInputEvent, 4> output;
+      expect(backend.translateRealtimeInputs(button, output, true) == 0,
+             "the surviving XInput provider remains authoritative");
+      backend.handleSdlEvent(button);
+      map->clear(0, *id);
+      expect(backend.translateRealtimeInputs(button, output, true) == 1,
+             "a missing slot must fall back to SDL even while XInput is available");
+      backend.handleSdlEvent(button);
+      expect(queued.empty(), "SDL fallback is acknowledged once");
+      button.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+      backend.handleSdlEvent(button);
+      expect(queued.size() == 1 && queued.front().normalizedValue == 0,
+             "an unmapped slot also falls back on the ordinary path");
+    }
+    SDL_Event duplicate{};
+    duplicate.type = SDL_EVENT_GAMEPAD_REMOVED;
+    duplicate.gdevice.which = 77;
+    expect(backend.realtimeDisconnectedDeviceId(duplicate) == *id &&
+               !backend.realtimeDisconnectedDeviceId(last),
+           "only the last producer-side removal releases the stable ID once");
+    if (!drainFirst) backend.handleSdlEvent(old);
+    backend.handleSdlEvent(last);
+    expect(!map->hasAssignedPlayers() && wakes == 2,
+           "the last removal wakes the worker and returns to idle");
+    map->setPollerWake({});
+    backend.stop();
+  }
+}
+
 void testSdlOverlappingReconnectWaitsForLastOwnerRemoval() {
   auto provider = std::make_shared<FakeSdlDeviceProvider>();
   provider->devices = {controllerInfo(42)};
@@ -2306,6 +2376,7 @@ int main() {
   testSdlSoleSerializedDevicePathChurnKeepsBaseId();
   testSdlHotplugCollisionRemapsAndRetainsDeterministicLedger();
   testSdlDuplicateSerialsKeepIndependentEffectiveIds();
+  testRealtimeControllerSlotLifetime();
   testSdlOverlappingReconnectWaitsForLastOwnerRemoval();
   testSdlReconnectRemovalDedupAndAxisNormalization();
   testSdlReconciliationRecoversLostHotplugWithoutDuplicatePublication();

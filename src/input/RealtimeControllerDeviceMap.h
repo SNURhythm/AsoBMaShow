@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -19,12 +20,14 @@ public:
       return;
     }
     const auto index = static_cast<std::size_t>(playerIndex);
-    {
-      const std::lock_guard lock(mutex_);
-      stableIds_[index] =
-          std::make_shared<const std::string>(std::move(stableId));
-    }
+    const std::lock_guard lock(mutex_);
+    // An overlapping reconnect can retain the same identity. Keep the
+    // shared pointer and generation so the poller keeps its held buttons.
+    if (stableIds_[index] && *stableIds_[index] == stableId) return;
+    stableIds_[index] = std::make_shared<const std::string>(std::move(stableId));
     generations_[index].fetch_add(1, std::memory_order_release);
+    assignedMask_.fetch_or(1U << index, std::memory_order_release);
+    if (wakePoller_) wakePoller_();
   }
 
   void clear(int playerIndex, std::string_view stableId) {
@@ -32,18 +35,24 @@ public:
       return;
     }
     const auto index = static_cast<std::size_t>(playerIndex);
-    bool changed = false;
-    {
-      const std::lock_guard lock(mutex_);
-      auto &current = stableIds_[index];
-      if (current && *current == stableId) {
-        current.reset();
-        changed = true;
-      }
-    }
-    if (changed) {
-      generations_[index].fetch_add(1, std::memory_order_release);
-    }
+    const std::lock_guard lock(mutex_);
+    auto &current = stableIds_[index];
+    if (!current || *current != stableId) return;
+    current.reset();
+    generations_[index].fetch_add(1, std::memory_order_release);
+    assignedMask_.fetch_and(~(1U << index), std::memory_order_release);
+    if (wakePoller_) wakePoller_();
+  }
+
+  // Notification only signals the worker. Detaching under the same lock
+  // ensures no callback survives teardown of the worker's wait handle.
+  void setPollerWake(std::function<void()> wake) {
+    const std::lock_guard lock(mutex_);
+    wakePoller_ = std::move(wake);
+  }
+
+  [[nodiscard]] bool hasAssignedPlayers() const noexcept {
+    return assignedMask_.load(std::memory_order_acquire) != 0;
   }
 
   [[nodiscard]] std::shared_ptr<const std::string>
@@ -99,6 +108,8 @@ private:
   mutable std::mutex mutex_;
   std::array<std::shared_ptr<const std::string>, kMaxPlayers> stableIds_{};
   std::array<std::atomic<std::uint64_t>, kMaxPlayers> generations_{};
+  std::atomic_uint assignedMask_{};
+  std::function<void()> wakePoller_;
   std::atomic_bool keyboardRealtimeAvailable_ = false;
   std::atomic_bool keyboardFallbackPending_ = false;
   std::atomic_bool controllerRealtimeAvailable_ = false;

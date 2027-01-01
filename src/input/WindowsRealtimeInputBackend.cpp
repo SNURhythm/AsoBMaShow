@@ -469,6 +469,7 @@ private:
       return;
     }
     if (controllerMap_) {
+      controllerMap_->setPollerWake([wake = wakeEvent_] { SetEvent(wake); });
       controllerMap_->setKeyboardRealtimeAvailable(true);
       controllerMap_->setControllerRealtimeAvailable(xinputGetState_ != nullptr);
     }
@@ -481,7 +482,8 @@ private:
       applyRequestedClaims();
       // Keyboard edges arrive through the low-level hook and need no busy
       // sampling. Only XInput ownership raises the timer to the active rate.
-      const bool realtimeActive = controllerClaimActive_;
+      const bool realtimeActive = controllerClaimActive_ && xinputGetState_ &&
+          controllerMap_ && controllerMap_->hasAssignedPlayers();
       if (realtimeActive != wasRealtimeActive) {
         nextTick = timeline_.counter();
         wasRealtimeActive = realtimeActive;
@@ -506,6 +508,7 @@ private:
       if (wait == WAIT_OBJECT_0) {
         break;
       }
+      if (wait == WAIT_OBJECT_0 + 1) nextTick = timeline_.counter();
       if (wait == WAIT_OBJECT_0 + std::size(handles)) {
         MSG message{};
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -521,6 +524,7 @@ private:
     UnhookWindowsHookEx(keyboardHook_);
     keyboardHook_ = nullptr;
     if (controllerMap_) {
+      controllerMap_->setPollerWake({});
       controllerMap_->setKeyboardRealtimeAvailable(false);
       controllerMap_->setControllerRealtimeAvailable(false);
     }
@@ -665,7 +669,7 @@ private:
                    ? std::shared_ptr<const std::string>{}
                    : controllerMap_->stableId(playerIndex));
     XINPUT_STATE native{};
-    const DWORD result = xinputGetState_ == nullptr
+    const DWORD result = !stableId || xinputGetState_ == nullptr
                              ? ERROR_DEVICE_NOT_CONNECTED
                              : xinputGetState_(player, &native);
     if (result != ERROR_SUCCESS || !stableId) {
@@ -691,6 +695,11 @@ private:
     if (!slot.connected || slot.stableId != stableId || !slot.hasObserved) {
       releaseController(slot, timestamp);
       slot.stableId = stableId;
+      if (shouldPublish) {
+        // A button can already be down in the first sample after hotplug.
+        slot.observed = {};
+        publishControllerChanges(slot, current, timestamp);
+      }
       slot.observed = current;
       slot.packetNumber = native.dwPacketNumber;
       slot.connected = true;

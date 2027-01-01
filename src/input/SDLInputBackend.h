@@ -102,6 +102,7 @@ private:
     std::bitset<input::kLegacyInputMaximumButtons> pressedRawButtons;
     std::uint64_t legacyOrder = 0;
     std::vector<Uint8> hatValues;
+    mutable bool realtimeRemoved = false;
   };
 
   std::optional<SdlInputDeviceInfo> openDevice(SDL_JoystickID deviceId);
@@ -120,6 +121,7 @@ private:
   void rebuildLegacyControllerGenerationLocked() noexcept;
   [[nodiscard]] bool
   nativeRealtimeOwns(input::DeviceClass deviceClass) const noexcept;
+  [[nodiscard]] bool nativeRealtimeOwnsGamepad(const DeviceRecord &) const;
 
   std::shared_ptr<ISdlInputDeviceProvider> provider_;
   std::shared_ptr<RealtimeControllerDeviceMap> realtimeControllerMap_;

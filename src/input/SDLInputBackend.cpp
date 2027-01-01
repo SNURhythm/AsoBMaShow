@@ -470,8 +470,7 @@ void SDLInputBackend::handleSdlEvent(const SDL_Event &event) {
   case SDL_EVENT_GAMEPAD_BUTTON_UP: {
     const auto found = devices_.find(event.gbutton.which);
     if (found != devices_.end() && found->second.gameController) {
-      if (alreadyDelivered || (found->second.playerIndex >= 0 &&
-          nativeRealtimeOwns(input::DeviceClass::GameController))) {
+      if (alreadyDelivered || nativeRealtimeOwnsGamepad(found->second)) {
         return;
       }
       publishButton(found->second, event.gbutton.button,
@@ -483,8 +482,7 @@ void SDLInputBackend::handleSdlEvent(const SDL_Event &event) {
   case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
     const auto found = devices_.find(event.gaxis.which);
     if (found != devices_.end() && found->second.gameController) {
-      if (alreadyDelivered || (found->second.playerIndex >= 0 &&
-          nativeRealtimeOwns(input::DeviceClass::GameController))) {
+      if (alreadyDelivered || nativeRealtimeOwnsGamepad(found->second)) {
         return;
       }
       publishAxis(found->second, event.gaxis.axis, event.gaxis.value,
@@ -629,6 +627,12 @@ bool SDLInputBackend::nativeRealtimeOwns(
   return false;
 }
 
+bool SDLInputBackend::nativeRealtimeOwnsGamepad(const DeviceRecord &device) const {
+  if (!nativeRealtimeOwns(input::DeviceClass::GameController)) return false;
+  const auto id = realtimeControllerMap_->stableId(device.playerIndex);
+  return id && *id == device.snapshot.stableId;
+}
+
 std::optional<input::PhysicalInputEvent>
 SDLInputBackend::translateRealtimeInput(const SDL_Event &event) const {
   if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
@@ -747,8 +751,7 @@ std::size_t SDLInputBackend::translateRealtimeInputs(
       // Mapped gamepads also emit raw joystick events. Leave those available
       // for legacy state snapshots without making them a gameplay fallback.
       if (device->second.gameController != gamepadEvent) return 0;
-      nativeOwned = gamepadEvent && device->second.playerIndex >= 0 &&
-          nativeRealtimeOwns(input::DeviceClass::GameController);
+      nativeOwned = gamepadEvent && nativeRealtimeOwnsGamepad(device->second);
     }
   }
   const bool defer = !known || pendingRealtimeInputs_.contains(deviceId);
@@ -823,9 +826,15 @@ SDLInputBackend::realtimeDisconnectedDeviceId(const SDL_Event &event) const {
   }
   const std::lock_guard lock(devicesMutex_);
   const auto device = devices_.find(instanceId);
-  return device == devices_.end()
-             ? std::nullopt
-             : std::optional<std::string>{device->second.snapshot.stableId};
+  if (device == devices_.end() || device->second.realtimeRemoved) return std::nullopt;
+  // Both SDL removal notifications may precede the owner-thread drain.
+  // Count only instances which the producer has not yet retired.
+  device->second.realtimeRemoved = true;
+  const auto &id = device->second.snapshot.stableId;
+  for (const auto &[otherId, other] : devices_) {
+    if (!other.realtimeRemoved && other.snapshot.stableId == id) return std::nullopt;
+  }
+  return id;
 }
 
 std::optional<SdlInputDeviceInfo> SDLInputBackend::openDevice(SDL_JoystickID deviceId) {
@@ -961,8 +970,16 @@ void SDLInputBackend::removeDevice(SDL_JoystickID instanceId) {
       disconnected = found->second.snapshot;
     }
     if (realtimeControllerMap_ && found->second.gameController) {
-      realtimeControllerMap_->clear(found->second.playerIndex,
-                                    found->second.snapshot.stableId);
+      const int player = found->second.playerIndex;
+      const DeviceRecord *survivor = nullptr;
+      for (const auto &[otherId, other] : devices_) {
+        if (otherId != instanceId && other.gameController && other.playerIndex == player &&
+            (!survivor || other.legacyOrder > survivor->legacyOrder)) {
+          survivor = &other;
+        }
+      }
+      if (survivor) realtimeControllerMap_->assign(player, survivor->snapshot.stableId);
+      else realtimeControllerMap_->clear(player, found->second.snapshot.stableId);
     }
     devices_.erase(found);
     rebuildLegacyControllerGenerationLocked();
