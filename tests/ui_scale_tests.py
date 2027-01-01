@@ -127,7 +127,10 @@ int main(int argc,char **argv) {
                                          "inline LayoutMetrics resolveLayoutMetrics()"))
         layout = (root / "src/scene/SettingsSceneLayout.cpp").read_text()
         init = extract(layout, "void SettingsScene::initView()")
-        root_layout = init[:init.index("  if (previewActive)")] + "}"
+        # Keep the complete root layout independent of the preceding edit-session snapshot.
+        layout_start = init.index("  LayoutMetrics metrics = resolveLayoutMetrics();")
+        root_layout = ("void SettingsScene::initView() {\n" +
+                       init[layout_start:init.index("  if (previewActive)", layout_start)] + "}")
         content_start = init.index("  auto *content = new View();")
         content_end = init.index("  content->setAlignItems(YGAlignStretch);", content_start)
         content_layout = init[content_start:content_end]
