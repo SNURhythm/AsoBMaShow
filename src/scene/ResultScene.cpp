@@ -1558,7 +1558,10 @@ void ResultScene::addResultPersistenceStatus() {
                                                            : YGDisplayNone);
   actions->addView(persistenceDetailsButton);
   actions->addView(makeButton(
-      i18n::tr("result.continue_without_saving.label"), app_theme::warningAction(),
+      persistenceOptions.outcome.durable()
+          ? i18n::tr("result.continue.label")
+          : i18n::tr("result.continue_without_saving.label"),
+      app_theme::warningAction(),
       app_theme::warningActionHover(), app_theme::warningActionPressed(),
       app_theme::coral(), [this]() { continueWithoutSaving(); }));
   status->addView(actions);
