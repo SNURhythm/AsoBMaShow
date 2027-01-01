@@ -219,7 +219,35 @@ bool parsedChartMetaLooksInsertable(const bms_parser::ChartMeta &meta) {
 struct ParsedChartMetadata {
   bms_parser::ChartMeta meta;
   ChartSequenceFeatures sequenceFeatures;
+  bool confirmedEmpty = false;
 };
+
+// Playback parsing also rejects a header-only BMS with no initial tempo.
+// Confirm that narrow case from a complete bounded read. Unknown directives,
+// conditional branches, body lines and unreadable sources remain uncertain.
+bool headerOnlyBms(const std::filesystem::path &path, std::span<const unsigned char> bytes) {
+  if (bytes.empty() ||
+      asobmshow::ascii::equalsIgnoreCase<char>(fspath_to_utf8(path.extension()), ".bmson"))
+    return false;
+  std::string_view text(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+  if (text.find('\0') != text.npos) return false;
+  if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
+  bool title = false;
+  while (!text.empty()) {
+    const auto end = text.find_first_of("\r\n");
+    auto line = text.substr(0, end);
+    text.remove_prefix(end == text.npos ? text.size() : end + 1);
+    const auto first = line.find_first_not_of(" \t");
+    if (first == line.npos) continue;
+    line.remove_prefix(first);
+    const auto key = line.substr(0, line.find_first_of(" \t"));
+    if (asobmshow::ascii::equalsIgnoreCase(key, "#TITLE")) title = true;
+    else if (!asobmshow::ascii::equalsIgnoreCase(key, "#ARTIST") &&
+             !asobmshow::ascii::equalsIgnoreCase(key, "#GENRE") &&
+             !asobmshow::ascii::equalsIgnoreCase(key, "#PLAYER")) return false;
+  }
+  return title;
+}
 
 ChartSequenceFeatures sequenceFeatures(const bms_parser::ChartScanResult &chart) {
   ChartSequenceFeatures result;
@@ -811,19 +839,22 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   ScanParserTotals parserTotals;
   auto parseChartMeta = [&](const std::filesystem::path &path,
                             const std::vector<unsigned char> *bytes,
-                            const std::filesystem::path &parserPath)
+                            const std::filesystem::path &parserPath,
+                            bool confirmHeader = false)
       -> std::optional<ParsedChartMetadata> {
     const std::string chartText = fspath_to_utf8(path);
     bms_parser::Parser parser;
     ScanParserTotals::Sample sample{parserTotals, {}};
     std::optional<bms_parser::ChartScanResult> chart;
     std::atomic_bool cancelled(false);
+#if TARGET_OS_ANDROID
+    std::vector<unsigned char> fileBytes;
+#endif
     try {
       // Only buffers persist between jobs. Parser state and its random seed
       // remain fresh for each chart, as before.
       thread_local bms_parser::ScanWorkspace workspace;
 #if TARGET_OS_ANDROID
-      std::vector<unsigned char> fileBytes;
       if (!bytes && IsAndroidTreePath(path)) {
         std::string error;
         const auto readStart = std::chrono::steady_clock::now();
@@ -856,6 +887,17 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     }
 
     if (!chart) {
+      if (confirmHeader && !cancelled && !shouldStop()) {
+        std::vector<unsigned char> header;
+        constexpr std::size_t limit = 64 * 1024;
+        if (!bytes && archive_file::readFileBounded(path, header, limit)) bytes = &header;
+        if (bytes && bytes->size() <= limit && headerOnlyBms(path, *bytes)) {
+          ParsedChartMetadata empty;
+          empty.meta.BmsPath = path;
+          empty.confirmedEmpty = true;
+          return empty;
+        }
+      }
       archive_file::appendDebugLogLine("DB parse returned null: " + chartText);
       return std::nullopt;
     }
@@ -867,6 +909,13 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
           " notes=" + std::to_string(chart->Meta.TotalNotes) +
           " landmines=" + std::to_string(chart->Meta.TotalLandmineNotes) +
           " md5=" + chart->Meta.MD5 + " sha256=" + chart->Meta.SHA256);
+      // A successful, deterministic parse can disprove the previous chart.
+      // A failed read or a silent #RANDOM branch cannot.
+      if (reconcileExisting && parsedChartMetaHasStableIdentity(chart->Meta) &&
+          chart->Meta.RandomValues.empty() && chart->Meta.TotalNotes == 0 &&
+          chart->Meta.TotalLandmineNotes == 0) {
+        return ParsedChartMetadata{.meta = std::move(chart->Meta), .confirmedEmpty = true};
+      }
       return std::nullopt;
     }
     return ParsedChartMetadata{.meta = std::move(chart->Meta),
@@ -1442,8 +1491,12 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     bool hasDocument;
     std::optional<Identity> original;
     ChartScanFileState file;
+    bool existed;
   };
   std::deque<PendingChart> pendingCharts;
+  // An archive checkpoint can commit a prefix of the scan. Retire confirmed
+  // empty replacements only in the final successful transaction.
+  std::vector<std::filesystem::path> retiredCharts;
   std::filesystem::path lastIndividualPath;
   int ordinaryCount = 0;
   int deletedCount = 0;
@@ -1460,8 +1513,12 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         break;
       }
       if (auto parsed = next.result.get()) {
-        insertChart(*parsed, next.hasDocument, ChartSourcePreference{},
-                    next.original ? &*next.original : nullptr, next.file);
+        if (parsed->confirmedEmpty) {
+          if (next.existed) retiredCharts.push_back(parsed->meta.BmsPath);
+        } else {
+          insertChart(*parsed, next.hasDocument, ChartSourcePreference{},
+                      next.original ? &*next.original : nullptr, next.file);
+        }
       }
       pendingCharts.pop_front();
       if (waitForOne) break;
@@ -1505,14 +1562,15 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     if (!discoveryRunning()) return;
     // Archive checkpoints never cover loose files. On resume they use the
     // same queue, with already durable rows filtered by the snapshot above.
-    pendingCharts.push_back({submit([&, path, file] {
+    pendingCharts.push_back({submit([&, path, file, existed = stored != nullptr] {
       if (shouldStop()) return std::optional<ParsedChartMetadata>{};
-      auto parsed = parseChartMeta(path, nullptr, path);
+      auto parsed = parseChartMeta(path, nullptr, path, existed);
       // Do not install metadata stamped with another revision of the file.
       if (parsed && file.size >= 0 && ordinaryChartFileState(path) != file)
         parsed.reset();
       return parsed;
-    }), hasDocument, unzipOutputs && stored ? std::optional{*stored} : std::nullopt, file});
+    }), hasDocument, unzipOutputs && stored ? std::optional{*stored} : std::nullopt,
+        file, stored != nullptr});
     lastIndividualPath = path;
     ++ordinaryCount;
   };
@@ -3040,7 +3098,10 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
         }
         reportProgress(parseCurrent, parseTotal,
                        ChartScanProgressStage::ParsingCharts);
-        if (parsed.meta.has_value()) {
+        if (parsed.meta && parsed.meta->confirmedEmpty) {
+          if (rebuild || outdatedArchiveCharts.contains(scanKey(parsed.chartPath)))
+            retiredCharts.push_back(parsed.chartPath);
+        } else if (parsed.meta.has_value()) {
           const bool hasDocument =
               parsedInBatch < batch.hasDocument.size() &&
               batch.hasDocument[parsedInBatch];
@@ -3223,9 +3284,17 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       " decodeUs=" + std::to_string(parserTotals.decode.load() / 1000) +
       " parseUs=" + std::to_string(parserTotals.parse.load() / 1000) +
       " chartUpsertUs=" + std::to_string(chartUpsertNanoseconds / 1000));
-  const int changedCount = scanBatch->ChangedCount();
   const bool scanInterrupted = shouldStop();
   if (rebuild && scanInterrupted) return {};
+  if (!scanInterrupted && storageHealthy && traversalHealthy) {
+    std::span<const std::filesystem::path> pending(retiredCharts);
+    while (!pending.empty()) {
+      const auto chunk = pending.first(std::min(kDeleteChunkSize, pending.size()));
+      if (shouldStop() || !scanBatch->DeleteCharts(chunk)) return {};
+      pending = pending.subspan(chunk.size());
+    }
+  }
+  const int changedCount = scanBatch->ChangedCount();
   const bool completeLibrary = fullLibraryCoverage && !scanInterrupted;
   const bool commitSucceeded = storageHealthy && traversalHealthy &&
       (completeLibrary ? scanBatch->CommitLibraryRefresh() : scanBatch->Commit());

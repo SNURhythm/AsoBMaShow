@@ -2322,6 +2322,31 @@ void testAddedScanParseFailureDoesNotQualifyExistingChart() {
   assert(failedParse.committed);
   assert(failedParse.upsertedChartPaths.empty());
   assert(session->CountAllChartMeta() == 1);
+
+  // A scoped pass can retire a confirmed non-chart, but only after the
+  // requested traversal completes. An empty random branch is inconclusive.
+  std::stop_source stop;
+  const auto token = stop.get_token();
+  const auto cancelled = scanner.ScanScopedWithResult(*session, {root}, &token,
+      [&](const auto &progress) {
+        if (progress.stage == ChartScanProgressStage::ParsingCharts) stop.request_stop();
+      });
+  assert(!cancelled.completed && session->CountAllChartMeta() == 1);
+  std::ofstream(chartPath) << "#TITLE Random branch\n#RANDOM 1\n#IF 2\n#00111:01\n#ENDIF\n#ENDRANDOM\n";
+  assert(scanner.ScanScopedWithResult(*session, {root}).completed);
+  assert(session->CountAllChartMeta() == 1);
+  std::ofstream(chartPath) << "#TITLE Mine-only replacement\n#BPM 120\n#001D1:01\n";
+  assert(scanner.ScanScopedWithResult(*session, {root}).completed);
+  const auto mine = session->SelectChartMetaByPaths(std::array{chartPath}).records.at(0);
+  assert(mine.meta.TotalLandmineNotes == 1 && mine.meta.TotalNotes == 0);
+  std::ofstream(chartPath) << "#TITLE No more notes\n";
+  const auto removed = scanner.ScanScopedWithResult(*session, {root});
+  assert(removed.completed && removed.committed && removed.changedCount == 1);
+  assert(session->CountAllChartMeta() == 0);
+  writeChart(root, "sample", "Existing Parser");
+  assert(scanner.Scan(*session, {root}) == 1);
+  std::ofstream(chartPath) << "#TITLE No notes on ordinary refresh\n";
+  assert(scanner.Scan(*session, {root}) == 1 && session->CountAllChartMeta() == 0);
 }
 
 void testArchiveChartCountReportsStorageReadFailure() {
