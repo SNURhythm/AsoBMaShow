@@ -41,6 +41,10 @@ platform :android do
     UI.user_error!("AAB not found or empty: #{bundle_path}") unless File.file?(bundle_path) && File.size?(bundle_path)
     sh("python3", File.join(repository_root, "scripts/android_sign_bundle.py"),
        "--verify-only", bundle_path)
+    code = ENV["ANDROID_VERSION_CODE"].to_s
+    code = ENV["GITHUB_RUN_NUMBER"].to_s if code.empty?
+    sh("python3", File.join(repository_root, "scripts/android_artifact_identity.py"),
+       "aab", bundle_path, code)
     upload_to_play_store(
       package_name: "com.snurhythm.asobmashow",
       json_key_data: credentials,

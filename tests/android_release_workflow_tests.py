@@ -9,6 +9,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from android_folder_picker_lifecycle_tests import method
+from support.android_manifest import write_artifact
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -342,7 +343,9 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
             script = root / "scripts/android_firebase_deploy.sh"
             shutil.copy(ROOT / script.relative_to(root), script)
             apk = root / "fixture.apk"
-            apk.write_bytes(b"fixture")
+            write_artifact(apk, 1)
+            identity = ROOT / "scripts/android_artifact_identity.py"
+            shutil.copy(identity, script.parent)
             firebase = root / "firebase-fixture"
             firebase.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > firebase-args\n')
             firebase.chmod(0o755)
@@ -370,6 +373,16 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
                 "qa@example.invalid", "--project", "project", "--token", "fixture-token",
             ])
             self.assertNotIn("fixture-token", result.stdout + result.stderr)
+            (root / "firebase-args").unlink()
+            for version, package in ((2, "com.snurhythm.asobmashow"), (1, "wrong.package")):
+                write_artifact(apk, version, package)
+                rejected = subprocess.run(result.args, env={"HOME": temporary, "PATH": f"{root}:/usr/bin:/bin",
+                                                            "GITHUB_SHA": "test", "GITHUB_HEAD_REF": "branch",
+                                                            "FIREBASE_TOKEN": "fixture-token"},
+                                          cwd=root, text=True, capture_output=True)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("identity mismatch", rejected.stderr)
+                self.assertFalse((root / "firebase-args").exists())
 
     def test_android_lint_is_fatal_and_runs_before_firebase_deploy(self):
         self.assertIn("abortOnError true", self.gradle)

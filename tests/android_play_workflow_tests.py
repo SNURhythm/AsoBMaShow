@@ -11,6 +11,11 @@ import tempfile
 import unittest
 import zipfile
 
+if __package__:
+    from .support.android_manifest import write_artifact
+else:
+    from support.android_manifest import write_artifact
+
 
 ROOT = Path(__file__).resolve().parents[1]
 AAB = "android/app/build/outputs/bundle/restricted_file_accessRelease/app-restricted_file_access-release.aab"
@@ -50,20 +55,25 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("GOOGLE_PLAY_", "SUPPLY_", "ANDROID_", "FIREBASE_"))}
         self.env.pop("GITHUB_RUN_NUMBER", None)
+        shutil.copy(ROOT / "scripts/android_artifact_identity.py", self.root / "scripts")
 
     def run_lane(self, lane, *, fail_build=False, omit_bundle=False, stale_bundle=False):
         fastfile = ROOT / "android/fastlane/Fastfile"
         self.assertTrue(fastfile.is_file(), "Android Fastlane lanes are missing")
         shutil.copyfile(fastfile, self.root / "android/fastlane/Fastfile")
         artifact = self.root / AAB
+        if lane != "build_bundle":
+            self.env.setdefault("ANDROID_VERSION_CODE", "42")
         if stale_bundle:
             artifact.parent.mkdir(parents=True)
-            artifact.write_bytes(b"old bundle")
+            write_artifact(artifact, 42)
+            self.old_bundle = artifact.read_bytes()
+        write_artifact(self.root / "fixture.aab", 42)
         helper = self.root / "scripts/android_firebase_deploy.sh"
         helper.write_text(
             '#!/bin/sh\nprintf "%s\\n" "$@" > build-args.txt\n' +
             ("exit 1\n" if fail_build else "" if omit_bundle else
-             f'mkdir -p "{artifact.parent}"\nprintf bundle > "{artifact}"\n'))
+             f'mkdir -p "{artifact.parent}"\ncp fixture.aab "{artifact}"\n'))
         helper.chmod(0o755)
         self.prepare_signing_stub()
         return subprocess.run(
@@ -126,9 +136,23 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
         upload = json.loads((self.root / "upload.json").read_text())
         self.assertEqual(upload["aab"], str(self.root / AAB))
         self.assertEqual(upload["release_status"], "draft")
-        self.assertEqual((self.root / AAB).read_bytes(), b"old bundle")
+        self.assertEqual((self.root / AAB).read_bytes(), self.old_bundle)
         self.assertEqual((self.root / "signing-args.txt").read_text().splitlines(),
                          ["--verify-only", str(self.root / AAB)])
+
+    def test_even_a_verified_bundle_requires_matching_package_and_version(self):
+        self.env.update(GOOGLE_PLAY_SERVICE_ACCOUNT_JSON="{}", ANDROID_VERSION_CODE="42")
+        artifact = self.root / AAB
+        artifact.parent.mkdir(parents=True)
+        for version, package in ((99, "com.snurhythm.asobmashow"), (42, "other.app")):
+            with self.subTest(version=version, package=package):
+                write_artifact(artifact, version, package)
+                original = artifact.read_bytes()
+                result = self.run_lane("upload_beta")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("identity mismatch", result.stderr)
+                self.assertFalse((self.root / "upload.json").exists())
+                self.assertEqual(artifact.read_bytes(), original)
 
     def test_play_rejects_bundle_with_wrong_signature_before_upload(self):
         self.env["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"] = "{}"
@@ -494,13 +518,14 @@ class AndroidPlayWorkflowTests(unittest.TestCase):
         artifact = self.root / AAB
         artifact.parent.mkdir(parents=True)
         gradle.write_text(gradle.read_text().replace('exit "${FIXTURE_GRADLE_EXIT:-0}"',
-                                                     f'printf bundle > "{artifact}"'))
+                                                     f'cp fixture.aab "{artifact}"'))
         self.env.update({"HOME": str(self.root), "PATH": f"{binaries}:/usr/bin:/bin",
                          "REAL_RUBY": shutil.which("ruby"), "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON": "{}"})
         for exported, counter, expected in (("123", "", "123"), ("", "34", "34")):
             for saved in ("", "123", "99"):
                 with self.subTest(exported=exported, counter=counter, saved=saved):
                     (self.root / "android/.env").write_text(f"ANDROID_VERSION_CODE='{saved}'\n")
+                    write_artifact(self.root / "android/fixture.aab", int(expected))
                     env = dict(self.env, ANDROID_VERSION_CODE=exported, GITHUB_RUN_NUMBER=counter)
                     result = subprocess.run([str(helper)], cwd=self.root, env=env, text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -212,7 +212,10 @@ path above, set `ANDROID_VERSION_CODE` to its actual code, and run
 `scripts/android_play_deploy.sh --skip-build`. Play uploads, including retries,
 verify the existing AAB against the configured upload key before contacting
 Play, so the upload-key env set and JDK are required even with `--skip-build`.
-Verification does not modify or re-sign retained artifacts. Do not repeat a
+Before either upload, the wrappers compare the package name and version code
+inside the retained manifest with the expected app and requested code. Firebase
+also needs Python 3 for this check. Verification does not modify or re-sign
+retained artifacts. Do not repeat a
 successful Play upload with the same code.
 
 ### Version-code transition

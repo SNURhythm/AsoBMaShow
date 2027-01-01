@@ -759,4 +759,5 @@ if [ ! -f "${APK_PATH}" ]; then
   exit 1
 fi
 
+python3 "${ROOT_DIR}/scripts/android_artifact_identity.py" apk "${APK_PATH}" "${ANDROID_VERSION_CODE}"
 run_firebase_deploy "${APK_PATH}"
