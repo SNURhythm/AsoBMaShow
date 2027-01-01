@@ -546,6 +546,68 @@ int bindScoreChartMatch(sqlite3_stmt *stmt, int bindIndex,
   return bindIndex;
 }
 
+void loadKomboHistory(sqlite3 *db, const result_persistence::PendingChartScoreWrite &pending,
+                      kombo::Play &play) {
+  const auto &score = pending.score;
+  // Bound eligibility to history before this attempt, including timestamp
+  // ordering when a pending result is recovered after a later play.
+  const auto eligibleEx = score_cache_queries::detail::scoreParticipatesInBestExpr("s");
+  const auto previousClear = score_cache_queries::detail::fullComboClearRankExpr("s", {}, true);
+  const std::string previousMode = "modes.ln_mode";
+  const auto previousOrder = score_cache_queries::detail::bestScoreOrderKey("s", previousClear, "id");
+  const std::string previousQuery =
+      "WITH history AS (SELECT " + previousMode + " AS ln_mode, " + previousClear +
+      " AS lamp, s.score, s.max_score, " + eligibleEx + " AS eligible_ex, "
+      "ROW_NUMBER() OVER (PARTITION BY " + previousMode + ", " + eligibleEx +
+      " ORDER BY " + score_cache_queries::detail::bestScoreOrderBySql(previousOrder) +
+      ") AS best FROM scores s JOIN " + score_cache_queries::detail::playableLongNoteModesSql() +
+      " modes ON s.ln_mode=-1 OR s.ln_mode=modes.ln_mode WHERE " + scoreChartMatchPredicate() +
+      " AND (s.created_at,s.id)<(SELECT created_at,id FROM scores WHERE attempt_id=?) "
+      "AND " + score_cache_queries::detail::scoreParticipatesInBestExpr("s", true) +
+      ") SELECT ln_mode, " + score_cache_queries::detail::bestClearRankExpr("lamp") +
+      ", 0, MAX(CASE WHEN best=1 AND eligible_ex THEN score END), "
+      "MAX(CASE WHEN best=1 AND eligible_ex THEN max_score END) FROM history GROUP BY ln_mode "
+      "UNION ALL SELECT n.ln_mode, " +
+      score_cache_queries::detail::fullComboClearRankExpr("n", {}, true) +
+      ", 1, 0, 0 FROM scores n WHERE n.attempt_id=?";
+  SqliteStatementHandle previous;
+  if (prepareSqliteStatement(db, previousQuery, previous) != SQLITE_OK)
+    throw std::runtime_error("Could not read the previous chart record for kombo progress.");
+  int previousIndex = bindScoreChartMatch(previous, 1,
+      {.chartPath = score.chartPath, .sha256 = normalizedHash(score.chartSha256),
+       .md5 = normalizedHash(score.chartMd5)});
+  if (!bindSqliteText(previous, previousIndex++, pending.attemptId) ||
+      !bindSqliteText(previous, previousIndex, pending.attemptId))
+    throw std::runtime_error("Could not read the previous chart record for kombo progress.");
+  ScoreRankByLongNoteMode previousRanks;
+  ScoreBestByLongNoteMode previousScores;
+  int effectiveLamp = -1;
+  bool foundCurrent = false;
+  int result;
+  while ((result = sqlite3_step(previous)) == SQLITE_ROW) {
+    if (sqlite3_column_int(previous, 2) != 0) {
+      effectiveLamp = sqlite3_column_int(previous, 1);
+      foundCurrent = true;
+    } else {
+      const int mode = long_note_mode::normalizeValue(sqlite3_column_int(previous, 0));
+      auto &rank = previousRanks.ranks[static_cast<std::size_t>(mode)];
+      rank = bestClearLamp(rank, sqlite3_column_int(previous, 1));
+      if (sqlite3_column_type(previous, 3) == SQLITE_NULL) continue;
+      previousScores.snapshots[static_cast<std::size_t>(mode)] = ScoreBestSnapshot{
+          .score=sqlite3_column_int(previous, 3), .maxScore=sqlite3_column_int(previous, 4)};
+    }
+  }
+  if (result != SQLITE_DONE || !foundCurrent)
+    throw std::runtime_error("Could not read the previous chart record for kombo progress.");
+  // Match the selector: an explicit mode record wins even when its lamp
+  // is worse; absent CN/HCN records fall back to classic LN, then unknown.
+  play.previousLamp = previousRanks.bestRankForMode(score.longNoteMode);
+  const auto previousScore = previousScores.bestForMode(score.longNoteMode);
+  play.previousScore = previousScore ? previousScore->score : 0;
+  play.previousMaxScore = previousScore ? previousScore->maxScore : 0;
+  play.lamp = effectiveLamp;
+}
+
 std::string courseKeyForSession(const CoursePlaySession &session) {
   std::string key = session.courseKey;
   if (key.empty()) {
@@ -1107,66 +1169,13 @@ result_persistence::ProjectionOutcome ScoreRepository::SaveProjectedScore(
       for (const auto &goal : goalAchievements)
         achievedGoals.push_back(goal.chart.SHA256 + ":" + std::to_string(goal.longNoteMode) + ":" +
             std::to_string(goal.id) + ":" + pending.attemptId);
-      // Bound eligibility to history before this attempt, including timestamp
-      // ordering when a pending result is recovered after a later play.
-      const auto previousClear = score_cache_queries::detail::fullComboClearRankExpr("s", {}, true);
-      const std::string previousMode = "modes.ln_mode";
-      const auto previousOrder = score_cache_queries::detail::bestScoreOrderKey("s", previousClear, "id");
-      const std::string previousQuery =
-          "WITH history AS (SELECT " + previousMode + " AS ln_mode, " + previousClear +
-          " AS lamp, s.score, s.max_score, ROW_NUMBER() OVER (PARTITION BY " + previousMode +
-          " ORDER BY " + score_cache_queries::detail::bestScoreOrderBySql(previousOrder) +
-          ") AS best FROM scores s JOIN " + score_cache_queries::detail::playableLongNoteModesSql() +
-          " modes ON s.ln_mode=-1 OR s.ln_mode=modes.ln_mode WHERE " + scoreChartMatchPredicate() +
-          " AND (s.created_at,s.id)<(SELECT created_at,id FROM scores WHERE attempt_id=?) "
-          "AND " + score_cache_queries::detail::scoreParticipatesInBestExpr("s") +
-          ") SELECT ln_mode, " + score_cache_queries::detail::bestClearRankExpr("lamp") +
-          ", 0, MAX(CASE WHEN best=1 THEN score END), "
-          "MAX(CASE WHEN best=1 THEN max_score END) FROM history GROUP BY ln_mode "
-          "UNION ALL SELECT n.ln_mode, " +
-          score_cache_queries::detail::fullComboClearRankExpr("n", {}, true) +
-          ", 1, 0, 0 FROM scores n WHERE n.attempt_id=?";
-      SqliteStatementHandle previous;
-      if (prepareSqliteStatement(db, previousQuery, previous) != SQLITE_OK)
-        throw std::runtime_error("Could not read the previous chart record for kombo progress.");
-      int previousIndex = bindScoreChartMatch(previous, 1,
-          {.chartPath = score.chartPath, .sha256 = normalizedHash(score.chartSha256),
-           .md5 = normalizedHash(score.chartMd5)});
-      if (!bindSqliteText(previous, previousIndex++, pending.attemptId) ||
-          !bindSqliteText(previous, previousIndex, pending.attemptId))
-        throw std::runtime_error("Could not read the previous chart record for kombo progress.");
-      ScoreRankByLongNoteMode previousRanks;
-      ScoreBestByLongNoteMode previousScores;
-      int effectiveLamp = -1;
-      bool foundCurrent = false;
-      int result;
-      while ((result = sqlite3_step(previous)) == SQLITE_ROW) {
-        if (sqlite3_column_int(previous, 2) != 0) {
-          effectiveLamp = sqlite3_column_int(previous, 1);
-          foundCurrent = true;
-        } else {
-          const int mode = long_note_mode::normalizeValue(sqlite3_column_int(previous, 0));
-          auto &rank = previousRanks.ranks[static_cast<std::size_t>(mode)];
-          rank = bestClearLamp(rank, sqlite3_column_int(previous, 1));
-          previousScores.snapshots[static_cast<std::size_t>(mode)] = ScoreBestSnapshot{
-              .score=sqlite3_column_int(previous, 3), .maxScore=sqlite3_column_int(previous, 4)};
-        }
-      }
-      if (result != SQLITE_DONE || !foundCurrent)
-        throw std::runtime_error("Could not read the previous chart record for kombo progress.");
-      // Match the selector: an explicit mode record wins even when its lamp
-      // is worse; absent CN/HCN records fall back to classic LN, then unknown.
-      const int previousLamp = previousRanks.bestRankForMode(score.longNoteMode);
-      const auto previousScore = previousScores.bestForMode(score.longNoteMode);
       static thread_local std::mt19937 random(std::random_device{}());
       kombo::recordSavedPlay(db, impl_->chartDatabasePath,
-          {.chart = score.chartSha256, .previousLamp = previousLamp,
-           .previousScore = previousScore ? previousScore->score : 0,
-           .previousMaxScore = previousScore ? previousScore->maxScore : 0,
-           .lamp = effectiveLamp, .score = score.score, .maxScore = score.maxScore,
+          {.chart = score.chartSha256, .score = score.score, .maxScore = score.maxScore,
            .manual = !score.provenance.autoPlay && !score.provenance.practice,
            .achievedGoals = std::move(achievedGoals)},
-          score.chartMd5, pending.createdAt, random(), &komboProgress);
+          score.chartMd5, pending.createdAt, random(), &komboProgress,
+          [&](kombo::Play &play) { loadKomboHistory(db, pending, play); });
       komboProgress.attemptId = pending.attemptId;
     } catch (const std::exception &error) {
       return {.status = ProjectionStatus::StorageFailure, .diagnostic = error.what()};

@@ -586,6 +586,7 @@ void testKomboProjectionIsAtomicAndUsesEffectiveLamp() {
            {3, 400, -1, -1, -1, -1, 400},
            {2, 400, -1, 600, -1, -1, 400},
            {2, 400, 0, 600, -1, -1, 0},
+           {2, 400, 50, -1, -1, -1, 50},
            {3, 400, 200, 600, -1, -1, 200},
            {2, -1, -1, 300, -1, -1, 300},
            {0, 400, -1, -1, -1, -1, -1},
@@ -607,6 +608,11 @@ void testKomboProjectionIsAtomicAndUsesEffectiveLamp() {
     if (test.classic >= 0) write(1, test.classic, 0);
     if (test.specific >= 0) write(test.mode, test.specific, 0);
     if (test.unknown >= 0) write(0, test.unknown, 0);
+    if (test.specific == 50) {
+      assert(sqlite3_exec(db, R"sql(UPDATE scores SET eligibility=1,
+        provenance_json='{"autoPlay":false,"practice":false,"judgeWindowScalePercent":100}'
+        WHERE clear_type=50)sql", nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
     assert(scores.LoadBestClearRanks().bestRankForHash(pending.score.chartSha256, test.mode) == test.expected);
     if (test.futureMode >= 0) write(test.futureMode, test.futureLamp, 1000);
     kombo::State scenario;

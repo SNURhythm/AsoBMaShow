@@ -298,7 +298,8 @@ void save(sqlite3 *db, const State &state) {
 }
 void recordSavedPlay(sqlite3 *db, const std::filesystem::path &chartPath,
                      Play play, const std::string &md5,
-                     const std::string &createdAt, std::uint32_t randomChoice, PlayProgress *progress) {
+                     const std::string &createdAt, std::uint32_t randomChoice, PlayProgress *progress,
+                     const std::function<void(Play &)> &loadHistory) {
   if (!play.manual) return;
   SqliteStatementHandle time;
   require(prepareSqliteStatement(db, "SELECT CAST(strftime('%s', ?1) AS INTEGER), strftime('%Y-%m-%d %H:%M:%f', ?1)", time) == SQLITE_OK, db);
@@ -319,6 +320,7 @@ void recordSavedPlay(sqlite3 *db, const std::filesystem::path &chartPath,
     return;
   }
 
+  if (loadHistory) loadHistory(play);
   // Read only indexed metadata for this chart, never chart/archive payloads.
   const auto pathText = chartPath.u8string();
   sqlite3 *raw = nullptr;
