@@ -3508,7 +3508,8 @@ void ResultScene::continueCourse() {
       return;
     }
   }
-  if (nextChart == nullptr || parseCancelled) {
+  if (nextChart == nullptr || parseCancelled ||
+      (!retrySetup && !play_options::matchesSelectedChart(nextMeta->SHA256, *nextChart))) {
     showCourseResult();
     return;
   }
