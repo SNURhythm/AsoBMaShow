@@ -275,7 +275,6 @@ struct Harness {
   std::vector<std::size_t> requestedRecoveryLimits;
   std::size_t simulatedRecoveryRows = 0;
   std::size_t simulatedRecoveryRowsServed = 0;
-  bool simulatedRecoveryRowsRemainPending = false;
   std::int64_t nextHistory = 0;
 
   Harness() {
@@ -442,7 +441,7 @@ struct Harness {
               return pending;
             },
         .listPending =
-            [this](std::size_t limit) {
+            [this](std::size_t limit, auto &) {
               events.emplace_back("list-pending");
               requestedRecoveryLimits.push_back(limit);
               if (simulatedRecoveryRows != 0) {
@@ -456,10 +455,7 @@ struct Harness {
                      .attemptId = attempt.result.attemptId,
                      .value = pending.value});
                 simulatedRecoveryRowsServed += count;
-                page.remaining = simulatedRecoveryRowsRemainPending
-                                     ? simulatedRecoveryRows - count
-                                     : simulatedRecoveryRows -
-                                           simulatedRecoveryRowsServed;
+                page.remaining = simulatedRecoveryRows - simulatedRecoveryRowsServed;
                 return page;
               }
               return batch;
@@ -747,7 +743,6 @@ void testProjectionAcknowledgementAndRecoveryStates() {
   {
     Harness harness;
     harness.simulatedRecoveryRows = 300;
-    harness.simulatedRecoveryRowsRemainPending = true;
     harness.projected = {
         .status = result_persistence::ProjectionStatus::StorageFailure,
         .diagnostic = "score database unavailable"};
@@ -759,6 +754,60 @@ void testProjectionAcknowledgementAndRecoveryStates() {
                recovered.pending == 300 && recovered.conflicts == 0,
            "paged recovery attempts each retained storage failure once");
   }
+}
+
+void testRecoveryVisitsEachInitialResultOnceDespitePriorFailures() {
+  using namespace result_persistence;
+  TemporaryDirectory profile;
+  ReplayRepository repository(profile.path / "replays.db");
+  expect(repository.EnsureSchema(), "recovery repository initializes");
+  auto stage = [&](int index) {
+    auto input = result();
+    input.attemptId.replace(33, 3, std::to_string(100 + index));
+    input.resultFingerprint = modernResultFingerprint(input);
+    const auto saved = repository.StageModernChartResult(input, {}, {});
+    expect(saved.receipt && saved.receipt->resultId == index,
+           "recovery fixture stages a unique result");
+    return input.attemptId;
+  };
+  std::string last;
+  for (int i = 1; i <= 257; ++i) last = stage(i);
+  for (int i = 0; i < 2; ++i) {
+    expect(repository.RecordPendingModernChartScoreRecoveryAttempt(
+               last, RecoveryAttemptKind::StorageFailure).status ==
+               RecoveryMarkStatus::Recorded, "last row has two earlier failures");
+  }
+
+  std::vector<int> calls(259);
+  ChartReplayPersistence persistence({
+      .listPending = [&](auto limit, auto &cursor) {
+        return repository.ListPendingModernChartScores(limit, &cursor);
+      },
+      .project = [&](const auto &pending) {
+        const int id = pending.modernResultId;
+        if (++calls.at(id) == 1 && id == 1) stage(258);
+        return ProjectionOutcome{.status = id == 1
+            ? ProjectionStatus::IntegrityConflict : ProjectionStatus::Inserted};
+      },
+      .acknowledge = [&](auto attemptId, int id) {
+        return repository.AcknowledgePendingModernChartScore(attemptId, id);
+      },
+      .recordRecoveryAttempt = [&](auto id, auto kind) {
+        return repository.RecordPendingModernChartScoreRecoveryAttempt(id, kind);
+      }});
+  const auto recovered = persistence.recoverAll();
+  expect(recovered.saved == 256 && recovered.conflicts == 1 &&
+             recovered.pending == 0 && recovered.attempted == 257 &&
+             std::all_of(calls.begin() + 1, calls.end() - 1, [](int count) {
+               return count == 1;
+             }) && calls[258] == 0,
+         "recovery visits each initial result once and defers later arrivals");
+  repository.Shutdown();
+  const auto retried = persistence.recoverAll(1);
+  expect(retried.attempted == 2 && retried.saved == 1 &&
+             retried.conflicts == 1 && calls[1] == 2 && calls[258] == 1 &&
+             repository.ListPendingModernChartScores().entries.size() == 1,
+         "restart recovers only the outstanding conflict and new result");
 }
 
 void testInvalidSummaryInputsHaveNoSideEffects() {
@@ -914,6 +963,7 @@ int main() {
   testReplayFailuresPreserveIndependentResult();
   testAmbiguousInstallOccupiedSlotAndCleanupBoundaries();
   testProjectionAcknowledgementAndRecoveryStates();
+  testRecoveryVisitsEachInitialResultOnceDespitePriorFailures();
   testInvalidSummaryInputsHaveNoSideEffects();
   testGaugeSummaryRecoversWithScoreAndDeletesTemporaryEvidence();
   testRealRepositoriesPersistBrdAndAdvanceOccupiedSlot();

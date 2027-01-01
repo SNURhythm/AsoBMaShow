@@ -142,6 +142,14 @@ struct PendingBatchEntry {
   std::string diagnostic;
 };
 
+// One ascending pass through the immutable result IDs present at startup.
+// Recovery attempts and acknowledgements can change between pages.
+struct PendingScoreCursor {
+  std::optional<std::int64_t> afterResultId;
+  std::int64_t throughResultId = 0;
+  std::size_t remaining = 0;
+};
+
 struct PendingBatchOutcome {
   bool storageAvailable = false;
   std::vector<PendingBatchEntry> entries;
@@ -594,7 +602,9 @@ public:
   result_persistence::PendingReadOutcome
   LoadPendingModernChartScore(std::string_view attemptId);
   result_persistence::PendingBatchOutcome
-  ListPendingModernChartScores(std::size_t limit = 256);
+  ListPendingModernChartScores(
+      std::size_t limit = 256,
+      result_persistence::PendingScoreCursor *cursor = nullptr);
   result_persistence::AcknowledgeOutcome
   AcknowledgePendingModernChartScore(std::string_view attemptId,
                                      int modernResultId);

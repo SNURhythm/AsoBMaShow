@@ -3614,8 +3614,8 @@ ReplayRepository::LoadPendingModernChartScore(std::string_view attemptId) {
 }
 
 result_persistence::PendingBatchOutcome
-ReplayRepository::ListPendingModernChartScores(std::size_t limit) {
-  using result_persistence::PendingReadStatus;
+ReplayRepository::ListPendingModernChartScores(
+    std::size_t limit, result_persistence::PendingScoreCursor *cursor) {
   profile_database_activity::ReadGuard readGuard;
   if (limit == 0 || limit > kMaximumModernChartHistoryRows) {
     return {.diagnostic = "modern pending score limit is invalid"};
@@ -3630,23 +3630,48 @@ ReplayRepository::ListPendingModernChartScores(std::size_t limit) {
   if (!transaction.active()) {
     return {.diagnostic = "could not start modern pending score scan"};
   }
+  auto scan = cursor ? *cursor : result_persistence::PendingScoreCursor{};
+  if (!scan.afterResultId) {
+    SqliteStatementHandle count;
+    if (prepareSqliteStatement(
+            impl_->sessionDatabase,
+            "SELECT COUNT(*),COALESCE(MAX(modern_chart_result_id),0) "
+            "FROM modern_pending_chart_score_writes", count) != SQLITE_OK ||
+        sqlite3_step(count.get()) != SQLITE_ROW ||
+        sqlite3_column_type(count.get(), 0) != SQLITE_INTEGER ||
+        sqlite3_column_type(count.get(), 1) != SQLITE_INTEGER) {
+      return {.diagnostic = "could not count modern pending scores"};
+    }
+    scan.remaining = static_cast<std::size_t>(sqlite3_column_int64(count.get(), 0));
+    scan.throughResultId = sqlite3_column_int64(count.get(), 1);
+  }
   SqliteStatementHandle statement;
-  constexpr const char *query =
-      "SELECT attempt_id FROM modern_pending_chart_score_writes ORDER BY "
-      "recovery_attempts,last_recovery_at,created_at,attempt_id LIMIT ?";
+  const char *query = scan.afterResultId
+      ? "SELECT attempt_id,modern_chart_result_id FROM "
+        "modern_pending_chart_score_writes WHERE modern_chart_result_id<=?1 "
+        "AND modern_chart_result_id>?3 ORDER BY modern_chart_result_id LIMIT ?2"
+      : "SELECT attempt_id,modern_chart_result_id FROM "
+        "modern_pending_chart_score_writes WHERE modern_chart_result_id<=?1 "
+        "ORDER BY modern_chart_result_id LIMIT ?2";
   if (prepareSqliteStatement(impl_->sessionDatabase, query, statement) !=
           SQLITE_OK ||
-      sqlite3_bind_int64(statement.get(), 1,
-                         static_cast<sqlite3_int64>(limit)) != SQLITE_OK) {
+      sqlite3_bind_int64(statement.get(), 1, scan.throughResultId) != SQLITE_OK ||
+      sqlite3_bind_int64(statement.get(), 2,
+                         static_cast<sqlite3_int64>(limit)) != SQLITE_OK ||
+      (scan.afterResultId &&
+       sqlite3_bind_int64(statement.get(), 3, *scan.afterResultId) != SQLITE_OK)) {
     return {.diagnostic = "could not prepare modern pending score scan"};
   }
   std::vector<std::string> attemptIds;
   attemptIds.reserve(limit);
   int rc = SQLITE_OK;
   while ((rc = sqlite3_step(statement.get())) == SQLITE_ROW) {
-    if (sqlite3_column_type(statement.get(), 0) != SQLITE_TEXT) {
-      return {.diagnostic = "modern pending score attempt ID has invalid type"};
+    if (sqlite3_column_type(statement.get(), 0) != SQLITE_TEXT ||
+        sqlite3_column_type(statement.get(), 1) != SQLITE_INTEGER) {
+      return {.diagnostic = "modern pending score identity has invalid type"};
     }
+    // Even a row with corrupt payload or missing owner must advance the scan.
+    scan.afterResultId = sqlite3_column_int64(statement.get(), 1);
     attemptIds.push_back(sqliteColumnString(statement.get(), 0));
   }
   if (rc != SQLITE_DONE) {
@@ -3663,22 +3688,15 @@ ReplayRepository::ListPendingModernChartScores(std::size_t limit) {
                                .value = std::move(pending.value),
                                .diagnostic = std::move(pending.diagnostic)});
   }
-  SqliteStatementHandle count;
-  if (prepareSqliteStatement(
-          impl_->sessionDatabase,
-          "SELECT COUNT(*) FROM modern_pending_chart_score_writes",
-          count) != SQLITE_OK ||
-      sqlite3_step(count.get()) != SQLITE_ROW ||
-      sqlite3_column_type(count.get(), 0) != SQLITE_INTEGER) {
-    return {.diagnostic = "could not count modern pending scores"};
-  }
-  const sqlite3_int64 total = sqlite3_column_int64(count.get(), 0);
-  if (total < 0 || static_cast<std::uint64_t>(total) < outcome.entries.size() ||
-      sqlite3_step(count.get()) != SQLITE_DONE ||
+  if (scan.remaining < outcome.entries.size() ||
       !transaction.commit(transactionError)) {
     return {.diagnostic = "modern pending score count is inconsistent"};
   }
-  outcome.remaining = static_cast<std::size_t>(total) - outcome.entries.size();
+  scan.remaining = outcome.entries.size() < limit
+                       ? 0
+                       : scan.remaining - outcome.entries.size();
+  outcome.remaining = scan.remaining;
+  if (cursor) *cursor = scan;
   return outcome;
 }
 

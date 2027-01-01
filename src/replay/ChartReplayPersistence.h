@@ -91,8 +91,8 @@ struct ChartReplayPersistenceDependencies {
       stage;
   std::function<result_persistence::PendingReadOutcome(std::string_view)>
       loadPending;
-  std::function<result_persistence::PendingBatchOutcome(std::size_t)>
-      listPending;
+  std::function<result_persistence::PendingBatchOutcome(
+      std::size_t, result_persistence::PendingScoreCursor &)> listPending;
   std::function<result_persistence::ProjectionOutcome(
       const result_persistence::PendingChartScoreWrite &)>
       project;

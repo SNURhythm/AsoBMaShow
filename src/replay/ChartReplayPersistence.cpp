@@ -48,8 +48,8 @@ ChartReplayPersistence::ChartReplayPersistence(
             return repository.LoadPendingModernChartScore(attemptId);
           },
       .listPending =
-          [&repository](std::size_t limit) {
-            return repository.ListPendingModernChartScores(limit);
+          [&repository](std::size_t limit, auto &cursor) {
+            return repository.ListPendingModernChartScores(limit, &cursor);
           },
       .project =
           [&score](const auto &pending) {
@@ -288,49 +288,37 @@ ChartReplayPersistence::persist(const ChartReplayPersistenceAttempt &attempt,
 ChartReplayRecoverySummary
 ChartReplayPersistence::recoverAll(std::size_t pageLimit) {
   profile_database_activity::WriteGuard bindingLease;
+  result_persistence::PendingScoreCursor cursor;
+  std::size_t remaining = 0;
   const result_persistence::PendingScoreRecoveryDependencies recovery{
-      .listPending = dependencies_.listPending,
+      .listPending = [&](std::size_t limit) {
+        auto batch = dependencies_.listPending(limit, cursor);
+        // Only count failures from this page. Unvisited rows get their own
+        // outcome below, unless the repository becomes unavailable.
+        remaining = batch.storageAvailable ? std::exchange(batch.remaining, 0) : 0;
+        return batch;
+      },
       .completion = {.project = dependencies_.project,
                      .acknowledge = dependencies_.acknowledge},
       .recordRecoveryAttempt = dependencies_.recordRecoveryAttempt};
-  const std::size_t effectivePageLimit = std::min(
-      pageLimit, result_persistence::kPendingChartScoreRecoveryPageRows);
-  auto page =
-      result_persistence::recoverPendingChartScores(recovery, pageLimit);
-  ChartReplayRecoverySummary summary{
-      .attempted = page.attempted,
-      .saved = page.saved,
-      .pending = page.pending,
-      .conflicts = page.conflicts,
-      .diagnostic = std::move(page.diagnostic)};
-  if (effectivePageLimit == 0 || page.attempted == 0) {
-    return summary;
-  }
-
-  const std::size_t initialRows = page.saved + page.pending + page.conflicts;
-  std::size_t visitedRows = page.attempted;
-  while (visitedRows < initialRows) {
-    const std::size_t nextLimit =
-        std::min(effectivePageLimit, initialRows - visitedRows);
-    page = result_persistence::recoverPendingChartScores(recovery, nextLimit);
-    appendDiagnostic(summary.diagnostic, "score recovery page",
-                     page.diagnostic);
-    if (page.attempted == 0) {
-      summary.pending = std::max<std::size_t>(summary.pending, 1);
-      break;
-    }
-    visitedRows += page.attempted;
+  ChartReplayRecoverySummary summary;
+  std::size_t nextLimit = pageLimit;
+  do {
+    const auto unvisited = remaining;
+    auto page =
+        result_persistence::recoverPendingChartScores(recovery, nextLimit);
+    appendDiagnostic(summary.diagnostic, "score recovery page", page.diagnostic);
     summary.attempted += page.attempted;
     summary.saved += page.saved;
     summary.conflicts += page.conflicts;
-    const std::size_t outstandingRows = page.pending + page.conflicts;
-    summary.pending = outstandingRows > summary.conflicts
-                          ? outstandingRows - summary.conflicts
-                          : 0;
-    if (page.attempted < nextLimit) {
+    if (page.attempted == 0) {
+      summary.pending += std::max(page.pending, unvisited);
       break;
     }
-  }
+    summary.pending += page.pending;
+    nextLimit = std::min(pageLimit, remaining);
+  } while (nextLimit > 0);
+
   return summary;
 }
 
