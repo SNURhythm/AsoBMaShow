@@ -57,6 +57,12 @@ public:
     return static_cast<int>(displayIds().size());
   }
 
+  std::uint32_t runtimeDisplayId(int displayIndex) const override {
+    if (!platform::isMainThread())
+      return platform::onMain([&] { return runtimeDisplayId(displayIndex); });
+    return displayId(displayIndex);
+  }
+
   std::string displayName(int displayIndex) const override {
     if (!platform::isMainThread())
       return platform::onMain([&] { return displayName(displayIndex); });
@@ -338,6 +344,14 @@ Capabilities SDLDisplayBackend::capabilities() const {
     DisplayInfo info;
     info.index = fixedMobileDisplay ? 0 : displayIndex;
     info.name = adapter->displayName(displayIndex);
+    if (!fixedMobileDisplay) {
+      info.runtimeId = adapter->runtimeDisplayId(displayIndex);
+      std::string error;
+      if (const auto bounds = adapter->displayBounds(displayIndex, error)) {
+        info.originX = bounds->x;
+        info.originY = bounds->y;
+      }
+    }
     if (info.name.empty()) {
       info.name = "Display " + std::to_string(info.index + 1);
     }

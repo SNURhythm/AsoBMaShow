@@ -124,6 +124,71 @@ public:
   }
 };
 
+void testDisplayConnectionsAndPreviewReplacement() {
+  FakeBackend backend;
+  FakeFrameCapRuntime cap;
+  auto &screens = backend.exposedCapabilities.displays;
+  screens[0].runtimeId = 101;
+  screens[1].runtimeId = 102;
+  screens[1].name = screens[0].name;
+  const auto second = screens[1];
+  screens.pop_back();
+  display::DisplaySettingsManager manager(backend, cap, initialSettings());
+  for (int i = 0; i < 120; ++i) {
+    manager.tick({});
+  }
+  require(backend.capabilitiesCalls == 1, "idle ticks do not poll monitor modes");
+  screens.push_back(second);
+  manager.onDisplaysChanged();
+  require(manager.capabilities().displays.size() == 2 && manager.displayRevision() == 1,
+          "a connected monitor appears before opening the dropdown");
+  auto target = previewSettings();
+  target.displayIndex = 1;
+  require(manager.beginPreview(target, {}).status == display::ApplyStatus::PreviewPending,
+          "newly connected monitor is selectable");
+  screens[1].runtimeId = 103;
+  require(manager.confirmPreview().status == display::ApplyStatus::Unsupported &&
+              !manager.hasPendingPreview() && cap.cap == 0 &&
+              backend.state.settings == initialSettings(),
+          "Keep cannot race a same-name replacement at the candidate index");
+  screens[1].runtimeId = 104;
+  require(manager.beginPreview(target, {}).status == display::ApplyStatus::Unsupported &&
+              backend.applyCalls == 1,
+          "stale selection is rejected before applying to a different connection");
+  require(manager.beginPreview(target, {}).status == display::ApplyStatus::PreviewPending,
+          "fresh selection on the replacement starts a new preview");
+  std::swap(screens[0], screens[1]);
+  screens[0].index = 0;
+  screens[1].index = 1;
+  screens[1].originX = 1920;
+  backend.restoreStatuses = {display::RestoreStatus::RetryableFailure,
+                             display::RestoreStatus::Restored};
+  auto result = manager.onDisplaysChanged();
+  require(result && result->status == display::ApplyStatus::RollbackPending &&
+              manager.confirmPreview().status == display::ApplyStatus::RollbackPending,
+          "reordering screens blocks Keep until rollback completes");
+  manager.tick({});
+  require(!manager.hasPendingPreview() && backend.state.settings.displayIndex == 1 &&
+              backend.state.windowX == 2020 && manager.configuredIntent() == initialSettings(),
+          "rollback follows the original monitor and preserves saved intent");
+
+  target.displayIndex = 0;
+  require(manager.beginPreview(target, {}).status == display::ApplyStatus::PreviewPending,
+          "can preview a surviving screen");
+  screens.pop_back();
+  backend.state.settings = initialSettings();
+  backend.state.windowX = 17;
+  manager.onDisplaysChanged();
+  require(!manager.hasPendingPreview() && cap.cap == 0 && backend.state.windowX == 17 &&
+              manager.capabilities().displays.size() == 1 &&
+              manager.configuredIntent() == initialSettings(),
+          "when the original screen vanishes retain the SDL fallback and reset the cap");
+  target.displayIndex = 1;
+  require(manager.beginPreview(target, {}).status == display::ApplyStatus::Unsupported &&
+              backend.applyCalls == 3,
+          "a disconnected monitor is absent from valid preview targets");
+}
+
 void testPreviewConfirmation() {
   FakeBackend backend;
   FakeFrameCapRuntime frameCapRuntime;
@@ -706,6 +771,7 @@ void testRuntimeDriftBeforeRollbackReportsRestoredSnapshot() {
 } // namespace
 
 int main() {
+  testDisplayConnectionsAndPreviewReplacement();
   testPreviewConfirmation();
   testTimeoutAndFocusLossRestoreImmediately();
   testApplyFailureRollsBackAndReportsRestoreFailure();

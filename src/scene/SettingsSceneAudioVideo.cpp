@@ -183,7 +183,7 @@ void SettingsScene::ensureAudioVideoSession() {
     return;
   }
   audioDraft = context.settings.audioVideo.audio;
-  displayDraft = context.settings.audioVideo.video;
+  resetDisplayDraft();
   audioDeviceDropdownOpen = false;
   audioSampleRateDropdownOpen = false;
   audioBufferDropdownOpen = false;
@@ -871,8 +871,38 @@ void SettingsScene::applyAudioStreamDraft() {
   refreshAudioVideoControls();
 }
 
+void SettingsScene::resetDisplayDraft() {
+  displayDraft = context.settings.audioVideo.video;
+  syncDisplayGeometry();
+}
+
+void SettingsScene::syncDisplayGeometry() {
+  const auto &manager = context.displaySettingsManager;
+  displayRevision = manager ? manager->displayRevision() : 0;
+  if (displayRevision != 0) {
+    const auto current = manager->captureEffectiveSettings();
+    displayDraft.displayIndex = current.displayIndex;
+    displayDraft.mode = current.mode;
+    displayDraft.width = current.width;
+    displayDraft.height = current.height;
+  }
+}
+
+bool SettingsScene::refreshConnectedDisplays() {
+  if (!context.displaySettingsManager ||
+      displayRevision == context.displaySettingsManager->displayRevision() ||
+      context.displaySettingsManager->hasPendingPreview()) {
+    return false;
+  }
+  syncDisplayGeometry();
+  displayIndexDropdownOpen = false;
+  displayResolutionDropdownOpen = false;
+  refreshAudioVideoControls();
+  return true;
+}
+
 void SettingsScene::applyDisplayDraft() {
-  if (audioVideoSession == nullptr) {
+  if (audioVideoSession == nullptr || refreshConnectedDisplays()) {
     return;
   }
   refreshFixedDisplayGeometry(displayDraft, context.displayBackend.get());
@@ -881,7 +911,7 @@ void SettingsScene::applyDisplayDraft() {
   setDisplayStatus(displayApplyMessage(result),
                    displayApplyColor(result.status));
   if (result.status == display::ApplyStatus::Applied) {
-    displayDraft = context.settings.audioVideo.video;
+    resetDisplayDraft();
   }
   updateDisplayPreviewUi();
   refreshAudioVideoControls();
@@ -895,7 +925,7 @@ void SettingsScene::keepDisplayPreview() {
   setDisplayStatus(displayApplyMessage(result),
                    displayApplyColor(result.status));
   if (result.status == display::ApplyStatus::Applied) {
-    displayDraft = context.settings.audioVideo.video;
+    resetDisplayDraft();
   }
   updateDisplayPreviewUi();
   refreshAudioVideoControls();
@@ -909,7 +939,7 @@ void SettingsScene::revertDisplayPreview() {
   setDisplayStatus(displayApplyMessage(result),
                    displayApplyColor(result.status));
   if (!audioVideoSession->hasDisplayPreview()) {
-    displayDraft = context.settings.audioVideo.video;
+    resetDisplayDraft();
   }
   updateDisplayPreviewUi();
   refreshAudioVideoControls();
@@ -922,7 +952,7 @@ void SettingsScene::cancelDisplayPreviewForTabExit() {
   const auto result = audioVideoSession->leaveDisplayTab();
   setDisplayStatus(displayApplyMessage(result),
                    displayApplyColor(result.status));
-  displayDraft = context.settings.audioVideo.video;
+  resetDisplayDraft();
   updateDisplayPreviewUi();
 }
 

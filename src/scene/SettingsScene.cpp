@@ -266,8 +266,10 @@ void SettingsScene::update(float dt) {
                        {255, 209, 128, 255});
     }
     if (hadPreview && !audioVideoSession->hasDisplayPreview()) {
-      displayDraft = context.settings.audioVideo.video;
+      resetDisplayDraft();
+      refreshAudioVideoControls();
     }
+    refreshConnectedDisplays();
     updateDisplayPreviewUi();
   }
   if (previewActive) {
@@ -348,7 +350,7 @@ EventHandleResult SettingsScene::handleEvents(SDL_Event &event) {
   if (losesFocus && audioVideoSession != nullptr &&
       audioVideoSession->hasDisplayPreview()) {
     const auto result = audioVideoSession->onFocusLost();
-    displayDraft = context.settings.audioVideo.video;
+    resetDisplayDraft();
     setDisplayStatus(result.has_value() && !result->message.empty()
                          ? result->message
                          : i18n::tr("settings.display_preview_restored_after_focus_loss.message"),

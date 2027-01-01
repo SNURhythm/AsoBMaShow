@@ -23,6 +23,10 @@ struct DisplayInfo {
   int index = 0;
   std::string name;
   std::vector<Resolution> resolutions;
+  // SDL display IDs last for one connection only. Keep saved indexes portable.
+  std::uint32_t runtimeId = 0;
+  int originX = 0;
+  int originY = 0;
   bool operator==(const DisplayInfo &) const = default;
 };
 
@@ -100,6 +104,8 @@ public:
   ApplyResult shutdown();
   std::optional<ApplyResult> tick(std::chrono::steady_clock::time_point now);
   std::optional<ApplyResult> onFocusLost();
+  std::optional<ApplyResult> onDisplaysChanged();
+  std::uint64_t displayRevision() const { return displayRevision_; }
   bool hasPendingPreview() const;
 
 private:
@@ -115,6 +121,7 @@ private:
                     const player_settings::VideoSettings &effective) const;
   static bool displayFieldsEqual(const player_settings::VideoSettings &,
                                  const player_settings::VideoSettings &);
+  bool refreshDisplays();
   bool applyFrameCap(std::uint32_t, std::string &errorMessage);
   ApplyResult rollback(const RuntimeState &, RollbackReason,
                        std::string applyError = {});
@@ -122,6 +129,7 @@ private:
   IDisplayBackend &backend;
   IFrameCapRuntime &frameCapRuntime;
   Capabilities backendCapabilities;
+  std::uint64_t displayRevision_ = 0;
   player_settings::VideoSettings persistedIntent;
   player_settings::VideoSettings lastWorkingIntent;
   std::optional<PendingPreview> pendingPreview;

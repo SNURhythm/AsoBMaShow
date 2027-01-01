@@ -63,6 +63,9 @@ public:
   std::optional<display::SDLWindowState> restoredWindowState;
 
   int displayCount() const override { return static_cast<int>(bounds.size()); }
+  std::uint32_t runtimeDisplayId(int index) const override {
+    return static_cast<std::uint32_t>(index + 11);
+  }
   std::string displayName(int index) const override {
     return "Fake " + std::to_string(index);
   }
@@ -510,6 +513,9 @@ void testCapabilitiesUseTheSDLAdapterAndDeduplicateModes() {
   const auto capabilities = backend.capabilities();
   require(capabilities.displays.size() == 2,
           "adapter-backed capabilities enumerate both displays");
+  require(capabilities.displays[1].runtimeId == 12 &&
+              capabilities.displays[1].originX == 1920,
+          "SDL connection IDs and desktop origins accompany transient indexes");
   require(capabilities.displays[0].resolutions.size() == 3,
           "capabilities discard invalid and duplicate SDL modes");
 }

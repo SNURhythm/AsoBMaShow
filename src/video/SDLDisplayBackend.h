@@ -44,6 +44,7 @@ class ISDLDisplayAdapter {
 public:
   virtual ~ISDLDisplayAdapter() = default;
   virtual int displayCount() const = 0;
+  virtual std::uint32_t runtimeDisplayId(int displayIndex) const = 0;
   virtual std::string displayName(int displayIndex) const = 0;
   virtual std::vector<SDLNativeDisplayMode>
   displayModes(int displayIndex) const = 0;

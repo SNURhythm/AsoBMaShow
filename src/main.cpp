@@ -1543,6 +1543,16 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
         context.uiBatchRenderer.invalidateFrame();
       }
 
+      if (context.displaySettingsManager &&
+          (event.type == SDL_EVENT_DISPLAY_ADDED ||
+           event.type == SDL_EVENT_DISPLAY_REMOVED ||
+           event.type == SDL_EVENT_DISPLAY_MOVED)) {
+        if (const auto result = context.displaySettingsManager->onDisplaysChanged();
+            result && !result->message.empty()) {
+          SDL_Log("%s", result->message.resolve().c_str());
+        }
+        ui::invalidate();
+      }
       if (context.displayBackend &&
           (isWindowGeometryEvent(event) || event.type == SDL_EVENT_WINDOW_MOVED ||
            event.type == SDL_EVENT_WINDOW_MAXIMIZED || event.type == SDL_EVENT_WINDOW_RESTORED)) {

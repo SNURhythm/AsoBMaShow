@@ -522,6 +522,7 @@ private:
   std::unique_ptr<SettingsAudioVideoSession> audioVideoSession;
   player_settings::AudioSettings audioDraft;
   player_settings::VideoSettings displayDraft;
+  std::uint64_t displayRevision = 0;
   i18n::Text audioStatusMessage;
   i18n::Text displayStatusMessage;
   SDL_Color audioStatusColor = app_theme::sdl(app_theme::textSecondary());
@@ -706,6 +707,9 @@ private:
   void invalidateProfileLayout();
   void persistSettings();
   void ensureAudioVideoSession();
+  void resetDisplayDraft();
+  void syncDisplayGeometry();
+  bool refreshConnectedDisplays();
   void refreshAudioVideoControls(bool syncInputs = true);
   void refreshAudioDiagnostics(bool force = false);
   void updateDisplayPreviewUi();

@@ -260,9 +260,65 @@ ApplyResult DisplaySettingsManager::rollback(const RuntimeState &previous,
           .message = std::move(message)};
 }
 
+bool DisplaySettingsManager::refreshDisplays() {
+  if (!backendCapabilities.canSelectDisplay) {
+    return false;
+  }
+  auto updated = backend.capabilities();
+  const bool sameConnections = std::ranges::equal(
+      backendCapabilities.displays, updated.displays,
+      [](const DisplayInfo &a, const DisplayInfo &b) {
+        return a.index == b.index && a.runtimeId == b.runtimeId &&
+               (a.runtimeId != 0 || a.name == b.name);
+      });
+  if (sameConnections) {
+    backendCapabilities = std::move(updated);
+    return false;
+  }
+
+  ++displayRevision_;
+  backend.observeRuntimeState();
+  if (pendingPreview) {
+    // A numeric index may already refer to a different physical display.
+    auto &previous = pendingPreview->previous;
+    const auto *old = findDisplay(backendCapabilities, previous.settings.displayIndex);
+    const auto moved = std::ranges::find_if(updated.displays, [old](const DisplayInfo &info) {
+      return old && old->runtimeId != 0 && old->runtimeId == info.runtimeId;
+    });
+    if (moved != updated.displays.end()) {
+      previous.settings.displayIndex = moved->index;
+      previous.windowX += moved->originX - old->originX;
+      previous.windowY += moved->originY - old->originY;
+    } else {
+      // SDL picked a new home for the window. Restore the independent controls
+      // there without replaying fullscreen modes or positions from a lost screen.
+      auto connected = backend.capture();
+      connected.bgfxResetFlags = previous.bgfxResetFlags;
+      connected.settings.vsync = previous.settings.vsync;
+      connected.settings.msaaSamples = previous.settings.msaaSamples;
+      connected.settings.frameCap = previous.settings.frameCap;
+      previous = std::move(connected);
+    }
+  } else {
+    lastWorkingIntent = captureEffectiveSettings();
+  }
+  backendCapabilities = std::move(updated);
+  return true;
+}
+
+std::optional<ApplyResult> DisplaySettingsManager::onDisplaysChanged() {
+  if (!refreshDisplays() || !pendingPreview) {
+    return std::nullopt;
+  }
+  return cancelPreview(RollbackReason::Cancelled);
+}
+
 ApplyResult DisplaySettingsManager::beginPreview(
     const player_settings::VideoSettings &candidate,
     std::chrono::steady_clock::time_point now) {
+  const auto *target = findDisplay(backendCapabilities, candidate.displayIndex);
+  const auto requestedId = target ? target->runtimeId : 0;
+  refreshDisplays();
   if (pendingPreview.has_value()) {
     ApplyResult rollback = cancelPreview(RollbackReason::Cancelled);
     if (rollback.status == ApplyStatus::RollbackPending ||
@@ -273,6 +329,13 @@ ApplyResult DisplaySettingsManager::beginPreview(
 
   RuntimeState previous = backend.capture();
   previous.settings.frameCap = frameCapRuntime.currentFrameCap();
+  const auto *connected = findDisplay(backendCapabilities, candidate.displayIndex);
+  if (backendCapabilities.canSelectDisplay &&
+      (!connected || (requestedId && requestedId != connected->runtimeId))) {
+    return {.status = ApplyStatus::Unsupported,
+            .effective = previous.settings,
+            .message = i18n::message("settings.audio_video.display.unavailable")};
+  }
   if (const auto unsupported =
           unsupportedReason(candidate, previous.settings)) {
     return {.status = ApplyStatus::Unsupported,
@@ -333,6 +396,14 @@ ApplyResult DisplaySettingsManager::beginPreview(
 }
 
 ApplyResult DisplaySettingsManager::confirmPreview() {
+  // A click can be dispatched before SDL reports the hotplug.
+  if (pendingPreview && refreshDisplays()) {
+    auto result = cancelPreview(RollbackReason::Cancelled);
+    if (result.status == ApplyStatus::Applied) {
+      result.status = ApplyStatus::Unsupported;
+    }
+    return result;
+  }
   if (!pendingPreview.has_value()) {
     return {.status = ApplyStatus::Unsupported,
             .effective = captureEffectiveSettings(),
@@ -365,12 +436,16 @@ ApplyResult DisplaySettingsManager::cancelPreview(RollbackReason reason) {
             .message = {}};
   }
 
+  refreshDisplays();
   PendingPreview &pending = *pendingPreview;
   if (!pending.rollbackReason.has_value()) {
     pending.rollbackReason = reason;
   }
   ApplyResult result = rollback(pending.previous, *pending.rollbackReason);
   if (result.status != ApplyStatus::RollbackPending) {
+    if (result.status == ApplyStatus::Applied) {
+      lastWorkingIntent = result.effective;
+    }
     pendingPreview.reset();
   }
   return result;

@@ -302,6 +302,7 @@ struct SettingsScene : Scene {
   DisplaySession *audioVideoSession = nullptr;
   View *appearanceColorPopup = nullptr;
   int displayDraft = 0;
+  void resetDisplayDraft() { displayDraft = context.settings.audioVideo.video; }
   bool previewActive = false;
   bool calibrationActive = false;
   bool calibrationMeasuring = false;
