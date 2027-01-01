@@ -1295,12 +1295,18 @@ void testPomyuStaticImagesDecodeOnlyTheirRequestedColorAndRole() {
            std::tuple{5, 2, "fallback.chp", 7U}, std::tuple{3, 2, "all.chp", 6U},
            std::tuple{2, 1, "all.chp", 1U}}) {
     skin::ValidatedBeatorajaSkinModel model;
+    const bool configured = type == 5 && color == 1;
+    skin::BeatorajaSkinConfiguration configuration;
+    if (configured) {
+      configuration.orderedFiles.push_back(
+          {.name = "Character", .pattern = "al*.chp", .selectedValue = path, .choices = {path}});
+    }
     for (unsigned i : {1U, 2U}) {
       model.model.objects.push_back({.id = i, .payload = skin::SkinPmCharaObject{
-          .sourcePath = path, .color = color, .type = type}});
+          .sourcePath = configured ? "al*.chp" : path, .color = color, .type = type}});
     }
     const auto result = skin::preparePomyuCharaResources(
-        *files.fileSystem, model, {}, skin::SkinSafetyPolicy{});
+        *files.fileSystem, model, configuration, skin::SkinSafetyPolicy{});
     expect(!result.cancelled && !result.budgetExceeded &&
                result.encodedBytes == fs::file_size(source / path) + fs::file_size(fixture) &&
                result.images.size() == 1 && result.images[0].id == id &&

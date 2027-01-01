@@ -1,6 +1,7 @@
 #include "PomyuCharaResource.h"
 
 #include "PomyuCharaCycles.h"
+#include "SkinFileChoice.h"
 #include "SkinResourceCatalog.h"
 #include "../package/SkinPackageTypes.h"
 #include "../../Utils.h"
@@ -112,25 +113,9 @@ std::optional<std::string> configuredPath(
                ? std::optional<std::string>(authored)
                : std::nullopt;
   }
-  const std::size_t wildcard = authored.rfind('*');
-  if (wildcard == std::string_view::npos ||
-      authored.size() < match->pattern.size()) {
-    return std::nullopt;
-  }
-  const std::size_t suffixSize = authored.size() - match->pattern.size();
-  const std::size_t maximumPathBytes =
-      skinResourceLimit(safetyPolicy, SkinPackagePolicy::maxPathBytes);
-  if (wildcard > maximumPathBytes ||
-      match->selectedValue.size() > maximumPathBytes - wildcard ||
-      suffixSize > maximumPathBytes - wildcard - match->selectedValue.size()) {
-    return std::nullopt;
-  }
-  std::string selected;
-  selected.reserve(wildcard + match->selectedValue.size() + suffixSize);
-  selected.append(authored, 0, wildcard);
-  selected.append(match->selectedValue);
-  selected.append(authored, match->pattern.size(), suffixSize);
-  return selected;
+  return substituteSkinFileChoice(
+      authored, match->pattern, match->selectedValue, match->choices,
+      skinResourceLimit(safetyPolicy, SkinPackagePolicy::maxPathBytes));
 }
 
 const std::vector<std::byte> *readFile(const LuaSkinFileSystem &files,
