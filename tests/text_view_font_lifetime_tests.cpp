@@ -41,15 +41,71 @@ public:
   void addFirstFallback(const std::string &path) {
     fallbackFontPaths.insert(fallbackFontPaths.begin() + nextFallbackFontPath, path);
   }
-  SDL_Surface *fallbackSurface() {
+  SDL_Surface *fallbackSurface(int wrapWidth = 0) {
     int width = 0, height = 0;
-    return renderFallbackTextSurface(0, width, height);
+    return renderFallbackTextSurface(wrapWidth, width, height);
   }
+  int wrapWidth() const { return currentWrapWidth; }
+  void materialize() { createTexture(); }
+  void measureAt(int width) { updateTextMetrics(false, width); }
   TTF_Font *primaryFont() const {
     assert(!fontFaces.empty());
     return fontFaces.front().font;
   }
 };
+
+void testFixedAndAutomaticLabelsReflowAtFinalWidth() {
+  constexpr auto font = ASOBMASHOW_SOURCE_DIR "/assets/fonts/roboto-condensed-regular.ttf";
+  View::beginLayoutBatch();
+  View parent;
+  parent.setWidth(360)->setHeight(300)->setFlexDirection(FlexDirection::Column);
+  auto *fixed = new FontProbeView(font, 20);
+  auto *automatic = new FontProbeView(font, 20);
+  for (auto *view : {fixed, automatic}) {
+    view->setDeferredTextureMaterialization(true);
+    view->setText("The result could not be saved. Please check your profile.");
+    view->setAlign(TextView::CENTER);
+    view->setWrap(true);
+    view->setWidthPercent(100);
+    if (view == fixed) view->setHeight(58);
+    parent.addView(view);
+  }
+  View::endLayoutBatch();
+  for (const int width : {360, 300, 500, 300}) {
+    parent.setWidth(float(width));
+    assert(fixed->wrapWidth() == width && automatic->wrapWidth() == width);
+    assert(fixed->textureWidth() <= width && fixed->textureWidth() == automatic->textureWidth());
+    assert(fixed->textureHeight() == automatic->textureHeight());
+    assert(!bgfx::isValid(fixed->textureHandle()));
+    fixed->materialize();
+    assert(bgfx::isValid(fixed->textureHandle()));
+  }
+  fixed->setText("Saved");
+  automatic->setText("Saved");
+  assert(fixed->textureHeight() == automatic->textureHeight());
+  assert(fixed->textureHeight() < 30);
+}
+
+void testWrappedStrikeKeepsMeasuredLines() {
+  FontProbeView view(ASOBMASHOW_SOURCE_DIR "/assets/fonts/roboto-condensed-regular.ttf", 28);
+  view.setDeferredTextureMaterialization(true);
+  view.setWrap(true);
+  const auto style = TTF_GetFontStyle(view.primaryFont());
+  for (const char *label : {"88.00% EX or above", "LIGHT ASSIST EASY or above"}) {
+    view.setText(label);
+    for (const int width : {80, 117, 300}) {
+      view.measureAt(width);
+      const int w = view.textureWidth(), h = view.textureHeight();
+      view.setStrikethrough(true);
+      auto *struck = view.fallbackSurface(width * 2);
+      assert(struck && (struck->w + 1) / 2 == w && (struck->h + 1) / 2 == h);
+      SDL_DestroySurface(struck);
+      view.setStrikethrough(false);
+      assert(view.textureWidth() == w && view.textureHeight() == h);
+      assert(TTF_GetFontStyle(view.primaryFont()) == style);
+    }
+  }
+}
 
 void testStrikethroughDoesNotChangeSharedFonts() {
   FontProbeView view(ASOBMASHOW_SOURCE_DIR "/bgfx/bgfx/examples/runtime/font/signika-regular.ttf",24);
@@ -374,6 +430,8 @@ int main() {
   testFontCacheUsesCreatingThread(path);
   testWarmFontCache(path);
   testEmojiFallbackKeepsVariationSelectors();
+  testFixedAndAutomaticLabelsReflowAtFinalWidth();
+  testWrappedStrikeKeepsMeasuredLines();
   testStrikethroughDoesNotChangeSharedFonts();
   rendering::UniformCache::getInstance().destroyAll();
   bgfx::shutdown();

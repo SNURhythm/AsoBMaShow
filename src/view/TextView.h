@@ -36,6 +36,7 @@ public:
   // Opt in to single-line shrinking before overflow; zero keeps the base size.
   void setMinimumFontSize(int minimumSize);
   void setWrap(bool enabled);
+  void onLayout() override;
   void setStrikethrough(bool enabled);
   [[nodiscard]] bool hasStrikethrough() const { return strikethrough_; }
   [[nodiscard]] bgfx::TextureHandle textureHandle() const { return texture; }
@@ -90,6 +91,7 @@ protected:
   renderFontSourceTextSurface(const SelectedFont &source,
                               const std::string &utf8);
   [[nodiscard]] bool primaryFontSupportsText(const std::string &utf8) const;
+  [[nodiscard]] bool usesPrimaryFontLayout() const;
   void ensureFontsForText(const std::string &utf8);
   void includeFontMetrics(TTF_Font *loadedFont);
   void includeNativeSystemFontMetrics();

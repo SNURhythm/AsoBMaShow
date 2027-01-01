@@ -843,6 +843,12 @@ TextView::SelectedFont TextView::selectFont(Uint32 codepoint) {
 #endif
 }
 
+bool TextView::usesPrimaryFontLayout() const {
+  // Explicit line breaks, aligned wrapping and mixed fonts use our composer.
+  return font && text.find_first_of("\r\n") == std::string::npos &&
+         (!wrapEnabled || align == TextAlign::LEFT) && primaryFontSupportsText(text);
+}
+
 bool TextView::primaryFontSupportsText(const std::string &utf8) const {
   text_runtime::OperationGuard operation;
   if (font == nullptr) {
@@ -1034,6 +1040,22 @@ SDL_Surface *TextView::renderFallbackTextSurface(int wrapWidth,
     return nullptr;
   }
 
+  if (strikethrough_ && usesPrimaryFontLayout()) {
+    // Match SDL's measured line breaks without modifying the shared font.
+    UniqueResource<TTF_Font, TTF_CloseFont> decorated(TTF_CopyFont(font));
+    if (decorated) {
+      TTF_SetFontStyle(decorated.get(), TTF_GetFontStyle(font) | TTF_STYLE_STRIKETHROUGH);
+      auto *surface = wrapWidth > 0
+          ? TTF_RenderText_Blended_Wrapped(decorated.get(), text.c_str(), 0, color, wrapWidth)
+          : TTF_RenderText_Blended(decorated.get(), text.c_str(), 0, color);
+      if (surface) {
+        surfaceWidth = surface->w;
+        surfaceHeight = surface->h;
+        return surface;
+      }
+    }
+  }
+
   ensureFontsForText(text);
 
   if (rasterTextLineHeight() <= 0) {
@@ -1213,6 +1235,16 @@ void TextView::invalidateTexture() {
   texture = BGFX_INVALID_HANDLE;
 }
 
+void TextView::onLayout() {
+  // Yoga skips measureFunc when both dimensions are fixed. The content box
+  // also reflects the final flex allocation and padding after a resize.
+  if (!wrapEnabled) return;
+  const int width = getContentWidth();
+  if (width > 0 && (width != currentWrapWidth || metricsDirty)) {
+    updateTextMetrics(false, width);
+  }
+}
+
 void TextView::updateTextMetrics(bool markDirty, int requestedWrapWidth) {
   text_runtime::OperationGuard operation;
   const int previousWidth = rect.w;
@@ -1242,13 +1274,9 @@ void TextView::updateTextMetrics(bool markDirty, int requestedWrapWidth) {
     return;
   }
   const int rasterWrapWidth = rasterLengthFor(effectiveWrapWidth);
-  // Compose explicit lines and aligned wrapping consistently across font sources.
-  const bool usePrimaryFont =
-      font != nullptr && text.find_first_of("\r\n") == std::string::npos &&
-      (!wrapEnabled || align == TextAlign::LEFT) && primaryFontSupportsText(text);
   int rasterWidth = 0;
   int rasterHeight = 0;
-  if (usePrimaryFont) {
+  if (usesPrimaryFontLayout()) {
     // SDL3 can measure the same wrapping/shaping that its surface renderer uses.
     // Avoid building fallback runs and repeatedly shaping growing prefixes.
     if (wrapEnabled && rasterWrapWidth > 0) {
@@ -1298,10 +1326,7 @@ void TextView::createTexture() {
   SurfacePtr surface(nullptr);
   int fallbackSurfaceWidth = 0;
   int fallbackSurfaceHeight = 0;
-  // Compose explicit lines and aligned wrapping consistently across font sources.
-  const bool usePrimaryFont =
-      !strikethrough_ && font != nullptr && text.find_first_of("\r\n") == std::string::npos &&
-      (!wrapEnabled || align == TextAlign::LEFT) && primaryFontSupportsText(text);
+  const bool usePrimaryFont = !strikethrough_ && usesPrimaryFontLayout();
   if (usePrimaryFont && wrapEnabled && rasterWrapWidth > 0) {
     surface.reset(TTF_RenderText_Blended_Wrapped(font, text.c_str(), 0, color, rasterWrapWidth));
   } else if (usePrimaryFont) {
