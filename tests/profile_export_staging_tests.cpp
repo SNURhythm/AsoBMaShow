@@ -220,6 +220,35 @@ void testStaleSweepIsAgeBoundedAndExact() {
   std::filesystem::remove_all(root, ignored);
 }
 
+void testBackgroundSweepOwnsItsRequestAndRespectsLeases() {
+  const auto root = makeRoot("background");
+  auto request = requestFor(root);
+  auto active = profile_export_staging::Create(request);
+  expect(active.ok(), "background sweep fixture allocates a live owner");
+  const auto issued = active.archivePath.parent_path();
+  const auto stale = issued.parent_path() / std::string(32, 'a');
+  const auto fresh = issued.parent_path() / std::string(32, 'b');
+  std::filesystem::create_directory(stale);
+  std::filesystem::create_directory(fresh);
+  for (const auto &old : {issued, stale}) {
+    std::filesystem::permissions(old, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace);
+    std::filesystem::last_write_time(
+        old, fileTimeFromSystem(request.now - std::chrono::hours(48)));
+  }
+  auto sweep = profile_export_staging::StartSweep(request);
+  request.temporaryRoot.clear();
+  expect(sweep.joinable() && sweep.get_id() != std::this_thread::get_id(),
+         "the sweep runs on an owned background worker");
+  sweep.join();
+  expect(!std::filesystem::exists(stale) && std::filesystem::exists(issued) &&
+             std::filesystem::exists(fresh),
+         "only the abandoned 48-hour-old export is removed");
+  active.sourceLifetime.reset();
+  std::error_code ignored;
+  std::filesystem::remove_all(root, ignored);
+}
+
 void testSymlinksAreNeverSweptOrFollowed() {
   const auto root = makeRoot("symlink");
   auto initial = profile_export_staging::Create(requestFor(root));
@@ -500,6 +529,7 @@ int main() {
   testSweepNeverRemovesAnActiveLifetime();
   testSourceLifetimeNeverRetainsTheWarningReporter();
   testStaleSweepIsAgeBoundedAndExact();
+  testBackgroundSweepOwnsItsRequestAndRespectsLeases();
   testSymlinksAreNeverSweptOrFollowed();
   testLifetimeRefusesAReplacedSymlink();
   testPreplantedRootSymlinkIsRejected();

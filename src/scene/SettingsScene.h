@@ -32,6 +32,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -489,6 +490,7 @@ private:
   std::filesystem::path profileExportStagingFile;
   std::uint64_t profileArchiveGeneration = 0;
   bool profileExportStagingSwept = false;
+  std::jthread profileExportSweep;
   std::string profileCreateNameText;
   settings_scene::ProfileInlineEditorState profileInlineEditor;
   i18n::Text difficultyTableStatusMessage;

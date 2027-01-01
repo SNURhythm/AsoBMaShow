@@ -160,12 +160,7 @@ void SettingsScene::ensureProfileController() {
     try {
       auto request = profileExportStagingRequest(context, requestError);
       if (request) {
-        const auto swept = profile_export_staging::Sweep(*request);
-        if (!swept.ok()) {
-          SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                      "Profile export staging sweep failed: %s",
-                      swept.errorMessage.c_str());
-        }
+        profileExportSweep = profile_export_staging::StartSweep(std::move(*request));
       } else {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Profile export staging sweep skipped: %s",

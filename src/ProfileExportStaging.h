@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace profile_export_staging {
 
@@ -22,7 +23,7 @@ struct Request {
   std::filesystem::path managedApplicationRoot;
   std::chrono::system_clock::time_point now = std::chrono::system_clock::now();
   std::chrono::system_clock::duration staleAfter = std::chrono::hours(24);
-  // Invoked synchronously by Create/Sweep only. It is never retained by the
+  // A background sweep calls this on its worker. It is never retained by the
   // sourceLifetime object or called from detached platform worker teardown.
   WarningReporter reportWarning;
 };
@@ -54,6 +55,10 @@ RootUnder(const std::filesystem::path &temporaryRoot);
 // only exact issued directories older than staleAfter. This is safe to call
 // during application startup even when no staging root exists yet.
 [[nodiscard]] SweepResult Sweep(const Request &request);
+
+// The caller owns and joins this sweep. The request, including its reporter,
+// is copied so the worker never needs access to scene or application state.
+[[nodiscard]] std::jthread StartSweep(Request request);
 
 // Allocates an owner-private, exact-shaped staging directory outside managed
 // application data. The returned opaque owner removes only that issued

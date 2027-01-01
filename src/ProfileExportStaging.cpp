@@ -1124,7 +1124,8 @@ bool IsIssuedDirectoryName(std::string_view name) noexcept {
   return true;
 }
 
-SweepResult Sweep(const Request &request) {
+static SweepResult sweepIssuedDirectories(const Request &request,
+                                          std::stop_token stop = {}) {
   SweepResult result;
   auto prepared = prepareRoot(request);
   if (!prepared.errorMessage.empty()) {
@@ -1136,6 +1137,7 @@ SweepResult Sweep(const Request &request) {
     return result;
   }
   for (const auto &name : names) {
+    if (stop.stop_requested()) break;
     NativeIssued issued;
     std::string openError;
     const auto opened =
@@ -1170,6 +1172,25 @@ SweepResult Sweep(const Request &request) {
     }
   }
   return result;
+}
+
+SweepResult Sweep(const Request &request) {
+  return sweepIssuedDirectories(request);
+}
+
+std::jthread StartSweep(Request request) {
+  return std::jthread([request = std::move(request)](std::stop_token stop) {
+    try {
+      const auto result = sweepIssuedDirectories(request, stop);
+      if (!result.ok()) report(request.reportWarning, result.errorMessage);
+    } catch (...) {
+      try {
+        report(request.reportWarning, "Profile export staging cleanup failed.");
+      } catch (...) {
+        // No diagnostics can be allocated during a low-memory shutdown.
+      }
+    }
+  });
 }
 
 Result Create(const Request &request) {
