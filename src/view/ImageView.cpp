@@ -5,6 +5,7 @@
 #include "ImageView.h"
 #include "ArtworkGlowProfile.h"
 #include "../ArchiveFile.h"
+#include "../ArchiveSourceIdentity.h"
 #include "../archive/CacheFile.h"
 #include "ImageFileDecoder.h"
 #include "../path.h"
@@ -832,7 +833,12 @@ image_decode::DecodedImageCache &ImageView::sharedDecodedImageCache() {
 }
 
 std::string ImageView::chartImageCacheKey(const path_t &path) {
-  return "chartimage:" + imageCacheSourceKey(path);
+  const std::filesystem::path source(path);
+  std::filesystem::path archive, inner;
+  const bool archived = archive_file::splitVirtualPath(source, archive, inner);
+  const auto identity = archive_source_identity::KeyForPath(archived ? archive : source);
+  if (identity.empty()) return "chartimage:" + imageCacheSourceKey(path);
+  return "chartimage:" + identity + (archived ? "|member:" + fspath_to_utf8(inner) : "");
 }
 
 std::optional<image_decode::DecodedImageData>

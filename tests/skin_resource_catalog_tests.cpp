@@ -1618,6 +1618,52 @@ void testChartBuiltinBatchPreservesSparseReferences() {
            "a sparse built-in batch publishes exactly the requested references");
     }
   }
+
+  skin::ValidatedBeatorajaSkinModel sharedModel;
+  for (const int reference : {100, 101, 102})
+    sharedModel.model.objects.push_back({.id = static_cast<skin::SkinObjectId>(reference),
+        .authoredName = std::to_string(reference),
+        .payload = skin::SkinGraphObject{.builtinImageReference = reference}, .critical = false});
+  skin::SkinResourcePreparationService service;
+  image_decode::DecodedImageCache cache(4 * 1024 * 1024);
+  int fallback = 0, attempts = 0, missing = 0;
+  std::string version = "one";
+  std::ifstream replacementFile(fs::path(ASOBMASHOW_SOURCE_DIR) /
+      "tests/fixtures/beatoraja_skin/charts/acceptance_bga_base.png", std::ios::binary);
+  const std::vector<unsigned char> replacement{
+      std::istreambuf_iterator<char>(replacementFile), std::istreambuf_iterator<char>()};
+  const auto prepare = [&](bool includeMissing) {
+    std::map<int, fs::path> paths{{100, "same.png"}, {101, "same.png"}};
+    if (includeMissing) paths.emplace(102, "missing.png");
+    return service.decodeAndPlan({
+        .revision = lease->clone(), .entry = entry, .fileSystem = *fileSystem.fileSystem,
+        .model = sharedModel, .configuration = configuration, .builtinImagePaths = paths,
+        .builtinImageReader = [&](auto &&...) { ++fallback; return false; },
+        .builtinImageBatchReader = [&](const auto &wanted, auto &out, std::size_t limit, std::stop_token) {
+          expect(limit == static_cast<std::size_t>(std::numeric_limits<int>::max()), "finite image limit");
+          for (const auto &[id, path] : wanted) {
+            if (path == "missing.png") { ++missing; continue; }
+            ++attempts;
+            out.push_back({.reference = id, .bytes = version == "one" ? imageBytes : replacement});
+          }
+          return true;
+        },
+        .builtinImageCache = &cache, .builtinImageCacheKey = [&](const auto &path) { return version + path.string(); }});
+  };
+  auto initial = prepare(true);
+  expect(initial.plan && initial.plan->builtinImageResources.size() == 2 &&
+      initial.plan->images.size() == 2 && initial.plan->images[0].pixels.rgba == initial.plan->images[1].pixels.rgba &&
+      attempts == 1 && missing == 1 && !fallback, "one extraction and decode serves both references, missing banner tried once");
+  const auto original = cache.get("onesame.png");
+  auto warm = prepare(false);
+  expect(original && warm.plan && warm.plan->images.size() == 2 &&
+      warm.plan->images[0].pixels.rgba == original->rgba && attempts == 1 && missing == 1 && !fallback,
+      "warm chart artwork requires no encoded bytes");
+  version = "two";
+  auto changed = prepare(false);
+  expect(original && changed.plan && changed.plan->images.size() == 2 &&
+      changed.plan->images[0].pixels.rgba != original->rgba && attempts == 2 && !fallback,
+      "source replacement changes the shared image key and pixels");
 }
 
 void testBitmapFontEncodedAccountingCommitsWithAtlasTransaction() {

@@ -3187,57 +3187,74 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
            .regionMappings = {{.authored = region, .resolved = region}}});
       plan.builtinImageResources.emplace(reference, resource);
     };
-    struct WantedBuiltin {
-      int reference = 0;
-      std::filesystem::path virtualPath;
-    };
-    std::vector<WantedBuiltin> wanted;
-    for (const int reference : {100, 101, 102}) {
-      if (!uses.builtinImages.contains(reference)) continue;
-      if (auto found = input.probedBuiltinImages.find(reference);
-          found != input.probedBuiltinImages.end()) {
-        if (found->second) appendImage(reference, std::move(*found->second));
-        continue;
-      }
-      const auto path = input.builtinImagePaths.find(reference);
-      if (path == input.builtinImagePaths.end() || path->second.empty()) {
-        continue;
-      }
-      if (!input.builtinImageReader) continue;
-      wanted.push_back({reference, path->second});
-    }
-    if (wanted.empty()) return true;
     const auto decodeOptions = skinChartImageDecodeOptions(input.stop);
     const auto maximumEncodedBytes = decodeOptions.maximumEncodedBytes;
-    const auto readOne = [&](const std::filesystem::path &virtualPath,
-                             std::vector<unsigned char> &encoded) {
-      std::string readError;
-      return input.builtinImageReader(virtualPath, encoded, maximumEncodedBytes,
-                                      &readError, input.stop);
-    };
-    std::map<int, std::vector<unsigned char>> encodedByReference;
-    std::map<int, std::filesystem::path> virtualPathByReference;
-    for (const auto &item : wanted) {
-      virtualPathByReference.emplace(item.reference, item.virtualPath);
+    std::map<std::filesystem::path, int> primaryByPath;
+    std::map<int, std::vector<int>> references;
+    for (const int reference : {100, 101, 102}) {
+      if (!uses.builtinImages.contains(reference)) continue;
+      const auto path = input.builtinImagePaths.find(reference);
+      if (path == input.builtinImagePaths.end() || path->second.empty()) {
+        const auto probe = input.probedBuiltinImages.find(reference);
+        if (probe != input.probedBuiltinImages.end() && probe->second)
+          appendImage(reference, std::move(*probe->second));
+        continue;
+      }
+      const auto primary = primaryByPath.try_emplace(path->second, reference).first->second;
+      references[primary].push_back(reference);
     }
-    if (input.builtinImageBatchReader) {
-      std::vector<SkinBuiltinImageBatch> batch;
-      if (input.builtinImageBatchReader(virtualPathByReference, batch,
-                                        maximumEncodedBytes, input.stop)) {
-        for (auto &item : batch) {
-          if (virtualPathByReference.contains(item.reference) &&
-              item.bytes.size() <= maximumEncodedBytes) {
-            encodedByReference.emplace(item.reference, std::move(item.bytes));
+    const auto publish = [&](int primary, const image_decode::DecodedImageData &pixels) {
+      for (const int reference : references.at(primary)) appendImage(reference, pixels);
+    };
+    std::map<int, std::filesystem::path> pending;
+    std::map<int, std::string> sharedKeys;
+    for (const auto &[primary, aliases] : references) {
+      if (cancellationRequested(input.stop)) { result.cancelled = true; return false; }
+      const auto probe = std::ranges::find_if(aliases, [&](int id) { return input.probedBuiltinImages.contains(id); });
+      if (probe != aliases.end()) {
+        if (const auto &pixels = input.probedBuiltinImages.at(*probe)) publish(primary, *pixels);
+        continue;
+      }
+      const auto &path = input.builtinImagePaths.at(primary);
+      if (input.builtinImageCache && input.builtinImageCacheKey) {
+        const auto key = input.builtinImageCacheKey(path);
+        if (!key.empty()) {
+          sharedKeys.emplace(primary, key);
+          auto pixels = input.builtinImageCache->get(key);
+          if (pixels && pixels->valid()) {
+            pixels = image_decode::resizeDecodedImage(*pixels, decodeOptions);
+            if (pixels && skinResourceDimensionsAllowed(pixels->width, pixels->height,
+                                                        pixels->byteSize(), input.safetyPolicy)) {
+              publish(primary, *pixels);
+              continue;
+            }
           }
         }
       }
+      pending.emplace(primary, path);
     }
-    for (const auto &item : wanted) {
-      if (encodedByReference.contains(item.reference)) continue;
-      std::vector<unsigned char> encoded;
-      if (readOne(item.virtualPath, encoded) &&
-          encoded.size() <= maximumEncodedBytes) {
-        encodedByReference[item.reference] = std::move(encoded);
+    if (pending.empty()) return true;
+    std::map<int, std::vector<unsigned char>> encodedByReference;
+    bool attempted = false;
+    if (input.builtinImageBatchReader) {
+      std::vector<SkinBuiltinImageBatch> batch;
+      attempted = input.builtinImageBatchReader(pending, batch, maximumEncodedBytes, input.stop);
+      for (auto &item : batch) {
+        if (pending.contains(item.reference) && item.bytes.size() <= maximumEncodedBytes)
+          encodedByReference.emplace(item.reference, std::move(item.bytes));
+      }
+    }
+    // A completed batch includes negative lookups. Only retry when the
+    // adapter could not handle this batch, and never repeat delivered entries.
+    if (!attempted && input.builtinImageReader) {
+      for (const auto &[reference, path] : pending) {
+        if (cancellationRequested(input.stop)) break;
+        if (encodedByReference.contains(reference)) continue;
+        std::string readError;
+        std::vector<unsigned char> encoded;
+        if (input.builtinImageReader(path, encoded, maximumEncodedBytes, &readError, input.stop) &&
+            encoded.size() <= maximumEncodedBytes)
+          encodedByReference.emplace(reference, std::move(encoded));
       }
     }
     if (cancellationRequested(input.stop)) {
@@ -3249,19 +3266,11 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
       digest.update(std::span<const std::byte>(
           reinterpret_cast<const std::byte *>(encoded.data()),
           encoded.size()));
-      const auto pathUtf8 = virtualPathByReference.at(reference).generic_u8string();
+      const auto pathUtf8 = pending.at(reference).generic_u8string();
       const std::string cacheKey =
           "builtin:" + std::string(pathUtf8.begin(), pathUtf8.end()) +
           ":" + digest.finalHex();
       std::optional<image_decode::DecodedImageData> decoded;
-      // Reuse an image already decoded for selector/decide display (the same
-      // archive entry, keyed by content identity) instead of re-decoding it.
-      if (input.builtinImageCache && input.builtinImageCacheKey) {
-        const std::string sharedKey =
-            input.builtinImageCacheKey(
-                virtualPathByReference.at(reference));
-        decoded = input.builtinImageCache->get(sharedKey);
-      }
       if (cancellationRequested(input.stop)) {
         result.cancelled = true;
         return false;
@@ -3296,13 +3305,9 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
         std::lock_guard lock(serviceMutex_);
         cache_.put(cacheKey, *decoded);
       }
-      if (input.builtinImageCache && input.builtinImageCacheKey) {
-        input.builtinImageCache->put(
-            input.builtinImageCacheKey(
-                virtualPathByReference.at(reference)),
-            *decoded);
-      }
-      appendImage(reference, std::move(*decoded));
+      if (const auto key = sharedKeys.find(reference); key != sharedKeys.end())
+        input.builtinImageCache->put(key->second, *decoded);
+      publish(reference, *decoded);
     }
     return true;
   };
