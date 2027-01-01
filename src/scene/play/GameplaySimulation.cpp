@@ -688,6 +688,7 @@ void GameplaySimulation::initializeAt(std::int64_t startMicros) {
   }
   lastAdvancedMicros_ = startMicros;
   hasAdvanced_ = true;
+  (void)skinGameplayGraph_.advanceGaugeHistoryTo(startMicros);
 }
 
 void GameplaySimulation::processAtTiming(NoteId id, std::int64_t songTimeMicros,
@@ -1039,6 +1040,7 @@ bool GameplaySimulation::lanePressedAtUpdate(int lane) const noexcept {
 void GameplaySimulation::beginLr2Update(std::int64_t songTimeMicros,
                                        std::int64_t visualTimeMicros,
                                        std::span<const GameplayLaneInputState> states) {
+  (void)skinGameplayGraph_.advanceGaugeHistoryTo(songTimeMicros);
   lr2UpdateOpen_ = true;
   updateInputStates_.assign(states.begin(), states.end());
   passingUpdateNotes_.clear();
@@ -1378,11 +1380,11 @@ GameplayAdvanceResult GameplaySimulation::finalizePendingNotes(
 GameplayAdvanceResult
 GameplaySimulation::advanceTo(std::int64_t songTimeMicros,
                               std::int64_t visualTimeMicros) {
+  lastAdvanceStats_ = {};
   if (terminal()) {
     return emptyAdvanceResult();
   }
   automaticResults_.clear();
-  lastAdvanceStats_ = {};
   if (hasAdvanced_ && songTimeMicros < lastAdvancedMicros_) {
     return {automaticResults_, lastAdvancedMicros_};
   }

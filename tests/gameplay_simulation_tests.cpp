@@ -3564,6 +3564,33 @@ void testLr2ChargeAndHellChargeCommitHeadAndTailSeparately() {
   }
 }
 
+void testGaugeGraphUsesPreJudgementSamplesAcrossSeek() {
+  bms_parser::Chart chart;
+  chart.Meta.KeyMode = 7;
+  chart.Meta.TotalNotes = 2;
+  auto *measure = new bms_parser::Measure();
+  addTimeline(*measure, 1'000'000)->SetNote(1, new bms_parser::Note(1));
+  addTimeline(*measure, 2'000'000)->SetNote(2, new bms_parser::Note(2));
+  chart.Measures.push_back(measure);
+  const auto definition = gameplay::buildGameplayDefinition(chart, 0);
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    for (const auto start : {0LL, 999'999LL, 1'000'000LL}) {
+      gameplay::GameplaySimulation simulation(definition, {
+          .judge = gameplay::CompiledGameplayJudge::from(
+              gameplay::compileGameplayJudgeRules(ruleset, 2)),
+          .allowedNoteRange = gameplay::GameplayTimeRange{start, 3'000'000},
+          .attempt = {.autoPlay = true}});
+      for (const auto time : {1'000'000, 2'000'000, 2'350'000})
+        simulation.advanceTo(time, time);
+      const auto &graph = simulation.skinGameplayGraphState();
+      require(graph.gaugeHistories[gaugeTypeIndex(GaugeType::Normal)] ==
+                  std::vector<float>({20, 20, 20, 100, 100}) &&
+                  simulation.scoreState().gaugeHistory.size() == 2,
+              "flat and skipped half-seconds use the initial gauge without adding scored events");
+    }
+  }
+}
+
 void testLr2AutoplayStartsAndDelayedUpdates() {
   for (const auto start : {0LL, 1'000'000LL}) {
     for (const auto type : {bms_parser::LongNoteType::LongNote,
@@ -3985,6 +4012,7 @@ int main(int argc, char **argv) {
   testLr2ScratchCandidatesUseScratchTimingEdges();
   testLr2ClassicBadReleaseReportsReleaseTiming();
   testLr2ChargeAndHellChargeCommitHeadAndTailSeparately();
+  testGaugeGraphUsesPreJudgementSamplesAcrossSeek();
   testLr2AutoplayStartsAndDelayedUpdates();
   testLr2AutoplayAndReplayStyleLongNoteSequences();
   testAutoplayNormalReleaseCarriesSourceTimeWithoutReplay();
