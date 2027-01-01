@@ -189,6 +189,7 @@ asobmashow_label_tests(area_results
     chart_goal_tests
     folder_goal_tests
     reminder_plan_tests
+    ios_notification_queue_tests
     kombo_model_tests
     kombo_store_tests
     chart_record_actions_tests

@@ -14,38 +14,71 @@ std::atomic<reminders::Permission> authorization{reminders::Permission::Unknown}
 std::mutex tapMutex;
 std::string pendingProfile;
 std::string lastTap;
-// Center calls are asynchronous. Advance one add at a time, and apply any new
-// plan only after the in-flight add completes, so cancellation cannot race it.
+// Serialize replacements with outstanding reads, removals and adds. A new
+// plan supersedes the old one even when cleanup is still in flight.
 dispatch_queue_t notificationQueue() {
   static dispatch_queue_t queue = dispatch_queue_create("com.snurhythm.kombo-notifications", DISPATCH_QUEUE_SERIAL);
   return queue;
 }
 NSArray<UNNotificationRequest *> *desiredPlan = @[];
 NSUInteger nextRequest = 0;
-bool adding = false, replacePending = false;
-NSArray<NSString *> *ownedIds() {
-  NSMutableArray *ids = [NSMutableArray array];
-  for (int i = 0; i < 56; ++i) [ids addObject:[NSString stringWithFormat:@"kombo.%d", i]];
-  return ids;
+bool busy = false, replacePending = false;
+bool ownedIdentifier(NSString *identifier) {
+  static NSSet<NSString *> *ids = [] {
+    NSMutableSet<NSString *> *slots = [NSMutableSet set];
+    for (int i = 0; i < 56; ++i) [slots addObject:[NSString stringWithFormat:@"kombo.%d", i]];
+    return [slots copy];
+  }();
+  return [ids containsObject:identifier];
 }
+
+void pumpPlan();
+void clearDelivered(UNUserNotificationCenter *center) {
+  [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *delivered) {
+    dispatch_async(notificationQueue(), ^{
+      NSMutableArray *ids = [NSMutableArray array];
+      for (UNNotification *note in delivered) {
+        if (ownedIdentifier(note.request.identifier)) [ids addObject:note.request.identifier];
+      }
+      if (ids.count) [center removeDeliveredNotificationsWithIdentifiers:ids];
+      // No add can have started during cleanup. Resume with the latest plan.
+      nextRequest = 0;
+      replacePending = false;
+      busy = false;
+      pumpPlan();
+    });
+  }];
+}
+
 void clearOwned() {
   auto center = UNUserNotificationCenter.currentNotificationCenter;
-  [center removePendingNotificationRequestsWithIdentifiers:ownedIds()];
-  [center removeDeliveredNotificationsWithIdentifiers:ownedIds()];
+  // Removal may synchronously wait for the system service on first launch.
+  // Ask asynchronously first, and never remove empty or unrelated slots.
+  [center getPendingNotificationRequestsWithCompletionHandler:^(NSArray<UNNotificationRequest *> *pending) {
+    dispatch_async(notificationQueue(), ^{
+      NSMutableArray *ids = [NSMutableArray array];
+      for (UNNotificationRequest *request in pending) {
+        if (ownedIdentifier(request.identifier)) [ids addObject:request.identifier];
+      }
+      if (ids.count) [center removePendingNotificationRequestsWithIdentifiers:ids];
+      clearDelivered(center);
+    });
+  }];
 }
+
 void pumpPlan() {
-  if (adding) return;
+  if (busy) return;
   if (replacePending) {
+    busy = true;
     clearOwned();
-    nextRequest = 0;
-    replacePending = false;
+    return;
   }
   if (nextRequest >= desiredPlan.count) return;
-  adding = true;
+  busy = true;
   [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:desiredPlan[nextRequest++]
       withCompletionHandler:^(NSError *error) {
     if (error) NSLog(@"Kombo notification scheduling failed: %@", error.localizedDescription);
-    dispatch_async(notificationQueue(), ^{ adding = false; pumpPlan(); });
+    dispatch_async(notificationQueue(), ^{ busy = false; pumpPlan(); });
   }];
 }
 void submitPlan(NSArray<UNNotificationRequest *> *plan) {
@@ -90,8 +123,10 @@ void installDelegate() {
   dispatch_once(&once, ^{
     delegate = [KomboNotificationDelegate new];
     UNUserNotificationCenter.currentNotificationCenter.delegate = delegate;
-    dispatch_async(notificationQueue(), ^{ submitPlan(@[]); });
-    for (NSNotificationName name in @[UIApplicationWillEnterForegroundNotification,
+    // Install the delegate before UIKit handles cold taps, but wait until
+    // launch to query the notification service.
+    for (NSNotificationName name in @[UIApplicationDidFinishLaunchingNotification,
+                                      UIApplicationWillEnterForegroundNotification,
                                       UISceneWillEnterForegroundNotification]) {
       [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
           usingBlock:^(NSNotification *notification) {
@@ -119,8 +154,12 @@ void refreshPermission() {
   [UNUserNotificationCenter.currentNotificationCenter getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
     switch (settings.authorizationStatus) {
     case UNAuthorizationStatusNotDetermined: authorization = Permission::NotDetermined; break;
-    case UNAuthorizationStatusAuthorized:
     case UNAuthorizationStatusProvisional:
+      // Provisional delivery is quiet. Banners are disabled by design.
+      authorization = settings.notificationCenterSetting == UNNotificationSettingEnabled
+          ? Permission::Granted : Permission::Denied;
+      break;
+    case UNAuthorizationStatusAuthorized:
     case UNAuthorizationStatusEphemeral:
       authorization = settings.alertSetting == UNNotificationSettingDisabled ? Permission::Denied : Permission::Granted;
       break;
