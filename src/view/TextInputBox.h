@@ -23,6 +23,13 @@ public:
   ~TextInputBox() override;
   static void releaseCachedCursors();
 
+  struct EditingDraft {
+    std::string text;
+    size_t cursor = 0;
+    size_t anchor = 0;
+  };
+  [[nodiscard]] EditingDraft editingDraft() const;
+  void restoreEditingDraft(const EditingDraft &draft);
   void setEditingText(const std::string &newText);
   void beginEditing();
   void endEditing();

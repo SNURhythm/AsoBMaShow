@@ -213,6 +213,32 @@ void testDefaultHorizontalPadding() {
          "left-aligned text uses the default leading inset");
 }
 
+void testLayoutDraftRestoresCursorAndSelectionWithoutCommitting() {
+  TextInputBox::EditingDraft draft;
+  int commits = 0;
+  {
+    TextInputBox input(app_theme::font, 18);
+    input.setSize(240, 52);
+    input.onEditingFinished([&](const std::string &) { ++commits; });
+    input.restoreEditingDraft({"6한0", 1, 4});
+    draft = input.editingDraft();
+  }
+  TextInputBox replacement(app_theme::font, 18);
+  replacement.setSize(240, 52);
+  replacement.onEditingFinished([&](const std::string &) { ++commits; });
+  replacement.restoreEditingDraft(draft);
+  expect(replacement.getSelected() && replacement.getText() == "6한0" && commits == 0,
+         "a layout replacement restores the draft and focus without submitting");
+  SDL_Event edit{};
+  edit.type = SDL_EVENT_TEXT_INPUT;
+  edit.text.text = "5";
+  replacement.handleEvents(edit);
+  expect(replacement.getText() == "650" && replacement.editingDraft().cursor == 2,
+         "the restored UTF-8 range is replaced at the original caret");
+  replacement.endEditing();
+  expect(commits == 1, "only an explicit editing finish submits the new text");
+}
+
 void testBorrowedSdl3TextIsCopied() {
   TextInputBox input("assets/fonts/notosanscjkjp.ttf", 18);
   input.setSize(240, 52);
@@ -1665,6 +1691,7 @@ int main() {
   testDropdownWidthReuseAndInvalidation();
   testFallbackLineBreakReuseAndInvalidation();
   testDefaultHorizontalPadding();
+  testLayoutDraftRestoresCursorAndSelectionWithoutCommitting();
   testBorrowedSdl3TextIsCopied();
   testClearButtonVisibilityAndCallback();
   testEmptyInputHasNoClearHitTarget();

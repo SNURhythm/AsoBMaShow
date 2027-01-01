@@ -142,6 +142,23 @@ TextInputBox::~TextInputBox() {
 
 std::string TextInputBox::getText() const { return displayedText(); }
 
+TextInputBox::EditingDraft TextInputBox::editingDraft() const {
+  // A rebuilt field starts a new native editor. Keep any visible preedit as
+  // ordinary draft text, without firing the submit or editing-finished callback.
+  if (!composition.empty()) {
+    const auto cursor = compositionCursorDisplayPos();
+    return {displayedText(), cursor, cursor};
+  }
+  return {editingText, cursorPos, selectionAnchor};
+}
+
+void TextInputBox::restoreEditingDraft(const EditingDraft &draft) {
+  setEditingText(draft.text);
+  cursorPos = clampUtf8Boundary(editingText, draft.cursor);
+  selectionAnchor = clampUtf8Boundary(editingText, draft.anchor);
+  beginEditing();
+}
+
 void TextInputBox::beginEditing() {
   if (isSelected) return;
   applyYogaLayout();
