@@ -159,6 +159,23 @@ void testCourseGraphRatesUseCourseNotes() {
   }
 }
 
+void testProjectsEffectiveBackgroundWithoutChangingPreferences() {
+  AppSettings settings;
+  settings.bgaEnabled = false;
+  settings.bgaDisplayMode = AppSettings::BgaDisplayMode::Stretch;
+  MusicSelectBarManagerSnapshot bars;
+  const auto old = projectMusicSelectProperties(settings, bars, {});
+  require(old.imageIndexes.at(72) == 2 && old.imageIndexes.at(73) == 0 &&
+              settings.skinBgaMode == 0 && settings.skinBgaExpandMode == 1,
+          "inconsistent old selectors project actual playback without rewriting preferences");
+  settings.bgaEnabled = true;
+  settings.skinBgaMode = 1;
+  settings.bgaDisplayMode = AppSettings::BgaDisplayMode::Fill;
+  const auto automatic = projectMusicSelectProperties(settings, bars, {});
+  require(automatic.imageIndexes.at(72) == 1 && automatic.imageIndexes.at(73) == 1,
+          "AUTO and Fill survive the background projection");
+}
+
 void testProjectsSelectedSongAndPlayerConfiguration() {
   AppSettings settings;
   settings.skinModeFilterName = "14KEY";
@@ -742,6 +759,7 @@ int main(int argc, char **argv) {
   testArchiveActionsDoNotActivateRandomSelectSkinLayers();
   testPagedReadViewProjectsWithoutMaterializingRows();
   testProjectsSelectedSongAndPlayerConfiguration();
+  testProjectsEffectiveBackgroundWithoutChangingPreferences();
   testProjectsDirectoryAndFinishedRanking();
   testProjectsDelayedSelectedSongInformation();
   testProjectsExactBarClassConditions();

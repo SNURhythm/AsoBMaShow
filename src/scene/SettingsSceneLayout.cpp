@@ -2,6 +2,7 @@
 #include "../GameplayKeyMode.h"
 #include "SettingsSceneShared.h"
 #include "../settings/NumericInput.h"
+#include "../settings/BackgroundSelection.h"
 #include "../i18n/Localization.h"
 #include "../i18n/PlatformLocale.h"
 #include "../BmsSearchService.h"
@@ -1306,7 +1307,7 @@ View *SettingsScene::buildBackgroundTab(const LayoutMetrics &metrics) {
   bgaModeButton = makeControlButton(metrics.actionButtonWidth,
                                     metrics.actionButtonHeight, bgaModeText, true);
   bgaModeButton->setOnClickListener([this]() {
-    context.settings.bgaEnabled = !context.settings.bgaEnabled;
+    background_selection::togglePlayback(context.settings);
     persistSettings();
   });
   bgaControls->addView(bgaModeButton);
@@ -1323,9 +1324,10 @@ View *SettingsScene::buildBackgroundTab(const LayoutMetrics &metrics) {
       metrics.bodyTextSize, app_theme::textSecondary()));
   bgaDisplayControls->addView(makeEnumChoice(metrics, overlayPortal,
       context.settings.bgaDisplayMode,
-      {AppSettings::BgaDisplayMode::Fit, AppSettings::BgaDisplayMode::Fill, AppSettings::BgaDisplayMode::Stretch},
+      {AppSettings::BgaDisplayMode::Fit, AppSettings::BgaDisplayMode::Fill,
+       AppSettings::BgaDisplayMode::Stretch, AppSettings::BgaDisplayMode::NoExpand},
       formatBgaDisplayModeLabel, [this](AppSettings::BgaDisplayMode value) {
-        context.settings.bgaDisplayMode = value;
+        background_selection::setAspect(context.settings, value);
         persistSettings();
       }));
   cardsColumn->addView(makeCard(

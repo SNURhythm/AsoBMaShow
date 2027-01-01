@@ -3,6 +3,7 @@
 #include "MusicSelectInputProcessor.h"
 #include "../AssistOptionUtils.h"
 #include "../replay/ReplayOption.h"
+#include "../settings/BackgroundSelection.h"
 
 #include <algorithm>
 #include <array>
@@ -280,18 +281,18 @@ MusicSelectEventOutcome MusicSelectEventController::execute(
     break;
   }
   case 72:
-    // Settings can change playback independently of the skin's ON/AUTO/OFF
-    // index. A shortcut always flips the effective playback state.
-    settings.skinBgaMode = context.source == MusicSelectEventSource::Shortcut
-        ? (settings.bgaEnabled ? 2 : 0)
-        : cycleInteger(settings.skinBgaMode, 3, argument1);
-    settings.bgaEnabled = settings.skinBgaMode != 2;
+    if (context.source == MusicSelectEventSource::Shortcut) {
+      background_selection::togglePlayback(settings);
+    } else {
+      settings.skinBgaMode = cycleInteger(background_selection::playbackIndex(settings), 3, argument1);
+      settings.bgaEnabled = settings.skinBgaMode != 2;
+    }
     changedWithSound(outcome);
     effect(outcome, Effect::ApplyBgaEnabled, settings.bgaEnabled ? 1 : 0);
     break;
   case 73:
     settings.skinBgaExpandMode =
-        cycleInteger(settings.skinBgaExpandMode, 3, argument1);
+        cycleInteger(background_selection::aspectIndex(settings.bgaDisplayMode), 3, argument1);
     switch (settings.skinBgaExpandMode) {
     case 0:
       settings.bgaDisplayMode = AppSettings::BgaDisplayMode::Stretch;

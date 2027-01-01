@@ -1,4 +1,5 @@
 #include "music_select/MusicSelectEventController.h"
+#include "settings/BackgroundSelection.h"
 #include "music_select/MusicSelectInputProcessor.h"
 
 #include "music_select_runtime_ledger_assertions.h"
@@ -69,6 +70,24 @@ void testShortcutCyclesUsePlayableModes() {
   changed = run(shortcut, 72);
   require(settings.skinBgaMode == 0 && settings.bgaEnabled && has(changed, Effect::ApplyBgaEnabled, 1),
           "a shortcut follows live playback even if a skin's saved index is stale");
+  settings.bgaEnabled = false;
+  settings.bgaDisplayMode = AppSettings::BgaDisplayMode::Stretch;
+  (void)run(skin, 72);
+  require(settings.bgaEnabled && settings.skinBgaMode == 0 &&
+              settings.bgaDisplayMode == AppSettings::BgaDisplayMode::Stretch,
+          "an old disabled setting cycles from the displayed OFF image");
+  (void)run(skin, 73);
+  require(settings.skinBgaExpandMode == 1 &&
+              settings.bgaDisplayMode == AppSettings::BgaDisplayMode::Fit,
+          "an old stretch setting cycles from the displayed FULL image");
+  (void)run(skin, 72);
+  background_selection::setAspect(settings, AppSettings::BgaDisplayMode::Fill);
+  require(settings.skinBgaExpandMode == 1 && settings.skinBgaMode == 1,
+          "changing aspect leaves AUTO enabled");
+  background_selection::togglePlayback(settings);
+  require(settings.skinBgaMode == 2 && !settings.bgaEnabled &&
+              settings.bgaDisplayMode == AppSettings::BgaDisplayMode::Fill,
+          "changing playback retains Fill");
   for (int expected : {1, 0, 1}) {
     (void)run(shortcut, 54);
     require(settings.skinDoublePlayOption == expected, "DP shortcuts only cycle Normal and Flip");
@@ -227,6 +246,7 @@ void testPlayerAndApplicationOptionsUseExactDomains() {
               has(changed, Effect::ApplyBgaEnabled, 1),
           "re-enabling BGA resumes the live jukebox visual authority");
   settings.skinBgaExpandMode = 0;
+  settings.bgaDisplayMode = AppSettings::BgaDisplayMode::Stretch;
   (void)run(context, 73, -1);
   require(settings.skinBgaExpandMode == 2 &&
               settings.bgaDisplayMode ==

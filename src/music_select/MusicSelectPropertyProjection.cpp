@@ -7,6 +7,7 @@
 #include "../AssistOptionUtils.h"
 #include "../LongNoteModeUtils.h"
 #include "../replay/ReplayOption.h"
+#include "../settings/BackgroundSelection.h"
 #include "../scene/MainMenuProfileSelections.h"
 #include "../scene/play/SkinGameplayGraphState.h"
 #include "../scene/play/PlayfieldVisualState.h"
@@ -751,8 +752,8 @@ skin::MusicSelectPropertyValues projectMusicSelectProperties(
   out.imageIndexes[43] = settings.skinPlayer2RandomOption;
   out.imageIndexes[54] = settings.skinDoublePlayOption;
   out.imageIndexes[55] = static_cast<int>(settings.hispeedFixMode);
-  out.imageIndexes[72] = settings.skinBgaMode;
-  out.imageIndexes[73] = settings.skinBgaExpandMode;
+  out.imageIndexes[72] = background_selection::playbackIndex(settings);
+  out.imageIndexes[73] = background_selection::aspectIndex(settings.bgaDisplayMode);
   out.imageIndexes[75] = settings.notesDisplayTimingAutoAdjust ? 1 : 0;
   out.imageIndexes[78] = beatorajaGaugeAutoShift(selections.gaugeAutoShift);
   out.imageIndexes[341] = gaugeTypeIndex(selections.gaugeAutoShiftLowerBound);
