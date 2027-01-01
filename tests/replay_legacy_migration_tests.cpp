@@ -1350,6 +1350,53 @@ void removeMigrationProbe(sqlite3 *database) {
   assert(sqlite3_trace_v2(database, 0, nullptr, nullptr) == SQLITE_OK);
 }
 
+void testPageLimitFailurePreservesLegacyRecordsAndAllowsRetry() {
+  for (const int version : {2, 13}) {
+    TemporaryDirectory temporary;
+    const auto path = temporary.path / "full.db";
+    if (version == 2) createVersion2Fixture(path);
+    else createVersion13Fixture(path);
+    {
+      auto database = openDatabase(path);
+      exec(database.get(), "PRAGMA journal_mode=DELETE; VACUUM");
+    }
+    const auto before = snapshotDatabaseFamily(path);
+    {
+      auto database = openDatabase(path);
+      auto *db = database.get();
+      // Make SQLite report an actual allocation failure without exhausting
+      // the host volume. The limit applies to this connection only.
+      const int pages = queryInt(db, "PRAGMA page_count");
+      assert(queryInt(db, "PRAGMA freelist_count") == 0);
+      assert(queryInt(db, "PRAGMA max_page_count=" + std::to_string(pages)) == pages);
+      assert(sqlite3_exec(db, "CREATE TABLE page_probe(n)", nullptr, nullptr,
+                          nullptr) == SQLITE_FULL);
+      assert(!replay_repository_test::RunSchemaMigration(db));
+      assert(sqlite3_get_autocommit(db));
+      assert(queryInt(db, "PRAGMA user_version") == version);
+      assert(!tableExists(db, "legacy_raw_replays"));
+    }
+    assert(snapshotDatabaseFamily(path) == before);
+    for (int pass = 0; pass < 2; ++pass) {
+      ReplayRepository repository(path);
+      assert(repository.EnsureSchema());
+      repository.Shutdown();
+      auto database = openDatabase(path);
+      auto *db = database.get();
+      assert(queryText(db, "PRAGMA integrity_check") == "ok");
+      assert(queryInt(db, "SELECT COUNT(*) FROM pragma_foreign_key_check") == 0);
+      assert(queryInt(db, "SELECT COUNT(*) FROM legacy_raw_replays WHERE id=11") == 1);
+      assert(queryInt(db, "SELECT COUNT(*) FROM legacy_chart_result_summaries "
+                          "WHERE legacy_replay_id=11") == 1);
+      if (version == 13) {
+        assert(queryInt(db, "SELECT replay_id FROM ir_submission_receipts WHERE id=77") == 11);
+        assert(queryText(db, "SELECT payload_json FROM ir_outbox "
+                             "WHERE attempt_id='legacy-ready'") == "{\"ready\":true}");
+      }
+    }
+  }
+}
+
 void testRollbackFaultMatrixPreservesOriginalDatabase() {
   TemporaryDirectory temporary;
   const auto pristinePath = temporary.path / "pristine.db";
@@ -1923,6 +1970,7 @@ int main(int argc, char **argv) {
   testVersion17OpenKeyModeRetryImageAdvancesMarker();
   testSessionSchemaValidationDoesNotCacheConcurrentMarker();
   testVersion17KeyModeMigrationRollbackFaultMatrix();
+  testPageLimitFailurePreservesLegacyRecordsAndAllowsRetry();
   testRollbackFaultMatrixPreservesOriginalDatabase();
   testPathMigrationReclaimsFreePagesAndRetainsReplayDetails();
   testVersion16CompactionMarkerReclaimsAlreadyDroppedPages();
