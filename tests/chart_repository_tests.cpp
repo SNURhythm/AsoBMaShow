@@ -1419,6 +1419,30 @@ void testCourseFallbackLookupUsesHashIndexes() {
   assert(session->DifficultyTableLabelsForChart(meta) == "L2 / L4 / O9 / L3");
   assert(observedReadVmSteps > 0 && observedReadVmSteps < 1000);
 
+  // A recap needs table membership and labels even when a chart was removed.
+  std::vector<ChartMetaRecord> recap(257);
+  recap.front().meta = meta;
+  recap.back().meta.SHA256 = "sha-only";
+  recap.back().unavailable = true;
+  std::set<std::string> matching;
+  {
+    std::lock_guard lock(traceMutex);
+    tracedStatements.clear();
+  }
+  session->PopulateDifficultyTableLabels(recap, [&](const ChartMetaRecord &record, int tableId,
+                                                    const std::string &level) {
+    if (tableId == 1 && level == "2") matching.insert(record.meta.SHA256);
+  });
+  assert(recap.front().difficultyTableLabels == "L2 / L4 / O9 / L3");
+  assert(recap.back().difficultyTableLabels == "L2 / L4 / O9");
+  assert(matching.size() == 2 && matching.contains("sha-only"));
+  {
+    std::lock_guard lock(traceMutex);
+    assert(std::ranges::count_if(tracedStatements, [](const auto &sql) {
+      return sql.find("WITH label_keys(") != std::string::npos;
+    }) == 2);
+  }
+
   // Cross a batch boundary and include one chart with neither hash.
   assert(execute(database.get(),
       "INSERT INTO chart_meta(path,sha256,md5,title) "

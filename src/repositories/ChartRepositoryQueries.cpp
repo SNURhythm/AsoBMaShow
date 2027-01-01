@@ -1287,10 +1287,11 @@ std::string columnString(sqlite3_stmt *stmt, int idx) {
   return sqliteColumnString(stmt, idx);
 }
 
-void populateDifficultyTableLabels(sqlite3 *db,
+bool populateDifficultyTableLabels(sqlite3 *db,
                                    std::span<ChartMetaRecord> records,
-                                   std::stop_token stop = {}) {
-  if (records.empty()) return;
+                                   std::stop_token stop = {},
+                                   const ChartRepository::Session::DifficultyMatch &visit = {}) {
+  if (records.empty()) return true;
 
   // Probe each hash index separately. When a table lists only MD5 hashes,
   // SQLite's statistics can otherwise favor scanning every SHA-256 value
@@ -1311,13 +1312,13 @@ void populateDifficultyTableLabels(sqlite3 *db,
            "FROM label_keys k CROSS JOIN difficulty_table_entries e "
            "INDEXED BY idx_difficulty_entries_md5 "
            "WHERE e.md5 = k.md5 AND e.sha256 IS NOT k.sha256) "
-           "SELECT m.idx, dt.symbol || m.level AS label "
+           "SELECT m.idx, dt.symbol || m.level AS label, m.table_id, m.level "
            "FROM matches m CROSS JOIN difficulty_tables dt ON dt.id = m.table_id "
            "ORDER BY m.idx, m.priority, m.table_id, m.sort_order, label";
   SqliteStatementHandle stmt;
   if (!prepareSqliteStatementLogged(db, query, stmt, "loading difficulty labels",
                                     logSqlErrorText)) {
-    return;
+    return false;
   }
 
   // Resetting the statement ends its implicit read transaction. Pin one
@@ -1328,7 +1329,7 @@ void populateDifficultyTableLabels(sqlite3 *db,
     snapshot.emplace(db, "BEGIN", error);
     if (!snapshot->active()) {
       logSqlErrorText("starting difficulty label snapshot", error);
-      return;
+      return false;
     }
   }
   std::unordered_set<std::string> seen;
@@ -1345,7 +1346,7 @@ void populateDifficultyTableLabels(sqlite3 *db,
         const auto key = normalizedHash(*hash);
         if (!key.empty() && !bindSqliteText(stmt.get(), parameter, key)) {
           logSqlError("binding difficulty labels", db);
-          return;
+          return false;
         }
       }
     }
@@ -1358,6 +1359,7 @@ void populateDifficultyTableLabels(sqlite3 *db,
         seen.clear();
         previous = index;
       }
+      if (visit) visit(page[index], sqlite3_column_int(stmt, 2), columnString(stmt, 3));
       const auto label = columnString(stmt.get(), 1);
       if (label.empty() || !seen.insert(label).second) continue;
       auto &text = page[index].difficultyTableLabels;
@@ -1367,13 +1369,15 @@ void populateDifficultyTableLabels(sqlite3 *db,
     if (sqlite3_reset(stmt.get()) != SQLITE_OK) {
       logSqlError("reading difficulty labels", db);
       for (auto &record : page) record.difficultyTableLabels.clear();
-      return;
+      return false;
     }
     records = records.subspan(page.size());
   }
   if (snapshot && !snapshot->commit(error)) {
     logSqlErrorText("finishing difficulty label snapshot", error);
+    return false;
   }
+  return true;
 }
 } // namespace
 
@@ -2529,6 +2533,12 @@ std::string ChartRepository::Session::DifficultyTableLabelsForChart(
     const bms_parser::ChartMeta &meta) {
   return difficultyTableLabelsForChart(
       impl_->database(), meta);
+}
+void ChartRepository::Session::PopulateDifficultyTableLabels(
+    std::span<ChartMetaRecord> records, const DifficultyMatch &visit) {
+  for (auto &record : records) record.difficultyTableLabels.clear();
+  if (!populateDifficultyTableLabels(impl_->database(), records, {}, visit))
+    throw std::runtime_error("Could not load difficulty table labels.");
 }
 
 namespace {

@@ -74,60 +74,62 @@ std::map<std::string,std::map<std::string,int>> selectedLevelOrder(
   }
   return order;
 }
-void filterRecap(recap::Snapshot &snapshot, ChartRepository &charts,
-                 const std::vector<kombo::Level> &levels, bool includeNew) {
-  std::optional<std::unordered_set<std::string>> hashes;
-  if (!levels.empty()) {
-    hashes.emplace();
-    auto session = charts.OpenSession();
-    if (!session) throw std::runtime_error("Difficulty-table storage is unavailable.");
-    const auto tables = session->SelectDifficultyTables();
-    ChartMetaQuery query;
-    std::unordered_set<std::string> candidates;
-    for (const auto &section : snapshot.sections)
-      for (const auto &upgrade : section) candidates.insert(upgrade.hash);
-    // Read table entries too: restricting the library query to hashes would
-    // discard table-only records for charts removed from the local library.
-    for (const auto &level : levels) {
-      auto table = std::find_if(tables.begin(),tables.end(),[&](const auto &t) { return t.sourceUrl == level.source; });
-      if (table == tables.end() || candidates.empty()) continue;
-      query.tableId = table->id; query.tableLevel = level.level; query.exactTableLevel = true;
-      std::vector<ChartMetaRecord> records;
-      session->QueryChartMeta(query,records);
-      for (const auto &record : records)
-        if (candidates.contains(record.meta.SHA256)) hashes->insert(record.meta.SHA256);
-    }
-  }
-  recap::filterSnapshot(snapshot,includeNew,hashes);
-}
-void loadChartMetadata(recap::Snapshot &snapshot, ChartRepository &charts) {
-  std::map<std::string,std::optional<recap::ChartMetadata>> metadata;
+void loadChartMetadata(recap::Snapshot &snapshot, ChartRepository &charts,
+                       const std::vector<kombo::Level> &levels, bool includeNew) {
+  recap::filterSnapshot(snapshot,includeNew,std::nullopt);
+  std::map<std::string,std::optional<std::size_t>> index;
   for (const auto &section : snapshot.sections)
-    for (const auto &upgrade : section) metadata.try_emplace(upgrade.hash);
-  if (metadata.empty()) return;
+    for (const auto &upgrade : section) index.try_emplace(upgrade.hash);
+  if (index.empty()) return;
   auto session = charts.OpenSession();
-  if (!session) return;
+  if (!session) {
+    if (!levels.empty()) throw std::runtime_error("Difficulty-table storage is unavailable.");
+    return;
+  }
   ChartMetaQuery query;
   query.rawSongData = true;
   query.allowedSha256.emplace();
-  for (const auto &[hash,details] : metadata) query.allowedSha256->push_back(hash);
+  for (const auto &[hash,position] : index) query.allowedSha256->push_back(hash);
   std::vector<ChartMetaRecord> records;
   session->QueryChartMeta(query,records);
-  for (const auto &record : records) {
-    auto found = metadata.find(record.meta.SHA256);
-    if (found == metadata.end() || found->second) continue;
-    found->second = recap::chartMetadata(record.meta,
-        session->DifficultyTableLabelsForChart(record.meta),
-        !record.unavailable && !record.solidArchive);
+  std::vector<ChartMetaRecord> candidates;
+  candidates.reserve(index.size());
+  for (auto &record : records) {
+    auto found = index.find(record.meta.SHA256);
+    if (found == index.end() || found->second) continue;
+    found->second = candidates.size();
+    candidates.push_back(std::move(record));
   }
-  // Deleted charts may still have a SHA-256 difficulty-table entry.
-  for (auto &[hash,details] : metadata) if (!details) {
-    bms_parser::ChartMeta meta;
-    meta.SHA256 = hash; meta.PlayLevel = 0;
-    details = recap::chartMetadata(meta,session->DifficultyTableLabelsForChart(meta),false);
+  for (auto &[hash,position] : index) if (!position) {
+    position = candidates.size();
+    auto &removed = candidates.emplace_back();
+    removed.meta.SHA256 = hash;
+    removed.meta.PlayLevel = 0;
+    removed.unavailable = true;
+  }
+  if (levels.empty()) {
+    session->PopulateDifficultyTableLabels(candidates);
+  } else {
+    std::map<int,std::unordered_set<std::string>> selected;
+    const auto tables = session->SelectDifficultyTables();
+    for (const auto &level : levels) {
+      const auto table = std::ranges::find(tables,level.source,&DifficultyTableInfo::sourceUrl);
+      if (table != tables.end()) selected[table->id].insert(level.level);
+    }
+    std::unordered_set<std::string> hashes;
+    session->PopulateDifficultyTableLabels(candidates, [&](const ChartMetaRecord &record,
+                                                          int tableId, const std::string &level) {
+      if (const auto match = selected.find(tableId); match != selected.end() && match->second.contains(level))
+        hashes.insert(record.meta.SHA256);
+    });
+    recap::filterSnapshot(snapshot,true,std::move(hashes));
   }
   for (auto &section : snapshot.sections)
-    for (auto &upgrade : section) recap::applyChartMetadata(upgrade,*metadata.at(upgrade.hash));
+    for (auto &upgrade : section) {
+      const auto &record = candidates[*index.at(upgrade.hash)];
+      recap::applyChartMetadata(upgrade,recap::chartMetadata(record.meta,record.difficultyTableLabels,
+          !record.unavailable && !record.solidArchive));
+    }
 }
 }
 
@@ -166,8 +168,7 @@ void PlayRecapScene::reload() {
     load_ = std::async(std::launch::async, [repository, charts, database, range, session = period_ == 0, levels = difficultyFilter_.levels, includeNew = includeNew_] {
       auto snapshot = repository->LoadPlayRecap(range, session, database);
       if (snapshot.error.empty()) {
-        filterRecap(snapshot,*charts,levels,includeNew);
-        loadChartMetadata(snapshot,*charts);
+        loadChartMetadata(snapshot,*charts,levels,includeNew);
         recap::sortDisplayedLamps(snapshot);
       }
       return snapshot;

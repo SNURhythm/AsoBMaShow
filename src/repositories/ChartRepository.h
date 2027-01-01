@@ -470,6 +470,11 @@ public:
     SelectDifficultyCourseDefinitions();
     std::string
     DifficultyTableLabelsForChart(const bms_parser::ChartMeta &meta);
+    using DifficultyMatch = std::function<void(const ChartMetaRecord &, int, const std::string &)>;
+    // Accepts hash-only rows for charts no longer installed. The visitor
+    // receives every matching table and level, including duplicate labels.
+    void PopulateDifficultyTableLabels(std::span<ChartMetaRecord> records,
+                                       const DifficultyMatch &visit = {});
     chart_library::FolderClearDataByLongNoteMode
     LoadFolderClearDataByLongNoteMode(
         const ScoreClearRankCache &projectedChartRanks,
