@@ -462,9 +462,10 @@ int main() {
         self.assertIn("asobmashow_enable_test_assertions(${candidate})", standalone)
 
     def test_foundation_fixtures_enable_arc_for_mm_sources_even_in_cxx_projects(self):
-        for source in ("LuaSkinFoundationHttpTransport.mm", "LuaSkinJavaPatternFoundation.mm"):
+        for source in ("MacNatives.mm", "skin/beatoraja/LuaSkinFoundationHttpTransport.mm",
+                       "skin/beatoraja/LuaSkinJavaPatternFoundation.mm"):
             self.assertRegex(self.cmake,
-                             r'set_source_files_properties\(src/skin/beatoraja/' + re.escape(source) +
+                             r'set_source_files_properties\(src/' + re.escape(source) +
                              r'\s+PROPERTIES COMPILE_OPTIONS "-fobjc-arc"\)')
 
     def test_macos_shader_inputs_have_a_real_build_dependency(self):
