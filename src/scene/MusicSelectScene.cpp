@@ -3424,13 +3424,18 @@ void MusicSelectScene::refreshRepositoryRevisions() {
 }
 
 void MusicSelectScene::update(float) {
+  if (!sceneActive_) return;
   refreshTaskNotifications();
   context.refreshAudioTimingProfile();
   if (!context.pendingKomboNotificationProfile.empty() &&
       toolbarControlAvailable(MusicSelectToolbarControl::Kombo)) {
     const auto profile = std::exchange(context.pendingKomboNotificationProfile, {});
     if (profile == context.profileManager.activeProfile().id) {
-      defer([this] { openKombo(); return false; }, 0, true);
+      defer([this, profile] {
+        if (profile == context.profileManager.activeProfile().id) openKombo();
+        // Kombo retains this selector. Remove the tap before it resumes.
+        return true;
+      }, 0, true);
       return;
     }
   }

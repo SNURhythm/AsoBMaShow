@@ -157,6 +157,55 @@ int main() {
 }
 '''.replace("BODY", function_body(source, "openSelectorChartSession(")))
 
+    def test_kombo_notification_is_consumed_once_and_rechecks_profile(self):
+        body = function_body(read_music_select_scene(), "void MusicSelectScene::update(float)")
+        self.compile_and_run(r'''
+#include <cassert>
+#include <string>
+#include <functional>
+#include <utility>
+enum class MusicSelectToolbarControl { Kombo };
+struct Menu {
+  bool sceneActive_ = true;
+  int opens = 0;
+  std::function<bool()> pending;
+  struct {
+    std::string pendingKomboNotificationProfile;
+    struct Manager {
+      std::string id = "a";
+      const auto &activeProfile() const { return *this; }
+    } profileManager;
+    void refreshAudioTimingProfile() {}
+  } context;
+  void refreshTaskNotifications() {}
+  bool toolbarControlAvailable(MusicSelectToolbarControl) const { return true; }
+  void openKombo() { ++opens; sceneActive_ = false; }
+  void defer(std::function<bool()> action, int, bool) { pending = action; }
+  void update() BODY
+  void frame() {
+    update();
+    if (pending && pending()) pending = {};
+  }
+};
+int main() {
+  Menu menu;
+  menu.context.pendingKomboNotificationProfile = "a";
+  menu.frame();
+  menu.sceneActive_ = true;
+  menu.frame();
+  menu.frame();
+  assert(menu.opens == 1 && !menu.pending);
+  menu.context.pendingKomboNotificationProfile = "other";
+  menu.frame();
+  assert(menu.opens == 1 && !menu.pending);
+  menu.context.pendingKomboNotificationProfile = "a";
+  menu.update();
+  menu.context.profileManager.id = "b";
+  menu.frame();
+  assert(menu.opens == 1 && !menu.pending);
+}
+'''.replace("BODY", body.split("#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS", 1)[0] + "}"))
+
     def test_download_reuses_shared_dialog_and_disables_unavailable_actions(self):
         source = read_music_select_scene()
         signatures = [
