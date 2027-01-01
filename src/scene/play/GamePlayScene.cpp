@@ -2374,6 +2374,12 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
     return false;
   }
 
+  // Warm the ordinary lookup before its first input, only when the worker
+  // won't own judging. A skin awaiting geometry can still start the worker.
+  const auto useOrdinaryInput = [this] {
+    if (laneInputController != nullptr) laneInputController->prepareOrdinaryInput();
+    return false;
+  };
   std::optional<gameplay::GameplayTimeRange> realtimePracticeRange;
   if (const auto range = practiceNoteRange(); range.has_value()) {
     realtimePracticeRange = gameplay::GameplayTimeRange{
@@ -2401,7 +2407,7 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
               : std::nullopt,
   });
   if (!policy.eligible) {
-    return false;
+    return useOrdinaryInput();
   }
 
 #if TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR || TARGET_OS_ANDROID
@@ -2418,7 +2424,7 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
       realtimeGameplayAuthorityWaitingForSkinGeometry =
           presentation->activeMode() == PresentationMode::Skin;
       SDL_Log("Realtime gameplay input unavailable: invalid touch layout");
-      return false;
+      return realtimeGameplayAuthorityWaitingForSkinGeometry ? false : useOrdinaryInput();
     }
   }
 #endif
@@ -2443,7 +2449,7 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
   session->epoch = ++realtimeGameplayEpoch;
   if (session->notes.size() != definition.noteCount()) {
     SDL_Log("Realtime gameplay input unavailable: note identity mismatch");
-    return false;
+    return useOrdinaryInput();
   }
   session->soundHandles.resize(definition.keysoundSourceCount());
   if (!options.autoKeySound) {
@@ -2558,7 +2564,7 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
       pauseButton, practiceRestartButton, skinResetLayoutButton);
   if (!session->worker->start()) {
     SDL_Log("Realtime gameplay worker failed to start");
-    return false;
+    return useOrdinaryInput();
   }
 
   if (inputHandler != nullptr) {
