@@ -45,6 +45,15 @@ def function_body(source: str, signature: str) -> str:
     raise AssertionError(f"unterminated function: {signature}")
 
 
+def bind_preview_gains(fixture, source):
+    header = (ROOT / "src/audio/PagedPreviewSource.h").read_text()
+    gains = header[header.index("struct PagedPreviewGains {"):
+                   header.index("enum class PagedPreviewRenderStatus")]
+    return (fixture.replace("PREVIEW_GAIN_TYPES", gains)
+            .replace("PUBLISH_PREVIEW_GAINS", function_body(
+                source, "void MusicSelectScene::publishPreviewGains()")))
+
+
 class MusicSelectErrorFlowContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -700,6 +709,7 @@ int main() {
         methods = "\n".join(signature + function_body(source, signature.split("(")[0] + "(")
                             for signature in signatures)
         fixture = (ROOT / "tests/music_select_scene_sound_settings_fixture.cpp").read_text()
+        fixture = bind_preview_gains(fixture, source)
         fixture = fixture.replace("REPOSITORY_ROOT", ROOT.as_posix()).replace("SCENE_METHODS", methods)
         for ios, android in ((0, 0), (1, 0), (0, 1)):
             self.compile_and_run(f"#define TARGET_OS_IOS {ios}\n#define TARGET_OS_ANDROID {android}\n" +
@@ -757,6 +767,7 @@ int main() {
         signature = "[this](const ChartMetaRecord &request, std::atomic_bool &cancelled)"
         callback = signature + function_body(source, signature)
         fixture = (ROOT / "tests/music_select_scene_preload_fixture.cpp").read_text()
+        fixture = bind_preview_gains(fixture, source)
         self.compile_and_run(fixture.replace("REPOSITORY_ROOT", ROOT.as_posix())
                              .replace("PRELOAD_CALLBACK", callback)
                              .replace("CHART_PREVIEW_BODY", function_body(

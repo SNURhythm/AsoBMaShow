@@ -10,6 +10,9 @@
 #include <stop_token>
 #include <vector>
 
+namespace audio {
+PREVIEW_GAIN_TYPES
+}
 constexpr const char *kSkinSoundAssetRoot = "assets";
 int previewCreated = 0;
 int previewAlive = 0;
@@ -62,7 +65,15 @@ struct SkinSystemSoundService {
 struct MusicSelectScene {
   struct Context {
     int systemAudio() { return 0; }
-    struct Settings { std::string skinSelectSoundSetPath, skinSelectSoundSetBookmark; } settings;
+    struct Settings {
+      std::string skinSelectSoundSetPath, skinSelectSoundSetBookmark;
+      struct {
+        struct {
+          bool monoAudio = false;
+          float masterVolume = 1.0f, bgmVolume = 0.4f, keysoundVolume = 0.6f;
+        } audio;
+      } audioVideo;
+    } settings;
     struct Jukebox {
       struct Rate { int percent = 100; bool neutral() const { return percent == 100; } } rate;
       struct Result { bool success = true; };
@@ -80,7 +91,14 @@ struct MusicSelectScene {
   std::string soundSetPath_, soundSetBookmark_;
   MusicSelectSoundRoots soundRoots_;
   void onApplicationBackgroundChanged(bool) {}
-  struct { void Stop() {} } chartPreviewPlayer_;
+  const std::shared_ptr<audio::LivePreviewGains> previewGains_ =
+      std::make_shared<audio::LivePreviewGains>();
+  void publishPreviewGains() PUBLISH_PREVIEW_GAINS
+  struct {
+    bool mono = false;
+    void SetMonoAudio(bool value) { mono = value; }
+    void Stop() {}
+  } chartPreviewPlayer_;
   bool playChartPreview(const std::filesystem::path &, bool,
                         const std::shared_ptr<std::atomic_bool> &, std::stop_token) { return false; }
   void configureSoundServices();
@@ -107,7 +125,12 @@ int main() {
   assert(scene.context.jukebox.rate.percent == 150 && scene.context.jukebox.stops == 0 &&
          "system sound setup does not reset or stop gameplay");
   assert(scene.systemSound_->roots.front() == "first");
+  assert(!scene.chartPreviewPlayer_.mono && scene.previewGains_->load().bgm == 0.4f);
+  scene.context.settings.audioVideo.audio.monoAudio = true;
+  scene.context.settings.audioVideo.audio.masterVolume = 0.5f;
   scene.configureSoundServices();
+  assert(scene.chartPreviewPlayer_.mono && scene.previewGains_->load().bgm == 0.2f &&
+         scene.previewGains_->load().keysound == 0.3f && "retained services consume the new mix");
   assert(previewCreated == 1 && "unchanged settings must preserve the services");
   assert(scene.systemSound_->refreshes == 1);
   scene.context.jukebox.rate.percent = 200;

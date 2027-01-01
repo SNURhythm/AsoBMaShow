@@ -11,6 +11,7 @@
 #include "REPOSITORY_ROOT/src/RAII.h"
 
 namespace audio {
+PREVIEW_GAIN_TYPES
 struct DecodedAssetCache {
   static constexpr std::size_t kUnlimitedRetainedBytes = 0;
   explicit DecodedAssetCache(std::size_t) {}
@@ -47,23 +48,29 @@ namespace audio {
 constexpr int kPreviewSampleRate = 44100;
 long long FindChartPreviewHighlightMicros(const Chart &) { return 40'000'000; }
 struct PagedPreviewSource {
-  struct Gains { float bgm, keysound; } gains;
   std::uint64_t first;
   std::shared_ptr<DecodedAssetCache> cache;
-  static std::shared_ptr<PagedPreviewSource> Create(const Chart &, std::shared_ptr<DecodedAssetCache> cache,
-                                                   std::uint64_t first, Gains gains) {
-    return std::make_shared<PagedPreviewSource>(PagedPreviewSource{gains, first, std::move(cache)});
+  std::shared_ptr<const LivePreviewGains> gains;
+  static std::shared_ptr<PagedPreviewSource> Create(
+      const Chart &, std::shared_ptr<DecodedAssetCache> cache, std::uint64_t first) {
+    return std::make_shared<PagedPreviewSource>(PagedPreviewSource{first, std::move(cache)});
   }
+  void SetLiveGains(std::shared_ptr<const LivePreviewGains> value) { gains = std::move(value); }
 };
 }
 struct Player {
   struct Request { std::string deviceId; unsigned sampleRate, bufferFrames; } request;
   std::shared_ptr<audio::PagedPreviewSource> playing;
-  bool faded = false;
-  int starts = 0;
+  bool faded = false, backendReady = true;
+  int starts = 0, waits = 0, stops = 0;
   bool Start(std::shared_ptr<audio::PagedPreviewSource> source, std::string &, bool fade) {
     playing = std::move(source); faded = fade; ++starts; return true;
   }
+  bool WaitForStart(const std::atomic_bool &cancelled, std::stop_token stop) {
+    ++waits;
+    return backendReady && !cancelled && !stop.stop_requested();
+  }
+  void Stop() { playing.reset(); ++stops; }
   void SetMonoAudio(bool) {}
   void SetRequest(Request value) { request = std::move(value); }
 };
@@ -97,6 +104,9 @@ struct Scene {
     } settings;
   } context;
   Player chartPreviewPlayer_;
+  const std::shared_ptr<audio::LivePreviewGains> previewGains_ =
+      std::make_shared<audio::LivePreviewGains>();
+  void publishPreviewGains() PUBLISH_PREVIEW_GAINS
   bool playChartPreview(const std::filesystem::path &path, bool highlight,
                         const std::shared_ptr<std::atomic_bool> &cancelled, std::stop_token stop)
     CHART_PREVIEW_BODY
@@ -133,15 +143,26 @@ int main() {
   assert(scene.preloadedPreviewCache_ && !scene.context.jukebox.cache &&
          "native PCM stays reusable by preview without leaving a jukebox cache override");
   auto cancel = std::make_shared<std::atomic_bool>(false);
+  scene.publishPreviewGains();
   assert(scene.playChartPreview("chart.bms", true, cancel, {}));
   assert(scene.chartPreviewPlayer_.playing->cache == scene.preloadedPreviewCache_ &&
          scene.chartPreviewPlayer_.playing->first == 40 * 44100 && scene.chartPreviewPlayer_.faded);
-  assert(scene.chartPreviewPlayer_.playing->gains.bgm == 0.2f &&
-         scene.chartPreviewPlayer_.playing->gains.keysound == 0.3f &&
+  const auto gains = scene.chartPreviewPlayer_.playing->gains;
+  assert(gains && gains->load().bgm == 0.2f && gains->load().keysound == 0.3f &&
+         scene.chartPreviewPlayer_.waits == 1 &&
          scene.chartPreviewPlayer_.request.deviceId.empty() &&
          scene.chartPreviewPlayer_.request.sampleRate == 44100 &&
          scene.chartPreviewPlayer_.request.bufferFrames == 64 &&
          scene.context.settings.audioVideo.audio.outputDeviceId == "chosen");
+  scene.context.settings.audioVideo.audio.masterVolume = 0.0f;
+  scene.publishPreviewGains();
+  assert(gains->load().bgm == 0 && gains->load().keysound == 0 &&
+         scene.chartPreviewPlayer_.starts == 1 && "live mute must not restart the source");
+  scene.chartPreviewPlayer_.backendReady = false;
+  assert(!scene.playChartPreview("chart.bms", false, cancel, {}));
+  assert(scene.chartPreviewPlayer_.waits == 2 && scene.chartPreviewPlayer_.stops == 1 &&
+         !scene.chartPreviewPlayer_.playing && "failed backend start must stop and allow fallback");
+  scene.chartPreviewPlayer_.backendReady = true;
   assert(scene.playChartPreview("chart.bms", false, cancel, {}));
   assert(scene.chartPreviewPlayer_.playing->first == 0 && !scene.chartPreviewPlayer_.faded);
   assert(!scene.playChartPreview("other.bms", true, cancel, {}));
