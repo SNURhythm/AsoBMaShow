@@ -165,6 +165,15 @@ int main() {
     CHECK(sqlite3_step(update) == SQLITE_DONE);
     sqlite3_finalize(update);
   };
+  for (const auto &version : {nlohmann::json(6.5), nlohmann::json(4294967302LL),
+                              nlohmann::json(-4294967290LL), nlohmann::json("6")}) {
+    auto invalid = legacy;
+    invalid["version"] = version;
+    replaceBody(invalid);
+    bool rejected = false;
+    try { (void)load(db); } catch (const std::exception &) { rejected = true; }
+    CHECK(rejected);
+  }
   auto versionThree = legacy;
   versionThree["version"] = 3;
   const auto removeScoreFilter = [](auto &assignment) {

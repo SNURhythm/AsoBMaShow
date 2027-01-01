@@ -56,9 +56,12 @@ State load(sqlite3 *db) {
   if (result == SQLITE_DONE) return {};
   require(result == SQLITE_ROW, db);
   auto json = nlohmann::json::parse(sqliteColumnString(query, 0));
-  const auto version = json.at("version").get<int>();
-  if (version < 1 || version > 6)
+  const auto &storedVersion = json.at("version");
+  if (!storedVersion.is_number_integer() || storedVersion < 1 ||
+      storedVersion > 6 || (storedVersion.is_number_unsigned() &&
+                            storedVersion.get<std::uint64_t>() > 6))
     throw std::runtime_error("This kombo data needs a different app version.");
+  const int version = storedVersion.get<int>();
   if (version == 1) {
     // Preserve all previously earned totals and savings. The old format did
     // not track bonus rounds or purchases, so their new counters start at zero.
