@@ -267,6 +267,8 @@ class IOSArtifactAuditTests(unittest.TestCase):
         (shader_directory / "fs_skin_quad.bin").write_bytes(b"metal-fragment")
         (shader_directory / "vs_skin_yuvrgb.bin").write_bytes(b"metal-yuv-vertex")
         (shader_directory / "fs_skin_yuvrgb.bin").write_bytes(b"metal-yuv-fragment")
+        (shader_directory / "fs_skin_distance_field.bin").write_bytes(b"metal-distance-field")
+        (shader_directory / "fs_skin_video_nv12.bin").write_bytes(b"metal-nv12")
         return app
 
     def run_audit(self, artifact: Path, *arguments: str):
@@ -405,6 +407,8 @@ class IOSArtifactAuditTests(unittest.TestCase):
             "fs_skin_quad.bin",
             "vs_skin_yuvrgb.bin",
             "fs_skin_yuvrgb.bin",
+            "fs_skin_distance_field.bin",
+            "fs_skin_video_nv12.bin",
         ):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
                 app = self.make_app(Path(temp))

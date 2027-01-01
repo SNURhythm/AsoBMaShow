@@ -126,7 +126,9 @@ def manifest_data(
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--shader", action="append", required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--shader", action="append")
+    selection.add_argument("--all-gameplay-programs", action="store_true")
     parser.add_argument(
         "--require-backends",
         default=",".join(KNOWN_BACKENDS),
@@ -147,7 +149,13 @@ def parse_arguments() -> argparse.Namespace:
 def main() -> int:
     arguments = parse_arguments()
     root = arguments.root.resolve()
-    shaders = tuple(dict.fromkeys(arguments.shader))
+    programs = {}
+    for line in Path(__file__).with_name("skin_shader_programs.txt").read_text(encoding="utf-8").splitlines():
+        vertex, fragment = line.split()
+        programs[fragment.removeprefix("fs_")] = (vertex, fragment)
+    if not programs:
+        fail("gameplay shader program list is empty")
+    shaders = tuple(programs) if arguments.all_gameplay_programs else tuple(dict.fromkeys(arguments.shader))
     backends = tuple(
         backend.strip()
         for backend in arguments.require_backends.split(",")
@@ -159,26 +167,18 @@ def main() -> int:
     if unknown:
         fail(f"unknown backend(s): {', '.join(unknown)}")
 
-    source_paths = tuple(
-        relative
-        for shader in shaders
-        for relative in (f"shader_src/vs_{shader}.sc", f"shader_src/fs_{shader}.sc")
-    )
-    output_paths = tuple(
-        f"shaders/{backend}/{stage}_{shader}.bin"
-        for backend in backends
-        for shader in shaders
-        for stage in ("vs", "fs")
-    )
+    stages = tuple(dict.fromkeys(
+        stage for shader in shaders
+        for stage in programs.get(shader, (f"vs_{shader}", f"fs_{shader}"))
+    ))
+    source_paths = tuple(f"shader_src/{stage}.sc" for stage in stages)
+    output_paths = tuple(f"shaders/{backend}/{stage}.bin" for backend in backends for stage in stages)
     sources = {relative: digest(require_file(root, relative)) for relative in source_paths}
     outputs = {relative: digest(require_file(root, relative)) for relative in output_paths}
 
     allowed_changes = set(source_paths)
     allowed_changes.update(
-        f"shaders/{backend}/{stage}_{shader}.bin"
-        for backend in KNOWN_BACKENDS
-        for shader in shaders
-        for stage in ("vs", "fs")
+        f"shaders/{backend}/{stage}.bin" for backend in KNOWN_BACKENDS for stage in stages
     )
     # Explicit paths are additive evidence for fixtures/CI; they must never
     # suppress inspection of the real worktree when one is available.

@@ -59,7 +59,7 @@ workflow_required = {
     "current shader script": "python3 make.py",
     "shader manifest write verification": (
         "python3 ../scripts/verify_skin_shader_outputs.py --root .. "
-        "--shader skin_quad --shader skin_yuvrgb "
+        "--all-gameplay-programs "
         "--allow-other-shader-changes "
         "--require-backends metal,spirv,essl,dx11 "
         "--write-manifest "
@@ -67,7 +67,7 @@ workflow_required = {
     ),
     "shader manifest read-only verification": (
         "python3 ../scripts/verify_skin_shader_outputs.py --root .. "
-        "--shader skin_quad --shader skin_yuvrgb "
+        "--all-gameplay-programs "
         "--allow-other-shader-changes "
         "--require-backends metal,spirv,essl,dx11 "
         "--manifest "

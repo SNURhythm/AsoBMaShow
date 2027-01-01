@@ -165,15 +165,8 @@ if [ "${EXPECTED_COUNT}" -eq 3 ]; then
     fail "source-clean identity does not match expected environment"
 fi
 
-for shader in skin_quad skin_yuvrgb; do
-  for stage in vs fs; do
-    SKIN_SHADER="${APP_PATH}/shaders/metal/${stage}_${shader}.bin"
-    [ -f "${SKIN_SHADER}" ] || \
-      fail "Metal skin shader is missing: shaders/metal/${stage}_${shader}.bin"
-    [ -s "${SKIN_SHADER}" ] || \
-      fail "Metal skin shader is empty: shaders/metal/${stage}_${shader}.bin"
-  done
-done
+. "$(dirname "${BASH_SOURCE[0]}")/check_metal_skin_shaders.sh"
+check_metal_skin_shaders "${APP_PATH}"
 
 BINARY_DESCRIPTION="$(file "${MAIN_EXECUTABLE}")"
 [[ "${BINARY_DESCRIPTION}" == *"Mach-O"* ]] || fail "main executable is not Mach-O"

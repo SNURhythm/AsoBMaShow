@@ -17,9 +17,17 @@
   },
   "format": 2,
   "outputs": {
+    "shaders/dx11/fs_skin_distance_field.bin": {
+      "bytes": 2295,
+      "sha256": "77344d2419dba2b2829f9c72b33c8e931b25e399c4f9d6df08a982f1b8e22f06"
+    },
     "shaders/dx11/fs_skin_quad.bin": {
       "bytes": 2012,
       "sha256": "151ae3ac62d5b02bf4a8e10db43f7e3f1fabec1c80d1484739932e79e723aa0c"
+    },
+    "shaders/dx11/fs_skin_video_nv12.bin": {
+      "bytes": 792,
+      "sha256": "0793ba20c27e18c091f9b160ecd5edad7de2fce81356524a219147032de76c78"
     },
     "shaders/dx11/fs_skin_yuvrgb.bin": {
       "bytes": 1065,
@@ -33,9 +41,17 @@
       "bytes": 774,
       "sha256": "dc1c4943cf793d8271c086a7046a01bb80b362f7ee7b971652cb33f34f48c401"
     },
+    "shaders/essl/fs_skin_distance_field.bin": {
+      "bytes": 2587,
+      "sha256": "5e9b8f3109c2b6ed1163084781c53a1e14d39ef252df82d8377166651dfdd616"
+    },
     "shaders/essl/fs_skin_quad.bin": {
       "bytes": 2662,
       "sha256": "421f549c756281a8dde2831dc12d24973b47f98df894e3d2ad4b2d7d546ad0c6"
+    },
+    "shaders/essl/fs_skin_video_nv12.bin": {
+      "bytes": 2122,
+      "sha256": "a45832dd094bc913815f02391b499fc247feda7db6d8cd67b818243a0741ba17"
     },
     "shaders/essl/fs_skin_yuvrgb.bin": {
       "bytes": 2099,
@@ -49,9 +65,17 @@
       "bytes": 1922,
       "sha256": "71e87d33c05496600a124e5a5a0c7c5ff4e320a94648032c54d8582fecc43072"
     },
+    "shaders/metal/fs_skin_distance_field.bin": {
+      "bytes": 1404,
+      "sha256": "530c8a43be57c255170a02f6bb64fe95de06108eabf008682ad13574869bb300"
+    },
     "shaders/metal/fs_skin_quad.bin": {
       "bytes": 2133,
       "sha256": "812fce1438e4b122f23941dc47ef4425dd20575b19ca5d0048dd0ac8fcec2659"
+    },
+    "shaders/metal/fs_skin_video_nv12.bin": {
+      "bytes": 1164,
+      "sha256": "63b457baaa1047a72a54ab6b93234940713232897c5db2221d65f8c2415eca73"
     },
     "shaders/metal/fs_skin_yuvrgb.bin": {
       "bytes": 1267,
@@ -65,9 +89,17 @@
       "bytes": 890,
       "sha256": "cb0786a33a7ab0cfe9c7818df177e33e427f7bed24ff0ceb07ae086617d10ff6"
     },
+    "shaders/spirv/fs_skin_distance_field.bin": {
+      "bytes": 2319,
+      "sha256": "b46242730247a33fd2ab5871eaee4a6ee53cbd1dddf66edd98bc16daabda4c3c"
+    },
     "shaders/spirv/fs_skin_quad.bin": {
       "bytes": 2568,
       "sha256": "85d0dc347f69f9cbfdf9e22ddc2525feae481bda788862727fec428cef3ef9c6"
+    },
+    "shaders/spirv/fs_skin_video_nv12.bin": {
+      "bytes": 1812,
+      "sha256": "d2dc80c20478fce792fda7c84914bdeaa0ac9505f2fc1001fff67e10ac1f0f5a"
     },
     "shaders/spirv/fs_skin_yuvrgb.bin": {
       "bytes": 1701,
@@ -84,12 +116,22 @@
   },
   "shaders": [
     "skin_quad",
-    "skin_yuvrgb"
+    "skin_distance_field",
+    "skin_yuvrgb",
+    "skin_video_nv12"
   ],
   "sources": {
+    "shader_src/fs_skin_distance_field.sc": {
+      "bytes": 1121,
+      "sha256": "f1cc6f2c5f0ba882928e1d6e14fe2fae07493adb22046569e6836be51a85368a"
+    },
     "shader_src/fs_skin_quad.sc": {
       "bytes": 1228,
       "sha256": "150e837979f6c91b97c8360db284b6663a2391ca838e56fac1a538db22fdb06b"
+    },
+    "shader_src/fs_skin_video_nv12.sc": {
+      "bytes": 479,
+      "sha256": "9f1292ada28f1f57bc5f41549afbc42cad1acbfc3a489210fceeee8ab86bf2cc"
     },
     "shader_src/fs_skin_yuvrgb.sc": {
       "bytes": 451,

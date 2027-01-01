@@ -101,6 +101,8 @@ esac
 [ -d "${APP_PATH}/Contents/Resources/assets" ] || fail "assets are missing"
 [ -d "${APP_PATH}/Contents/Resources/shaders/metal" ] || \
   fail "Metal shaders are missing"
+. "$(dirname "${BASH_SOURCE[0]}")/check_metal_skin_shaders.sh"
+check_metal_skin_shaders "${APP_PATH}/Contents/Resources"
 
 EXECUTABLE_NAME="$(plist_raw CFBundleExecutable)"
 [ -n "${EXECUTABLE_NAME}" ] || fail "CFBundleExecutable is missing"

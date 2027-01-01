@@ -662,17 +662,18 @@ endif()
 file(GLOB_RECURSE SHADER_FILES "${CMAKE_SOURCE_DIR}/shaders/*.*")
 
 if (WIN32 AND ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS)
-    set(WINDOWS_GAMEPLAY_SKIN_SHADERS
-        shaders/dx11/vs_skin_quad.bin
-        shaders/dx11/fs_skin_quad.bin
-        shaders/dx11/fs_skin_distance_field.bin
-        shaders/dx11/vs_skin_yuvrgb.bin
-        shaders/dx11/fs_skin_yuvrgb.bin
-    )
-    foreach(shader IN LISTS WINDOWS_GAMEPLAY_SKIN_SHADERS)
-        if (NOT EXISTS "${CMAKE_SOURCE_DIR}/${shader}")
+    file(STRINGS "${CMAKE_SOURCE_DIR}/scripts/skin_shader_programs.txt" skin_programs)
+    if (NOT skin_programs)
+        message(FATAL_ERROR "Missing gameplay skin shader programs")
+    endif()
+    string(REGEX MATCHALL "[a-z0-9_]+" skin_stages "${skin_programs}")
+    list(REMOVE_DUPLICATES skin_stages)
+    foreach(stage IN LISTS skin_stages)
+        set(shader "shaders/dx11/${stage}.bin")
+        file(SIZE "${CMAKE_SOURCE_DIR}/${shader}" size)
+        if (NOT size)
             message(FATAL_ERROR
-                "Missing required DX11 gameplay skin shader: ${shader}. "
+                "Missing or empty required DX11 gameplay skin shader: ${shader}. "
                 "Run shader_src/make.py on Windows before building.")
         endif()
     endforeach()

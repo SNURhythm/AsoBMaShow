@@ -80,7 +80,9 @@ class MacOSArtifactAuditTests(unittest.TestCase):
             plistlib.dump(info, handle)
         (resource_dir / "AsoBMaShow.icns").write_bytes(b"fixture-icon")
         (resource_dir / "assets/fixture.txt").write_text("asset\n", encoding="utf-8")
-        (resource_dir / "shaders/metal/fixture.bin").write_bytes(b"shader")
+        for stem in ("vs_skin_quad", "fs_skin_quad", "fs_skin_distance_field",
+                     "vs_skin_yuvrgb", "fs_skin_yuvrgb", "fs_skin_video_nv12"):
+            (resource_dir / "shaders/metal" / f"{stem}.bin").write_bytes(b"shader")
         subprocess.run(
             ["codesign", "--force", "--deep", "--options", "runtime", "--sign", "-", str(app)],
             check=True,
@@ -132,6 +134,17 @@ class MacOSArtifactAuditTests(unittest.TestCase):
                 result = self.run_audit(app)
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn(diagnostic, result.stderr)
+
+    def test_missing_or_empty_shared_vertex_program_fragments_fail(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = self.make_app(Path(temp))
+            for name in ("fs_skin_distance_field.bin", "fs_skin_video_nv12.bin"):
+                shader = app / "Contents/Resources/shaders/metal" / name
+                shader.unlink()
+                self.assertIn("Metal skin shader is missing", self.run_audit(app).stderr)
+                shader.touch()
+                self.assertIn("Metal skin shader is empty", self.run_audit(app).stderr)
+                shader.write_bytes(b"shader")
 
     def test_local_build_rpath_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:

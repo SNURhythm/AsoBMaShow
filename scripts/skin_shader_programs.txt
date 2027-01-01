@@ -1,0 +1,4 @@
+vs_skin_quad fs_skin_quad
+vs_skin_quad fs_skin_distance_field
+vs_skin_yuvrgb fs_skin_yuvrgb
+vs_skin_yuvrgb fs_skin_video_nv12

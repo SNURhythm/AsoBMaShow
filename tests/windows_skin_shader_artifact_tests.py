@@ -97,6 +97,35 @@ class WindowsSkinShaderArtifactTests(unittest.TestCase):
 
                 self.assertEqual(0, result.returncode, result.stderr)
 
+    def test_shared_vertices_and_extra_skin_fragments_are_required_on_every_backend(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = ("vs_skin_quad", "fs_skin_quad", "fs_skin_distance_field",
+                     "vs_skin_yuvrgb", "fs_skin_yuvrgb", "fs_skin_video_nv12")
+            backends = ("metal", "spirv", "essl", "dx11")
+            (root / "shader_src").mkdir()
+            for stem in files:
+                (root / f"shader_src/{stem}.sc").write_bytes(b"source")
+            for backend in backends:
+                folder = root / "shaders" / backend
+                folder.mkdir(parents=True)
+                for stem in files:
+                    (folder / f"{stem}.bin").write_bytes(b"shader")
+            def check():
+                return subprocess.run([sys.executable, str(VERIFY_SHADER_OUTPUTS), "--root", directory,
+                                       "--all-gameplay-programs"], text=True, capture_output=True)
+            result = check()
+            self.assertEqual(0, result.returncode, result.stderr)
+            for backend in backends:
+                for stem in ("fs_skin_distance_field", "fs_skin_video_nv12"):
+                    artifact = root / "shaders" / backend / f"{stem}.bin"
+                    with self.subTest(backend=backend, stem=stem):
+                        artifact.unlink()
+                        self.assertIn("missing required file", check().stderr)
+                        artifact.touch()
+                        self.assertIn("required file is empty", check().stderr)
+                        artifact.write_bytes(b"shader")
+
     def test_configured_git_executable_is_used_for_worktree_inspection(self):
         git_executable = shutil.which("git")
         self.assertIsNotNone(git_executable, "Git is required for this contract")
