@@ -75,7 +75,8 @@ IrResultPresentation makeIrResultPresentation(IrResultPresentationInput input) {
     break;
   case IrOutboxState::BlockedConfiguration:
     result.state = IrResultState::AuthenticationRequired;
-    if (input.snapshot.errorCode == "legacy_ruleset_proof_missing") {
+    if (input.snapshot.errorCode == "legacy_ruleset_proof_missing" ||
+        input.snapshot.errorCode == "invalid_stored_submission") {
       result.canRetry = false;
       result.statusText = i18n::tr("ir.result.submission_blocked.label");
       result.detailText = input.snapshot.diagnostic.empty()

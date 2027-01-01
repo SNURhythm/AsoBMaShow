@@ -155,6 +155,17 @@ void testLegacyQueuedProofShowsBlockingReason() {
           "Submission blocked because this queued score predates ruleset "
           "proof.");
   REQUIRE(!presentation.canRetry);
+
+  auto damaged = baseInput();
+  damaged.snapshot = {.found = true,
+                      .rowId = 43,
+                      .state = ir::IrOutboxState::BlockedConfiguration,
+                      .errorCode = "invalid_stored_submission",
+                      .diagnostic = "Stored submission could not be read."};
+  const auto blocked = ir::makeIrResultPresentation(std::move(damaged));
+  REQUIRE(blocked.statusText == "Submission blocked");
+  REQUIRE(blocked.detailText == "Stored submission could not be read.");
+  REQUIRE(!blocked.canRetry && !blocked.showSubmit);
 }
 
 void testLocalPersistenceMustBeSavedBeforeAnyIrControlAppears() {

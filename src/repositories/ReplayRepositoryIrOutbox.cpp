@@ -105,6 +105,127 @@ ir::IrOutboxMutationOutcome mutationFromChanges(sqlite3 *db) {
           .affectedRows = static_cast<std::size_t>(std::max(0, changes))};
 }
 
+// Stream IDs in the original delivery order. Keeping the payload out of the
+// sort bounds the working set even when more than one full page is damaged.
+// The active cursor also keeps the same read snapshot for the row lookups.
+ir::IrOutboxBatchOutcome readDueRows(sqlite3 *db, std::string_view providerId,
+                                     std::int64_t nowMs, std::size_t limit) {
+  std::string query =
+      "SELECT id FROM ir_outbox WHERE local_result_ready=1 AND state IN (0,2) "
+      "AND (next_attempt_at_ms IS NULL OR next_attempt_at_ms<=?1) ";
+  if (!providerId.empty())
+    query += "AND provider_id=?2 ";
+  query += "ORDER BY COALESCE(next_attempt_at_ms,0),id";
+  SqliteStatementHandle ids, row;
+  if (prepareSqliteStatement(db, query, ids) != SQLITE_OK ||
+      sqlite3_bind_int64(ids.get(), 1, nowMs) != SQLITE_OK ||
+      (!providerId.empty() && !bindSqliteText(ids.get(), 2, std::string(providerId))) ||
+      prepareSqliteStatement(db, std::string("SELECT ") + kIrOutboxColumns +
+                                     " FROM ir_outbox WHERE id=?",
+                             row) != SQLITE_OK) {
+    return {.status = ir::IrOutboxBatchStatus::StorageFailure,
+            .diagnostic = "could not prepare IR outbox due query"};
+  }
+  ir::IrOutboxBatchOutcome result{.status = ir::IrOutboxBatchStatus::Loaded};
+  int rc;
+  while ((rc = sqlite3_step(ids.get())) == SQLITE_ROW) {
+    if (sqlite3_reset(row.get()) != SQLITE_OK ||
+        sqlite3_bind_int64(row.get(), 1, sqlite3_column_int64(ids.get(), 0)) !=
+            SQLITE_OK ||
+        sqlite3_step(row.get()) != SQLITE_ROW) {
+      return {.status = ir::IrOutboxBatchStatus::StorageFailure,
+              .diagnostic = "could not read IR outbox row"};
+    }
+    ir::IrOutboxEntry entry;
+    std::string diagnostic;
+    if (!decodeIrOutboxRow(row.get(), entry, diagnostic)) {
+      result.diagnostic = "Skipped unreadable stored submissions.";
+      continue;
+    }
+    result.entries.push_back(std::move(entry));
+    if (result.entries.size() == limit)
+      return result;
+  }
+  if (rc != SQLITE_DONE) {
+    return {.status = ir::IrOutboxBatchStatus::StorageFailure,
+            .diagnostic = "IR outbox due query did not complete"};
+  }
+  return result;
+}
+
+// Diagnostic-only projection. Never return an unverified payload or remote
+// job to a caller that could submit it, and never rewrite the original row.
+ir::IrOutboxEntry unreadableStatus(sqlite3_stmt *row) {
+  using State = ir::IrOutboxState;
+  const auto state = static_cast<State>(sqlite3_column_int(row, 9));
+  return {.id = sqlite3_column_int64(row, 0),
+          .providerId = sqliteColumnString(row, 1),
+          .attemptId = sqliteColumnString(row, 2),
+          .state = state == State::Uploading || state == State::Succeeded
+                       ? state : State::BlockedConfiguration,
+          .localResultReady = true,
+          .lastErrorCode = "invalid_stored_submission",
+          .lastErrorMessage = "Stored submission could not be read.",
+          .updatedAtUnixMillis = sqlite3_column_int64(row, 21)};
+}
+
+// Retry and credential changes must skip the same damaged rows as delivery.
+// Finish each read before changing any indexed column of the selected rows.
+ir::IrOutboxMutationOutcome updateReadableRows(
+    sqlite3 *db, std::string_view providerId, std::int64_t nowMs,
+    const char *condition, const char *update) {
+  std::string error;
+  SqliteTransactionHandle transaction(db, "BEGIN IMMEDIATE TRANSACTION", error);
+  SqliteStatementHandle rows, change;
+  const std::string where =
+      std::string(" AND provider_id=?3 AND ") + condition +
+      " AND ruleset_id<>'legacy-unknown' AND validation_fingerprint<>''";
+  if (!transaction.active() ||
+      prepareSqliteStatement(db, std::string("SELECT ") + kIrOutboxColumns +
+          " FROM ir_outbox WHERE id>?1" + where + " ORDER BY id LIMIT 128",
+          rows) != SQLITE_OK ||
+      prepareSqliteStatement(db, std::string(update) + " WHERE id=?4" + where,
+                             change) != SQLITE_OK ||
+      !bindSqliteText(rows.get(), 3, std::string(providerId)) ||
+      !bindSqliteText(change.get(), 3, std::string(providerId)) ||
+      sqlite3_bind_int64(change.get(), 1, nowMs) != SQLITE_OK ||
+      sqlite3_bind_int64(change.get(), 2, nowMs) != SQLITE_OK)
+    return {};
+  std::int64_t after = 0;
+  std::size_t changed = 0;
+  for (;;) {
+    if (sqlite3_reset(rows.get()) != SQLITE_OK ||
+        sqlite3_bind_int64(rows.get(), 1, after) != SQLITE_OK)
+      return {};
+    std::vector<std::int64_t> valid;
+    int rc;
+    int count = 0;
+    while ((rc = sqlite3_step(rows.get())) == SQLITE_ROW) {
+      ++count;
+      after = sqlite3_column_int64(rows.get(), 0);
+      ir::IrOutboxEntry entry;
+      if (decodeIrOutboxRow(rows.get(), entry, error))
+        valid.push_back(after);
+    }
+    if (rc != SQLITE_DONE)
+      return {};
+    for (const auto id : valid) {
+      if (sqlite3_reset(change.get()) != SQLITE_OK ||
+          sqlite3_bind_int64(change.get(), 4, id) != SQLITE_OK ||
+          sqlite3_step(change.get()) != SQLITE_DONE)
+        return {};
+      changed += sqlite3_changes(db);
+    }
+    if (count < 128)
+      break;
+  }
+  if (!transaction.commit(error))
+    return {};
+  return {.status = changed ? ir::IrOutboxMutationStatus::Updated
+                            : ir::IrOutboxMutationStatus::NotFound,
+          .affectedRows = changed};
+}
+
 // Keep positions outside the versioned outbox so upgrading does not rewrite
 // old payloads or invent an order for jobs already accepted by the server.
 // Each survivor retains the original count even if another member is removed.
@@ -826,36 +947,7 @@ ir::IrOutboxBatchOutcome ReplayRepository::ListDueIrOutbox(std::int64_t nowMs,
     return {.status = ir::IrOutboxBatchStatus::StorageFailure,
             .diagnostic = "replay storage is unavailable"};
   }
-  const std::string query =
-      std::string("SELECT ") + kIrOutboxColumns +
-      " FROM ir_outbox WHERE local_result_ready=1 AND state IN (0,2) "
-      "AND (next_attempt_at_ms IS NULL OR next_attempt_at_ms<=?) "
-      "ORDER BY COALESCE(next_attempt_at_ms,0),id LIMIT ?";
-  SqliteStatementHandle stmt;
-  if (prepareSqliteStatement(impl_->sessionDatabase, query, stmt) !=
-          SQLITE_OK ||
-      sqlite3_bind_int64(stmt.get(), 1, nowMs) != SQLITE_OK ||
-      sqlite3_bind_int64(stmt.get(), 2, static_cast<sqlite3_int64>(limit)) !=
-          SQLITE_OK) {
-    return {.status = ir::IrOutboxBatchStatus::StorageFailure,
-            .diagnostic = "could not prepare IR outbox due query"};
-  }
-  ir::IrOutboxBatchOutcome result{.status = ir::IrOutboxBatchStatus::Loaded};
-  int rc = SQLITE_OK;
-  while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
-    ir::IrOutboxEntry entry;
-    if (!decodeIrOutboxRow(stmt.get(), entry, result.diagnostic)) {
-      result.status = ir::IrOutboxBatchStatus::IntegrityConflict;
-      result.entries.clear();
-      return result;
-    }
-    result.entries.push_back(std::move(entry));
-  }
-  if (rc != SQLITE_DONE) {
-    return {.status = ir::IrOutboxBatchStatus::StorageFailure,
-            .diagnostic = "IR outbox due query did not complete"};
-  }
-  return result;
+  return readDueRows(impl_->sessionDatabase, {}, nowMs, limit);
 }
 
 ir::IrOutboxBatchOutcome ReplayRepository::ListDueIrOutbox(
@@ -873,40 +965,7 @@ ir::IrOutboxBatchOutcome ReplayRepository::ListDueIrOutbox(
     return {.status = ir::IrOutboxBatchStatus::StorageFailure,
             .diagnostic = "replay storage is unavailable"};
   }
-  const std::string query =
-      std::string("SELECT ") + kIrOutboxColumns +
-      " FROM ir_outbox WHERE local_result_ready=1 AND state IN (0,2) "
-      "AND provider_id=? AND "
-      "(next_attempt_at_ms IS NULL OR next_attempt_at_ms<=?) "
-      "ORDER BY COALESCE(next_attempt_at_ms,0),id LIMIT ?";
-  SqliteStatementHandle stmt;
-  if (prepareSqliteStatement(impl_->sessionDatabase, query, stmt) !=
-          SQLITE_OK ||
-      sqlite3_bind_text(stmt.get(), 1, providerId.data(),
-                        static_cast<int>(providerId.size()),
-                        SQLITE_TRANSIENT) != SQLITE_OK ||
-      sqlite3_bind_int64(stmt.get(), 2, nowMs) != SQLITE_OK ||
-      sqlite3_bind_int64(stmt.get(), 3, static_cast<sqlite3_int64>(limit)) !=
-          SQLITE_OK) {
-    return {.status = ir::IrOutboxBatchStatus::StorageFailure,
-            .diagnostic = "could not prepare IR provider outbox due query"};
-  }
-  ir::IrOutboxBatchOutcome result{.status = ir::IrOutboxBatchStatus::Loaded};
-  int rc = SQLITE_OK;
-  while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
-    ir::IrOutboxEntry entry;
-    if (!decodeIrOutboxRow(stmt.get(), entry, result.diagnostic)) {
-      result.status = ir::IrOutboxBatchStatus::IntegrityConflict;
-      result.entries.clear();
-      return result;
-    }
-    result.entries.push_back(std::move(entry));
-  }
-  if (rc != SQLITE_DONE) {
-    return {.status = ir::IrOutboxBatchStatus::StorageFailure,
-            .diagnostic = "IR provider outbox due query did not complete"};
-  }
-  return result;
+  return readDueRows(impl_->sessionDatabase, providerId, nowMs, limit);
 }
 
 std::optional<std::int64_t> ReplayRepository::NextIrOutboxAttemptAfter(
@@ -967,10 +1026,10 @@ ir::IrOutboxBatchOutcome ReplayRepository::ListIrOutbox(std::size_t limit) {
   int status = SQLITE_OK;
   while ((status = sqlite3_step(statement.get())) == SQLITE_ROW) {
     ir::IrOutboxEntry entry;
-    if (!decodeIrOutboxRow(statement.get(), entry, result.diagnostic)) {
-      result.status = ir::IrOutboxBatchStatus::IntegrityConflict;
-      result.entries.clear();
-      return result;
+    std::string diagnostic;
+    if (!decodeIrOutboxRow(statement.get(), entry, diagnostic)) {
+      entry = unreadableStatus(statement.get());
+      result.diagnostic = entry.lastErrorMessage;
     }
     result.entries.push_back(std::move(entry));
   }
@@ -1369,6 +1428,12 @@ ReplayRepository::RetryIrOutbox(std::int64_t rowId, std::int64_t nowMs) {
   if (!EnsureSessionDatabaseLocked()) {
     return {.status = ir::IrOutboxMutationStatus::StorageFailure};
   }
+  const auto current = loadById(impl_->sessionDatabase, rowId);
+  if (current.status == RowLookupStatus::StorageFailure)
+    return {};
+  if (current.status == RowLookupStatus::Invalid)
+    return {.status = ir::IrOutboxMutationStatus::Invalid,
+            .diagnostic = "Stored submission could not be read."};
   SqliteStatementHandle stmt;
   const char *query =
       "UPDATE ir_outbox SET "
@@ -1395,7 +1460,6 @@ ReplayRepository::RetryIrOutbox(std::int64_t rowId, std::int64_t nowMs) {
   if (outcome.status == ir::IrOutboxMutationStatus::Updated) {
     return outcome;
   }
-  RowLookup current = loadById(impl_->sessionDatabase, rowId);
   if (current.status == RowLookupStatus::Found && current.entry &&
       (current.entry->rulesetProof.rulesetId == "legacy-unknown" ||
        current.entry->rulesetProof.validationFingerprint.empty())) {
@@ -1418,8 +1482,9 @@ ReplayRepository::RetryAllIrOutbox(std::string_view providerId,
   if (!EnsureSessionDatabaseLocked()) {
     return {.status = ir::IrOutboxMutationStatus::StorageFailure};
   }
-  SqliteStatementHandle stmt;
-  const char *query =
+  return updateReadableRows(
+      impl_->sessionDatabase, providerId, nowMs,
+      "local_result_ready=1 AND state IN (0,2,3,4)",
       "UPDATE ir_outbox SET "
       "state=CASE WHEN state=2 OR (state=3 AND remote_job_id IS NOT NULL) "
       "THEN 2 ELSE 0 END,consecutive_failure_count=0,next_attempt_at_ms=?,"
@@ -1429,20 +1494,7 @@ ReplayRepository::RetryAllIrOutbox(std::string_view providerId,
       "NULL) THEN remote_job_id ELSE NULL END,"
       "remote_origin=CASE WHEN state=2 OR (state=3 AND remote_job_id IS NOT "
       "NULL) THEN remote_origin ELSE NULL END,last_error_code=NULL,"
-      "last_error_message=NULL,updated_at_ms=?,completed_at_ms=NULL WHERE "
-      "provider_id=? AND local_result_ready=1 AND state IN (0,2,3,4) AND "
-      "ruleset_id<>'legacy-unknown' AND validation_fingerprint<>''";
-  if (prepareSqliteStatement(impl_->sessionDatabase, query, stmt) !=
-          SQLITE_OK ||
-      sqlite3_bind_int64(stmt.get(), 1, nowMs) != SQLITE_OK ||
-      sqlite3_bind_int64(stmt.get(), 2, nowMs) != SQLITE_OK ||
-      sqlite3_bind_text(stmt.get(), 3, providerId.data(),
-                        static_cast<int>(providerId.size()),
-                        SQLITE_TRANSIENT) != SQLITE_OK ||
-      sqlite3_step(stmt.get()) != SQLITE_DONE) {
-    return {.status = ir::IrOutboxMutationStatus::StorageFailure};
-  }
-  return mutationFromChanges(impl_->sessionDatabase);
+      "last_error_message=NULL,updated_at_ms=?,completed_at_ms=NULL");
 }
 
 ir::IrOutboxMutationOutcome
@@ -1456,24 +1508,13 @@ ReplayRepository::UnblockIrOutbox(std::string_view providerId,
   if (!EnsureSessionDatabaseLocked()) {
     return {.status = ir::IrOutboxMutationStatus::StorageFailure};
   }
-  SqliteStatementHandle stmt;
-  const char *query =
+  return updateReadableRows(
+      impl_->sessionDatabase, providerId, nowMs,
+      "state=3",
       "UPDATE ir_outbox SET state=CASE WHEN remote_job_id IS NULL THEN 0 ELSE "
       "2 END,consecutive_failure_count=0,"
       "next_attempt_at_ms=?,last_error_code=NULL,last_error_message=NULL,"
-      "updated_at_ms=? WHERE provider_id=? AND state=3 AND "
-      "ruleset_id<>'legacy-unknown' AND validation_fingerprint<>''";
-  if (prepareSqliteStatement(impl_->sessionDatabase, query, stmt) !=
-          SQLITE_OK ||
-      sqlite3_bind_int64(stmt.get(), 1, nowMs) != SQLITE_OK ||
-      sqlite3_bind_int64(stmt.get(), 2, nowMs) != SQLITE_OK ||
-      sqlite3_bind_text(stmt.get(), 3, providerId.data(),
-                        static_cast<int>(providerId.size()),
-                        SQLITE_TRANSIENT) != SQLITE_OK ||
-      sqlite3_step(stmt.get()) != SQLITE_DONE) {
-    return {.status = ir::IrOutboxMutationStatus::StorageFailure};
-  }
-  return mutationFromChanges(impl_->sessionDatabase);
+      "updated_at_ms=?");
 }
 
 ir::IrOutboxMutationOutcome

@@ -77,6 +77,10 @@ inline bool decodeIrOutboxRow(sqlite3_stmt *statement,
     diagnostic = "IR outbox row has unexpected SQLite value types";
     return false;
   }
+  if (sqlite3_column_bytes(statement, 5) > ir::kMaximumIrPayloadBytes) {
+    diagnostic = "IR payload is oversized";
+    return false;
+  }
   const int state = sqlite3_column_int(statement, 9);
   const int localReady = sqlite3_column_int(statement, 10);
   const int userIntent = sqlite3_column_int(statement, 15);

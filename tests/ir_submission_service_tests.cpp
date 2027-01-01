@@ -1143,6 +1143,50 @@ void testStartupFailuresAllowSameServiceRetry() {
   }
 }
 
+void testUnreadableOutboxRowsDoNotHideOrStarveOtherAttempts() {
+  Harness h;
+  h.setCredential("offline");
+  for (int i = 1; i <= 67; ++i)
+    expect(h.enqueueReady(draft(i, h.now.load()), false).entry.has_value(),
+           "damaged queue fixture inserted");
+  expect(executeSql(h.temp.path() / "replays.db",
+                    "UPDATE ir_outbox SET payload_json='{' WHERE id<=64 OR id=66;"
+                    "UPDATE ir_outbox SET state=3,remote_job_id='saved-job',"
+                    "remote_origin='https://boku.tachi.ac' WHERE id=66;"),
+         "damage first page and middle of second page");
+  const auto due = h.repository.ListDueIrOutbox(h.now.load(), 2);
+  const auto provider = h.repository.ListDueIrOutbox("fake", h.now.load(), 64);
+  expect(due.entries.size() == 2 && due.entries[0].id == 65 &&
+             due.entries[1].id == 67 && provider.entries == due.entries,
+         "both due queries continue through a damaged page");
+  const auto list = h.repository.ListIrOutbox(128);
+  expect(list.entries.size() == 67 && list.entries[1].id == 66 &&
+             list.entries[1].payloadJson.empty() &&
+             list.entries.back().lastErrorCode == "invalid_stored_submission" &&
+             !list.entries.back().lastErrorMessage.empty(),
+         "status list retains readable rows and damaged row diagnostics");
+  expect(h.repository.RetryIrOutbox(1, h.now.load()).status ==
+             ir::IrOutboxMutationStatus::Invalid &&
+             h.repository.RetryAllIrOutbox("fake", h.now.load()).affectedRows == 2 &&
+             h.repository.UnblockIrOutbox("fake", h.now.load()).affectedRows == 0,
+         "no retry operation mutates damaged rows");
+  h.driver->pushSubmit({.status = ir::DeliveryStatus::Succeeded});
+  h.service->start(profile(true));
+  expect(h.waitForState(attemptId(67), ir::IrOutboxState::Succeeded),
+         "worker proceeds through unreadable rows");
+  const auto calls = h.driver->calls();
+  expect(calls.size() == 1 && calls.front().rowIds.size() == 2,
+         "only healthy rows were submitted, exactly once");
+  const auto bad = h.service->status("fake", attemptId(1));
+  expect(bad.found && bad.errorCode == "invalid_stored_submission" &&
+             bad.state == ir::IrOutboxState::BlockedConfiguration &&
+             h.repository.LoadIrOutbox("fake", attemptId(1)).status ==
+                 ir::IrOutboxReadStatus::IntegrityConflict,
+         "stored corruption remains visible and cannot become a fresh draft");
+  expect(h.service->discard(1).status == ir::IrOutboxMutationStatus::Updated,
+         "explicit discard can remove a damaged queued row");
+}
+
 void testDueAttemptsSubmitAsOneAtomicGroup() {
   Harness harness;
   harness.setCredential("key");
@@ -4106,6 +4150,7 @@ int main() {
   static_assert(ir::kMaximumAttemptStatusSnapshots > 0);
   testStartupFailuresAllowSameServiceRetry();
   testSessionRevalidatesAfterExternalSchemaChange();
+  testUnreadableOutboxRowsDoNotHideOrStarveOtherAttempts();
   testDueAttemptsSubmitAsOneAtomicGroup();
   testCompactedSuccessfulScoreIdentitiesRemainUnbound();
   testMixedRequestKindsUseTwoPlannedCalls();
