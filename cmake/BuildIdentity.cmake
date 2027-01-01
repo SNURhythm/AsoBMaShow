@@ -24,6 +24,7 @@ function(asobmashow_configure_build_identity_refresh target source_directory)
             "-DASOBMASHOW_BUILD_CONFIGURATION=$<CONFIG>"
             "-DASOBMASHOW_OUTPUT_HEADER=${_asobmashow_identity_header}"
             -P "${_ASOBMASHOW_BUILD_IDENTITY_MODULE_DIR}/GenerateBuildIdentityConfig.cmake"
+        BYPRODUCTS "${_asobmashow_identity_header}"
         VERBATIM
     )
     add_dependencies(${target} ${_asobmashow_refresh_target})
