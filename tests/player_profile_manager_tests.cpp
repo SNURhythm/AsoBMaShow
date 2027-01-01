@@ -3116,6 +3116,92 @@ void testReplayDirectoryDuplicationUsesOwnedVerifiedInventory() {
          "corrupt owned replay aborts duplicate without visible target");
 }
 
+void testTransientDatabaseFailureKeepsActivePlayer() {
+  TempDirectory temp("profile-startup-busy");
+  PlayerProfileManager manager(temp.path());
+  expect(manager.Initialize().ok(), "busy profile fixture initializes");
+  const auto bootstrap = temp.path() / "active-profile.json";
+  for (int count : {1, 2}) {
+    if (count == 2) {
+      const auto other = manager.createProfile("Second");
+      expect(other.profile && manager.commitActiveProfile(other.profile->id).ok(),
+             "busy profile fixture switches to second player");
+    }
+    const auto id = manager.activeProfile().id;
+    const auto saved = readFile(bootstrap);
+    {
+      auto db = openDatabase(manager.activePaths().scoresDb);
+      expect(db && execute(db.get(), "PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE"),
+             "lock the selected player's database");
+      PlayerProfileManager blocked(temp.path());
+      expect(blocked.Initialize().error == ProfileError::IoFailure &&
+                 readFile(bootstrap) == saved,
+             "a locked score database never changes the selected player");
+    }
+    PlayerProfileManager retry(temp.path());
+    expect(retry.Initialize().ok() && retry.activeProfile().id == id &&
+               retry.listProfiles().size() == count,
+           "retry after unlock sees the same player and profile count");
+  }
+}
+
+void testRecoveryKeepsSelectedPlayerAndGoodBackup() {
+  TempDirectory temp("profile-recover-selection");
+  PlayerProfileManager manager(temp.path());
+  expect(manager.Initialize().ok(), "backup fixture initializes");
+  const auto first = manager.activeProfile().id;
+  const auto other = manager.createProfile("Second");
+  expect(other.profile && manager.commitActiveProfile(other.profile->id).ok(),
+         "backup fixture switches to second player");
+  const auto paths = manager.activePaths();
+  const auto backup = paths.root / "settings.json.bak";
+  const auto saved = readFile(paths.settingsJson);
+  writeFile(backup, saved);
+  writeFile(paths.settingsJson, "{broken");
+  expect(hasProfile(manager, other.profile->id) &&
+             readFile(paths.settingsJson) == "{broken",
+         "catalog includes a recoverable player without repairing files");
+  PlayerProfileManager reopened(temp.path());
+  expect(reopened.Initialize().ok() &&
+             reopened.activeProfile().id == other.profile->id &&
+             reopened.activePaths().scoresDb == paths.scoresDb &&
+             readFile(paths.settingsJson) == saved && readFile(backup) == saved,
+         "validated settings backup restores the selected player and scores");
+  bool preserved = false;
+  for (const auto &entry : std::filesystem::directory_iterator(paths.root)) {
+    if (entry.path().filename().string().starts_with("settings.json.damaged-")) {
+      preserved = readFile(entry.path()) == "{broken";
+    }
+  }
+  expect(preserved, "settings repair preserves the damaged original separately");
+  const std::string future = "{\"schemaVersion\":99}";
+  writeFile(paths.settingsJson, future);
+  expect(reopened.Initialize().error == ProfileError::FutureVersion &&
+             readFile(paths.settingsJson) == future && readFile(backup) == saved,
+         "an older backup never replaces future settings");
+  writeFile(paths.settingsJson, "{broken");
+  std::filesystem::remove(backup);
+  std::filesystem::create_hard_link(manager.pathsFor(first).settingsJson, backup);
+  expect(!reopened.Initialize().ok() && readFile(paths.settingsJson) == "{broken",
+         "recovery rejects a settings backup linked to another player");
+  std::filesystem::remove(backup);
+  writeFile(paths.settingsJson, saved);
+
+  const auto bootstrap = temp.path() / "active-profile.json";
+  const auto selection = temp.path() / "active-profile.json.bak";
+  const auto selected = readFile(selection);
+  for (const auto *suffix : {".bak", ".bak", ".bak.previous", ".bak.pending"}) {
+    const auto candidate = temp.path() / (std::string("active-profile.json") + suffix);
+    std::filesystem::remove(selection);
+    writeFile(candidate, selected);
+    writeFile(bootstrap, "{broken");
+    expect(reopened.Initialize().ok() && reopened.activeProfile().id == first &&
+               readFile(bootstrap) == selected && readFile(candidate) == selected,
+           "recovery preserves the valid selection across repeated interruptions");
+    std::filesystem::remove(candidate);
+  }
+}
+
 void testFutureVersionsFailClosed() {
   TempDirectory temp("profile-future");
   PlayerProfileManager manager(temp.path(), dependenciesFor());
@@ -3197,6 +3283,8 @@ void runIntegrityShard() {
   testProfileRejectsLinkedOperationalFilesAndDatabases();
   testPracticeDirectoryLifecycleAndValidation();
   testReplayDirectoryDuplicationUsesOwnedVerifiedInventory();
+  testTransientDatabaseFailureKeepsActivePlayer();
+  testRecoveryKeepsSelectedPlayerAndGoodBackup();
   testFutureVersionsFailClosed();
 }
 

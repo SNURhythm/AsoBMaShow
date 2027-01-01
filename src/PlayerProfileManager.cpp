@@ -32,6 +32,7 @@
 
 enum class ProfileUse : unsigned char {
   Catalog,
+  Startup,
   Manage,
   Activate,
   RuntimeReady,
@@ -53,6 +54,7 @@ struct ProfileValidationPolicy {
 constexpr ProfileValidationPolicy validationPolicy(ProfileUse use) {
   switch (use) {
   case ProfileUse::Catalog:
+  case ProfileUse::Startup:
     return {.deep = false, .allowSupportedOlderDatabases = true};
   case ProfileUse::Manage:
   case ProfileUse::Activate:
@@ -373,13 +375,9 @@ bool ensureContainedPath(const std::filesystem::path &applicationRoot,
 
 // A hard link passes canonical containment. SQLite writes through it and
 // credentials or cache contents could belong to another profile.
-ProfileError validatePrivateProfileFile(
-    const std::filesystem::path &applicationRoot,
-    const std::filesystem::path &path, bool optional,
-    ProfileError unsafeFileError, std::string &errorMessage) {
-  if (!ensureContainedPath(applicationRoot, path, errorMessage)) {
-    return unsafeFileError;
-  }
+ProfileError validatePrivateFile(const std::filesystem::path &path,
+                                 bool optional, ProfileError unsafeFileError,
+                                 std::string &errorMessage) {
   std::error_code error;
   const auto status = std::filesystem::symlink_status(path, error);
   if (isMissingPathError(error) ||
@@ -398,6 +396,63 @@ ProfileError validatePrivateProfileFile(
     return unsafeFileError;
   }
   return ProfileError::None;
+}
+
+ProfileError validatePrivateProfileFile(
+    const std::filesystem::path &applicationRoot,
+    const std::filesystem::path &path, bool optional,
+    ProfileError unsafeFileError, std::string &errorMessage) {
+  if (!ensureContainedPath(applicationRoot, path, errorMessage)) {
+    return unsafeFileError;
+  }
+  return validatePrivateFile(path, optional, unsafeFileError, errorMessage);
+}
+
+// Recoveries never rotate the damaged primary onto a valid backup. The
+// pending and previous files may be the only copies left by an interrupted
+// atomic save. Leave all three generations in place until a normal save.
+constexpr std::array kBackupSuffixes = {".bak", ".bak.pending", ".bak.previous"};
+
+bool restoreJsonBackup(const std::filesystem::path &primary,
+                       const std::filesystem::path &backup, bool hadPrimary,
+                       const auto &validateCopy, std::string &errorMessage) {
+  const auto copyAndSync = [&](const std::filesystem::path &source,
+                               const std::filesystem::path &destination) {
+    std::error_code error;
+    if (!std::filesystem::copy_file(source, destination, error)) {
+      errorMessage = "unable to copy recovery file: " + error.message();
+      return false;
+    }
+    return atomic_file::restrictToOwnerOnly(destination, errorMessage) &&
+           atomic_file::syncFile(destination, errorMessage);
+  };
+  const auto recoveryId = uuid::generateV4();
+  auto temporary = primary;
+  temporary += ".recover-" + recoveryId;
+  if (!copyAndSync(backup, temporary)) {
+    return false;
+  }
+  auto cleanup = [&] {
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    return false;
+  };
+  if (!validateCopy(temporary)) {
+    errorMessage = "unable to validate recovery copy";
+    return cleanup();
+  }
+  if (hadPrimary) {
+    auto damaged = primary;
+    damaged += ".damaged-" + recoveryId;
+    if (!copyAndSync(primary, damaged) ||
+        !atomic_file::syncDirectory(primary.parent_path(), errorMessage)) {
+      return cleanup();
+    }
+  }
+  if (!atomic_file::renameDurably(temporary, primary, errorMessage)) {
+    return cleanup();
+  }
+  return atomic_file::syncDirectory(primary.parent_path(), errorMessage);
 }
 
 PlayerProfilePaths makePathsAtRoot(const std::filesystem::path &root) {
@@ -595,7 +650,7 @@ ProfileResult loadProfileMetadata(const std::filesystem::path &path,
   }
 }
 
-enum class BootstrapStatus { Missing, Loaded, Invalid, FutureVersion };
+enum class BootstrapStatus { Missing, Loaded, Invalid, FutureVersion, IoError };
 struct BootstrapResult {
   BootstrapStatus status = BootstrapStatus::Missing;
   std::string id;
@@ -603,6 +658,11 @@ struct BootstrapResult {
 };
 
 BootstrapResult loadBootstrap(const std::filesystem::path &path) {
+  std::string error;
+  if (validatePrivateFile(path, true, ProfileError::IoFailure, error) !=
+      ProfileError::None) {
+    return {.status = BootstrapStatus::IoError, .message = error};
+  }
   const auto loaded = versioned_json::loadAndMigrate(
       path, kActiveProfileSchemaVersion, kNoopV0Migration);
   if (loaded.status == versioned_json::LoadStatus::Missing) {
@@ -613,7 +673,8 @@ BootstrapResult loadBootstrap(const std::filesystem::path &path) {
             .message = "active profile bootstrap is newer than supported"};
   }
   if (loaded.status != versioned_json::LoadStatus::Loaded) {
-    return {.status = BootstrapStatus::Invalid,
+    return {.status = loaded.status == versioned_json::LoadStatus::IoError
+                          ? BootstrapStatus::IoError : BootstrapStatus::Invalid,
             .message = loaded.diagnostics.empty()
                            ? "active profile bootstrap is invalid"
                            : loaded.diagnostics.front()};
@@ -741,8 +802,7 @@ ProfileResult validateProfileFiles(const std::filesystem::path &applicationRoot,
   if (!metadata.ok()) {
     return metadata;
   }
-  for (const auto &file : {paths.settingsJson, paths.inputJson,
-                           paths.scoresDb, paths.replaysDb}) {
+  for (const auto &file : {paths.inputJson, paths.scoresDb, paths.replaysDb}) {
     if (const auto status = checkFile(file); status != ProfileError::None) {
       return failure(status, safetyError);
     }
@@ -756,15 +816,45 @@ ProfileResult validateProfileFiles(const std::filesystem::path &applicationRoot,
     return failure(policy.unsafeFileError, safetyError);
   }
 
+  const bool canRecoverSettings = paths.root == makePaths(applicationRoot, expectedId).root;
+  if (const auto status = checkFile(paths.settingsJson, canRecoverSettings);
+      status != ProfileError::None) {
+    return failure(status, safetyError);
+  }
   const auto settings = AppSettingsStore::Load(paths.settingsJson);
+  std::filesystem::path settingsBackup;
   if (settings.status == AppSettingsLoadStatus::FutureVersion) {
     return failure(ProfileError::FutureVersion,
                    "profile settings are newer than supported");
   }
+  if (settings.status == AppSettingsLoadStatus::IoError) {
+    return failure(ProfileError::IoFailure, "unable to read profile settings");
+  }
   if (settings.status != AppSettingsLoadStatus::Loaded) {
-    return failure(settings.status == AppSettingsLoadStatus::Invalid
-                       ? ProfileError::IntegrityFailure : policy.unsafeFileError,
-                   "profile settings are invalid");
+    if (canRecoverSettings) {
+      for (const auto *suffix : kBackupSuffixes) {
+        auto candidate = paths.settingsJson;
+        candidate += suffix;
+        if (checkFile(candidate, true) != ProfileError::None) {
+          return failure(ProfileError::IoFailure, safetyError);
+        }
+        const auto status = AppSettingsStore::Load(candidate).status;
+        if (status == AppSettingsLoadStatus::FutureVersion) {
+          return failure(ProfileError::FutureVersion,
+                         "profile settings backup is newer than supported");
+        }
+        if (status == AppSettingsLoadStatus::IoError) {
+          return failure(ProfileError::IoFailure, "unable to read settings backup");
+        }
+        if (status == AppSettingsLoadStatus::Loaded) {
+          settingsBackup = candidate;
+          break;
+        }
+      }
+    }
+    if (settingsBackup.empty()) {
+      return failure(ProfileError::IntegrityFailure, "profile settings are invalid");
+    }
   }
   const auto input = InputProfileStore::load(paths.inputJson);
   if (input.status == InputProfileLoadStatus::FutureVersion) {
@@ -781,7 +871,7 @@ ProfileResult validateProfileFiles(const std::filesystem::path &applicationRoot,
   bool confirmedCorrupt = false;
   const auto databaseFailure = [&] {
     return failure(confirmedCorrupt ? ProfileError::IntegrityFailure
-                                    : policy.unsafeFileError, errorMessage);
+                                    : ProfileError::IoFailure, errorMessage);
   };
   for (const auto &[file, currentVersion] : {
            std::pair{paths.scoresDb, ScoreRepository::kCurrentSchemaVersion},
@@ -808,6 +898,18 @@ ProfileResult validateProfileFiles(const std::filesystem::path &applicationRoot,
       (!sqliteIntegrityCheck(paths.scoresDb, errorMessage, &confirmedCorrupt) ||
        !sqliteIntegrityCheck(paths.replaysDb, errorMessage, &confirmedCorrupt))) {
     return databaseFailure();
+  }
+  if (!settingsBackup.empty() && use != ProfileUse::Catalog) {
+    const auto validSettings = [](const auto &file) {
+      return AppSettingsStore::Load(file).status == AppSettingsLoadStatus::Loaded;
+    };
+    if (!restoreJsonBackup(paths.settingsJson, settingsBackup,
+                           settings.status != AppSettingsLoadStatus::Missing,
+                           validSettings, errorMessage)) {
+      return failure(ProfileError::IoFailure,
+                     "unable to recover profile settings: " + errorMessage);
+    }
+    metadata.message = "Recovered profile settings from a validated backup.";
   }
   return metadata;
 }
@@ -1718,33 +1820,50 @@ ProfileResult PlayerProfileManager::Initialize() {
   }
 
   const auto bootstrapPath = applicationDataRoot_ / "active-profile.json";
-  const auto bootstrapBackup =
-      std::filesystem::path(bootstrapPath.string() + ".bak");
   const BootstrapResult bootstrap = loadBootstrap(bootstrapPath);
+  if (bootstrap.status == BootstrapStatus::IoError) {
+    return failure(ProfileError::IoFailure, bootstrap.message);
+  }
   if (bootstrap.status == BootstrapStatus::FutureVersion) {
     return failure(ProfileError::FutureVersion, bootstrap.message);
   }
   if (bootstrap.status == BootstrapStatus::Loaded) {
     const ProfileResult validated =
-        validateProfile(bootstrap.id, ProfileUse::Catalog);
+        validateProfile(bootstrap.id, ProfileUse::Startup);
     if (validated.ok()) {
       activeProfile_ = validated.profile;
       return validated;
     }
-    if (validated.error == ProfileError::FutureVersion) {
+    // A transient read failure is not a request to play as another user.
+    // Only a missing profile directory makes this selection obsolete.
+    bool exists = false;
+    if (!pathExists(pathsFor(bootstrap.id).root, exists, errorMessage)) {
+      return failure(ProfileError::IoFailure, errorMessage);
+    }
+    if (exists || validated.error != ProfileError::NotFound) {
       return validated;
     }
   }
 
-  const BootstrapResult backup = loadBootstrap(bootstrapBackup);
-  if (backup.status == BootstrapStatus::FutureVersion) {
-    return failure(ProfileError::FutureVersion, backup.message);
-  }
-  if (backup.status == BootstrapStatus::Loaded) {
+  for (const auto *suffix : kBackupSuffixes) {
+    auto bootstrapBackup = bootstrapPath;
+    bootstrapBackup += suffix;
+    const BootstrapResult backup = loadBootstrap(bootstrapBackup);
+    if (backup.status == BootstrapStatus::IoError) {
+      return failure(ProfileError::IoFailure, backup.message);
+    }
+    if (backup.status == BootstrapStatus::FutureVersion) {
+      return failure(ProfileError::FutureVersion, backup.message);
+    }
+    if (backup.status != BootstrapStatus::Loaded) continue;
     const ProfileResult validated =
         validateProfile(backup.id, ProfileUse::Activate);
     if (validated.ok()) {
-      if (!writeBootstrap(applicationDataRoot_, backup.id, errorMessage)) {
+      if (!restoreJsonBackup(bootstrapPath, bootstrapBackup,
+                             bootstrap.status != BootstrapStatus::Missing,
+                             [&](const auto &path) {
+                               return loadBootstrap(path).id == backup.id;
+                             }, errorMessage)) {
         return failure(ProfileError::IoFailure,
                        "unable to recover active profile bootstrap: " +
                            errorMessage);
@@ -1752,7 +1871,8 @@ ProfileResult PlayerProfileManager::Initialize() {
       activeProfile_ = validated.profile;
       return validated;
     }
-    if (validated.error == ProfileError::FutureVersion) {
+    if (validated.error == ProfileError::FutureVersion ||
+        validated.error == ProfileError::IoFailure) {
       return validated;
     }
   }
@@ -1784,7 +1904,8 @@ ProfileResult PlayerProfileManager::Initialize() {
     }
     const ProfileResult candidate =
         validateProfile(candidateId, ProfileUse::Activate);
-    if (candidate.error == ProfileError::FutureVersion) {
+    if (candidate.error == ProfileError::FutureVersion ||
+        candidate.error == ProfileError::IoFailure) {
       return candidate;
     }
   }
