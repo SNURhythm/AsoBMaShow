@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
+#include <locale>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -27,11 +30,31 @@ inline std::string gyroscopeSettingsErrorLabel(std::string_view error) {
 }
 
 inline std::string formatThreshold(float value) {
+#if (defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 160300) || \
+    (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 130300)
+  // Older Apple runtimes have only the integer overloads of to_chars.
+  // Try fixed decimal places until editing would read back the same float.
+  std::stringstream text;
+  text.imbue(std::locale::classic());
+  text << std::fixed;
+  using Limits = std::numeric_limits<float>;
+  for (int places = 0; places <= 2 * Limits::max_digits10 - Limits::min_exponent10; ++places) {
+    text.clear();
+    text.str("");
+    text.precision(places);
+    text << value;
+    float parsed{};
+    text >> parsed;
+    if (parsed == value) break;
+  }
+  return text.str();
+#else
   // Even the smallest float fits in 64 characters of fixed decimal notation.
   char buffer[64];
   const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value,
                                     std::chars_format::fixed);
   return {buffer, result.ptr};
+#endif
 }
 
 struct InputSettingsLayout {

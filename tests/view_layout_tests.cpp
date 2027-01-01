@@ -18,6 +18,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <new>
 #include <optional>
 #include <string_view>
@@ -1093,6 +1094,13 @@ void testInputBindingEditorCapabilitiesMatchControlSemantics() {
   assert(settings_scene::formatThreshold(0.20F) == "0.2");
   assert(std::stof(settings_scene::formatThreshold(0.20456789F)) ==
          0.20456789F);
+  assert(settings_scene::formatThreshold(0.0000001F) == "0.0000001");
+  for (float value : {0.0F, 1.0F, std::nextafter(1.0F, 0.0F),
+                      std::numeric_limits<float>::min()}) {
+    const auto text = settings_scene::formatThreshold(value);
+    assert(text.find_first_of("eE,") == std::string::npos);
+    assert(player_settings::parseFloat(text) == value);
+  }
 
   const auto key = settings_scene::inputBindingEditorCapabilities(
       input::ControlKind::Key);
