@@ -3,6 +3,7 @@
 #include "i18n/Localization.h"
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
 #include "RAII.h"
+#include "PlatformDocumentHandoff.h"
 #include "utils/DownloadRetryWait.h"
 #include "audio/NativeMusicPlayer.h"
 #include "audio/IOSMusicStream.h"
@@ -3145,7 +3146,8 @@ bool CopyIOSDirectoryFileBounded(
     NSURL *sourceURL, NSString *destinationPath,
     std::uint64_t operationToken, std::uint64_t maxBytes,
     std::uint64_t maxRegularFileBytes,
-    std::uint64_t &totalBytes,
+    std::uint64_t &totalBytes, std::uint64_t completedFiles,
+    const std::shared_ptr<PlatformDirectoryImportProgress> &progress,
     const std::atomic_bool *cancellationRequested, bool &cancelled,
     NSString **errorMessage) {
   auto output = std::make_shared<IOSExclusiveOutputFile>();
@@ -3243,6 +3245,9 @@ bool CopyIOSDirectoryFileBounded(
     }
     totalBytes += read;
     copiedFileBytes += read;
+    if (progress && !IOSDocumentCancellationRequested(cancellationRequested)) {
+      progress->publish(totalBytes, completedFiles);
+    }
   }
   struct stat finalSourceStatus {};
   if (complete &&
@@ -3283,6 +3288,7 @@ bool CopyIOSDirectoryURLBounded(
     std::uint64_t operationToken, std::uint64_t maxBytes,
     std::uint64_t maxFiles, std::uint32_t maxDepth,
     std::uint32_t maxPathBytes, std::uint64_t maxRegularFileBytes,
+    std::shared_ptr<PlatformDirectoryImportProgress> progress,
     const std::atomic_bool *cancellationRequested, bool &cancelled,
     NSString **errorMessage) {
   cancelled = false;
@@ -3304,6 +3310,8 @@ bool CopyIOSDirectoryURLBounded(
   __block NSString *copyError = @"";
   __block std::uint64_t totalBytes = 0;
   __block std::uint64_t entryCount = 0;
+  __block std::uint64_t completedFiles = 0;
+  if (progress) progress->publish(0, 0);
   NSFileCoordinator *coordinator =
       [[NSFileCoordinator alloc] initWithFilePresenter:nil];
   RegisterIOSDocumentCoordinator(operationToken, coordinator);
@@ -3444,12 +3452,16 @@ bool CopyIOSDirectoryURLBounded(
       bool fileCancelled = false;
       if (!CopyIOSDirectoryFileBounded(
               entryURL, destination, operationToken, maxBytes,
-              maxRegularFileBytes, totalBytes, cancellationRequested,
+              maxRegularFileBytes, totalBytes, completedFiles, progress, cancellationRequested,
               fileCancelled, &fileError)) {
         copyCancelled = fileCancelled;
         copyError = fileError ?:
             @"Could not copy a selected folder file.";
         break;
+      }
+      ++completedFiles;
+      if (progress && !IOSDocumentCancellationRequested(cancellationRequested)) {
+        progress->publish(totalBytes, completedFiles);
       }
     }
     copied = !copyCancelled && copyError.length == 0;
@@ -3727,7 +3739,8 @@ std::string ImportIOSDirectory(
     std::uint64_t maxFiles, std::uint32_t maxDepth,
     std::uint32_t maxPathBytes, std::uint64_t maxRegularFileBytes,
     const std::atomic_bool *cancellationRequested,
-    std::string *originalSourceName) {
+    std::string *originalSourceName,
+    std::shared_ptr<PlatformDirectoryImportProgress> progress) {
   @autoreleasepool {
     if (maxBytes == 0 || maxFiles == 0 || maxDepth == 0 ||
         maxPathBytes == 0 || maxRegularFileBytes == 0) {
@@ -3775,8 +3788,8 @@ std::string ImportIOSDirectory(
     bool copyCancelled = false;
     const bool copied = CopyIOSDirectoryURLBounded(
         selectedURL, destination, operationToken, maxBytes, maxFiles,
-        maxDepth, maxPathBytes, maxRegularFileBytes, cancellationRequested,
-        copyCancelled, &copyError);
+        maxDepth, maxPathBytes, maxRegularFileBytes, std::move(progress),
+        cancellationRequested, copyCancelled, &copyError);
     if (accessing) {
       [selectedURL stopAccessingSecurityScopedResource];
     }

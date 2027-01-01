@@ -1412,7 +1412,7 @@ importDirectory(std::uint64_t operationToken,
   const std::string bridgeResult = ImportIOSDirectory(
       operationToken, request.maxBytes, request.maxFiles, request.maxDepth,
       request.maxPathBytes, request.maxRegularFileBytes,
-      &cancellationRequested, &originalSourceName);
+      &cancellationRequested, &originalSourceName, request.progress);
   return detail::ParseBridgeResult(bridgeResult, true, true,
                                    PlatformTemporaryPathKind::Directory,
                                    std::move(originalSourceName));
@@ -1702,6 +1702,11 @@ PlatformDocumentHandoffResult CopyDirectoryForImport(
 
   std::uint64_t copiedBytes = 0;
   std::uint64_t copiedEntries = 0;
+  std::uint64_t copiedFiles = 0;
+  const auto publish = [&] {
+    if (request.progress && !cancelled()) request.progress->publish(copiedBytes, copiedFiles);
+  };
+  publish();
   std::filesystem::recursive_directory_iterator iterator(
       source, std::filesystem::directory_options::none, error);
   const std::filesystem::recursive_directory_iterator end;
@@ -1830,6 +1835,7 @@ PlatformDocumentHandoffResult CopyDirectoryForImport(
         }
         copiedBytes += bytes;
         copiedFileBytes += bytes;
+        publish();
         if (progress) {
           progress(copiedBytes);
         }
@@ -1895,6 +1901,7 @@ PlatformDocumentHandoffResult CopyDirectoryForImport(
         }
         copiedBytes += bytes;
         copiedFileBytes += bytes;
+        publish();
         if (progress) {
           progress(copiedBytes);
         }
@@ -1918,6 +1925,8 @@ PlatformDocumentHandoffResult CopyDirectoryForImport(
                             ? "Unable to finish a private folder copy."
                             : std::move(errorMessage));
       }
+      ++copiedFiles;
+      publish();
     } else {
       return failCopy("The selected folder contains a non-regular entry.");
     }

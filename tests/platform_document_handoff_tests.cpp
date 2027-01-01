@@ -868,10 +868,17 @@ void testDirectoryImportUsesThePickedFolderAsItsPrivateRoot() {
       .maxFiles = 3,
       .maxRegularFileBytes = 1024,
       .maxDepth = 2,
-      .maxPathBytes = 128};
+      .maxPathBytes = 128,
+      .progress = std::make_shared<PlatformDirectoryImportProgress>()};
   const auto imported =
       platform_document_handoff::detail::CopyDirectoryForImport(
-          sourceRoot, request, temporaryRoot);
+          sourceRoot, request, temporaryRoot, nullptr, [&](std::uint64_t bytes) {
+            expect(request.progress->started.load() && request.progress->completedBytes.load() == bytes &&
+                       request.progress->completedFiles.load() < 2,
+                   "shared progress must update before folder staging finishes");
+          });
+  expect(request.progress->completedBytes.load() == 10 && request.progress->completedFiles.load() == 2,
+         "folder staging reports regular files and payload bytes only");
   expect(imported.ok() &&
              imported.temporaryPathKind == PlatformTemporaryPathKind::Directory &&
              imported.originalSourceName == "Sample Skin",
@@ -946,8 +953,9 @@ void testDirectoryImportUsesThePickedFolderAsItsPrivateRoot() {
               cancelled = true;
             }
           });
-  expect(cancelledImport.cancelled(),
-         "directory import observes cancellation during copy before commit");
+  expect(cancelledImport.cancelled() && request.progress->completedBytes.load() > 0 &&
+             request.progress->completedFiles.load() == 0,
+         "cancellation during staging must not publish a completed file");
 
 #if !defined(_WIN32)
   const auto mutableSourceRoot = sourceRoot.parent_path() / "Mutable Skin";

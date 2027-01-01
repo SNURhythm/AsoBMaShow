@@ -1058,6 +1058,57 @@ int main() {
             "directory.URLByResolvingSymlinksInPath", implementation
         )
 
+    def test_ios_folder_staging_reports_payload_progress(self):
+        source = IOS_NATIVES_SOURCE.read_text(encoding="utf-8")
+        methods = "".join(source[source.index(begin):source.index(end)] for begin, end in (
+            ("class IOSExclusiveOutputFile {", "static AsoDocumentHandoffDelegate *gActiveIOSDocumentHandoffDelegate"),
+            ("static std::mutex gIOSDocumentIOMutex", "static void CancelIOSDocumentIO("),
+            ("bool IOSDocumentCancellationRequested(", "std::string IOSPathToUtf8("),
+            ("bool SecureIOSPrivateDirectory(", "bool WaitForIOSDocumentPicker(")))
+        harness = r"""
+#include <Foundation/Foundation.h>
+#include <array>
+#include <cassert>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "PlatformDocumentHandoff.h"
+std::string NSStringToString(NSString *value) { return value.UTF8String; }
+IMPLEMENTATION
+int main(int, char **argv) {
+  @autoreleasepool {
+    auto source = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];
+    auto destination = [NSString stringWithUTF8String:argv[2]];
+    auto progress = std::make_shared<PlatformDirectoryImportProgress>();
+    std::atomic_bool stop{false};
+    bool cancelled = false;
+    NSString *error = nil;
+    auto copy = [&] {
+      return CopyIOSDirectoryURLBounded(source, destination, 1, 200000, 5, 2, 256, 200000,
+                                        progress, &stop, cancelled, &error);
+    };
+    assert(copy() && !cancelled);
+    assert(progress->started && progress->completedBytes == 131073 && progress->completedFiles == 2);
+    stop = true;
+    assert(!copy() && cancelled);
+    assert(progress->completedBytes == 131073 && progress->completedFiles == 2);
+  }
+}
+""".replace("IMPLEMENTATION", methods)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_dir, destination = root / "source", root / "destination"
+            (source_dir / "child").mkdir(parents=True)
+            (source_dir / "child" / "texture").write_bytes(bytes(131073))
+            (source_dir / "empty").touch()
+            destination.mkdir()
+            fixture = root / "progress.mm"
+            fixture.write_text(harness)
+            binary = root / "progress"
+            subprocess.run(["clang++", "-std=c++20", "-fobjc-arc", "-framework", "Foundation",
+                            "-I", str(ROOT / "src"), str(fixture), "-o", str(binary)], check=True)
+            subprocess.run([str(binary), str(source_dir), str(destination)], check=True, timeout=15)
+
     def test_ios_document_import_checks_known_lengths_and_provider_errors(self):
         source = IOS_NATIVES_SOURCE.read_text(encoding="utf-8")
         implementation = source[source.index("NSString *IOSDocumentReadError("):

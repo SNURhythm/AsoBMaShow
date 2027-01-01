@@ -67,6 +67,12 @@ struct PlatformDirectoryImportProgress {
   std::atomic_bool started{false};
   std::atomic_uint64_t completedBytes{0};
   std::atomic_uint64_t completedFiles{0};
+
+  void publish(std::uint64_t bytes, std::uint64_t files) {
+    completedBytes.store(bytes, std::memory_order_relaxed);
+    completedFiles.store(files, std::memory_order_relaxed);
+    started.store(true, std::memory_order_release);
+  }
 };
 
 // Reserved for the platform folder-picker implementation. It is deliberately a
