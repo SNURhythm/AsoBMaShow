@@ -101,19 +101,8 @@ bool BlurPass::drawOutput(float brightness) {
       rendering::window_width <= 0 || rendering::window_height <= 0 ||
       !bgfx::isValid(outputTexture()) || !bgfx::isValid(prog_output_) ||
       !bgfx::isValid(u_tex_color_) || !bgfx::isValid(u_tint_color_)) return false;
-  bgfx::TransientVertexBuffer vertices{};
-  bgfx::TransientIndexBuffer indices{};
-  if (!allocateTransientQuad(vertices, indices, PosTexCoord0Vertex::ms_decl)) return false;
-  auto *quad = reinterpret_cast<PosTexCoord0Vertex *>(vertices.data);
-  const float width = float(rendering::window_width), height = float(rendering::window_height);
-  quad[0] = {0, height, 0, 0, 1};
-  quad[1] = {width, height, 0, 1, 1};
-  quad[2] = {0, 0, 0, 0, 0};
-  quad[3] = {width, 0, 0, 1, 0};
-  const std::uint16_t order[] = {0, 1, 2, 1, 3, 2};
-  std::copy_n(order, 6, reinterpret_cast<std::uint16_t *>(indices.data));
-  bgfx::setVertexBuffer(0, &vertices);
-  bgfx::setIndexBuffer(&indices);
+  if (!bindRenderTargetQuad({0, 0, float(rendering::window_width),
+                             float(rendering::window_height)})) return false;
   bgfx::setTexture(0, u_tex_color_, outputTexture());
   const float value = std::clamp(brightness, 0.0F, 1.0F);
   const float tint[4] = {value, value, value, 1.0F};
@@ -288,7 +277,7 @@ bool BlurPass::blurHorizontal() {
   bgfx::setViewFrameBuffer(blur_view_h_, fb_blur_a_);
   bgfx::setViewRect(blur_view_h_, 0, 0, scene_width_, scene_height_);
 
-  if (!rendering::screenSpaceQuad()) return false;
+  if (!rendering::bindRenderTargetQuad()) return false;
   bgfx::setTexture(0, u_tex_color_, tex_scene_color_);
 
   float texelSize[4];
@@ -309,7 +298,7 @@ bool BlurPass::blurVertical() {
   bgfx::setViewFrameBuffer(blur_view_v_, fb_blur_b_);
   bgfx::setViewRect(blur_view_v_, 0, 0, scene_width_, scene_height_);
 
-  if (!rendering::screenSpaceQuad()) return false;
+  if (!rendering::bindRenderTargetQuad()) return false;
   bgfx::setTexture(0, u_tex_color_, tex_blur_a_);
 
   float texelSize[4];
@@ -331,7 +320,7 @@ bool BlurPass::drawFinal() {
   bgfx::setViewRect(final_view_, rendering::ui_offset_x, rendering::ui_offset_y,
                     rendering::ui_view_width, rendering::ui_view_height);
 
-  if (!rendering::screenSpaceQuad()) return false;
+  if (!rendering::bindRenderTargetQuad()) return false;
   bgfx::setTexture(0, u_tex_color_, outputTexture());
   float tintColor[4] = {1.0f, 1.0f, 1.0f, tint_alpha_};
   bgfx::setUniform(u_tint_color_, tintColor);

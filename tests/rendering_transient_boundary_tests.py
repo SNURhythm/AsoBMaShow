@@ -40,6 +40,8 @@ struct SDL_Surface { int w, h, pitch, format; void *pixels; };
 void SDL_Log(const char *) {}
 namespace bgfx {
 using ViewId = uint16_t;
+struct Caps { bool originBottomLeft = false; } caps;
+const Caps *getCaps() { return &caps; }
 struct TextureHandle { uint16_t idx; };
 struct Memory { uint8_t *data; };
 enum class TextureFormat { BGRA8 };
@@ -167,6 +169,31 @@ int main(int argc, char **argv) {
     };
     require(rendering::screenSpaceQuad(), "clip-space quad failed");
     check(-1, 1, 1, -1, 0, 0, 1, 1);
+    for (const bool bottomLeft : {false, true}) {
+      bgfx::caps.originBottomLeft = bottomLeft;
+      const float top = bottomLeft ? 1.0f : 0.0f;
+      const float bottom = 1.0f - top;
+      for (const int blurPasses : {0, 2}) {
+        // A framebuffer stores rows by texture V, while an uploaded image
+        // always starts with its top row. Exercise every sampling boundary.
+        constexpr uint32_t red = 0xff0000, blue = 0x0000ff;
+        std::array<uint32_t, 2> rows{red, blue};
+        for (int pass = 0; pass <= blurPasses; ++pass) {
+          if (bottomLeft) std::swap(rows[0], rows[1]);
+          if (pass < blurPasses) {
+            require(rendering::bindRenderTargetQuad(), "blur pass failed");
+            check(-1, 1, 1, -1, 0, top, 1, bottom);
+          } else {
+            require(rendering::bindRenderTargetQuad({0, 0, 100, 50}), "final output failed");
+            check(0, 0, 100, 50, 0, top, 1, bottom);
+          }
+          rendering::PosTexCoord0Vertex quad[4];
+          std::memcpy(quad, bgfx::vb.data(), sizeof(quad));
+          rows = {rows.at(size_t(quad[2].v)), rows.at(size_t(quad[0].v))};
+          require(rows[0] == red && rows[1] == blue, "render target was inverted");
+        }
+      }
+    }
     require(rendering::renderTextureRegion({1}, 0, 25, 0, 50, 25), "texture region failed");
     check(25, 0, 75, 25, 0.25f, 0, 0.75f, 0.5f);
     require(rendering::bindTexturedQuad({5, 10, 95, 40}), "letterboxed media failed");

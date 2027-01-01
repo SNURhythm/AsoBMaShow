@@ -255,4 +255,11 @@ inline bool bindTexturedQuad(QuadBounds bounds,
 inline bool screenSpaceQuad() {
   return bindTexturedQuad({-1.0f, 1.0f, 1.0f, -1.0f});
 }
+
+// Uploaded images still start at v=0. Only render targets inherit the
+// backend's framebuffer origin, including the intermediate blur passes.
+inline bool bindRenderTargetQuad(QuadBounds bounds = {-1.0f, 1.0f, 1.0f, -1.0f}) {
+  const float top = bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f;
+  return bindTexturedQuad(bounds, {0.0f, top, 1.0f, 1.0f - top});
+}
 } // namespace rendering
