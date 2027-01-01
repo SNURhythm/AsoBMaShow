@@ -2,15 +2,15 @@
 
 #include <cassert>
 #include <chrono>
+#include <optional>
 #include <utility>
 
 namespace archive_file {
 
 struct IndexBuildCoordinator::BuildState {
-  enum class Status { Building, Succeeded, Failed };
   explicit BuildState(std::string archiveKey) : key(std::move(archiveKey)) {}
   const std::string key;
-  Status status = Status::Building;
+  std::optional<WaitOutcome> outcome;
 };
 
 IndexBuildCoordinator::Lease::Lease(IndexBuildCoordinator &owner,
@@ -37,7 +37,14 @@ IndexBuildCoordinator::Lease::operator=(Lease &&other) noexcept {
 
 void IndexBuildCoordinator::Lease::complete(bool success) {
   if (builder_) {
-    owner_->complete(state_, success);
+    owner_->complete(state_, success ? WaitOutcome::Succeeded : WaitOutcome::Failed);
+    builder_ = false;
+  }
+}
+
+void IndexBuildCoordinator::Lease::retry() {
+  if (builder_) {
+    owner_->complete(state_, WaitOutcome::Retry);
     builder_ = false;
   }
 }
@@ -48,7 +55,7 @@ IndexBuildCoordinator::Lease::wait(const Checkpoint &checkpoint) {
   std::unique_lock lock(owner_->mutex_);
   do {
     owner_->changed_.wait_for(lock, std::chrono::milliseconds(20), [&] {
-      return state_->status != BuildState::Status::Building;
+      return state_->outcome.has_value();
     });
     lock.unlock();
     const bool keepGoing = !checkpoint || checkpoint();
@@ -56,9 +63,8 @@ IndexBuildCoordinator::Lease::wait(const Checkpoint &checkpoint) {
     if (!keepGoing) {
       return WaitOutcome::Cancelled;
     }
-  } while (state_->status == BuildState::Status::Building);
-  return state_->status == BuildState::Status::Succeeded
-             ? WaitOutcome::Succeeded : WaitOutcome::Failed;
+  } while (!state_->outcome);
+  return *state_->outcome;
 }
 
 IndexBuildCoordinator::Lease
@@ -74,11 +80,10 @@ IndexBuildCoordinator::acquire(const std::string &key) {
 }
 
 void IndexBuildCoordinator::complete(const std::shared_ptr<BuildState> &state,
-                                      bool success) {
+                                      WaitOutcome outcome) {
   {
     std::lock_guard lock(mutex_);
-    state->status = success ? BuildState::Status::Succeeded
-                            : BuildState::Status::Failed;
+    state->outcome = outcome;
     const auto found = active_.find(state->key);
     if (found != active_.end() && found->second == state) {
       active_.erase(found);

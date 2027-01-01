@@ -2477,6 +2477,59 @@ void testForgedManifestCannotCertifyFullUnzip(const std::string &mode) {
   archive_file::clearArchiveIndexCacheForTesting();
 }
 
+void testSharedIndexRestoreAndBuilderCancellation() {
+  for (const bool disk : {false, true}) for (const bool cancel : {false, true}) {
+    TempDirectory temporary;
+    const auto path = temporary.path() / "shared-index.zip";
+    const auto cache = temporary.path() / "cache";
+    std::vector<std::string> paths;
+    for (int i = 0; i < 700; ++i) paths.push_back(std::to_string(i) + ".bms");
+    writeStoredZip(path, paths);
+    archive_file::setArchiveIndexCacheDirectory(cache);
+    if (disk) {
+      assert(archive_file::indexedEntries(path));
+      archive_file::clearArchiveIndexCacheForTesting();
+      archive_file::setArchiveIndexCacheDirectory(cache);
+    }
+    archive_file::resetSingleFlightWaiterCountForTesting();
+    std::promise<void> paused, resume;
+    auto release = resume.get_future();
+    std::string error;
+    auto owner = std::async(std::launch::async, [&] {
+      int checkpoints = 0;
+      return archive_file::indexedEntries(path, &error, [&] {
+        if (++checkpoints != 2) return true;
+        paused.set_value();
+        assert(release.wait_for(10s) == std::future_status::ready);
+        return !cancel;
+      });
+    });
+    assert(paused.get_future().wait_for(5s) == std::future_status::ready);
+    auto read = [&] { return archive_file::indexedEntries(path); };
+    auto first = std::async(std::launch::async, read);
+    auto second = std::async(std::launch::async, read);
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (archive_file::singleFlightWaiterCountForTesting() < 2 && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(1ms);
+    assert(archive_file::singleFlightWaiterCountForTesting() == 2);
+    std::string cancelled;
+    assert(!archive_file::indexedEntries(path, &cancelled, [] { return false; }));
+    assert(cancelled == "Operation cancelled");
+    resume.set_value();
+    const auto result = owner.get();
+    const auto shared = first.get();
+    assert(shared && shared->size() == paths.size() && second.get() == shared);
+    if (cancel) assert(!result && error == "Operation cancelled");
+    else assert(result == shared);
+    const auto lines = archive_file::debugLogLines();
+    const auto restored = std::count_if(lines.begin(), lines.end(), [&](const auto &line) {
+      return line.find("Loaded archive index from disk cache: " + path.string()) != std::string::npos;
+    });
+    assert(restored == (disk ? 1 : 0));
+    archive_file::clearArchiveIndexCacheForTesting();
+  }
+}
+
 void testLiveManifestPromotionCoalescesAndCancelsWaiters() {
   TempDirectory temporary;
   const auto path = temporary.path() / "promotion.zip";
@@ -4870,6 +4923,7 @@ int main(int argc, char **argv) {
   testFullUnzipIncompleteMarkerRecordsOwnership();
   for (const auto *mode : {"disk", "memory", "reuse"}) testForgedEncryptionFlagCannotCertifyFullUnzip(mode);
   for (const auto *mode : {"omission", "rename", "limit"}) testForgedManifestCannotCertifyFullUnzip(mode);
+  testSharedIndexRestoreAndBuilderCancellation();
   testLiveManifestPromotionCoalescesAndCancelsWaiters();
   testBoundedZipReaderReusesDirectory();
   testZipProbeInputBudget();

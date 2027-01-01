@@ -125,6 +125,20 @@ void testWaiterExceptionDoesNotPoisonCoordination() {
   assert(coordinator.acquire("archive").isBuilder());
 }
 
+void testCancelledBuilderAllowsWaitersToRetry() {
+  Coordinator coordinator;
+  auto owner = coordinator.acquire("archive");
+  auto waiter = coordinator.acquire("archive");
+  owner.retry();
+  auto next = coordinator.acquire("archive");
+  assert(next.isBuilder() && waiter.wait({}) == Outcome::Retry);
+  owner.complete(false);
+  auto following = coordinator.acquire("archive");
+  assert(!following.isBuilder());
+  next.complete(true);
+  assert(following.wait({}) == Outcome::Succeeded);
+}
+
 void testMismatchedResultRetryRechecksBuilderAdmission() {
   Coordinator coordinator;
   auto firstBuild = coordinator.acquire("archive");
@@ -170,6 +184,7 @@ int main() {
   testCheckpointRunsWithoutCoordinatorLockAndCanCancelAfterCompletion();
   testBuilderExceptionWakesEveryCurrentWaiterWithFailure();
   testWaiterExceptionDoesNotPoisonCoordination();
+  testCancelledBuilderAllowsWaitersToRetry();
   testMismatchedResultRetryRechecksBuilderAdmission();
   testMovingAndCompletingLeasesCannotFinishAnotherBuild();
 }

@@ -3987,9 +3987,10 @@ bool readCachedIndexRecords(
   if (!file.good() || index.sourceIdentity != sourceIdentity || encrypted > 1) return false;
   index.hasEncryptedEntries = encrypted != 0;
   file.seekg(entriesStart);
+  if (!pauseIfNeeded(pauseCallback)) return false;
   if (!visitor) index.entries.reserve(static_cast<std::size_t>(entryCount));
   for (std::uint64_t i = 0; i < entryCount; ++i) {
-    if ((i % 256) == 0 && !pauseIfNeeded(pauseCallback)) return false;
+    if (i && (i % 256) == 0 && !pauseIfNeeded(pauseCallback)) return false;
     const auto pathLength = readU64();
     const auto position = file.tellg();
     if (!file.good() || position < 0 || pathLength > 1024 * 1024 ||
@@ -4021,9 +4022,10 @@ bool readCachedIndexRecords(
 std::shared_ptr<CachedIndex> readCachedIndexFromDisk(
     const std::string &key, std::uintmax_t size,
     std::filesystem::file_time_type mtime, const std::string &sourceIdentity,
-    std::uint64_t maximumEntries) {
+    std::uint64_t maximumEntries, const PauseCallback &pauseCallback) {
   auto index = std::make_shared<CachedIndex>();
-  if (!readCachedIndexRecords(key, size, mtime, sourceIdentity, maximumEntries, *index)) return nullptr;
+  if (!readCachedIndexRecords(key, size, mtime, sourceIdentity, maximumEntries, *index, {}, pauseCallback))
+    return nullptr;
   return index;
 }
 
@@ -4091,26 +4093,6 @@ cachedIndexForArchive(const std::filesystem::path &archivePath,
     hadCachedIndex = it != gIndexCache.end() && it->second != nullptr;
   }
 
-  // Try to restore a previously persisted index from disk (cold start) before
-  // rebuilding. Validate the source identity as well as size and mtime.
-  if (!hadCachedIndex && !requireLiveSource) {
-    auto diskIndex = readCachedIndexFromDisk(key, size, mtime, sourceIdentity, maximumEntries);
-    if (diskIndex != nullptr) {
-      accountIndexMetadata(*diskIndex);
-      appendDebugLogLineImpl("Loaded archive index from disk cache: " +
-                             pathForLog(archivePath) + " entries=" +
-                             std::to_string(diskIndex->entries.size()));
-      std::lock_guard<std::mutex> cacheLock(gIndexMutex);
-      const auto current = gIndexCache.find(key);
-      if (current != gIndexCache.end() && usableIndex(current->second)) {
-        return boundedIndex(current->second);
-      }
-      gIndexCache[key] = diskIndex;
-      trimIndexCacheLocked();
-      return boundedIndex(diskIndex);
-    }
-  }
-
   // A lease either owns the build or waits for the exact generation it joined.
   // Cache freshness and retry decisions remain here, outside coordination locks.
   auto buildScope = gIndexBuilds.acquire(key);
@@ -4160,6 +4142,37 @@ cachedIndexForArchive(const std::filesystem::path &archivePath,
     return boundedIndex(completedIndex);
   }
 
+  const PauseCallback checkpoint = [&] {
+    if (!buildScope.isBuilder()) return false;
+    if (pauseIfNeeded(pauseCallback, errorMessage)) return true;
+    buildScope.retry();
+    return false;
+  };
+
+  // The same generation owns both cold restoration and any necessary rebuild.
+  // A stopped read leaves the on-disk index untouched for the next caller.
+  if (!hadCachedIndex && !requireLiveSource) {
+    auto diskIndex = readCachedIndexFromDisk(key, size, mtime, sourceIdentity, maximumEntries, checkpoint);
+    if (!buildScope.isBuilder()) return nullptr;
+    if (diskIndex) {
+      if (archive_source_identity::KeyForPath(archivePath) != sourceIdentity) {
+        if (errorMessage) *errorMessage = "Archive changed while restoring its index.";
+        return nullptr;
+      }
+      accountIndexMetadata(*diskIndex);
+      appendDebugLogLineImpl("Loaded archive index from disk cache: " +
+                             pathForLog(archivePath) + " entries=" +
+                             std::to_string(diskIndex->entries.size()));
+      {
+        std::lock_guard cacheLock(gIndexMutex);
+        gIndexCache[key] = diskIndex;
+        trimIndexCacheLocked();
+      }
+      buildScope.complete(true);
+      return boundedIndex(diskIndex);
+    }
+  }
+
 #if ASOBMSHOW_ARCHIVEFILE_HAS_MINIZ || ASOBMSHOW_ARCHIVEFILE_HAS_SEVENZIP || \
     ASOBMSHOW_ARCHIVEFILE_HAS_LIBARCHIVE
   appendDebugLogLineImpl((hadCachedIndex ? "Rebuilding archive index: "
@@ -4171,15 +4184,12 @@ cachedIndexForArchive(const std::filesystem::path &archivePath,
   loaded->mtime = mtime;
   loaded->sourceIdentity = sourceIdentity;
   bool loadedEntries = false;
-   if (!pauseIfNeeded(pauseCallback, errorMessage)) {
-     buildScope.complete(false);
-     return nullptr;
-  }
+  if (!pauseIfNeeded(checkpoint, errorMessage)) return nullptr;
 #if ASOBMSHOW_ARCHIVEFILE_HAS_MINIZ
   std::string zipError;
   if (hasZipArchiveExtension(archivePath) &&
       listZipEntries(archivePath, loaded->entries, &zipError,
-                     pauseCallback, maximumEntries, &loaded->hasEncryptedEntries)) {
+                     checkpoint, maximumEntries, &loaded->hasEncryptedEntries)) {
     loaded->backend = ArchiveIndexBackend::MinizZip;
     loadedEntries = true;
   } else if (hasZipArchiveExtension(archivePath) && !zipError.empty()) {
@@ -4201,7 +4211,7 @@ cachedIndexForArchive(const std::filesystem::path &archivePath,
       std::vector<Entry> unarrEntries;
       bool containsSolidEntries = false;
       if (listUnarrRarEntries(archivePath, unarrEntries, containsSolidEntries,
-                              &unarrError, pauseCallback, maximumEntries)) {
+                              &unarrError, checkpoint, maximumEntries)) {
         if (!containsSolidEntries) {
           loaded->entries = std::move(unarrEntries);
           loaded->backend = ArchiveIndexBackend::UnarrRar;
@@ -4236,7 +4246,7 @@ cachedIndexForArchive(const std::filesystem::path &archivePath,
   if (!loadedEntries && hasSevenZipArchiveExtension(archivePath) &&
       listSevenZipEntries(archivePath, loaded->entries,
                           loaded->sevenZipFormat, &sevenZipError,
-                          pauseCallback, maximumEntries, &loaded->hasEncryptedEntries)) {
+                          checkpoint, maximumEntries, &loaded->hasEncryptedEntries)) {
     loaded->backend = ArchiveIndexBackend::SevenZip;
     loadedEntries = true;
   } else if (!loadedEntries && hasSevenZipArchiveExtension(archivePath) &&
@@ -4256,7 +4266,7 @@ cachedIndexForArchive(const std::filesystem::path &archivePath,
   bool seekableTar = false;
   if (!loadedEntries &&
       listEntriesUncached(archivePath, loaded->entries, &libarchiveError,
-                          pauseCallback, maximumEntries, &loaded->hasEncryptedEntries, &seekableTar)) {
+                          checkpoint, maximumEntries, &loaded->hasEncryptedEntries, &seekableTar)) {
     loaded->backend = seekableTar && !sourceIdentity.empty() ? ArchiveIndexBackend::Tar : ArchiveIndexBackend::LibArchive;
     loadedEntries = true;
   } else if (!loadedEntries && !libarchiveError.empty()) {
@@ -4267,6 +4277,7 @@ cachedIndexForArchive(const std::filesystem::path &archivePath,
     }
   }
 #endif
+  if (!buildScope.isBuilder()) return nullptr;
   if (!loadedEntries) {
     appendDebugLogLineImpl("Archive indexing failed: " +
                            pathForLog(archivePath));

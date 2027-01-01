@@ -17,7 +17,7 @@ class IndexBuildCoordinator final {
   struct BuildState;
 
 public:
-  enum class WaitOutcome { Succeeded, Failed, Cancelled };
+  enum class WaitOutcome { Succeeded, Failed, Retry, Cancelled };
   using Checkpoint = std::function<bool()>;
 
   class Lease final {
@@ -32,6 +32,8 @@ public:
     // Builders must publish cache data before completion. Abandoning an owned
     // build (including unwinding) completes it with failure and wakes waiters.
     void complete(bool success);
+    // Relinquish a cancelled builder's lease without failing unrelated waiters.
+    void retry();
     // Waiter-only. Polls every 20 ms; checkpoints run outside the coordinator
     // lock, including once after wakeup even if the build is already complete.
     // Returning false cancels this waiter only; callback exceptions propagate.
@@ -52,7 +54,7 @@ public:
   Lease acquire(const std::string &key);
 
 private:
-  void complete(const std::shared_ptr<BuildState> &state, bool success);
+  void complete(const std::shared_ptr<BuildState> &state, WaitOutcome outcome);
 
   std::mutex mutex_;
   std::condition_variable changed_;
