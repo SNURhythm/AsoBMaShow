@@ -73,6 +73,7 @@ struct View {
   int getHeight() const { return height; }
   bool getVisible() const { return visible; }
   void setVisible(bool value) { visible = value; }
+  void applyYogaLayout() {}
 };
 struct ScissorScope { ScissorScope(RenderContext &, int, int, int, int) {} };
 namespace app_theme { int textMuted() { return 0; } }
@@ -206,8 +207,14 @@ private:
 };
 struct SettingsScene {
   std::unique_ptr<PreviewInput> previewInputHandler = std::make_unique<PreviewInput>();
-  // No preview renderer or lane-cover handle exists in this fixture, matching
-  // the production handler's early return before forwarding to lane input.
+  struct Preview {
+    int revision = 0;
+    void refreshGeometry() { ++revision; }
+  };
+  std::unique_ptr<Preview> previewPresentation = std::make_unique<Preview>();
+  int inputRevision = 0;
+  void syncPreviewInputLayout() { inputRevision = previewPresentation->revision; }
+  // No lane-cover handle intercepts input in this fixture.
   bool handlePreviewLaneCoverEvent(SDL_Event &, bool capturedOnly = false) { return false; }
   void forwardPreviewInputEvent(SDL_Event &);
 };
@@ -215,7 +222,12 @@ enum class PresentationUiControlKind { Slider, LaneCover };
 struct PresentationUiHit { PresentationUiControlKind kind = PresentationUiControlKind::Slider; };
 struct ResultSession {
   int downs = 0, moves = 0;
-  bool queuePointerDown(UiLogicalPoint, long long, PresentationUiHit *) { ++downs; return true; }
+  long long lastDownMicros = 0;
+  bool queuePointerDown(UiLogicalPoint, long long time, PresentationUiHit *) {
+    lastDownMicros = time;
+    ++downs;
+    return true;
+  }
   bool queuePointerMove(PresentationUiHit, UiLogicalPoint, long long) { ++moves; return true; }
   void setPointerPosition(UiLogicalPoint) {}
 };
@@ -228,6 +240,19 @@ struct ResultScene {
   std::optional<long long> resultSkinFadeoutStartedMillis;
   std::optional<UiLogicalPoint> resultSkinPointerUiPosition;
   View *courseDetailsModalRoot = nullptr, *viewportLayout = nullptr;
+  View *courseExitConfirmation = nullptr, *rankingOverlayPortal = nullptr;
+  struct Rankings : View {
+    bool isOpen() const { return getVisible(); }
+    void close() { setVisible(false); }
+  };
+  Rankings *rankingsModal = nullptr;
+  std::optional<long long> resultModalOpenedMicros_;
+  long long resultPausedMicros_ = 0;
+  bool resultModalOpen() const;
+  void beginResultModal();
+  void hideCourseExitConfirmation();
+  bool routeResultModalEvent(SDL_Event &);
+  long long resultTimerMicros();
   int actions = 0;
   void consumeResultSkinBuiltinEvents() { ++actions; }
   bool handleKomboProgressEvent(SDL_Event &) { return false; }
@@ -363,6 +388,8 @@ void testPreview() {
   auto fresh = finger(SDL_EVENT_FINGER_DOWN, 99);
   scene.forwardPreviewInputEvent(fresh);
   expect(scene.previewInputHandler->held.contains(99), "preview accepts fresh gesture");
+  expect(scene.previewPresentation->revision == 2 && scene.inputRevision == 2,
+         "preview refreshes and syncs geometry once per new touch, never on cancellation");
 }
 void testResult() {
   struct Overlay : View { bool handleEvents(SDL_Event &) override { return false; } } overlay;
@@ -381,6 +408,27 @@ void testResult() {
   scene.handleEvents(fresh);
   expect(scene.resultSkinTouchCaptures.size() == 1 && scene.resultSkinTouchCaptures.contains(99),
          "result fresh gesture has no stale capture");
+
+  View confirmation;
+  scene.viewportLayout = &overlay;
+  scene.courseExitConfirmation = &confirmation;
+  fixtureMicros = 1'000;
+  scene.resultSkinStartedMicros = 950;
+  scene.beginResultModal();
+  fixtureMicros += 1'000'000;
+  scene.handleEvents(fresh);
+  expect(scene.resultSkinTouchCaptures.empty() && scene.resultSkinSession->downs == 2,
+         "opening a result modal cancels capture and blocks new skin presses");
+  SDL_Event escape{};
+  escape.type = SDL_EVENT_KEY_DOWN;
+  escape.key.key = SDLK_ESCAPE;
+  scene.handleEvents(escape);
+  scene.viewportLayout = nullptr;
+  fixtureMicros += 15;
+  scene.handleEvents(fresh);
+  expect(!confirmation.getVisible() && scene.resultSkinTouchCaptures.contains(99) &&
+             scene.resultSkinSession->lastDownMicros == 65,
+         "a new skin gesture after dismissing a modal uses the unpaused clock");
 }
 void testRanking() {
   struct Table : View {

@@ -21,6 +21,11 @@ for path, signatures in (
         "void GamePlayScene::updateCoursePauseHoldProgress(",)),
     ("src/scene/SettingsScenePreview.cpp", ("void SettingsScene::forwardPreviewInputEvent(",)),
     ("src/scene/ResultScene.cpp", (
+        "bool ResultScene::resultModalOpen() const",
+        "void ResultScene::beginResultModal()",
+        "void ResultScene::hideCourseExitConfirmation()",
+        "bool ResultScene::routeResultModalEvent(",
+        "long long ResultScene::resultTimerMicros()",
         "bool ResultScene::queueResultSkinPointerEvent(",
         "EventHandleResult ResultScene::handleEvents(",)),
 ):
