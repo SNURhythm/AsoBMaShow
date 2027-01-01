@@ -115,6 +115,10 @@ public:
     }
     const int rc = sqlite3_step(statement_);
     if (rc == SQLITE_DONE) return {};
+    // A missing duration is local to this stage. Keep looking up the rest
+    // of the course and invalidate the history when chart metadata changes.
+    if (rc == SQLITE_ROW && sqlite3_column_type(statement_, 0) == SQLITE_NULL)
+      return {};
     if (rc != SQLITE_ROW || sqlite3_column_type(statement_, 0) != SQLITE_INTEGER) {
       cacheable = false;
       return {};
