@@ -549,6 +549,23 @@ void testRecoveryWaitsForProducerBatchAndOwnerAcknowledgement() {
   require(queue.push(key), "completed recovery did not reopen input");
 }
 
+void testLiveNativeEditorClosesWithItsLastSnapshot() {
+  platform::GenerationMailbox<std::string> mailbox;
+  const auto owner = mailbox.open();
+  mailbox.post(owner, "가");
+  auto current = mailbox.take(owner).back(); // Per-frame owner poll.
+  mailbox.post(owner, "가나");
+  mailbox.post(owner, "가나다"); // UIKit final state on an outside press.
+  if (auto final = mailbox.finish(owner)) current = *final;
+  require(current == "가나다" && !mailbox.finish(owner),
+          "an outside action did not see the final native snapshot exactly once");
+  mailbox.post(owner, "late");
+  const auto replacement = mailbox.open();
+  mailbox.post(replacement, "new owner");
+  require(!mailbox.finish(owner) && mailbox.finish(replacement) == "new owner",
+          "a stale editor took the replacement snapshot");
+}
+
 void testStaleNativeOwnerCannotReceiveOrInvalidateReplacement() {
   platform::GenerationMailbox<std::string> mailbox;
   const auto old = mailbox.open();
@@ -606,6 +623,7 @@ int main() {
   testRealFocusLossRemainsDeliverableDuringRecovery();
   testExportStartDiscardsBufferedInputAndRetainsSystemState();
   testRecoveryWaitsForProducerBatchAndOwnerAcknowledgement();
+  testLiveNativeEditorClosesWithItsLastSnapshot();
   testStaleNativeOwnerCannotReceiveOrInvalidateReplacement();
   testProducerCompletesWhileConsumerIsStalled();
   std::cout << "application event handoff tests passed\n";

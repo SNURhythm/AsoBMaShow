@@ -80,6 +80,7 @@ private:
   int compositionWidth = 0;
   int compositionHeight = 0;
   bool isSelected = false;
+  bool finishing_ = false;
   bool isDraggingSelection = false;
   SDL_FingerID activeTouchId = -1;
   SDL_FingerID pendingFocusTouchId = -1;
@@ -122,13 +123,12 @@ private:
   size_t compositionDisplayStart() const;
   size_t compositionDisplayEnd() const;
   size_t compositionCursorDisplayPos() const;
-  void refreshDisplay(bool notifyTextChanged, bool notifySubmit = false);
+  void refreshDisplay(bool notifyTextChanged);
   void updateCompositionGeometry(const std::string &display);
   void renderSelection(RenderContext &context, bgfx::ProgramHandle program);
   SDL_Rect nativeRectFromUiRect(int x, int y, int width, int height) const;
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
   void showNativeTextEditor();
-  void hideNativeTextEditor(bool notifyFinished = false);
   bool syncNativeTextEditorState(const IOSNativeTextEditorState &state,
                                  bool &selectionChanged);
   void syncNativeTextEditorSelection();
@@ -142,7 +142,7 @@ private:
   void registerPointerDownListener();
   void unregisterPointerDownListener();
   void handlePointerDownOutside(const SDL_Event &event);
-  void finishEditing();
+  void finishEditing(bool submit = false);
   void notifyEditingFinished();
   void syncTextInputRect(int cursorX, int cursorY);
   void syncClearButton();

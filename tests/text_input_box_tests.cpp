@@ -246,6 +246,67 @@ void testLayoutDraftRestoresCursorAndSelectionWithoutCommitting() {
   expect(commits == 1, "only an explicit editing finish submits the new text");
 }
 
+void testSingleCompletionAndActiveImeArea() {
+  TextInputBox input(app_theme::font, 18);
+  input.setSize(300, 48);
+  input.setEditingText("123");
+  int submits = 0, finishes = 0;
+  input.onSubmit([&](const std::string &value) {
+    expect(value == "123", "submission sees the committed draft");
+    ++submits;
+    input.endEditing(); // A listener can also request a blur.
+  });
+  input.onEditingFinished([&](const std::string &) { ++finishes; });
+  for (const auto key : {SDLK_RETURN, SDLK_KP_ENTER}) {
+    input.beginEditing();
+    SDL_Event enter{};
+    enter.type = SDL_EVENT_KEY_DOWN;
+    enter.key.key = key;
+    enter.key.repeat = true;
+    input.handleEvents(enter);
+    expect(input.getSelected(), "a held Enter cannot submit a newly focused field");
+    enter.key.repeat = false;
+    input.handleEvents(enter);
+    expect(!input.getSelected(), "keyboard confirmation ends editing");
+    enter.key.repeat = true;
+    input.handleEvents(enter);
+    input.endEditing();
+  }
+  input.beginEditing();
+  input.navigate(NavigationAction::Confirm, 1);
+  input.endEditing();
+  expect(submits == 3 && finishes == 3, "each keyboard or controller confirmation finishes once");
+
+  input.beginEditing();
+  SDL_Event edit{};
+  edit.type = SDL_EVENT_TEXT_EDITING;
+  edit.edit.text = "한";
+  edit.edit.start = 1;
+  input.handleEvents(edit);
+  expect(input.hasComposition(), "the active editor has a preedit");
+  const auto activeRect = nativeInputRect;
+  TextInputBox inactive(app_theme::font, 18);
+  inactive.setPosition(350, 140, YGPositionTypeAbsolute);
+  inactive.setSize(200, 52);
+  inactive.setEditingText("あ");
+  inactive.applyYogaLayout();
+  expect(nativeInputRect.x == activeRect.x && nativeInputRect.y == activeRect.y &&
+             nativeInputRect.w == activeRect.w && nativeInputRect.h == activeRect.h,
+         "layout and text of an inactive field cannot replace the active IME rectangle");
+  SDL_Event cancel{};
+  cancel.type = SDL_EVENT_KEY_DOWN;
+  cancel.key.key = SDLK_ESCAPE;
+  input.handleEvents(cancel);
+  expect(!input.hasComposition() && input.getSelected() && input.getText() == "123",
+         "Escape cancels only the pending preedit");
+  input.endEditing();
+  expect(submits == 3 && finishes == 4, "ordinary blur never submits");
+  inactive.beginEditing();
+  expect(nativeInputRect.x != activeRect.x || nativeInputRect.y != activeRect.y,
+         "the next selected field installs its own native rectangle immediately");
+  inactive.endEditing();
+}
+
 void testCutDeletesOnlyAfterClipboardSuccess() {
   TextInputBox input(app_theme::font, 18);
   input.setSize(300, 48);
@@ -1855,6 +1916,7 @@ int main() {
   testLayoutDraftRestoresCursorAndSelectionWithoutCommitting();
   testEditingGraphemesAndWordBoundaries();
   testCutDeletesOnlyAfterClipboardSuccess();
+  testSingleCompletionAndActiveImeArea();
   testHoverCursorAcrossFieldsAndOverlays();
   testBorrowedSdl3TextIsCopied();
   testClearButtonVisibilityAndCallback();

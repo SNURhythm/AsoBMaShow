@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,17 @@ public:
     if (generation != active_) return;
     active_ = 0;
     messages_.clear();
+  }
+  // A live editor closing between frame polls only needs its most recent
+  // complete snapshot. Detach it atomically before any owner callback runs.
+  std::optional<T> finish(std::uint64_t generation) {
+    const std::lock_guard lock(mutex_);
+    if (generation == 0 || generation != active_) return std::nullopt;
+    active_ = 0;
+    std::optional<T> last;
+    if (!messages_.empty()) last.emplace(std::move(messages_.back()));
+    messages_.clear();
+    return last;
   }
   void post(std::uint64_t generation, T message) {
     const std::lock_guard lock(mutex_);

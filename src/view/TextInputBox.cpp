@@ -137,7 +137,7 @@ TextInputBox::TextInputBox(const std::string &fontPath, int fontSize)
 
 TextInputBox::~TextInputBox() {
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  hideNativeTextEditor(false);
+  HideIOSNativeTextEditor(this, false);
 #endif
   unregisterPointerDownListener();
   if (isSelected) {
@@ -167,8 +167,8 @@ void TextInputBox::restoreEditingDraft(const EditingDraft &draft) {
 void TextInputBox::beginEditing() {
   if (isSelected) return;
   applyYogaLayout();
-  refreshDisplay(false);
   onSelected();
+  refreshDisplay(false);
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
   showNativeTextEditor();
 #else
@@ -181,16 +181,7 @@ void TextInputBox::endEditing() { finishEditing(); }
 bool TextInputBox::navigate(NavigationAction action, int) {
   if (hasComposition()) return false;
   if (isSelected && (action == NavigationAction::Back || action == NavigationAction::Confirm)) {
-    if (action == NavigationAction::Confirm) {
-      EventDispatchLifetime lifetime(*this);
-      const auto text = displayedText();
-      const auto callbacks = onSubmitCallbacks;
-      for (const auto &submit : callbacks) {
-        submit(text);
-        if (!lifetime.alive()) return true;
-      }
-    }
-    endEditing();
+    finishEditing(action == NavigationAction::Confirm);
     return true;
   }
   if (action != NavigationAction::Confirm) return false;
@@ -221,6 +212,7 @@ bool TextInputBox::isClearButtonVisible() const noexcept {
 }
 
 void TextInputBox::syncTextInputRect(int cursorX, int cursorY) {
+  if (!isSelected) return;
   const int lineHeight = std::max(1, rect.h > 0 ? rect.h : textLineHeight());
   const int lineWidth = std::max(1, rect.w);
   viewRect = nativeRectFromUiRect(cursorX, cursorY, lineWidth, lineHeight);
@@ -307,9 +299,9 @@ bool TextInputBox::handleEventsImpl(SDL_Event &event) {
   }
 #endif
 
+  EventDispatchLifetime lifetime(*this);
   bool displayChanged = false;
   bool textChanged = false;
-  bool isSubmit = false;
   switch (event.type) {
   case SDL_EVENT_TEXT_INPUT:
     if (!isSelected) {
@@ -415,7 +407,8 @@ bool TextInputBox::handleEventsImpl(SDL_Event &event) {
       setCursor(editingText.size(), shiftHeld);
       displayChanged = true;
     } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-      isSubmit = true;
+      if (!event.key.repeat) finishEditing(true);
+      return false;
     }
 
     break;
@@ -594,8 +587,10 @@ bool TextInputBox::handleEventsImpl(SDL_Event &event) {
     break;
   }
   }
-  if (displayChanged || textChanged || isSubmit) {
-    refreshDisplay(textChanged, isSubmit);
+  if (!lifetime.alive()) return false;
+  if (displayChanged || textChanged) {
+    refreshDisplay(textChanged);
+    if (!lifetime.alive()) return false;
   }
 
   if (isSelected &&
@@ -857,29 +852,24 @@ size_t TextInputBox::compositionCursorDisplayPos() const {
          utf8CharacterOffsetToByteOffset(composition, compositionCursor);
 }
 
-void TextInputBox::refreshDisplay(bool notifyTextChanged, bool notifySubmit) {
+void TextInputBox::refreshDisplay(bool notifyTextChanged) {
   const std::string display = displayedText();
   TextView::setText(display);
   syncClearButton();
   updateCompositionGeometry(display);
-
-  if (notifyTextChanged) {
-    for (auto &callback : onTextChangedCallbacks) {
-      callback(display);
-    }
-  }
-  if (notifySubmit) {
-    for (auto &callback : onSubmitCallbacks) {
-      callback(display);
-    }
-    notifyEditingFinished();
-  }
 
   int cursorX = 0;
   int cursorY = 0;
   cursorToPos(composition.empty() ? cursorPos : compositionCursorDisplayPos(),
               display, cursorX, cursorY);
   syncTextInputRect(cursorX, cursorY);
+  if (!notifyTextChanged) return;
+  EventDispatchLifetime lifetime(*this);
+  const auto callbacks = onTextChangedCallbacks;
+  for (const auto &callback : callbacks) {
+    callback(display);
+    if (!lifetime.alive()) return;
+  }
 }
 
 void TextInputBox::syncClearButton() {
@@ -1045,11 +1035,6 @@ void TextInputBox::showNativeTextEditor() {
                           &TextInputBox::handleNativeTextEditorEvent);
 }
 
-void TextInputBox::hideNativeTextEditor(bool notifyFinished) {
-  HideIOSNativeTextEditor(this, notifyFinished);
-  nativeTextEditorVisible = false;
-}
-
 bool TextInputBox::syncNativeTextEditorState(
     const IOSNativeTextEditorState &state, bool &selectionChanged) {
   const bool textChanged = editingText != state.text || !composition.empty();
@@ -1099,35 +1084,12 @@ void TextInputBox::handleNativeTextEditorEvent(
   bool selectionChanged = false;
   const bool textChanged = syncNativeTextEditorState(state, selectionChanged);
 
-  switch (event) {
-  case IOSNativeTextEditorEvent::Changed:
-    nativeTextEditorVisible = true;
-    if (textChanged || selectionChanged) {
-      refreshDisplay(textChanged);
-    }
-    return;
-  case IOSNativeTextEditorEvent::SelectionChanged:
-    nativeTextEditorVisible = true;
-    if (textChanged || selectionChanged) {
-      refreshDisplay(textChanged);
-    }
-    return;
-  case IOSNativeTextEditorEvent::Submitted:
-    nativeTextEditorVisible = false;
-    refreshDisplay(textChanged, true);
-    onUnselected();
-    platform::stopFocusedTextInput();
-    return;
-  case IOSNativeTextEditorEvent::Finished:
-    nativeTextEditorVisible = false;
-    if (textChanged) {
-      refreshDisplay(true);
-    }
-    notifyEditingFinished();
-    onUnselected();
-    platform::stopFocusedTextInput();
-    return;
-  }
+  const bool submitted = event == IOSNativeTextEditorEvent::Submitted;
+  const bool closing = submitted || event == IOSNativeTextEditorEvent::Finished;
+  nativeTextEditorVisible = !closing;
+  EventDispatchLifetime lifetime(*this);
+  if (textChanged || selectionChanged) refreshDisplay(textChanged);
+  if (lifetime.alive() && closing) finishEditing(submitted);
 }
 
 void TextInputBox::handleNativeTextEditorEvent(
@@ -1152,7 +1114,11 @@ void TextInputBox::onSelected() {
 void TextInputBox::onUnselected() {
   if (isSelected) ui::invalidate();
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  hideNativeTextEditor(false);
+  if (nativeTextEditorVisible && !finishing_) {
+    finishEditing();
+    return;
+  }
+  HideIOSNativeTextEditor(this, false);
 #endif
   unregisterPointerDownListener();
   isSelected = false;
@@ -1213,19 +1179,37 @@ void TextInputBox::handlePointerDownOutside(const SDL_Event &event) {
   }
 }
 
-void TextInputBox::finishEditing() {
-  if (!isSelected) {
-    return;
-  }
-#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
-  hideNativeTextEditor(false);
-#endif
+void TextInputBox::finishEditing(bool submit) {
+  if (!isSelected || finishing_) return;
+  finishing_ = true;
   EventDispatchLifetime lifetime(*this);
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  if (nativeTextEditorVisible) {
+    nativeTextEditorVisible = false;
+    // An outside press can arrive after this frame's UIKit mailbox poll.
+    // Settle the editor before the pressed button reads the draft.
+    if (auto final = HideIOSNativeTextEditor(this, true)) {
+      submit = submit || final->event == IOSNativeTextEditorEvent::Submitted;
+      bool selectionChanged = false;
+      const bool changed = syncNativeTextEditorState(final->state, selectionChanged);
+      if (changed || selectionChanged) refreshDisplay(changed);
+      if (!lifetime.alive()) return;
+    }
+  }
+#endif
   commitComposition();
-  if (!lifetime.alive()) return;
+  if (submit) {
+    const auto text = displayedText();
+    const auto callbacks = onSubmitCallbacks;
+    for (const auto &callback : callbacks) {
+      callback(text);
+      if (!lifetime.alive()) return;
+    }
+  }
   notifyEditingFinished();
   if (!lifetime.alive()) return;
   onUnselected();
+  finishing_ = false;
   platform::stopFocusedTextInput();
 }
 

@@ -888,11 +888,7 @@ bool RequestIOSPhotoAddAuthorization(std::string &errorMessage,
 }
 
 namespace {
-struct NativeTextDelivery {
-  IOSNativeTextEditorEvent event;
-  IOSNativeTextEditorState state;
-};
-platform::GenerationMailbox<NativeTextDelivery> nativeTextMailbox;
+platform::GenerationMailbox<IOSNativeTextEditorDelivery> nativeTextMailbox;
 // These owner fields are only read/written on the application thread. UIKit
 // holds an opaque identity and posts copied state tagged with its generation.
 std::uint64_t nativeTextGeneration = 0;
@@ -1217,7 +1213,7 @@ static constexpr CGFloat kNativeTextEditorVerticalPadding = 6.0;
     state.selectionEnd = Utf8ByteOffsetFromUtf16Offset(nativeText, selectionEnd);
   }
 
-  nativeTextMailbox.post(_generation, NativeTextDelivery{event, std::move(state)});
+  nativeTextMailbox.post(_generation, IOSNativeTextEditorDelivery{event, std::move(state)});
 }
 
 - (void)hideWithNotifyFinished:(BOOL)notifyFinished {
@@ -1242,7 +1238,14 @@ void ShowIOSNativeTextEditor(const IOSNativeTextEditorConfig &config,
                              IOSNativeTextEditorCallback callback) {
   if (callback == nullptr) return;
   if (nativeTextContext == context && nativeTextGeneration != 0) return;
-  if (nativeTextContext != nullptr) HideIOSNativeTextEditor(nativeTextContext, true);
+  if (nativeTextContext != nullptr) {
+    auto *previous = nativeTextContext;
+    const auto previousCallback = nativeTextCallback;
+    if (auto final = HideIOSNativeTextEditor(previous, true)) {
+      previousCallback(previous, final->event, final->state);
+      if (nativeTextContext != nullptr) return; // Callback opened a new editor.
+    }
+  }
   nativeTextGeneration = nativeTextMailbox.open();
   nativeTextContext = context;
   nativeTextCallback = callback;
@@ -1258,24 +1261,25 @@ void ShowIOSNativeTextEditor(const IOSNativeTextEditorConfig &config,
   });
 }
 
-void HideIOSNativeTextEditor(void *context, bool notifyFinished) {
-  if (context != nullptr && context != nativeTextContext) return;
+std::optional<IOSNativeTextEditorDelivery> HideIOSNativeTextEditor(
+    void *context, bool captureFinal) {
+  if (context != nativeTextContext || !nativeTextGeneration) return std::nullopt;
   const auto generation = nativeTextGeneration;
-  // Closing first prevents callbacks captured during native teardown from
-  // reaching a destroyed TextInputBox, including reused addresses.
-  if (!notifyFinished) nativeTextMailbox.close(generation);
+  if (!captureFinal) nativeTextMailbox.close(generation);
   platform::onMain([&] {
-    if (gNativeTextEditor != nil &&
-        (context == nullptr || [gNativeTextEditor context] == context)) {
-      [gNativeTextEditor hideWithNotifyFinished:notifyFinished ? YES : NO];
+    if (gNativeTextEditor != nil && [gNativeTextEditor context] == context) {
+      [gNativeTextEditor hideWithNotifyFinished:captureFinal ? YES : NO];
     }
   });
-  if (notifyFinished) PollIOSNativeTextEditorCallbacks();
-  if (nativeTextGeneration != generation) return;
-  nativeTextMailbox.close(generation);
+  if (nativeTextGeneration != generation) return std::nullopt;
   nativeTextGeneration = 0;
   nativeTextContext = nullptr;
   nativeTextCallback = nullptr;
+  auto final = nativeTextMailbox.finish(generation);
+  if (final && final->event != IOSNativeTextEditorEvent::Submitted) {
+    final->event = IOSNativeTextEditorEvent::Finished;
+  }
+  return final;
 }
 
 void SetIOSNativeTextEditorHint(void *context, const std::string &hint) {

@@ -58,6 +58,11 @@ struct IOSNativeTextEditorState {
   std::size_t selectionEnd = 0;
 };
 
+struct IOSNativeTextEditorDelivery {
+  IOSNativeTextEditorEvent event;
+  IOSNativeTextEditorState state;
+};
+
 struct IOSNativeTextEditorConfig {
   std::string text;
   std::string placeholder;
@@ -234,7 +239,10 @@ SDL_Surface *RenderIOSSystemTextSurface(const std::string &utf8, int fontSize,
 void ShowIOSNativeTextEditor(const IOSNativeTextEditorConfig &config,
                              void *context,
                              IOSNativeTextEditorCallback callback);
-void HideIOSNativeTextEditor(void *context, bool notifyFinished);
+// Detach the active generation on the owner. Live editors request their final
+// snapshot synchronously. Destroyed editors discard all pending callbacks.
+std::optional<IOSNativeTextEditorDelivery> HideIOSNativeTextEditor(
+    void *context, bool captureFinal);
 // Deliver copied UIKit state on the application owner, before scene events.
 void PollIOSNativeTextEditorCallbacks();
 void SetIOSNativeTextEditorHint(void *context, const std::string &hint);
