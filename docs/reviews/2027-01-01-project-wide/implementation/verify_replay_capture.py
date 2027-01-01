@@ -10,11 +10,12 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(HERE.parent / "probes"))
-from run import BUILD, commands
 
 
 def compile_capture(work):
+    sys.path.insert(0, str(HERE.parent / "probes"))
+    from run import BUILD, commands
+
     compiler, recipe, _, _ = commands("main")
     obj, executable = work / "capture.o", work / "capture"
     subprocess.run([*compiler, "-O0", "-c", HERE / "replay_capture.cpp", "-o", obj],
@@ -35,13 +36,14 @@ def decode(movie, *options):
                                    timeout=30)
 
 
-def verify(movie, fps, failed):
+def verify(movie, fps, failed, size=(320, 180)):
     streams = json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries",
-        "stream=codec_type,codec_name,duration,nb_frames,r_frame_rate", "-of", "json", movie,
+        "stream=codec_type,codec_name,width,height,duration,nb_frames,r_frame_rate", "-of", "json", movie,
     ], timeout=30))["streams"]
     tracks = {stream["codec_type"]: stream for stream in streams}
     video, audio = tracks["video"], tracks["audio"]
+    assert (video["width"], video["height"]) == size, video
     assert video["codec_name"] == "h264" and audio["codec_name"] == "aac", tracks
     assert Fraction(video["r_frame_rate"]) == fps and int(video["nb_frames"]) == 2 * fps, video
     assert abs(float(video["duration"]) - 2) < 0.001, video

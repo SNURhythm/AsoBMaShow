@@ -1,5 +1,15 @@
 // Compile the production writers in this executable's translation unit.
 // The fixture supplies pixel and PCM buffers directly, bypassing gameplay.
+#if defined(__ANDROID__)
+#include <jni.h>
+#include <SDL3/SDL.h>
+// app_process has no SDL Activity. Supply the current JNI caller at the SDL
+// boundary. Its Java method asks the real AndroidReplayCodec in the APK.
+static thread_local JNIEnv *callerEnv;
+static thread_local jobject caller;
+#define SDL_GetAndroidJNIEnv() callerEnv
+#define SDL_GetAndroidActivity() callerEnv->NewLocalRef(caller)
+#endif
 #include "ReplayVideoExporter.cpp"
 
 #include <iostream>
@@ -21,8 +31,7 @@ void writeImpulses(const std::filesystem::path &stage) {
     throw std::runtime_error("Short write of the test impulses");
 }
 
-void capture(int fps, bool failed) {
-  constexpr int width = 320, height = 180;
+void capture(int width, int height, int fps, bool failed) {
   const auto name = "probe-" + std::to_string(fps) + (failed ? "-failed" : "-completed");
   replay_video_export::ExportWorkspace workspace;
   std::string error;
@@ -58,13 +67,22 @@ void capture(int fps, bool failed) {
 }
 } // namespace
 
+#if defined(__ANDROID__)
+extern "C" JNIEXPORT jint JNICALL
+Java_com_snurhythm_asobmashow_ReplayCaptureTest_capture(
+    JNIEnv *env, jobject activity, jint width, jint height) {
+  callerEnv = env;
+  caller = activity;
+#else
 int main(int, char **) {
+  constexpr int width = 320, height = 180;
+#endif
   try {
     std::filesystem::create_directory("cache");
     std::filesystem::create_directory("out");
     for (int fps : {60, 120}) {
-      capture(fps, false);
-      capture(fps, true);
+      capture(width, height, fps, false);
+      capture(width, height, fps, true);
     }
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

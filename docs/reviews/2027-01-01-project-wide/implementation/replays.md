@@ -64,6 +64,22 @@ macOS에서 디버그 `main`을 빌드한 뒤 `ffmpeg`와 `ffprobe`가 설치된
 python3 -B docs/reviews/2027-01-01-project-wide/implementation/verify_replay_capture.py
 ```
 
+### Android에서 고른 인코더로 같은 영상 검사
+
+[Android 캡처 검사](verify_android_capture.py)는 서명된 APK의 `AndroidReplayCodec`으로 인코더를 고른다. [테스트용 Java 객체](ReplayCaptureTest.java)가 SDL 화면 대신 JNI 호출을 받는다. 선택 함수는 APK에서 읽고 [코스 오디오 합성기와 MP4 저장 코드](replay_capture.cpp)는 같은 빌드의 C++ 컴파일·링크 설정으로 실행한다. 게임을 설치하거나 실제 플레이어의 파일을 사용하지 않는다.
+
+Android 10의 arm64 에뮬레이터에서 `320×180`과 `2400×1080`을 각각 60·120fps로 인코딩했다. 모두 앱이 선택한 소프트웨어 경로에서 libx264와 AAC를 사용했다. 해상도마다 완주와 중도 실패를 넣어 총 8개 영상을 디코딩했다. 해상도와 두 트랙의 코덱이 맞았고 위 표의 전체 프레임 수, 전환 프레임, 오디오 표본을 그대로 재현했다. 작업 폴더에 WAV가 남지 않았다.
+
+별도 [MediaCodec Surface 검사](../../../../scripts/android_replay_surface_verify.py)는 이 기기에서 실패했다. `c2.android.avc.encoder`와 `OMX.google.h264.encoder`는 320×180, 60fps에서 첫 패킷을 내기 전에 외부 라이브러리 오류를 반환했다. 둘 다 이 기기에서 소프트웨어 코덱으로 분류돼 앱의 하드웨어 후보에서 빠졌다. 이 결과로 실제 기기의 하드웨어 Surface 출력은 판정할 수 없다.
+
+Java 17, Android SDK 36과 빌드 도구 36.0.0, 프로젝트의 NDK, Ninja, `ffmpeg`와 `ffprobe`가 필요하다. 같은 소스에서 만든 APK의 경로와 `android/app/.cxx/RelWithDebInfo` 아래에서 해당 빌드의 `arm64-v8a` 디렉터리를 지정한다. 해당 디렉터리에 `compile_commands.json`과 `build.ninja`가 있어야 한다. 실행기는 지정한 기기에만 임시 디렉터리를 만들고 검사를 마친 뒤 정리한다.
+
+```sh
+python3 -B docs/reviews/2027-01-01-project-wide/implementation/verify_android_capture.py \
+  --serial "$ANDROID_SERIAL" --sdk "$ANDROID_SDK_ROOT" \
+  --build "$ANDROID_NATIVE_BUILD" --apk "$APK"
+```
+
 ### 작업 폴더 소유권과 미리 듣기 분기 (V16·V18·V26)
 
 [작업 폴더와 취소 검사](../../../../tests/replay_export_cancellation_tests.py)는 기존 파일·동시 작업·강제 종료 후 다시 시작하는 경우를 구분한다. 각 작업은 전용 캐시를 사용하며 단계별 WAV는 합친 뒤 제거한다. 미리 듣기가 완료되고 같은 채보로 확인된 경우에만 해당 RANDOM 분기를 자동 연주 영상에 전달한다. [프레임 완료 검사](../../../../tests/replay_export_frame_completion_tests.py)에서는 읽기 완료 전 인코더 전달과 취소 이후 작업을 막았다.
