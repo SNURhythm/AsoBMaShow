@@ -79,15 +79,14 @@ std::optional<bool> processOutputBluetooth() {
   UINT count = 0;
   if (FAILED(endpoints->GetCount(&count))) return std::nullopt;
   struct Routes {
-    bool seen = false, ambiguous = false;
+    bool ambiguous = false;
     std::optional<bool> type;
     void add(std::optional<bool> next) {
-      seen = true;
       if (!next || (type && type != next)) ambiguous = true;
       if (next) type = next;
     }
     std::optional<bool> result() const { return ambiguous ? std::nullopt : type; }
-  } active, inactive;
+  } active;
   for (UINT i = 0; i < count; ++i) {
     ComPtr<IMMDevice> endpoint;
     ComPtr<IAudioSessionManager2> manager;
@@ -105,11 +104,11 @@ std::optional<bool> processOutputBluetooth() {
       AudioSessionState state{};
       if (FAILED(sessions->GetSession(j, &control)) || FAILED(control.As(&session)) ||
           FAILED(session->GetProcessId(&pid)) || pid != GetCurrentProcessId() ||
-          FAILED(session->GetState(&state)) || state == AudioSessionStateExpired) continue;
-      (state == AudioSessionStateActive ? active : inactive).add(endpointBluetooth(endpoint.Get()));
+          FAILED(session->GetState(&state)) || state != AudioSessionStateActive) continue;
+      active.add(endpointBluetooth(endpoint.Get()));
     }
   }
-  return active.seen ? active.result() : inactive.result();
+  return active.result();
 }
 }
 #elif TARGET_OS_LINUX
@@ -179,6 +178,16 @@ private:
 }
 #endif
 
+std::optional<bool> desktopProcessOutputIsBluetooth(bool refresh) {
+#if TARGET_OS_WINDOWS || TARGET_OS_LINUX
+  static ProcessRouteMonitor monitor;
+  return monitor.value(refresh);
+#else
+  (void)refresh;
+  return std::nullopt;
+#endif
+}
+
 std::optional<bool> desktopOutputIsBluetooth(void *stream, bool refresh) {
   if (!stream) return std::nullopt;
 #if TARGET_OS_OSX
@@ -197,8 +206,7 @@ std::optional<bool> desktopOutputIsBluetooth(void *stream, bool refresh) {
   return transport == kAudioDeviceTransportTypeBluetooth ||
          transport == kAudioDeviceTransportTypeBluetoothLE;
 #elif TARGET_OS_WINDOWS || TARGET_OS_LINUX
-  static ProcessRouteMonitor monitor;
-  return monitor.value(refresh);
+  return desktopProcessOutputIsBluetooth(refresh);
 #else
   return std::nullopt;
 #endif

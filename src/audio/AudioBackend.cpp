@@ -337,11 +337,14 @@ public:
   }
 
   [[nodiscard]] RuntimeState runtimeState() const override { return callbackFormat_.read(state_); }
-  [[nodiscard]] std::optional<bool> outputIsBluetooth(bool = false) const override {
+  [[nodiscard]] std::optional<bool> outputIsBluetooth([[maybe_unused]] bool refresh = false) const override {
 #if TARGET_OS_IPHONE
     return IOSAudioOutputIsBluetooth();
 #elif TARGET_OS_ANDROID
     return AndroidAudioOutputIsBluetooth(androidOutputId_.load());
+#elif TARGET_OS_WINDOWS || TARGET_OS_LINUX
+    if (!isStarted()) return std::nullopt;
+    return desktopProcessOutputIsBluetooth(refresh);
 #else
     return std::nullopt;
 #endif
