@@ -7,6 +7,7 @@
 #include "../src/repositories/ScoreRepository.h"
 #include "../src/replay/ReplayFileStore.h"
 #include "../src/input/InputProfileStore.h"
+#include "../src/practice/PracticePresetStore.h"
 #include "../src/sqlite3.h"
 #include "../yoga/lib/nlohmann/json.hpp"
 #include "ReplayLegacyFixture.h"
@@ -2977,9 +2978,19 @@ void testPracticeDirectoryLifecycleAndValidation() {
          "practice validation rejects unknown compound sidecar names");
   std::filesystem::remove(unknownSidecar);
   const auto backupPath = std::filesystem::path(presetPath.string() + ".bak");
-  writeFile(backupPath, std::string((1U * 1024U * 1024U) + 1U, 'x'));
-  expect(!manager.validateProfile(sourceId).ok(),
-         "practice validation applies the one MiB bound to backup sidecars");
+  const auto checkPreserved = [&](const auto &file, std::size_t bytes) {
+    auto preset = validPracticePresetJson(hash);
+    preset.resize(bytes, ' ');
+    writeFile(file, preset);
+    PlayerProfileManager reopened(temp.path());
+    expect(reopened.Initialize().ok() &&
+               reopened.activeProfile().id == sourceId &&
+               reopened.activePaths().scoresDb == source.scoresDb &&
+               reopened.validateProfileForActivation(sourceId).ok() &&
+               hasProfile(reopened, sourceId) && readFile(file) == preset,
+           "practice size cannot hide a player or rewrite a legacy file");
+  };
+  checkPreserved(backupPath, practice::kMaximumPracticeFileBytes + 1);
   writeFile(backupPath, "bounded transient bytes\n");
 
   const auto duplicate = manager.duplicateProfile(sourceId, "Practice Copy");
@@ -3031,10 +3042,19 @@ void testPracticeDirectoryLifecycleAndValidation() {
   std::filesystem::remove_all(source.practiceDirectory);
 
   std::filesystem::create_directory(source.practiceDirectory);
-  writeFile(source.practiceDirectory / (std::string(hash) + ".json"),
-            std::string((1U * 1024U * 1024U) + 1U, 'x'));
+  checkPreserved(presetPath, practice::kMaximumPracticeFileBytes);
+  checkPreserved(presetPath, practice::kMaximumPracticeFileBytes + 1);
+  for (int i = 0; i < 500; ++i) {
+    auto name = std::to_string(i);
+    name.insert(0, 64 - name.size(), 'a');
+    writeFile(source.practiceDirectory / (name + ".json"), validPracticePresetJson(name));
+  }
+  expect(hasProfile(manager, sourceId), "large practice collections remain visible");
+  const auto linked = temp.path() / "linked.json";
+  std::filesystem::create_hard_link(presetPath, linked);
   expect(!manager.validateProfile(sourceId).ok(),
-         "practice validation rejects files larger than one MiB");
+         "a linked practice file is rejected even in a large collection");
+  std::filesystem::remove(linked);
   std::filesystem::remove_all(source.practiceDirectory);
 
   TempDirectory external("profile-practice-external");

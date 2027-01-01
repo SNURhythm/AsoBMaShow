@@ -41,7 +41,6 @@ enum class ProfileUse : unsigned char {
 
 namespace {
 using Json = nlohmann::json;
-constexpr std::uintmax_t kMaximumPracticeFileBytes = 1U * 1024U * 1024U;
 
 enum class BuildMode { Migration, Create, Duplicate };
 
@@ -506,20 +505,18 @@ bool validatePracticeDirectory(const std::filesystem::path &applicationRoot,
         "unable to enumerate profile practice directory: " + error.message();
     return false;
   }
-  for (const auto &entry : iterator) {
-    if (!ensureContainedPath(applicationRoot, entry.path(), errorMessage)) {
-      return false;
-    }
-    error.clear();
-    const auto entryStatus =
-        std::filesystem::symlink_status(entry.path(), error);
+  // Every entry is an immediate child of the directory checked above.
+  // Validate each leaf without resolving the same ancestors for every chart.
+  const std::filesystem::directory_iterator end;
+  for (; iterator != end && !error; iterator.increment(error)) {
+    const auto &entry = *iterator;
     const std::string filename = entry.path().filename().string();
     const practice::PresetFileKind kind =
         practice::classifyPresetFilename(filename);
     const bool primary = kind == practice::PresetFileKind::Primary;
-    if (error || !std::filesystem::is_regular_file(entryStatus) ||
-        hasUnsafeLink(entry.path(), entryStatus, errorMessage) ||
-        kind == practice::PresetFileKind::Invalid) {
+    if (kind == practice::PresetFileKind::Invalid ||
+        validatePrivateFile(entry.path(), false, ProfileError::IntegrityFailure,
+                            errorMessage) != ProfileError::None) {
       if (errorMessage.empty()) {
         errorMessage =
             "profile practice directory contains an unsafe or invalid entry";
@@ -527,7 +524,9 @@ bool validatePracticeDirectory(const std::filesystem::path &applicationRoot,
       return false;
     }
     const auto size = std::filesystem::file_size(entry.path(), error);
-    if (error || size > kMaximumPracticeFileBytes) {
+    // Existing oversized presets remain read-only in PracticePresetStore.
+    // Only copying a primary to a new profile requires a portable file.
+    if (error || (files && primary && size > practice::kMaximumPracticeFileBytes)) {
       errorMessage = error ? "unable to inspect profile practice file size: " +
                                  error.message()
                            : "profile practice file exceeds the 1 MiB limit";
@@ -536,6 +535,14 @@ bool validatePracticeDirectory(const std::filesystem::path &applicationRoot,
     if (files && primary) {
       files->push_back(entry.path());
     }
+  }
+  if (error) {
+    errorMessage = "unable to enumerate practice files: " + error.message();
+    return false;
+  }
+  if (!ensureContainedPath(applicationRoot, paths.practiceDirectory, errorMessage) ||
+      !inspectDirectoryWithoutLinks(paths.practiceDirectory, false, errorMessage)) {
+    return false;
   }
   if (files) {
     std::ranges::sort(*files);
