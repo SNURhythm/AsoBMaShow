@@ -22,6 +22,14 @@ constexpr input::InputScope inputScopeForSelection(int player, int keyMode) {
   return {player, keyMode};
 }
 
+inline bool hasSecondPlayerRows(int keyMode,
+                                std::span<const input::InputBinding> bindings) {
+  return input_profile::supportsSecondPlayer(keyMode) ||
+         std::ranges::any_of(bindings, [keyMode](const auto &binding) {
+           return binding.scope == input::InputScope{2, keyMode};
+         });
+}
+
 struct InputActionDefinition {
   input::LogicalAction action;
   i18n::Text label;
@@ -93,7 +101,17 @@ inline std::vector<InputActionDefinition> inputActionsForScope(
                     .label = i18n::message("settings.input.actions.lane_cover_increase.label")});
   result.push_back({.action = {input::LogicalActionKind::LaneCoverDecrease, 0},
                     .label = i18n::message("settings.input.actions.lane_cover_decrease.label")});
+  if (scope.player == 2 && !input_profile::supportsSecondPlayer(scope.keyMode)) {
+    for (auto &row : result) row.bindable = false;
+  }
   return result;
+}
+
+inline i18n::Text inputBindingActionLabel(const input::InputBinding &binding) {
+  const auto rows = inputActionsForScope(binding.scope, {&binding, 1});
+  const auto row = std::ranges::find(rows, binding.action,
+                                    &InputActionDefinition::action);
+  return row == rows.end() ? i18n::Text(binding.id) : row->label;
 }
 
 } // namespace settings_scene

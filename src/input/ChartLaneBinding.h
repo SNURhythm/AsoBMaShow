@@ -6,6 +6,10 @@
 
 namespace input_profile {
 
+[[nodiscard]] constexpr bool supportsSecondPlayer(int keyMode) {
+  return keyMode == 10 || keyMode == 14 || keyMode == 48;
+}
+
 [[nodiscard]] constexpr bool usesCommandOnlyScratch(int keyMode) {
   return keyMode > 0 && keyMode != 5 && keyMode != 7 &&
          keyMode != 10 && keyMode != 14;

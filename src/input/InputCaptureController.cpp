@@ -1,5 +1,6 @@
 #include "InputCaptureController.h"
 #include "InputBindingDirection.h"
+#include "ChartLaneBinding.h"
 
 #include <algorithm>
 #include <cmath>
@@ -82,6 +83,10 @@ InputCaptureController::~InputCaptureController() {
 
 void InputCaptureController::begin(input::InputScope scope,
                                    input::LogicalAction action) {
+  if (scope.player == 2 && !input_profile::supportsSecondPlayer(scope.keyMode)) {
+    cancel();
+    return;
+  }
   targetScope_ = scope;
   targetAction_ = action;
   clearPending();
@@ -204,6 +209,29 @@ void InputCaptureController::updateBinding(std::string_view bindingId,
   InputProfile next = profile_;
   next.bindings[bindingIndex] = std::move(edited);
   persist(std::move(next));
+}
+
+void InputCaptureController::copyToPlayerOne(std::string_view bindingId) {
+  cancel();
+  const auto [source, ambiguous] = findUniqueBinding(profile_.bindings, bindingId);
+  if (ambiguous || source == profile_.bindings.end() ||
+      source->scope.player != 2 ||
+      input_profile::supportsSecondPlayer(source->scope.keyMode)) {
+    return;
+  }
+  auto copy = *source;
+  copy.scope.player = 1;
+  const int mode = copy.scope.keyMode;
+  if (copy.action.kind == input::LogicalActionKind::Lane) {
+    // Inactive player-two rows used compact positions even in sparse modes.
+    if (mode == 4 || mode == 6 || mode == 8) {
+      copy.action.lane = input_profile::chartLaneForKeyPosition(mode, copy.action.lane)
+                             .value_or(copy.action.lane);
+    } else if ((mode == 5 || mode == 7) && copy.action.lane == 15) {
+      copy.action.lane = 7;
+    }
+  }
+  addBinding(std::move(copy));
 }
 
 void InputCaptureController::removeBinding(std::string_view bindingId) {
@@ -391,14 +419,15 @@ void InputCaptureController::considerControlActivation(
 }
 
 void InputCaptureController::stageCandidate(input::PhysicalControl control) {
-  input::InputBinding candidate{
-      .scope = targetScope_,
-      .action = targetAction_,
-      .control = std::move(control),
-  };
+  addBinding({.scope = targetScope_,
+              .action = targetAction_,
+              .control = std::move(control)});
+}
+
+void InputCaptureController::addBinding(input::InputBinding candidate) {
   const bool duplicate = std::ranges::any_of(
       profile_.bindings, [&](const input::InputBinding &binding) {
-        return binding.scope == targetScope_ && binding.action == targetAction_ &&
+        return binding.scope == candidate.scope && binding.action == candidate.action &&
                input::bindingsShareControl(binding, candidate);
       });
   if (duplicate) return;

@@ -575,6 +575,59 @@ void testAxisCaptureUsesSensitiveHysteresis() {
   controller.rejectReplace();
 }
 
+void testInactiveSecondPlayerBindingsOnlyCopyOnRequest() {
+  RegistryHarness harness;
+  auto saved = binding("saved", {2, 7}, lane(0), axisControl("stick", 2));
+  saved.control.direction = input::ControlDirection::Negative;
+  saved.activationThreshold = 0.65F;
+  saved.inverted = true;
+  auto doublePlay = binding("double", {2, 14}, lane(8), saved.control);
+  auto occupied = binding("first", {1, 7}, lane(1), saved.control);
+  occupied.inverted = true;
+  InputProfile profile{.bindings = {saved, doublePlay, occupied}};
+  const auto before = profile;
+  int saves = 0;
+  InputCaptureController controller(
+      harness.registry, profile, [&](const InputProfile &, std::string &) {
+        ++saves;
+        return true;
+      });
+  controller.begin({2, 7}, lane(1));
+  harness.input(event(keyControl(22), 1.0F));
+  require(controller.state() == InputCaptureController::State::Idle &&
+              sameProfile(before, profile) && saves == 0,
+          "single-player modes never capture new player-two bindings");
+  controller.begin({2, 14}, lane(8));
+  require(controller.state() == InputCaptureController::State::Listening,
+          "two-player modes remain editable");
+  controller.cancel();
+  controller.copyToPlayerOne("double");
+  controller.copyToPlayerOne("saved");
+  require(controller.pendingConflicts().size() == 1 &&
+              controller.pendingConflicts().front().id == occupied.id &&
+              sameProfile(before, profile) && saves == 0,
+          "copy checks conflicts in the new scope before saving");
+  controller.rejectReplace();
+  require(sameProfile(before, profile) && saves == 0,
+          "rejected copy preserves active and dormant rows");
+  controller.copyToPlayerOne("saved");
+  controller.confirmReplace();
+  auto expected = saved;
+  expected.scope.player = 1;
+  expected.id = profile.bindings.back().id;
+  require(profile.bindings.size() == 3 && saves == 1 && expected.id != saved.id &&
+              sameBinding(profile.bindings[0], saved) &&
+              sameBinding(profile.bindings[1], doublePlay) &&
+              sameBinding(profile.bindings[2], expected),
+          "explicit copy preserves the original and its settings under a new ID");
+  controller.copyToPlayerOne("saved");
+  require(saves == 1, "a repeated copy does not duplicate its destination");
+  profile.bindings.push_back(binding("sparse", {2, 4}, lane(2), keyControl(4)));
+  controller.copyToPlayerOne("sparse");
+  require(saves == 2 && profile.bindings.back().action == lane(3),
+          "the third displayed key copies to the third physical lane in 4K");
+}
+
 void testAxisConflictsUseTheDirectionThatActuallyActivates() {
   RegistryHarness harness;
   const auto axis = axisControl("stick", 2);
@@ -1224,6 +1277,7 @@ int main() {
     testRuntimeSaveAppliesOnlyChangedGyroscopeConfigAfterSuccess();
     testAxisCaptureUsesSensitiveHysteresis();
     testLostReleaseRecoveryPreservesBindingEditing();
+    testInactiveSecondPlayerBindingsOnlyCopyOnRequest();
     testAxisConflictsUseTheDirectionThatActuallyActivates();
     testConflictConfirmationIsTransactionalAndScopeLimited();
     testSaveFailureNeverCommitsProfileMutation();

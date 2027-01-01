@@ -38,6 +38,7 @@ public:
   void confirmReplace();
   void rejectReplace();
   void updateBinding(std::string_view bindingId, const BindingEdit &edit);
+  void copyToPlayerOne(std::string_view bindingId);
   void removeBinding(std::string_view bindingId);
   void toggleBindingInversion(std::string_view bindingId);
   void resetScopeToDefaults(input::InputScope);
@@ -63,6 +64,7 @@ private:
   void considerControlActivation(const input::PhysicalInputEvent &event,
                                  input::PhysicalControl control, float value);
   void stageCandidate(input::PhysicalControl control);
+  void addBinding(input::InputBinding candidate);
   bool awaitConfirmation(const input::InputBinding &candidate, bool editing);
   bool persist(InputProfile nextProfile);
   void clearPending();

@@ -1287,12 +1287,37 @@ void testScratchlessInputModesUseIndependentKeyBindings() {
       }));
       for (const auto kind : {input::LogicalActionKind::ScratchClockwise,
                               input::LogicalActionKind::ScratchCounterClockwise}) {
-        assert(std::ranges::any_of(actions, [kind](const auto &row) {
-          return row.action.kind == kind && row.bindable;
+        assert(std::ranges::any_of(actions, [kind, player](const auto &row) {
+          return row.action.kind == kind && row.bindable == (player == 1);
         }));
       }
     }
   }
+}
+
+void testInputConflictsUseTheDisplayedPlayerRow() {
+  const input::InputBinding saved{.scope = {2, 7}};
+  assert(!settings_scene::hasSecondPlayerRows(7, {}));
+  assert(settings_scene::hasSecondPlayerRows(7, {&saved, 1}));
+  assert(!settings_scene::hasSecondPlayerRows(-7, {&saved, 1}));
+  assert(settings_scene::hasSecondPlayerRows(14, {}));
+  for (const int mode : settings_scene::kInputKeyModes) {
+    const auto rows = settings_scene::inputActionsForScope({2, mode}, {});
+    const bool playable = mode == 10 || mode == 14 || mode == 48;
+    for (const auto &row : rows) assert(row.bindable == playable);
+  }
+  auto label = [](int player, int mode, int lane) {
+    return settings_scene::inputBindingActionLabel(
+        {.scope = {player, mode},
+         .action = {input::LogicalActionKind::Lane, lane}}).resolve();
+  };
+  assert(label(1, 7, 0) == "Lane 1");
+  assert(label(2, 14, 8) == "Lane 1");
+  assert(label(2, 48, 26) == "Lane 1");
+  assert(label(1, 4, 3) == "Lane 3");
+  assert(label(1, 8, 7) == "Lane 1");
+  assert(label(1, -7, 2) == "Lane 3");
+  assert(label(2, 14, 15) == "Scratch (legacy digital)");
 }
 
 void testDenseDoublePlaySettingsSplitChartLanesByPlayer() {
@@ -1482,6 +1507,7 @@ int main() {
   testInputBindingEditorStaysInsidePaddedActionGroup();
   testLegacyDigitalScratchBindingsRemainManageable();
   testScratchlessInputModesUseIndependentKeyBindings();
+  testInputConflictsUseTheDisplayedPlayerRow();
   testDenseDoublePlaySettingsSplitChartLanesByPlayer();
   testGyroscopeSettingsLayoutAndPresentation();
   testInputSettingsRebuildWaitsForPointerTransaction();

@@ -7,6 +7,7 @@
 #include "SettingsSceneInputActions.h"
 #include "SettingsSceneInputLayout.h"
 #include "../input/InputCaptureController.h"
+#include "../input/InputBindingDirection.h"
 #include "../view/BlockingOverlayView.h"
 #include "../view/DropdownView.h"
 #include "VirtualControllerEditorView.h"
@@ -137,32 +138,6 @@ i18n::Text controlLabel(const input::PhysicalControl &control) {
                          {{"control", controlName}, {"direction", direction}});
   }
   return controlName;
-}
-
-i18n::Text actionLabel(input::LogicalAction action) {
-  switch (action.kind) {
-  case input::LogicalActionKind::Lane:
-    return i18n::message("settings.input.control.number",
-                         {{"kind", i18n::message("settings.input.lane.prefix")},
-                          {"number", std::to_string(action.lane)}});
-  case input::LogicalActionKind::ScratchClockwise:
-    return i18n::message("settings.input.scratch_clockwise.label");
-  case input::LogicalActionKind::ScratchCounterClockwise:
-    return i18n::message("settings.input.scratch_counter_clockwise.label");
-  case input::LogicalActionKind::Start:
-    return i18n::message("settings.input.start.label");
-  case input::LogicalActionKind::Select:
-    return i18n::message("settings.input.select.label");
-  case input::LogicalActionKind::Pause:
-    return i18n::message("settings.input.pause.label");
-  case input::LogicalActionKind::Retry:
-    return i18n::message("settings.input.retry.label");
-  case input::LogicalActionKind::LaneCoverIncrease:
-    return i18n::message("settings.input.lane_cover_increase.label");
-  case input::LogicalActionKind::LaneCoverDecrease:
-    return i18n::message("settings.input.lane_cover_decrease.label");
-  }
-  return "action";
 }
 
 bool matchesDeviceFilter(const input::InputBinding &binding,
@@ -410,10 +385,16 @@ void SettingsScene::refreshInputMonitorText() {
 }
 
 void SettingsScene::refreshInputDropdowns() {
-  const std::vector<DropdownView::Option> playerOptions = {
+  std::vector<DropdownView::Option> playerOptions = {
       {.id = "1", .label = i18n::message("settings.input.player_1.label")},
-      {.id = "2", .label = i18n::message("settings.input.player_2.label")},
   };
+  if (hasSecondPlayerRows(inputSelectedKeyMode, context.inputProfile.bindings)) {
+    playerOptions.push_back({
+        .id = "2",
+        .label = input_profile::supportsSecondPlayer(inputSelectedKeyMode)
+                     ? i18n::message("settings.input.player_2.label")
+                     : i18n::message("settings.input.player_2_saved.label")});
+  }
   std::vector<DropdownView::Option> keyModeOptions;
   for (const int keyMode : kInputKeyModes) {
     keyModeOptions.push_back({.id = std::to_string(keyMode),
@@ -463,7 +444,8 @@ void SettingsScene::refreshInputDropdowns() {
         {.label = i18n::message("settings.input.player.label"),
          .selectedId = std::to_string(inputSelectedPlayer),
          .options = playerOptions,
-         .open = inputPlayerDropdownOpen});
+         .open = inputPlayerDropdownOpen,
+         .enabled = playerOptions.size() > 1});
   }
   if (inputKeyModeDropdown != nullptr) {
     inputKeyModeDropdown->refresh(
@@ -482,6 +464,11 @@ void SettingsScene::refreshInputDropdowns() {
 
 View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
   ensureInputCaptureController();
+  if (!hasSecondPlayerRows(inputSelectedKeyMode, context.inputProfile.bindings)) {
+    inputSelectedPlayer = 1;
+  }
+  const bool savedOnly = inputSelectedPlayer == 2 &&
+                         !input_profile::supportsSecondPlayer(inputSelectedKeyMode);
   auto *cards = makeInputCardsColumn(metrics);
   const int bodyWidth = std::max(
       0, metrics.cardsWidth - metrics.cardPadding * 2 -
@@ -622,6 +609,9 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
                                  inputCaptureController->cancel();
                                  inputCaptureAction.reset();
                                  inputSelectedKeyMode = std::stoi(id);
+                                 if (!input_profile::supportsSecondPlayer(inputSelectedKeyMode)) {
+                                   inputSelectedPlayer = 1;
+                                 }
                                  inputKeyModeDropdownOpen = false;
                                  requestInputViewRebuild();
                                },
@@ -667,6 +657,7 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
       makeText(i18n::message("settings.input.reset_scope.label"), metrics.bodyTextSize + 2,
                app_theme::textPrimary(), TextView::CENTER, TextView::MIDDLE),
       app_theme::coral());
+  resetButton->setEnabled(!savedOnly);
   resetButton->setOnClickListener([this]() {
     inputCaptureController->cancel();
     inputCaptureAction.reset();
@@ -977,7 +968,13 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
   }();
 
   for (const auto &definition :
-       inputActionsForScope({inputSelectedPlayer, inputSelectedKeyMode}, context.inputProfile.bindings)) {
+       inputActionsForScope(scope, context.inputProfile.bindings)) {
+    if (savedOnly && std::ranges::none_of(context.inputProfile.bindings,
+          [&](const auto &binding) {
+            return binding.scope == scope && binding.action == definition.action;
+          })) {
+      continue;
+    }
     auto *actionGroup = new View();
     actionGroup->setFlexDirection(FlexDirection::Column);
     actionGroup->setGap(metrics.compact ? 8.0F : 10.0F);
@@ -1065,6 +1062,25 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
           metrics.smallTextSize,
           missing ? app_theme::amber() : app_theme::textSecondary()));
 
+      if (savedOnly) {
+        auto *copy = makeControlButton(
+            metrics.actionButtonWidth, metrics.actionButtonHeight,
+            makeText(i18n::message("settings.input.copy_to_player_1.label"),
+                     metrics.smallTextSize, app_theme::textPrimary(),
+                     TextView::CENTER, TextView::MIDDLE));
+        copy->setOnClickListener([this, bindingId = binding.id] {
+          inputCaptureController->copyToPlayerOne(bindingId);
+          if (inputCaptureController->state() == InputCaptureController::State::Idle &&
+              inputCaptureController->lastError().empty()) {
+            inputSelectedPlayer = 1;
+          }
+          requestInputViewRebuild();
+        });
+        bindingRow->addView(copy);
+        actionGroup->addView(bindingRow);
+        continue;
+      }
+
       auto *editor = new View();
       editor->setFlexDirection(layout.stackBindingEditor ? FlexDirection::Column
                                                          : FlexDirection::Row);
@@ -1120,8 +1136,12 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
                                }));
       }
       if (editorCapabilities.activationThreshold) {
+        const auto label = binding.control.kind == input::ControlKind::MidiNote
+            ? i18n::message("settings.input.midi_activation.label",
+                            {{"release", formatThreshold(binding.releaseThreshold)}})
+            : i18n::message("settings.input.activate.label");
         editor->addView(makeThresholdField(
-            i18n::message("settings.input.activate.label"), binding.activationThreshold,
+            label, binding.activationThreshold,
             [this, bindingId = binding.id](float value) {
               inputCaptureController->updateBinding(
                   bindingId, {.activationThreshold = value});
@@ -1167,7 +1187,9 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
     bindingsBody->addView(actionGroup);
   }
   cards->addView(makeCard(
-      metrics, i18n::message("settings.input.bindings.label"), i18n::message("settings.input.select_bind_then_press_control.message"),
+      metrics, i18n::message("settings.input.bindings.label"),
+      savedOnly ? i18n::message("settings.input.saved_bindings.message")
+                : i18n::message("settings.input.select_bind_then_press_control.message"),
       bindingsBody, metrics.compact ? 400 : 360, metrics.cardsWidth));
 
   const bool showInputMonitor =
@@ -1247,10 +1269,14 @@ void SettingsScene::buildInputConflictOverlay(const LayoutMetrics &metrics) {
   panel->addView(makeHeading(i18n::message("settings.input.binding_conflict.label"), metrics.sectionTitleSize));
 
   for (const auto &conflict : inputCaptureController->pendingConflicts()) {
+    auto control = conflict.control;
+    if (control.kind == input::ControlKind::Axis) {
+      control.direction = input::effectiveAxisDirection(conflict);
+    }
     panel->addView(makeWrappedText(
         i18n::message("settings.input.binding_conflict.description",
-                     {{"control", controlLabel(conflict.control)},
-                      {"action", actionLabel(conflict.action)}}),
+                     {{"control", controlLabel(control)},
+                      {"action", inputBindingActionLabel(conflict)}}),
         metrics.bodyTextSize, app_theme::amber()));
   }
 
@@ -1269,6 +1295,10 @@ void SettingsScene::buildInputConflictOverlay(const LayoutMetrics &metrics) {
     if (inputCaptureController->state() ==
         InputCaptureController::State::Idle) {
       inputCaptureAction.reset();
+      if (!input_profile::supportsSecondPlayer(inputSelectedKeyMode) &&
+          inputCaptureController->lastError().empty()) {
+        inputSelectedPlayer = 1;
+      }
     }
     requestInputViewRebuild();
   });
