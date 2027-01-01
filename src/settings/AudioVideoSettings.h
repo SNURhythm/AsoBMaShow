@@ -20,6 +20,9 @@ struct AudioSettings {
   float menuSfxVolume = 1.0f;
   float gameplaySfxVolume = 1.0f;
   bool monoAudio = false;
+  // Preserve a pre-confirmation PortAudio name/ordinal for imported profiles.
+  // Only outputDeviceId participates in runtime selection.
+  std::string legacyOutputDeviceId;
   bool operator==(const AudioSettings &) const = default;
 };
 

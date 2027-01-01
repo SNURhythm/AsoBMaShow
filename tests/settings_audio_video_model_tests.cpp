@@ -533,6 +533,24 @@ void testVolumeChangesApplyAndPersistImmediatelyDespiteImportedStreamIntent() {
           "SFX-only changes update gains without restarting the device");
 }
 
+void testConfirmedOutputRetainsPreviousOrdinal() {
+  SessionFixture fixture;
+  auto &profile = fixture.settings.audioVideo.audio;
+  const std::string legacy = "portaudio:ddccffeeaabb1122:1";
+  profile.outputDeviceId = legacy;
+  auto candidate = profile;
+  candidate.outputDeviceId = "usb:studio-dac";
+  fixture.audioRuntime.restartSucceeds = false;
+  fixture.session.applyStreamIntent(candidate);
+  require(profile.outputDeviceId == legacy && profile.legacyOutputDeviceId.empty(),
+          "failed confirmation leaves the original ID untouched");
+  fixture.audioRuntime.restartSucceeds = true;
+  const auto applied = fixture.session.applyStreamIntent(candidate);
+  require(applied.status == audio::ApplyStatus::Applied &&
+              profile.outputDeviceId == "usb:studio-dac" && profile.legacyOutputDeviceId == legacy,
+          "confirmed selection preserves the legacy ordinal separately");
+}
+
 void testStreamIntentPersistsOnlyAfterSuccessfulApply() {
   SessionFixture fixture;
   auto candidate = fixture.settings.audioVideo.audio;
@@ -972,6 +990,7 @@ int main() {
   testAudioModelShowsFixedControlsDisabledWithExplanations();
   testDisplayModelUsesFriendlyLabelsAndShowsFixedFields();
   testVolumeChangesApplyAndPersistImmediatelyDespiteImportedStreamIntent();
+  testConfirmedOutputRetainsPreviousOrdinal();
   testStreamIntentPersistsOnlyAfterSuccessfulApply();
   testSettingsTestSoundUsesInjectedKeysoundPath();
   testSettingsTestSoundSynthesizesCMajorNotes();

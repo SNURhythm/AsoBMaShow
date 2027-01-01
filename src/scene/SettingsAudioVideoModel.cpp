@@ -197,8 +197,10 @@ BuildAudioControlModel(const player_settings::AudioSettings &intent,
   model.keysoundVolume.value = intent.keysoundVolume;
   model.menuSfxVolume.value = intent.menuSfxVolume;
   model.gameplaySfxVolume.value = intent.gameplaySfxVolume;
-  model.effectiveDeviceLabel =
-      deviceLabel(capabilities, effective.request.deviceId);
+  model.effectiveDeviceLabel = effective.outputAvailable
+      ? deviceLabel(capabilities, effective.activeDeviceId.empty()
+            ? effective.request.deviceId : effective.activeDeviceId)
+      : i18n::tr("settings.audio_video.no_output_available.message");
   model.effectiveSampleRate = effective.effectiveSampleRate;
   model.effectiveBufferFrames = effective.effectiveBufferFrames;
   const auto callbackSampleRate = effective.effectiveCallbackSampleRate > 0
@@ -424,6 +426,11 @@ audio::ApplyResult SettingsAudioVideoSession::applyStreamIntent(
   }
 
   auto &persisted = settings_.audioVideo.audio;
+  // A legacy host/name ordinal cannot prove which identically named
+  // hardware was attached. Keep it for reference on explicit confirmation.
+  if (persisted.outputDeviceId.starts_with("portaudio:") &&
+      candidate.outputDeviceId != persisted.outputDeviceId)
+    persisted.legacyOutputDeviceId = persisted.outputDeviceId;
   persisted.outputDeviceId = candidate.outputDeviceId;
   persisted.requestedSampleRate = candidate.requestedSampleRate;
   persisted.requestedBufferFrames = candidate.requestedBufferFrames;
