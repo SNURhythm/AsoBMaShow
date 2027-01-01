@@ -550,7 +550,12 @@ void testBatchedGroupsUseIndexedReusableStatements() {
 
 } // namespace
 
+void testMusicPlayerService(const std::filesystem::path &path,
+                            const bms_parser::ChartMeta &meta);
+
 int main() {
+  TempDirectory player;
+  testMusicPlayerService(player.path(), createChartDatabase(player.path() / "charts.db"));
   testBatchedGroupsUseIndexedReusableStatements();
   testRoundTripAndConnectionReuse();
   testVersionZeroMigration();

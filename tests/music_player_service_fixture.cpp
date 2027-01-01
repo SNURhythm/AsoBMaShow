@@ -1,0 +1,151 @@
+#include "../src/audio/MusicPlayerService.h"
+#include "../src/repositories/SqliteRAII.h"
+
+#include <cassert>
+
+// Playlist tests use the real databases and a deterministic, silent player.
+// Chart favorites are independent of these tests.
+struct ChartRepository::Impl {};
+struct ChartRepository::Session::Impl {};
+ChartRepository::ChartRepository() = default;
+ChartRepository::~ChartRepository() = default;
+ChartRepository::Session::~Session() = default;
+std::optional<ChartRepository::Session> ChartRepository::OpenSession(ScoreRepository *) {
+  return std::nullopt;
+}
+bool ChartRepository::Session::SetFavorite(const bms_parser::ChartMeta &, bool) {
+  return false;
+}
+void ChartRepository::Session::SelectFavoriteMusicTracks(std::vector<MusicTrackRecord> &) {}
+
+namespace music_preparation {
+PreparedMusic PrepareMusicForPlayback(const bms_parser::ChartMeta &, std::atomic_bool &,
+                                      bool, chart_audio::LogCallback) {
+  return {.success = true, .durationMicros = 10000000};
+}
+} // namespace music_preparation
+
+namespace native_music_player {
+namespace {
+PlaybackState playback;
+QueueMetadata published;
+}
+bool IsSupported() { return true; }
+bool SetQueueMetadata(const QueueMetadata &queue, std::string &) {
+  published = queue;
+  return true;
+}
+bool LoadStream(std::shared_ptr<music_stream::Source>, const TrackMetadata &, std::string &) {
+  playback = {.supported = true, .loaded = true};
+  return true;
+}
+bool Play(std::string &) { return playback.playing = playback.loaded; }
+bool Pause(std::string &) { playback.playing = false; return true; }
+bool Stop(std::string &error) { return Pause(error); }
+bool Unload(std::string &) { playback = {}; return true; }
+bool Seek(long long, std::string &) { return true; }
+bool SetPlaybackRate(audio::PlaybackRate, std::string &) { return true; }
+PlaybackState GetState() { return playback; }
+void SetControlEventsEnabled(bool) {}
+std::vector<ControlEvent> DrainControlEvents() { return {}; }
+std::vector<std::string> DrainPlaybackErrors() { return {}; }
+} // namespace native_music_player
+
+void testMusicPlayerService(const std::filesystem::path &path,
+                            const bms_parser::ChartMeta &meta) {
+  using namespace music_playlist;
+  const auto track = [&](std::string name) {
+    MusicTrackRecord record;
+    auto &chart = record.representativeChart;
+    chart.Folder = path / name;
+    chart.BmsPath = chart.Folder / "chart.bms";
+    chart.Title = name;
+    return MakeTrack(record);
+  };
+  auto a = track("a"), b = track("b"), c = track("c"), d = track("d");
+  MusicQueue queue;
+  queue.SetRepeatMode(QueueRepeatMode::None);
+  queue.SetPlaylistAfterCurrentRemoved({a, b}, 2);
+  assert(!queue.Next() && !queue.Next() && queue.Previous()->title == "b");
+  queue.SetPlaylistAfterCurrentRemoved({b, c}, 0);
+  assert(!queue.Previous() && !queue.Previous() && queue.Next()->title == "b");
+
+  ChartRepository charts;
+  const auto dbPath = path / "music.db";
+  MusicPlaylistRepository music(dbPath, path / "charts.db");
+  music_player::MusicPlayerService service(music, charts);
+  std::string error;
+  assert(service.ReloadPlaylists(error));
+  service.SetNowPlaying({a, b, c}, 1);
+  assert(service.PlayCurrent(error));
+  service.SetPlaylistAfterCurrentRemoved({a, c}, 1);
+  assert(service.AppendToQueue(d, 2, "", error));
+  assert(service.QueueSnapshot().detachedCurrentNextIndex == 1);
+  assert(service.PlayNext(error) && service.CurrentTrackSnapshot()->title == "c");
+  service.SetPlaylistAfterCurrentRemoved({a, b}, 2);
+  assert(service.AppendToQueue(d, 2, "", error));
+  assert(service.PlayNext(error) && service.CurrentTrackSnapshot()->title == "d");
+
+  service.SetNowPlaying({a, b, a}, 2);
+  assert(service.PlayCurrent(error));
+  assert(service.AppendToQueue(c, 0, "", error));
+  assert(service.QueueSnapshot().currentIndex == 2);
+  assert(music.SelectPlayerState().queueCursorIndex == 2);
+  assert(service.ShuffleQueue(error));
+  assert(service.QueueSnapshot().currentIndex == 2);
+  assert(service.AppendToQueue(d, 0, "", error));
+  assert(service.QueueSnapshot().currentIndex == 2);
+
+  sqlite3 *raw = nullptr;
+  assert(sqlite3_open(dbPath.string().c_str(), &raw) == SQLITE_OK);
+  SqliteConnectionHandle database(raw);
+  const auto exec = [&](const char *sql) {
+    assert(sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  };
+  const auto count = [&](const char *sql) {
+    SqliteStatementHandle statement;
+    assert(prepareSqliteStatement(raw, sql, statement) == SQLITE_OK);
+    assert(sqlite3_step(statement.get()) == SQLITE_ROW);
+    return sqlite3_column_int(statement.get(), 0);
+  };
+  assert(count("SELECT count(*) FROM music_now_playing_items") == 5);
+  assert(count("SELECT count(*) FROM music_now_playing_items WHERE position=1 AND chart_path LIKE '%b/chart.bms'") == 1);
+  exec("CREATE TRIGGER reject_insert BEFORE INSERT ON music_now_playing_items BEGIN SELECT RAISE(ABORT,'synthetic'); END");
+  assert(!service.AppendToQueue(a, 0, "", error) && !error.empty());
+  assert(service.QueueSnapshot().tracks.size() == 5);
+  assert(native_music_player::published.items.size() == 5);
+  assert(count("SELECT count(*) FROM music_now_playing_items") == 5);
+  exec("DROP TRIGGER reject_insert");
+  exec("CREATE TRIGGER reject_state BEFORE INSERT ON music_player_state BEGIN SELECT RAISE(ABORT,'synthetic'); END");
+  assert(!service.AppendToQueue(a, 0, "", error) && !error.empty());
+  assert(service.QueueSnapshot().tracks.size() == 5);
+  assert(count("SELECT count(*) FROM music_now_playing_items") == 5);
+  exec("DROP TRIGGER reject_state");
+  assert(service.Stop(error));
+
+  // Simulate temporarily unavailable charts. Appending must retain raw rows.
+  MusicTrackRecord available;
+  available.representativeChart = meta;
+  service.SetNowPlaying({a, MakeTrack(available)});
+  exec("CREATE TABLE changes (action TEXT)");
+  exec("CREATE TRIGGER count_add AFTER INSERT ON music_now_playing_items BEGIN INSERT INTO changes VALUES ('add'); END");
+  {
+    database.reset();
+    music.Shutdown();
+    MusicPlaylistRepository reopened(dbPath, path / "charts.db");
+    music_player::MusicPlayerService restored(reopened, charts);
+    assert(restored.ReloadLibraryAndPlaylists(error));
+    assert(restored.QueueSnapshot().tracks.size() == 1);
+    assert(sqlite3_open(dbPath.string().c_str(), &raw) == SQLITE_OK);
+    database.reset(raw);
+    for (int i = 0; i < 100; ++i) {
+      assert(restored.AppendToQueue(a, 0, "", error));
+    }
+    assert(count("SELECT count(*) FROM music_now_playing_items") == 102);
+    assert(count("SELECT count(*) FROM changes") == 100);
+  }
+  MusicPlaylistRepository invalid(path, path / "charts.db");
+  music_player::MusicPlayerService unavailable(invalid, charts);
+  assert(!unavailable.AppendToQueue(a, 0, "", error) && !error.empty());
+  assert(unavailable.QueueSnapshot().tracks.empty());
+}

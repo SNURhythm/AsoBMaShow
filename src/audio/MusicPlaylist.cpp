@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <random>
 #include <utility>
+#include <unordered_set>
 
 namespace music_playlist {
 namespace {
@@ -142,6 +143,25 @@ bool SameTrackIdentity(const MusicTrack &a, const MusicTrack &b) {
 
 std::optional<std::size_t> FindTrackIndex(
     const std::vector<MusicTrack> &tracks, const MusicTrack &track) {
+  if (track.queueItemId != 0) {
+    bool queueItems = false;
+    for (std::size_t i = 0; i < tracks.size(); ++i) {
+      queueItems |= tracks[i].queueItemId != 0;
+      if (tracks[i].queueItemId == track.queueItemId) {
+        return i;
+      }
+    }
+    if (queueItems) {
+      return std::nullopt;
+    }
+  }
+  if (track.storedItemId != 0) {
+    for (std::size_t i = 0; i < tracks.size(); ++i) {
+      if (tracks[i].storedItemId == track.storedItemId && SameTrackIdentity(tracks[i], track)) {
+        return i;
+      }
+    }
+  }
   for (std::size_t i = 0; i < tracks.size(); ++i) {
     if (SameTrackIdentity(tracks[i], track)) {
       return i;
@@ -178,11 +198,30 @@ native_music_player::TrackMetadata MakeNativeMetadata(const MusicTrack &track) {
   return MakeNativeMetadata(track, true);
 }
 
+void MusicQueue::ReplaceTracks(std::vector<MusicTrack> newTracks) {
+  std::unordered_set<std::uint64_t> seen;
+  for (auto &track : newTracks) {
+    if (track.queueItemId == 0 || !seen.insert(track.queueItemId).second) {
+      track.queueItemId = nextItemId++;
+    }
+  }
+  tracks = std::move(newTracks);
+}
+
+void MusicQueue::Append(MusicTrack track, std::string newDisplayName) {
+  track.queueItemId = nextItemId++;
+  tracks.push_back(std::move(track));
+  displayName = std::move(newDisplayName);
+  if (!currentIndex && !detachedCurrentNextIndex) {
+    currentIndex = 0;
+  }
+}
+
 void MusicQueue::SetPlaylist(std::vector<MusicTrack> newTracks,
                              std::size_t startIndex,
                              std::string newDisplayName) {
   displayName = std::move(newDisplayName);
-  tracks = std::move(newTracks);
+  ReplaceTracks(std::move(newTracks));
   currentIndex.reset();
   detachedCurrentNextIndex.reset();
   if (!tracks.empty()) {
@@ -194,13 +233,9 @@ void MusicQueue::SetPlaylistAfterCurrentRemoved(
     std::vector<MusicTrack> newTracks, std::size_t nextIndex,
     std::string newDisplayName) {
   displayName = std::move(newDisplayName);
-  tracks = std::move(newTracks);
+  ReplaceTracks(std::move(newTracks));
   currentIndex.reset();
-  detachedCurrentNextIndex.reset();
-  if (!tracks.empty()) {
-    const std::size_t clampedNextIndex = std::min(nextIndex, tracks.size());
-    detachedCurrentNextIndex = clampedNextIndex;
-  }
+  detachedCurrentNextIndex = std::min(nextIndex, tracks.size());
 }
 
 void MusicQueue::Clear() {
@@ -297,7 +332,6 @@ const MusicTrack *MusicQueue::Next() {
     const std::size_t nextIndex = *detachedCurrentNextIndex;
     if (nextIndex >= tracks.size()) {
       if (repeatMode != QueueRepeatMode::All) {
-        detachedCurrentNextIndex.reset();
         return nullptr;
       }
       return SelectIndex(0);
@@ -331,7 +365,6 @@ const MusicTrack *MusicQueue::Previous() {
     const std::size_t nextIndex = *detachedCurrentNextIndex;
     if (nextIndex == 0) {
       if (repeatMode != QueueRepeatMode::All) {
-        detachedCurrentNextIndex.reset();
         return nullptr;
       }
       return SelectIndex(tracks.size() - 1);

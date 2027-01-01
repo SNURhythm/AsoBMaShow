@@ -4133,6 +4133,9 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
 
     add_executable(music_playlist_repository_tests
         tests/music_playlist_repository_tests.cpp
+        tests/music_player_service_fixture.cpp
+        src/audio/MusicPlaylist.cpp
+        src/audio/MusicPlayerService.cpp
         src/ArchiveFile.cpp
         src/archive/TemporaryCache.cpp
         src/archive/UnzipOutput.cpp

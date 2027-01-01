@@ -173,9 +173,6 @@ private:
   void RestoreQueueFromPersistedStateLocked();
   void PersistPlayerStateLocked();
   void PersistQueueTracksLocked();
-  void PersistQueueTracksLocked(
-      const std::vector<music_playlist::MusicTrack> &tracks,
-      bool preserveCursor);
   void PersistQueueCursorLocked();
   void SyncNativeQueueLocked();
   void StopPlaybackWorker();
@@ -212,7 +209,6 @@ private:
   MusicPlayerStateRecord persistedState;
   music_playlist::MusicQueue queue;
   bool sessionOnlyQueueOrder = false;
-  std::vector<music_playlist::MusicTrack> sessionPersistentQueueTracks;
   std::jthread playbackThread;
   std::jthread sleepTimerThread;
   std::jthread nativeControlEventThread;

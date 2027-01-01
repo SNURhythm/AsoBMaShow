@@ -1971,6 +1971,34 @@ bool MusicPlaylistRepository::ReplaceNowPlayingTracks(
          impl_->ReplaceNowPlayingTracks(impl_->database, tracks);
 }
 
+bool MusicPlaylistRepository::AppendNowPlayingTrack(
+    const bms_parser::ChartMeta &track, const MusicPlayerStateRecord &state) {
+  std::lock_guard lock(impl_->mutex);
+  const auto identity = storedMusicTrackIdentity(track);
+  if (identity.musicKey.empty() || !impl_->EnsureDatabase()) {
+    return false;
+  }
+  sqlite3 *db = impl_->database;
+  std::string error;
+  SqliteTransactionHandle transaction(db, "BEGIN", error);
+  // The chart join can omit temporarily disconnected files. Append after the
+  // last raw row so their relative positions survive reconnection.
+  const char *sql =
+      "INSERT INTO music_now_playing_items "
+      "(position,music_key_type,music_key,chart_path,chart_md5,chart_sha256) "
+      "VALUES ((SELECT COALESCE(MAX(position),-1)+1 FROM music_now_playing_items),"
+      "?1,?2,?3,?4,?5)";
+  SqliteStatementHandle insert;
+  if (!transaction.active() ||
+      !prepareSqliteStatementLogged(db, sql, insert, "appending now playing track",
+                                    logSqlErrorText)) {
+    return false;
+  }
+  bindStoredMusicTrackIdentity(insert, 1, identity);
+  return sqlite3_step(insert) == SQLITE_DONE && sqlite3_changes(db) == 1 &&
+         impl_->SavePlayerState(db, state) && transaction.commit(error);
+}
+
 bool MusicPlaylistRepository::SaveNowPlayingState(
     const std::vector<bms_parser::ChartMeta> &tracks,
     const MusicPlayerStateRecord &state) {

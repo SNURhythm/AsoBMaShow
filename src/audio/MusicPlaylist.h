@@ -23,6 +23,8 @@ enum class QueueRepeatMode {
 struct MusicTrack {
   std::string trackId;
   int storedItemId = 0;
+  // Identifies one occurrence, even if the same chart appears twice.
+  std::uint64_t queueItemId = 0;
   std::string chartId;
   std::string groupId;
   bms_parser::ChartMeta representativeChart;
@@ -70,10 +72,12 @@ public:
   void SetPlaylistAfterCurrentRemoved(std::vector<MusicTrack> tracks,
                                       std::size_t nextIndex,
                                       std::string displayName = {});
+  void Append(MusicTrack track, std::string displayName);
   void Clear();
   void SetRepeatMode(QueueRepeatMode mode) { repeatMode = mode; }
 
   [[nodiscard]] QueueRepeatMode RepeatMode() const { return repeatMode; }
+  [[nodiscard]] const std::string &DisplayName() const { return displayName; }
   [[nodiscard]] bool Empty() const { return tracks.empty(); }
   [[nodiscard]] std::size_t Size() const { return tracks.size(); }
   [[nodiscard]] const std::vector<MusicTrack> &Tracks() const { return tracks; }
@@ -89,6 +93,8 @@ public:
   const MusicTrack *Previous();
 
 private:
+  void ReplaceTracks(std::vector<MusicTrack> newTracks);
+  std::uint64_t nextItemId = 1;
   [[nodiscard]] const MusicTrack *TrackAt(std::size_t index) const;
   const MusicTrack *SelectIndex(std::size_t index);
 

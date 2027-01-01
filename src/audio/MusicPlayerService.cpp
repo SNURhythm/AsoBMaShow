@@ -331,13 +331,7 @@ void MusicPlayerService::PersistPlayerStateLocked() {
 
 void MusicPlayerService::PersistQueueTracksLocked() {
   sessionOnlyQueueOrder = false;
-  sessionPersistentQueueTracks.clear();
-  PersistQueueTracksLocked(queue.Snapshot().tracks, false);
-}
-
-void MusicPlayerService::PersistQueueTracksLocked(
-    const std::vector<music_playlist::MusicTrack> &tracks,
-    bool preserveCursor) {
+  const auto &tracks = queue.Tracks();
   const auto snapshot = queue.Snapshot();
   std::string databaseError;
   if (!EnsureRepositoryReadyLocked(databaseError)) {
@@ -348,9 +342,7 @@ void MusicPlayerService::PersistQueueTracksLocked(
   MusicPlayerStateRecord nextState = persistedState;
   nextState.repeatMode = repeatModeToRecordValue(snapshot.repeatMode);
   nextState.queueDisplayName = snapshot.displayName;
-  if (preserveCursor) {
-    nextState.queueCursorIndex = persistedState.queueCursorIndex;
-  } else if (snapshot.currentIndex) {
+  if (snapshot.currentIndex) {
     nextState.queueCursorIndex = static_cast<int>(*snapshot.currentIndex);
   } else if (snapshot.detachedCurrentNextIndex) {
     nextState.queueCursorIndex =
@@ -871,50 +863,29 @@ void MusicPlayerService::SetPlaylistAfterCurrentRemoved(
 }
 
 bool MusicPlayerService::AppendToQueue(
-    const music_playlist::MusicTrack &track, std::size_t preferredIndex,
+    const music_playlist::MusicTrack &track, std::size_t /*preferredIndex*/,
     std::string displayName, std::string &errorMessage) {
   std::lock_guard<std::mutex> lock(stateMutex);
   errorMessage.clear();
 
-  const auto snapshot = queue.Snapshot();
-  const std::string nextDisplayName =
-      displayName.empty() ? snapshot.displayName : std::move(displayName);
-  std::vector<music_playlist::MusicTrack> visibleTracks = snapshot.tracks;
-  std::vector<music_playlist::MusicTrack> persistentTracks =
-      sessionOnlyQueueOrder && !sessionPersistentQueueTracks.empty()
-          ? sessionPersistentQueueTracks
-          : snapshot.tracks;
-  visibleTracks.push_back(track);
-  persistentTracks.push_back(track);
-
-  const auto loadedIndex =
-      loadedTrack ? music_playlist::FindTrackIndex(visibleTracks, *loadedTrack)
-                  : std::nullopt;
-  if (loadedTrack && !loadedIndex) {
-    const std::size_t nextIndex =
-        std::min(preferredIndex, visibleTracks.size());
-    queue.SetPlaylistAfterCurrentRemoved(
-        std::move(visibleTracks), nextIndex, nextDisplayName);
-  } else {
-    std::size_t startIndex = preferredIndex;
-    if (loadedIndex) {
-      startIndex = *loadedIndex;
-    } else if (snapshot.currentIndex &&
-               *snapshot.currentIndex < visibleTracks.size()) {
-      startIndex = *snapshot.currentIndex;
-    } else if (!visibleTracks.empty()) {
-      startIndex = std::min(preferredIndex, visibleTracks.size() - 1);
-    }
-    queue.SetPlaylist(std::move(visibleTracks), startIndex, nextDisplayName);
+  if (!EnsureRepositoryReadyLocked(errorMessage)) {
+    return false;
   }
-
-  if (sessionOnlyQueueOrder) {
-    sessionPersistentQueueTracks = std::move(persistentTracks);
-    PersistQueueTracksLocked(sessionPersistentQueueTracks, true);
-  } else {
-    PersistQueueTracksLocked();
+  MusicPlayerStateRecord next = persistedState;
+  next.repeatMode = repeatModeToRecordValue(queue.RepeatMode());
+  next.queueDisplayName = displayName.empty() ? queue.DisplayName() : std::move(displayName);
+  if (queue.Empty() && next.queueCursorIndex < 0) {
+    next.queueCursorIndex = 0;
   }
-
+  if (!repository.AppendNowPlayingTrack(track.representativeChart, next)) {
+    errorMessage = "Could not save the music queue.";
+    return false;
+  }
+  // Never re-select by chart identity or the UI selection. Appending does
+  // not move the playing occurrence or a removed item's successor.
+  queue.Append(track, next.queueDisplayName);
+  persistedState = std::move(next);
+  SyncNativeQueueLocked();
   return true;
 }
 
@@ -929,19 +900,9 @@ bool MusicPlayerService::ShuffleQueue(std::string &errorMessage) {
   }
 
   std::vector<music_playlist::MusicTrack> tracks = snapshot.tracks;
-  if (!sessionOnlyQueueOrder || sessionPersistentQueueTracks.empty()) {
-    sessionPersistentQueueTracks = snapshot.tracks;
-  }
   std::optional<music_playlist::MusicTrack> anchorTrack;
   std::optional<std::size_t> anchorIndex;
-  if (loadedTrack) {
-    if (const auto index =
-            music_playlist::FindTrackIndex(tracks, *loadedTrack)) {
-      anchorTrack = *loadedTrack;
-      anchorIndex = *index;
-    }
-  }
-  if (!anchorTrack && snapshot.currentIndex &&
+  if (snapshot.currentIndex &&
       *snapshot.currentIndex < tracks.size()) {
     anchorTrack = tracks[*snapshot.currentIndex];
     anchorIndex = *snapshot.currentIndex;
@@ -957,7 +918,7 @@ bool MusicPlayerService::ShuffleQueue(std::string &errorMessage) {
     queue.SetPlaylist(std::move(tracks), insertIndex, snapshot.displayName);
   } else {
     tracks = music_playlist::ShuffledTracks(std::move(tracks));
-    if (loadedTrack && snapshot.detachedCurrentNextIndex) {
+    if (snapshot.detachedCurrentNextIndex) {
       const std::size_t nextIndex =
           std::min(*snapshot.detachedCurrentNextIndex, tracks.size());
       queue.SetPlaylistAfterCurrentRemoved(

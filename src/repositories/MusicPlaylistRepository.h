@@ -58,6 +58,8 @@ public:
   bool SavePlayerState(const MusicPlayerStateRecord &state);
   bool ReplaceNowPlayingTracks(
       const std::vector<bms_parser::ChartMeta> &tracks);
+  bool AppendNowPlayingTrack(const bms_parser::ChartMeta &track,
+                             const MusicPlayerStateRecord &state);
   bool SaveNowPlayingState(
       const std::vector<bms_parser::ChartMeta> &tracks,
       const MusicPlayerStateRecord &state);
