@@ -3,6 +3,7 @@
 #include "../ArchiveFile.h"
 #include "../archive/ArchiveSourceAccess.h"
 #include "../storage/StorageApplicationIntegration.h"
+#include "../storage/StorageArchiveMeasurement.h"
 #include "../path.h"
 #include "../rendering/common.h"
 #include "../view/AppTheme.h"
@@ -336,11 +337,12 @@ void StorageManagementScene::ReloadGroups(bool invalidateAll) {
 #endif
   groups_ = music_playlist::MakeTracks(context.musicPlaylistRepository.SelectLibraryTracks());
   groupArchives_.clear();
+  std::map<std::filesystem::path, bool> boundaries;
   for (const auto &group : groups_) {
     const auto &meta = group.representativeChart;
     std::filesystem::path archive, inner;
-    if (archive_file::splitVirtualPath(meta.Folder, archive, inner) ||
-        archive_file::splitVirtualPath(meta.BmsPath, archive, inner))
+    if ((SplitStorageArchivePath(meta.Folder, archive, inner, boundaries) && !inner.empty()) ||
+        (SplitStorageArchivePath(meta.BmsPath, archive, inner, boundaries) && !inner.empty()))
       groupArchives_.emplace(group.groupId, std::move(archive));
   }
   RefreshArchiveSizes();

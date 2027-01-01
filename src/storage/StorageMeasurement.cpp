@@ -40,6 +40,7 @@ StorageMeasurements MeasureStorageGroups(const InventoryRequest &request, Checkp
   std::vector<fs::path> localRoots;
   std::map<fs::path, std::vector<std::size_t>, StoragePathLess> localGroups;
   std::map<fs::path, bool> archiveBoundaries;
+  std::map<fs::path, std::size_t> archivePaths;
   std::unordered_map<std::string, std::size_t> archivePositions;
   std::vector<ArchiveWork> archives;
   const StoragePathIndex accessRoots(request.pathAccessRoots);
@@ -50,10 +51,16 @@ StorageMeasurements MeasureStorageGroups(const InventoryRequest &request, Checkp
       fs::path archive, inner;
       const auto path = group.chartPathFallback ? group.path.parent_path() : group.path;
       if (SplitStorageArchivePath(path, archive, inner, archiveBoundaries)) {
-        const auto key = archive_file::cacheKeyForPath(archive);
-        auto [found, inserted] = archivePositions.try_emplace(key, archives.size());
-        if (inserted) archives.push_back({.path = archive});
-        auto &bundle = archives[found->second];
+        // Computing a source key probes size and modification time. Resolve
+        // each spelling once per measurement, still grouping archive aliases.
+        auto [pathEntry, first] = archivePaths.try_emplace(archive);
+        if (first) {
+          const auto key = archive_file::cacheKeyForPath(archive);
+          auto [found, inserted] = archivePositions.try_emplace(key, archives.size());
+          if (inserted) archives.push_back({.path = archive});
+          pathEntry->second = found->second;
+        }
+        auto &bundle = archives[pathEntry->second];
         auto selected = group;
         selected.path = inner.empty() ? bundle.path : bundle.path / inner;
         selected.chartPathFallback = false;

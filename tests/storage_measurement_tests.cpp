@@ -79,7 +79,11 @@ void thousandArchiveGroupsVisitIndexOnce() {
   writeArchive(archive, files);
   const auto lookupBuilds = archive_file::indexLookupBuildCountForTesting();
   StorageScanMetrics metrics;
+  std::atomic_int sourceKeys = 0;
+  archive_file::setCachePathNormalizer([&](fs::path &path) { if (path == archive) ++sourceKeys; });
   const auto measured = MeasureStorageGroups(request, {}, {}, &metrics);
+  archive_file::setCachePathNormalizer({});
+  require(sourceKeys > 0 && sourceKeys < 20, "archive metadata checks are independent of the song count");
   require(measured.complete && measured.groups.size() == 1002, "archive measurements cover all virtual groups");
   require(measured.groups[0].totalBytes == 8 && measured.groups[999].audioBytes == 5 &&
               measured.groups[1000].totalBytes == 8000 && measured.groups[1001].totalBytes == 8,
