@@ -3831,10 +3831,11 @@ void ChartViewerScene::refreshViewerOptionControls() {
           : long_note_mode::parseId(context.settings.selectedLnMode,
                                     AppSettings::kDefaultLnMode);
   const bms_parser::ChartMeta &meta = chart != nullptr ? chart->Meta : record.meta;
+  const std::string defaultLaneOrder = play_options::defaultLaneAssignNotation(meta);
   viewerPlayOptionsPanel->refresh(
       {.playOption = viewerPlayOption.value_or("NORMAL"),
-       .defaultLaneOrder = play_options::defaultLaneAssignNotation(meta),
-       .laneOrderEnabled = true,
+       .defaultLaneOrder = defaultLaneOrder,
+       .laneOrderEnabled = !defaultLaneOrder.empty(),
        .longNoteMode = selectedLongNoteMode,
        .longNoteModeLocked = longNoteModeLocked,
        .assistOption = viewerAssistOption,
@@ -3884,6 +3885,7 @@ void ChartViewerScene::setViewerLaneAssign(const std::string &notation) {
   const std::string option = play_options::makeLaneAssignOption(notation);
   std::string error;
   const bms_parser::ChartMeta &meta = chart != nullptr ? chart->Meta : record.meta;
+  if (play_options::defaultLaneAssignNotation(meta).empty()) return;
   if (play_options::isNormalPlayOption(option) ||
       !play_options::validateLaneAssignOption(meta, option, &error)) {
     if (viewerPlayOptionsPanel != nullptr) {

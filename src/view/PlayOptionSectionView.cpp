@@ -103,7 +103,7 @@ PlayOptionSectionView::PlayOptionSectionView(
   laneOrderInput->setFlexShrink(1.0f);
   laneOrderInput->setHeight(46);
   laneOrderInput->onSubmit([this](const std::string &text) {
-    if (this->callbacks.onLaneOrderSubmitted) {
+    if (lastLaneOrderEnabled && this->callbacks.onLaneOrderSubmitted) {
       this->callbacks.onLaneOrderSubmitted(text);
     }
   });
@@ -179,7 +179,9 @@ void PlayOptionSectionView::refresh(const std::string &selectedOption,
        lastLaneOrderEnabled != laneOrderEnabled)) {
     const auto assigned =
         play_options::laneAssignNotationFromOption(selectedOption);
-    laneOrderInput->setEditingText(assigned.value_or(defaultLaneOrder));
+    if (!laneOrderEnabled && laneOrderInput->getSelected()) laneOrderInput->endEditing();
+    laneOrderInput->setVisible(laneOrderEnabled);
+    laneOrderInput->setEditingText(laneOrderEnabled ? assigned.value_or(defaultLaneOrder) : "");
     laneOrderSnapshotInitialized = true;
     lastLaneOrderOption = normalized;
     lastDefaultLaneOrder = defaultLaneOrder;
@@ -189,7 +191,7 @@ void PlayOptionSectionView::refresh(const std::string &selectedOption,
     applyLaneOrderButton->setEnabled(laneOrderEnabled);
   }
   if (resetLaneOrderButton != nullptr) {
-    resetLaneOrderButton->setEnabled(true);
+    resetLaneOrderButton->setEnabled(laneOrderEnabled);
   }
   if (!laneOrderEnabled) {
     setLaneOrderMessage(i18n::message("play_options.section.lane_order_unavailable_selection.message"));

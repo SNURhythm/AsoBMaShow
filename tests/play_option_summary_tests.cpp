@@ -8,6 +8,28 @@
 #include <memory>
 #include <tuple>
 
+void testDefaultLaneAssignment() {
+  for (const std::string mode : {"beat-14k", "popn-5k", "keyboard-24k", "keyboard-24k-double"}) {
+    const auto source = R"({"version":"1.0.0","info":{"init_bpm":120,"mode_hint":")" + mode +
+        R"("},"sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":0}]}]})";
+    std::atomic_bool cancelled = false;
+    bms_parser::Parser parser;
+    bms_parser::Chart *raw = nullptr;
+    parser.Parse(std::vector<unsigned char>(source.begin(), source.end()), &raw,
+                 false, false, cancelled, "test.bmson");
+    const std::unique_ptr<bms_parser::Chart> chart(raw);
+    assert(chart);
+    const auto notation = play_options::defaultLaneAssignNotation(chart->Meta);
+    if (mode.starts_with("keyboard")) {
+      assert(notation.empty());
+    } else {
+      assert(notation == (mode == "beat-14k" ? "L123456789ABCDER" : "12345"));
+      assert(play_options::validateLaneAssignOption(
+          chart->Meta, play_options::makeLaneAssignOption(notation)));
+    }
+  }
+}
+
 void testLaneOrders() {
   bms_parser::ChartMeta single;
   single.KeyMode = 7;
@@ -171,6 +193,7 @@ int main() {
   testKeyboardReplayLanePatternsIncludeBothWheels();
   testPopnFiveReplayPatternUsesSeedFallback();
   testPreviewBranchesAndResourcesSurviveLaneModifiers();
+  testDefaultLaneAssignment();
   testDemotedNotesFollowModifiedActiveLane();
   for (int keyMode : {7, 14}) {
     bms_parser::ChartMeta meta;

@@ -1277,6 +1277,16 @@ void testLaneOrderDraftTracksAuthoritativeSelectionAndProfile() {
   panel.refresh(state);
   require(input->getText() == "123456789",
           "new profile clears draft even when lane configuration matches");
+  state.laneOrderEnabled = false;
+  state.defaultLaneOrder.clear();
+  panel.refresh(state);
+  require(!input->getVisible() && input->getText().empty(),
+          "an unsupported keyboard layout offers no partial lane assignment");
+  state.laneOrderEnabled = true;
+  state.defaultLaneOrder = "L123456789ABCDER";
+  panel.refresh(state);
+  require(input->getVisible() && input->getText() == state.defaultLaneOrder,
+          "returning to 14K restores the lane editor and both scratch directions");
 }
 
 void testCustomLaneOrderRemainsVisibleInShuffleDropdown() {

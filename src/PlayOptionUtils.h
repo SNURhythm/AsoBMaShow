@@ -111,14 +111,15 @@ inline std::string defaultLaneAssignNotation(
   constexpr std::string_view keySymbols = "123456789ABCDE";
   const auto keyLanes = meta.GetKeyLaneIndices();
   const auto scratchLanes = meta.GetScratchLaneIndices();
+  if (keyLanes.empty() || keyLanes.size() > keySymbols.size() ||
+      scratchLanes.size() > (meta.IsDP ? 2u : 1u)) return {};
   std::string notation;
   if (meta.IsDP && scratchLanes.size() >= 2) {
     notation.push_back('L');
   } else if (!meta.IsDP && !scratchLanes.empty()) {
     notation.push_back('S');
   }
-  notation.append(keySymbols.substr(0, std::min(keyLanes.size(),
-                                                keySymbols.size())));
+  notation.append(keySymbols.substr(0, keyLanes.size()));
   if (meta.IsDP && scratchLanes.size() >= 2) {
     notation.push_back('R');
   }
