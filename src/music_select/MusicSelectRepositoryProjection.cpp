@@ -7,6 +7,7 @@
 
 #include "../BmsMetadataText.h"
 #include "../CourseConstraintUtils.h"
+#include "../i18n/Localization.h"
 #include "../path.h"
 #include "../scene/play/GameplayGaugeTypes.h"
 
@@ -666,16 +667,19 @@ MusicSelectProjection MusicSelectRepositoryProjection::project(
           .sortable = true,
       };
       for (const auto &levelSource : tableSource.levels) {
+        const auto &info = levelSource.info;
+        const auto title = info.tableSymbol.empty() && info.level.empty()
+                               ? i18n::tr("library.folders.ungrouped.label")
+                               : info.tableSymbol + info.level;
         MusicSelectBar level{
             .id = {"hash:table:" + std::to_string(tableSource.info.id) +
                    ":" + levelSource.info.level},
             .kind = skin::MusicSelectBarKind::Hash,
-            .title = levelSource.info.tableSymbol + levelSource.info.level,
+            .title = title,
             .tableId = tableSource.info.id,
             .tableLevel = levelSource.info.level,
             .presentation = {.kind = skin::MusicSelectBarKind::Hash,
-                             .title = levelSource.info.tableSymbol +
-                                      levelSource.info.level,
+                             .title = title,
                              .exists = true},
             .selectable = true,
             .sortable = true,

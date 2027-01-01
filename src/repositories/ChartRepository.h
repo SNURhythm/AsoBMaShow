@@ -68,7 +68,8 @@ struct ChartMetaQuery {
   bool solidArchivesOnly = false;
   int courseId = 0;
   int courseTableId = 0;
-  std::string courseGroupName;
+  // No group includes the entire table. An empty group is the ungrouped folder.
+  std::optional<std::string> courseGroupName;
   bool clearMarkFilter = false;
   int clearMarkRank = -1;
   bool clearMarkOrAbove = false;

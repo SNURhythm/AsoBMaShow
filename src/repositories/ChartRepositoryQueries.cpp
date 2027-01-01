@@ -535,19 +535,19 @@ std::string mainBpmExpr(const std::string &alias) {
 
 bool chartMetaQueryHasCourseFilter(const ChartMetaQuery &chartQuery) {
   return chartQuery.coursesOnly || chartQuery.courseId > 0 ||
-         chartQuery.courseTableId > 0 || !chartQuery.courseGroupName.empty();
+         chartQuery.courseTableId > 0 || chartQuery.courseGroupName.has_value();
 }
 
 bool chartMetaQueryUsesDifficultyEntries(const ChartMetaQuery &chartQuery) {
   return !chartQuery.rawSongData && chartQuery.tableId > 0 &&
          !chartQuery.coursesOnly &&
          chartQuery.courseId <= 0 && chartQuery.courseTableId <= 0 &&
-         chartQuery.courseGroupName.empty();
+         !chartQuery.courseGroupName.has_value();
 }
 
 bool chartMetaQueryUsesCourseEntries(const ChartMetaQuery &chartQuery) {
   return chartQuery.coursesOnly || chartQuery.courseId > 0 ||
-         chartQuery.courseTableId > 0 || !chartQuery.courseGroupName.empty();
+         chartQuery.courseTableId > 0 || chartQuery.courseGroupName.has_value();
 }
 
 bool chartMetaQueryHasBpmFilter(const ChartMetaQuery &chartQuery) {
@@ -1113,7 +1113,7 @@ void appendChartMetaFilters(std::string &query,
     if (chartQuery.courseTableId > 0) {
       query += " AND dc.table_id = @course_table_id";
     }
-    if (!chartQuery.courseGroupName.empty()) {
+    if (chartQuery.courseGroupName.has_value()) {
       query += " AND dc.group_name = @course_group_name";
     }
     query += ") OR cm.md5 IN (SELECT ";
@@ -1128,7 +1128,7 @@ void appendChartMetaFilters(std::string &query,
     if (chartQuery.courseTableId > 0) {
       query += " AND dc.table_id = @course_table_id";
     }
-    if (!chartQuery.courseGroupName.empty()) {
+    if (chartQuery.courseGroupName.has_value()) {
       query += " AND dc.group_name = @course_group_name";
     }
     query += "))";
@@ -1171,8 +1171,8 @@ void bindChartMetaFilterParameters(sqlite3_stmt *stmt, int &bindIndex,
     if (chartQuery.courseTableId > 0) {
       sqlite3_bind_int(stmt, bindIndex++, chartQuery.courseTableId);
     }
-    if (!chartQuery.courseGroupName.empty()) {
-      bindSqliteText(stmt, bindIndex++, chartQuery.courseGroupName);
+    if (chartQuery.courseGroupName.has_value()) {
+      bindSqliteText(stmt, bindIndex++, *chartQuery.courseGroupName);
     }
   }
   bindCommonChartFilterParameters(stmt, bindIndex, chartQuery);
@@ -1237,7 +1237,7 @@ void appendDifficultyCourseEntryFilters(std::string &query,
   if (chartQuery.courseTableId > 0) {
     query += " AND dc.table_id = @course_table_id";
   }
-  if (!chartQuery.courseGroupName.empty()) {
+  if (chartQuery.courseGroupName.has_value()) {
     query += " AND dc.group_name = @course_group_name";
   }
   if (!chartQuery.keyword.empty()) {
@@ -1263,8 +1263,8 @@ void bindDifficultyCourseEntryFilterParameters(
   if (chartQuery.courseTableId > 0) {
     sqlite3_bind_int(stmt, bindIndex++, chartQuery.courseTableId);
   }
-  if (!chartQuery.courseGroupName.empty()) {
-    bindSqliteText(stmt, bindIndex++, chartQuery.courseGroupName);
+  if (chartQuery.courseGroupName.has_value()) {
+    bindSqliteText(stmt, bindIndex++, *chartQuery.courseGroupName);
   }
   if (!chartQuery.keyword.empty()) {
     bindSqliteText(stmt, bindIndex++, "%" + chartQuery.keyword + "%");
@@ -3779,7 +3779,7 @@ LoadFolderClearDataByLongNoteMode(
           currentLevel.clear();
           currentLevelKey.clear();
         }
-        if (level != std::string_view(currentLevel)) {
+        if (currentLevelKey.empty() || level != std::string_view(currentLevel)) {
           currentLevel = std::string(level);
           currentLevelKey =
               chart_library::folderKeyForLevel(tableId, currentLevel);

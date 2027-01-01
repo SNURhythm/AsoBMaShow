@@ -3222,6 +3222,7 @@ void MainMenuScene::reloadFolderItems(bool preserveViewState) {
           .count = count,
           .tableId = parent.tableId,
           .tableLevel = parent.tableLevel,
+          .exactTableLevel = parent.type == LibraryFolderItem::Type::DifficultyLevel,
           .clearRank = filter.rank,
           .clearMarkRank = filter.rank,
           .clearMarkFolder = true,
@@ -3329,7 +3330,9 @@ void MainMenuScene::reloadFolderItems(bool preserveViewState) {
           folderKeyForLevel(level.tableId, level.level);
       const LibraryFolderItem levelItem{
           .key = levelKey,
-          .label = level.tableSymbol + level.level,
+          .label = level.tableSymbol.empty() && level.level.empty()
+                       ? i18n::tr("library.folders.ungrouped.label")
+                       : level.tableSymbol + level.level,
           .type = LibraryFolderItem::Type::DifficultyLevel,
           .depth = 1,
           .count = level.chartCount,
@@ -3633,6 +3636,7 @@ ChartMetaQuery MainMenuScene::chartQueryForActiveFolder() const {
   case LibraryFolderItem::Type::DifficultyClearMark:
     query.tableId = activeFolder.tableId;
     query.tableLevel = activeFolder.tableLevel;
+    query.exactTableLevel = activeFolder.exactTableLevel;
     query.clearMarkFilter = true;
     query.clearMarkRank = activeFolder.clearMarkRank;
     break;
@@ -3664,7 +3668,8 @@ bool MainMenuScene::chartDifficultyRangeEnabled() const {
   }
   return main_menu_library::difficultyRangeEnabledForFolder(
       activeFolder.type == LibraryFolderItem::Type::DifficultyTable,
-      activeFolder.clearMarkFolder, activeFolder.tableId,
+      activeFolder.clearMarkFolder && !activeFolder.exactTableLevel,
+      activeFolder.tableId,
       activeFolder.tableLevel);
 }
 

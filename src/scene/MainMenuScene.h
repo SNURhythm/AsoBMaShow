@@ -240,6 +240,7 @@ private:
     int count = -1;
     int tableId = 0;
     std::string tableLevel;
+    bool exactTableLevel = false;
     int courseId = 0;
     std::string courseKey;
     int courseTableId = 0;

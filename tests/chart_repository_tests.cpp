@@ -1377,6 +1377,57 @@ void testDifficultyEntryDownloadUrlsFollowTheirSourceRows() {
   }));
 }
 
+void testEmptyCourseGroupAndLevelRemainDistinctFromWholeTable() {
+  TempDirectory temporary;
+  ChartRepository charts(temporary.path() / "chart.db");
+  assert(charts.EnsureReady());
+  auto session = charts.OpenSession();
+  assert(session);
+  const difficulty_table::Chart a{.md5 = std::string(32, 'a'), .title = "A"};
+  const difficulty_table::Chart b{.level = "1", .md5 = std::string(32, 'b'),
+                                   .title = "B"};
+  const difficulty_table::Chart c{.md5 = std::string(32, 'c'), .title = "C"};
+  difficulty_table::Document table{
+      .name = "Event", .symbol = "", .sourceUrl = "event",
+      .charts = {a, b},
+      .courses = {{.name = "One", .charts = {a}},
+                  {.name = "Two", .charts = {b}},
+                  {.name = "Named *3", .groupName = "Named", .charts = {c}}}};
+  assert(session->ReplaceDifficultyTable(table));
+  const int id = session->SelectDifficultyTables().front().id;
+  ChartMetaQuery query{.courseTableId = id};
+  assert(session->CountChartMeta(query) == 3);
+  query.courseGroupName = "";
+  assert(session->CountChartMeta(query) == 2);
+  std::vector<ChartMetaRecord> rows;
+  session->QueryChartMeta(query, rows);
+  assert(rows.size() == 2 && rows.front().meta.MD5 == a.md5 &&
+         rows.back().meta.MD5 == b.md5);
+  assert(session->FindDifficultyEntryIndex(query, b.md5) == 1);
+  assert(session->FindDifficultyEntryIndex(query, c.md5) == -1);
+  query.keyword = "Named";
+  assert(session->CountChartMeta(query) == 0);
+  query.courseGroupName = "Named";
+  assert(session->CountChartMeta(query) == 1);
+
+  query = {.tableId = id, .tableLevel = "", .exactTableLevel = true};
+  assert(session->CountChartMeta(query) == 1);
+  auto counts = session->LoadFolderClearDataByLongNoteMode({}, {}).clearMarkCounts[1];
+  assert(!counts.contains(""));
+  for (const auto &level : {"", "1"}) {
+    assert(counts.at(chart_library::folderKeyForLevel(id, level)).at(-1) == 1);
+  }
+  MusicSelectRepositoryMetadata metadata;
+  metadata.tables.push_back(
+      MusicSelectRepositoryProjection::loadTableMetadata(*session, id, 1).value());
+  auto projection = MusicSelectRepositoryProjection{}.project({.metadata = &metadata});
+  const auto empty = std::ranges::find_if(projection.bars, [](const auto &bar) {
+    return bar.kind == skin::MusicSelectBarKind::Hash && bar.tableLevel.empty();
+  });
+  assert(empty != projection.bars.end() && !empty->title.empty() &&
+         empty->title == empty->presentation.title);
+}
+
 void testCourseFallbackLookupUsesHashIndexes() {
   TempDirectory temporary;
   ChartRepository charts(temporary.path() / "chart.db");
@@ -5062,6 +5113,7 @@ int main(int argc, char **argv) {
   }
   testAssignmentCandidateQueries();
   testCourseFallbackLookupUsesHashIndexes();
+  testEmptyCourseGroupAndLevelRemainDistinctFromWholeTable();
   testPhysicalDirectoryScoreFilteredRandomSelection();
   testPhysicalDirectoryFirstPageDoesNotVisitWholeFolder();
   testSearchProviderBoundsAndSnapshotRecovery();
