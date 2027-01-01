@@ -68,6 +68,16 @@ struct IrOutboxEntry {
   std::int64_t updatedAtUnixMillis = 0;
   std::optional<std::int64_t> completedAtUnixMillis;
 
+  // Only a claimed poll can carry a proven position in the original POST.
+  // Older jobs have no such evidence, even when only one row remains.
+  struct SubmissionPosition {
+    std::string batchId;
+    int ordinal = 0;
+    int count = 0;
+    bool operator==(const SubmissionPosition &) const = default;
+  };
+  std::optional<SubmissionPosition> submissionPosition;
+
   bool operator==(const IrOutboxEntry &) const = default;
 };
 

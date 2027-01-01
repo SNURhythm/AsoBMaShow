@@ -105,6 +105,58 @@ ir::IrOutboxMutationOutcome mutationFromChanges(sqlite3 *db) {
           .affectedRows = static_cast<std::size_t>(std::max(0, changes))};
 }
 
+// Keep positions outside the versioned outbox so upgrading does not rewrite
+// old payloads or invent an order for jobs already accepted by the server.
+// Each survivor retains the original count even if another member is removed.
+bool recordOrLoadPositions(sqlite3 *db, std::vector<ir::IrOutboxEntry> &rows) {
+  if (executeSqlite(db,
+      "CREATE TABLE IF NOT EXISTS ir_outbox_batch_positions ("
+      "row_id INTEGER PRIMARY KEY REFERENCES ir_outbox(id) ON DELETE CASCADE,"
+      "provider_id TEXT NOT NULL,attempt_id TEXT NOT NULL,batch_id TEXT NOT NULL,"
+      "ordinal INTEGER NOT NULL,total INTEGER NOT NULL,"
+      "remote_job_id TEXT,remote_origin TEXT,"
+      "CHECK(total BETWEEN 1 AND 64 AND ordinal>=0 AND ordinal<total),"
+      "UNIQUE(batch_id,ordinal))")) return false;
+  const bool polling = !rows.front().remoteJobId.empty();
+  const auto batchId = polling ? std::string{} : uuid::generateV4();
+  SqliteStatementHandle stmt;
+  const char *sql = polling
+      ? "SELECT batch_id,ordinal,total FROM ir_outbox_batch_positions "
+        "WHERE row_id=? AND provider_id=? AND attempt_id=? AND remote_job_id=? AND remote_origin=?"
+      : "INSERT OR REPLACE INTO ir_outbox_batch_positions "
+        "(row_id,provider_id,attempt_id,batch_id,ordinal,total) VALUES(?,?,?,?,?,?)";
+  if (prepareSqliteStatement(db, sql, stmt) != SQLITE_OK) return false;
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    auto &row = rows[i];
+    if (row.providerId != rows.front().providerId ||
+        row.remoteJobId != rows.front().remoteJobId ||
+        row.remoteOrigin != rows.front().remoteOrigin ||
+        sqlite3_reset(stmt) != SQLITE_OK ||
+        sqlite3_bind_int64(stmt, 1, row.id) != SQLITE_OK ||
+        !bindSqliteText(stmt, 2, row.providerId) ||
+        !bindSqliteText(stmt, 3, row.attemptId)) return false;
+    if (!polling) {
+      if (!bindSqliteText(stmt, 4, batchId) ||
+          sqlite3_bind_int(stmt, 5, static_cast<int>(i)) != SQLITE_OK ||
+          sqlite3_bind_int(stmt, 6, static_cast<int>(rows.size())) != SQLITE_OK ||
+          sqlite3_step(stmt) != SQLITE_DONE) return false;
+      continue;
+    }
+    if (!bindSqliteText(stmt, 4, row.remoteJobId) ||
+        !bindSqliteText(stmt, 5, row.remoteOrigin)) return false;
+    const auto rc = sqlite3_step(stmt);
+    if (rc == SQLITE_DONE) continue;
+    if (rc != SQLITE_ROW) return false;
+    const auto id = sqliteColumnString(stmt, 0);
+    const auto ordinal = sqlite3_column_int64(stmt, 1);
+    const auto total = sqlite3_column_int64(stmt, 2);
+    if (uuid::isCanonicalLowerV4(id) && total >= 1 && total <= 64 &&
+        ordinal >= 0 && ordinal < total)
+      row.submissionPosition.emplace(id, static_cast<int>(ordinal), static_cast<int>(total));
+  }
+  return true;
+}
+
 bool validateDeliveryUpdate(const ir::IrOutboxDeliveryUpdate &update,
                             std::string &diagnostic) {
   const bool hasJob = update.remoteJobId && !update.remoteJobId->empty();
@@ -188,6 +240,18 @@ ir::IrOutboxMutationOutcome applyDeliveryOnConnection(
   }
   if (sqlite3_changes(database) != 1) {
     return {.status = ir::IrOutboxMutationStatus::StateMismatch};
+  }
+  if (hasJob && claimed.remoteJobId.empty()) {
+    SqliteStatementHandle pin;
+    if (prepareSqliteStatement(database,
+            "UPDATE ir_outbox_batch_positions SET remote_job_id=?,remote_origin=? "
+            "WHERE row_id=? AND provider_id=? AND attempt_id=?", pin) != SQLITE_OK ||
+        !bindSqliteText(pin, 1, *remoteJob) || !bindSqliteText(pin, 2, *remoteOrigin) ||
+        sqlite3_bind_int64(pin, 3, claimed.id) != SQLITE_OK ||
+        !bindSqliteText(pin, 4, claimed.providerId) ||
+        !bindSqliteText(pin, 5, claimed.attemptId) || sqlite3_step(pin) != SQLITE_DONE)
+      return {.status = ir::IrOutboxMutationStatus::StorageFailure,
+              .diagnostic = "could not pin deferred IR submission"};
   }
   if (update.nextState != ir::IrOutboxState::Succeeded) {
     return {.status = ir::IrOutboxMutationStatus::Updated, .affectedRows = 1};
@@ -1025,6 +1089,9 @@ ir::IrOutboxBatchClaimOutcome ReplayRepository::ClaimIrOutboxBatch(
     }
     outcome.entries.push_back(std::move(*after.entry));
   }
+  if (!recordOrLoadPositions(impl_->sessionDatabase, outcome.entries))
+    return {.status = ir::IrOutboxClaimStatus::StorageFailure,
+            .diagnostic = "could not preserve IR submission order"};
   if (!transaction.commit(transactionError)) {
     return {.status = ir::IrOutboxClaimStatus::StorageFailure,
             .diagnostic = "could not commit IR outbox batch claim"};
@@ -1421,7 +1488,7 @@ ReplayRepository::DiscardIrOutbox(std::int64_t rowId) {
   }
   SqliteStatementHandle stmt;
   if (prepareSqliteStatement(impl_->sessionDatabase,
-                             "DELETE FROM ir_outbox WHERE id=?",
+                             "DELETE FROM ir_outbox WHERE id=? AND state IN (0,2,3,4)",
                              stmt) != SQLITE_OK ||
       sqlite3_bind_int64(stmt.get(), 1, rowId) != SQLITE_OK ||
       sqlite3_step(stmt.get()) != SQLITE_DONE) {

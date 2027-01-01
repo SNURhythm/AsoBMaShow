@@ -1117,15 +1117,28 @@ struct IrSubmissionService::Impl {
       std::vector<std::string> remoteScoreIds(planned.size());
       if (outcome.status == DeliveryStatus::Succeeded) {
         bool scoreIdentityValid = true;
-        if (outcome.remoteScoreIds.size() > planned.size()) {
+        const auto &position = claim.entries.front().submissionPosition;
+        const bool orderKnown = !polling || (position && std::ranges::all_of(
+            claim.entries, [&](const auto &entry) {
+              const auto &member = entry.submissionPosition;
+              return member && member->batchId == position->batchId &&
+                     member->count == position->count;
+            }));
+        const std::size_t submitted = !polling ? planned.size() :
+            (orderKnown ? static_cast<std::size_t>(position->count) : kWorkerBatchSize);
+        if (outcome.remoteScoreIds.size() > submitted) {
           scoreIdentityValid = false;
-        } else if (outcome.remoteScoreIds.size() == planned.size()) {
+        } else if (orderKnown && outcome.remoteScoreIds.size() == submitted) {
           // Tachi omits duplicate and already-imported inputs, compacting the
           // returned scoreIDs array. Only a full-length response proves that
           // its sequential output still aligns with every submitted row.
-          remoteScoreIds = outcome.remoteScoreIds;
+          for (std::size_t i = 0; i < planned.size(); ++i) {
+            const auto ordinal = polling ?
+                static_cast<std::size_t>(claim.entries[i].submissionPosition->ordinal) : i;
+            remoteScoreIds[i] = outcome.remoteScoreIds[ordinal];
+          }
         }
-        if (planned.size() == 1 && outcome.remoteScoreId) {
+        if (orderKnown && submitted == 1 && outcome.remoteScoreId) {
           if (!remoteScoreIds.front().empty() &&
               *outcome.remoteScoreId != remoteScoreIds.front()) {
             scoreIdentityValid = false;
@@ -1142,6 +1155,12 @@ struct IrSubmissionService::Impl {
         }
       }
 
+      if (polling && outcome.status == DeliveryStatus::PermanentFailure &&
+          (outcome.code == "ambiguous_partial_import" || outcome.code == "malformed_response")) {
+        // A retry must check this job again, never turn an ambiguous response
+        // into a fresh POST.
+        outcome.status = DeliveryStatus::BlockedConfiguration;
+      }
       std::vector<IrOutboxDeliveryUpdate> updates;
       std::vector<std::optional<std::string>> successfulOrigins(planned.size());
       updates.reserve(planned.size());
@@ -1648,6 +1667,8 @@ IrOutboxMutationOutcome IrSubmissionService::discard(std::int64_t rowId) {
     if (impl_->generation == currentGeneration) {
       impl_->eraseLocked(*key, rowId);
     }
+  } else if (key) {
+    impl_->refreshEntry(*key, currentGeneration);
   }
   if (key) {
     impl_->refreshCount(key->first, currentGeneration);

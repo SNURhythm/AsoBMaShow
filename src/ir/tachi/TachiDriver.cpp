@@ -207,12 +207,17 @@ IrHttpRequest submitRequest(std::string_view origin, std::string body,
 }
 
 DeliveryOutcome classifyBatchImport(std::span<const IrOutboxEntry> entries,
-                                    DeliveryOutcome outcome) {
-  if (entries.size() > 1 && outcome.importHadErrors) {
+                                    DeliveryOutcome outcome, bool polling = false) {
+  // Polling returns the entire original job, including discarded members.
+  // A legacy job of unknown size must still respect the transport limit.
+  const auto &position = entries.front().submissionPosition;
+  const std::size_t submitted = !polling ? entries.size() :
+      (position ? static_cast<std::size_t>(position->count) : 64);
+  if (submitted > 1 && outcome.importHadErrors) {
     return permanent("ambiguous_partial_import",
-                     "Tachi returned an ambiguous partial batch result.");
+                     "Tachi returned an ambiguous partial batch result. " + outcome.diagnostic);
   }
-  if (outcome.remoteScoreIds.size() > entries.size()) {
+  if (outcome.remoteScoreIds.size() > submitted) {
     return permanent("malformed_response",
                      "Tachi returned more score IDs than submitted scores.");
   }
@@ -743,7 +748,7 @@ DeliveryOutcome TachiDriver::pollBatch(std::span<const IrOutboxEntry> entries,
     return classifyFailure(response, config.apiKey);
   }
   return redactOutcome(
-      classifyBatchImport(entries, parsePollStatusResponse(response.body)),
+      classifyBatchImport(entries, parsePollStatusResponse(response.body), true),
       config.apiKey);
 }
 

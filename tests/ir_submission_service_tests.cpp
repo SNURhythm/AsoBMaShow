@@ -1269,6 +1269,69 @@ void testSharedDeferredGroupPollsOnce() {
          "one shared remote job performs one grouped poll");
 }
 
+void testDeferredReceiptsUseOriginalSubmissionOrder() {
+  using State = ir::IrOutboxState;
+  constexpr auto origin = "https://example.invalid";
+  for (int discarded : {0, 1, 2, -1}) {
+    Harness h;
+    h.setCredential("offline");
+    makeFailed(h, 1);
+    const auto retry = load(h, 1).id;
+    expect(h.repository.RetryIrOutbox(retry, h.now.load()).affectedRows == 1,
+           "deferred fixture schedules the earlier row for retry");
+    const auto fresh = h.enqueueReady(draft(2, h.now.load()), false).entry.value().id;
+    h.driver->pushSubmit({.status = ir::DeliveryStatus::Deferred,
+                          .remoteJobId = "mock-job", .remoteOrigin = origin});
+    h.driver->pushPoll({.status = ir::DeliveryStatus::Succeeded, .remoteUserId = 42,
+                        .remoteScoreIds = {"first-in-post", "second-in-post"}});
+    h.service->start(profile(true, true, origin));
+    expect(h.waitForState(attemptId(1), State::AwaitingRemoteResult) &&
+               h.waitForState(attemptId(2), State::AwaitingRemoteResult),
+           "deferred group commits");
+    h.service->pauseAndCancel();
+    if (discarded > 0)
+      expect(h.service->discard(discarded == 1 ? retry : fresh).affectedRows == 1,
+             "a deferred member can be discarded");
+    h.repository.Shutdown();
+    if (discarded == -1)
+      expect(executeSql(h.temp.path() / "replays.db",
+                        "DROP TABLE IF EXISTS ir_outbox_batch_positions"),
+             "simulate an old job without a persisted submission order");
+    h.now += 200;
+    h.service->activateProfile(profile(true, true, origin));
+    for (int suffix : {1, 2}) {
+      if (discarded != suffix)
+        expect(h.waitForState(attemptId(suffix), State::Succeeded),
+               "surviving deferred members succeed");
+      const auto receipt = h.repository.LoadIrSubmissionReceipt("fake", origin, attemptId(suffix));
+      const std::string id = discarded < 0 ? "" :
+          (suffix == 1 ? "second-in-post" : "first-in-post");
+      expect(discarded == suffix ? !receipt.receipt :
+                 receipt.receipt && receipt.receipt->remoteScoreId == id,
+             "only proven original positions receive an individual remote ID");
+    }
+    const auto calls = h.driver->calls();
+    expect(calls.size() == 2 && !calls[0].poll && calls[1].poll &&
+               calls[0].rowIds == std::vector<std::int64_t>{fresh, retry},
+           "reopening reversed deferred rows only polls the original request");
+  }
+}
+
+void testDiscardCannotRaceAnUploadingBatch() {
+  Harness h;
+  h.setCredential("offline");
+  const auto first = h.enqueueReady(draft(1, h.now.load()), false).entry.value().id;
+  h.enqueueReady(draft(2, h.now.load()), false);
+  h.driver->blockRequestsUntilReleased();
+  h.service->start(profile(true, true, "https://example.invalid"));
+  expect(h.driver->waitForCalls(1), "worker claimed both rows");
+  expect(h.service->discard(first).affectedRows == 0, "uploading row cannot be discarded");
+  h.driver->releaseBlockedRequests();
+  for (int suffix : {1, 2})
+    expect(h.waitForState(attemptId(suffix), ir::IrOutboxState::Succeeded),
+           "discard race leaves both receipts intact");
+}
+
 void testGroupedCancellationRecoversEveryClaim() {
   Harness harness;
   harness.setCredential("key");
@@ -3824,6 +3887,8 @@ int main() {
   testCompactedSuccessfulScoreIdentitiesRemainUnbound();
   testMixedRequestKindsUseTwoPlannedCalls();
   testSharedDeferredGroupPollsOnce();
+  testDeferredReceiptsUseOriginalSubmissionOrder();
+  testDiscardCannotRaceAnUploadingBatch();
   testGroupedCancellationRecoversEveryClaim();
   testMissingCredentialBlocksWholePlannedGroup();
   testAmbiguousPartialResultFailsWholeGroup();

@@ -555,6 +555,14 @@ void testAwaitingRowsPlanAndPollAsOneBatch() {
   expect(http.requests.size() == 1 &&
              http.requests.front().method == ir::IrHttpMethod::Get,
          "shared deferred rows perform exactly one poll request");
+  claimed.erase(claimed.begin());
+  claimed.front().submissionPosition = ir::IrOutboxEntry::SubmissionPosition{"batch", 1, 2};
+  http.responses.push_back(
+      {.statusCode = 200, .body = pollCompleted(R"(["score-1","score-2"])")});
+  const auto partial = driver.pollBatch(claimed, runtimeConfig(), http, {});
+  expect(partial.status == ir::DeliveryStatus::Succeeded &&
+             partial.remoteScoreIds.size() == 2,
+         "a lone surviving member receives the complete original job response");
 }
 
 void testPendingPlanReturnsValidPrefixThenIdentifiesMalformedFirstRow() {
