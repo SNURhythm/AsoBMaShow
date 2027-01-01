@@ -167,7 +167,10 @@ struct LibraryFolderItemView: View {
 };
 struct Scene {
   int initializations=0, resumes=0, digitEvents=0, inputEvents=0;
-  EventHandleResult handleEvents(SDL_Event &event) { ++inputEvents; if(event.type==SDL_EVENT_KEY_DOWN) ++digitEvents; return {}; }
+  std::string typed;
+  virtual EventHandleResult handleEvents(SDL_Event &event) {
+    if (event.type==SDL_EVENT_TEXT_INPUT) typed+=event.text.text;
+    ++inputEvents; if(event.type==SDL_EVENT_KEY_DOWN) ++digitEvents; return {}; }
   bool coversTabHeader() const { return false; }
   void onPause() {} void onResume() { ++resumes; } void refreshLanguageIfNeeded() {}
   void prepareForUse() {} void init() { ++initializations; }
@@ -199,7 +202,26 @@ struct Context {
   struct { std::uint64_t revision=1; std::uint64_t GetLibraryRevision() { return revision; } } chartRepository;
 };
 struct ImageView { static void dropAllCache() {} };
-struct MusicPlayerScene: Scene { explicit MusicPlayerScene(Context&) {} };
+struct FocusNavigation {
+  static View *editingControl(const std::vector<View*> &views) {
+    for (auto *view : views) if (view->isEditingText()) return view;
+    return nullptr;
+  }
+};
+enum class MusicPlayerTab { Library, Favorites, Playlists, Player };
+struct MusicPlayerScene: Scene {
+  explicit MusicPlayerScene(Context&) {}
+  TextInputBox editor;
+  std::vector<View*> views{&editor};
+  bool videoFullscreenActive=false;
+  MusicPlayerTab page=MusicPlayerTab::Playlists;
+  void handleVideoFullscreenEvents(SDL_Event&) {}
+  bool handleSeekEvents(SDL_Event&) { return false; }
+  void goBack() {}
+  void switchTab(MusicPlayerTab target) { page=target; }
+  EventHandleResult handleEvents(SDL_Event&) override;
+};
+MUSIC_EVENTS
 struct IrUploadsScene: Scene { explicit IrUploadsScene(Context&) {} };
 struct KomboScene: Scene { explicit KomboScene(Context&) {} };
 struct Preview { std::function<void()> stopping; void cancel() {} void stop() { if(stopping) stopping(); } };
@@ -908,6 +930,30 @@ int main(int argc,char **argv) {
     assert(scene.activeTab_==Tab::Kombo);
     press(SDLK_TAB, SDL_KMOD_CTRL);
     assert(scene.activeTab_==Tab::Play);
+    scene.switchTabAndWait(Tab::Music);
+    auto &music=*scene.musicTab_;
+    for (auto page : {MusicPlayerTab::Playlists,MusicPlayerTab::Player}) {
+      music.page=page;
+      music.editor.beginEditing();
+      music.typed.clear();
+      for (const char digit : std::string("215")) {
+        SDL_Event event=keyEvent(SDLK_1+(digit-'1'));
+        scene.handleEvents(event);
+        SDL_Event text{};
+        text.type=SDL_EVENT_TEXT_INPUT;
+        const char input[]={digit,0};
+        text.text.text=input;
+        scene.handleEvents(text);
+        event.type=SDL_EVENT_KEY_UP;
+        scene.handleEvents(event);
+        assert(music.page==page && music.editor.getSelected());
+      }
+      assert(music.typed=="215");
+      music.editor.endEditing();
+    }
+    auto shortcut=keyEvent(SDLK_1);
+    scene.handleEvents(shortcut);
+    assert(music.page==MusicPlayerTab::Library);
     for (int key=SDLK_1;key<=SDLK_5;++key) {
       scene.switchTabAndWait(Tab::Music);
       const int before=scene.musicTab_->digitEvents;
@@ -1097,6 +1143,8 @@ int main(int argc,char **argv) {
   } else assert(false);
 }
 '''
+        music = (root / "src/scene/MusicPlayerScene.cpp").read_text()
+        source = source.replace("MUSIC_EVENTS", extract(music, "EventHandleResult MusicPlayerScene::handleEvents("))
         source = (source.replace("QUERY_TYPES", types).replace("SELECTION_HELPER", selection_helper)
                   .replace("CENTERED_SCROLL_HELPER", extract(library, "float centeredScrollOffsetForItem("))
                   .replace("IDENTITY_TYPE", extract((root / "src/scene/MainMenuLibrary.h").read_text(), "struct FindBmsChartIdentity"))

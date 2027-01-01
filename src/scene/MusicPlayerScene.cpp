@@ -14,6 +14,7 @@
 #include "../library/GroupedChartListModel.h"
 #include "../view/CheckboxButtonContent.h"
 #include "../view/DropdownView.h"
+#include "../view/FocusNavigation.h"
 #include "../view/IconText.h"
 #include "../view/ImageView.h"
 #include "../view/OverlayPortal.h"
@@ -648,6 +649,10 @@ EventHandleResult MusicPlayerScene::handleEvents(SDL_Event &event) {
     if (event.key.key == SDLK_ESCAPE) {
       goBack();
       return {};
+    }
+    if (event.key.key >= SDLK_1 && event.key.key <= SDLK_4 &&
+        FocusNavigation::editingControl(views)) {
+      return Scene::handleEvents(event);
     }
     if (event.key.key == SDLK_1) {
       switchTab(MusicPlayerTab::Library);
