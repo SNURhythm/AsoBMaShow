@@ -1,6 +1,7 @@
 #include "MusicPlaylistRepository.h"
 
 #include "../BmsMetadataText.h"
+#include "../text/UnicodeWhitespace.h"
 #include "ChartMetaSql.h"
 #include "ChartSqlExpressions.h"
 #include "ChartStorageIdentity.h"
@@ -1176,9 +1177,11 @@ int MusicPlaylistRepository::Impl::EnsurePlaylist(sqlite3 *db, const std::string
     return 0;
   }
 
-  std::string playlistName = trimCopy(name);
-  if (playlistName.empty()) {
-    playlistName = "My Playlist";
+  const std::string playlistName = trimCopy(name);
+  // Only the caller can choose a new automatic name. Falling back here could
+  // append to an unrelated pre-existing "My Playlist".
+  if (asobmashow::text::trimWhitespace(playlistName).empty()) {
+    return 0;
   }
   const char *insertQuery =
       "INSERT OR IGNORE INTO music_playlists (name) VALUES (@name)";
@@ -1216,7 +1219,7 @@ bool MusicPlaylistRepository::Impl::RenamePlaylist(sqlite3 *db, int playlistId,
   }
 
   const std::string playlistName = trimCopy(name);
-  if (playlistName.empty()) {
+  if (asobmashow::text::trimWhitespace(playlistName).empty()) {
     return false;
   }
 
@@ -1938,7 +1941,8 @@ int MusicPlaylistRepository::EnsurePlaylistWithTracks(
   if (preserveOccurrences) {
     SqliteStatementHandle insert;
     const auto trimmed = trimCopy(name);
-    if (trimmed.empty() || prepareSqliteStatement(impl_->database,
+    if (asobmashow::text::trimWhitespace(trimmed).empty() ||
+        prepareSqliteStatement(impl_->database,
             "INSERT INTO music_playlists(name,preserve_occurrences) VALUES(?1,1)",
             insert) != SQLITE_OK) {
       return 0;

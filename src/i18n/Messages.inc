@@ -1086,7 +1086,7 @@
 {"music_player.playlist.track_count", "{count} tracks", "{count}곡", "{count}曲", "{count} 首曲目", "{count} 首曲目"},
 {"music_player.playlist.track_count.one", "{count} track", "{count}곡", "{count}曲", "{count} 首曲目", "{count} 首曲目"},
 {"music_player.playlist.tracks.label", "Tracks", "곡 목록", "曲一覧", "曲目", "曲目"},
-{"music_player.playlist.untitled_playlist.label", "Untitled Playlist", "이름 없는 재생 목록", "無題のプレイリスト", "未命名播放列表", "未命名播放清單"},
+{"music_player.playlist.untitled_playlist.label", "Untitled Playlist #{id}", "이름 없는 재생 목록 #{id}", "無題のプレイリスト #{id}", "未命名播放列表 #{id}", "未命名播放清單 #{id}"},
 {"music_player.playlist.up.label", "Up", "위로", "上へ", "上移", "上移"},
 {"music_player.playlist.use_clear_now_playing.message", "Use Clear for Now Playing.", "현재 재생 목록은 비우기를 사용하세요.", "現在の再生リストには「空にする」を使用してください。", "请使用“清空”清除当前播放列表。", "請使用「清空」清除目前播放清單。"},
 {"music_player.playlist_group.list_count", "{count} lists", "재생 목록 {count}개", "プレイリスト{count}件", "{count} 个列表", "{count} 個清單"},

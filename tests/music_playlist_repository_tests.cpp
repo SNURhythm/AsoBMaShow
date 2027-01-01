@@ -386,6 +386,44 @@ void testSavedQueueOccurrences() {
   assert(repository.InsertTrack(ordinary, a));
   assert(repository.InsertTrack(ordinary, a));
   assert(repository.SelectTracks(ordinary).size() == 1);
+
+  // Older builds accepted visually blank names. Seed the old rows directly,
+  // because the current authoring API must refuse these as new names.
+  const int ideographic = repository.EnsurePlaylistWithTracks("ideographic", {a, b});
+  const int nbsp = repository.EnsurePlaylistWithTracks("nbsp", {b, a});
+  const int fallback = repository.EnsurePlaylistWithTracks("My Playlist", {b});
+  assert(ideographic && nbsp && fallback);
+  assert(repository.SavePlayerState({.selectedPlaylistId = nbsp}));
+  repository.Shutdown();
+  {
+    auto db = openDatabase(playlistPath);
+    execOrAbort(db.get(), "UPDATE music_playlists SET name='　' WHERE name='ideographic'");
+    execOrAbort(db.get(), "UPDATE music_playlists SET name='\u00a0' WHERE name='nbsp'");
+  }
+  auto checkLegacy = [&] {
+    const auto saved = repository.SelectPlaylists();
+    assert(saved.size() == 4 && saved[1].id == ideographic && saved[1].name == "　");
+    assert(saved[2].id == nbsp && saved[2].name == "\u00a0");
+    assert(saved[3].id == fallback && saved[3].name == "My Playlist");
+    assert(repository.SelectPlayerState().selectedPlaylistId == nbsp);
+    const auto left = repository.SelectTracks(ideographic);
+    const auto right = repository.SelectTracks(nbsp);
+    assert(left.size() == 2 && right.size() == 2 && repository.SelectTracks(fallback).size() == 1);
+    assert(left[0].representativeChart.Title == "Test Track" && left[1].representativeChart.Title == "Second Track");
+    assert(right[0].representativeChart.Title == "Second Track" && right[1].representativeChart.Title == "Test Track");
+  };
+  checkLegacy();
+  for (auto blank : {" ", "　", "\u00a0", " \u00a0　"}) {
+    assert(!repository.EnsurePlaylist(blank));
+    assert(!repository.EnsurePlaylistWithTracks(blank, {a}));
+    assert(!repository.EnsurePlaylistWithTracks(blank, {a}, true));
+    assert(!repository.RenamePlaylist(ordinary, blank));
+  }
+  repository.Shutdown();
+  checkLegacy();
+  assert(repository.RenamePlaylist(nbsp, "A　B"));
+  const auto renamed = repository.SelectPlaylists();
+  assert(renamed[1].name == "　" && renamed[2].name == "A　B" && renamed[3].name == "My Playlist");
 }
 
 void testLegacyQueueMigration() {

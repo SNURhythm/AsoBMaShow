@@ -8,6 +8,7 @@
 #include "../rendering/SimpleBatchRenderer.h"
 #include "../rendering/common.h"
 #include "../targets.h"
+#include "../text/UnicodeWhitespace.h"
 #include "../view/Button.h"
 #include "../view/TabButtonStyle.h"
 #include "../view/MusicTrackRowView.h"
@@ -139,6 +140,7 @@ std::string formatSleepTimerDuration(long long micros) {
 }
 
 std::string trimPlaylistName(const std::string &value) {
+  if (asobmashow::text::trimWhitespace(value).empty()) return {};
   const auto begin =
       std::find_if_not(value.begin(), value.end(),
                        [](unsigned char c) { return std::isspace(c) != 0; });
@@ -277,8 +279,11 @@ uint32_t repeatModeStateIcon(music_playlist::QueueRepeatMode mode) {
   }
 }
 
-std::string queueDisplayName(const std::string &name) {
-  return name.empty() ? music_playlist::kNowPlayingDisplayName : name;
+std::string playlistDisplayName(int id, const std::string &name) {
+  if (!asobmashow::text::trimWhitespace(name).empty()) return name;
+  if (id <= 0) return music_playlist::kNowPlayingDisplayName;
+  return i18n::format("music_player.playlist.untitled_playlist.label",
+                      {{"id", std::to_string(id)}});
 }
 
 bool isNowPlayingPlaylistId(int playlistId) {
@@ -407,7 +412,7 @@ public:
   }
 
   void setPlaylist(const MusicPlaylistInfo &playlist, bool selected) {
-    title->setText(playlist.name.empty() ? i18n::tr("music_player.playlist.untitled_playlist.label") : playlist.name);
+    title->setText(playlistDisplayName(playlist.id, playlist.name));
     detail->setLocalizedText(i18n::plural("music_player.playlist.track_count", playlist.trackCount));
     if (selected) {
       onSelected();
@@ -2592,13 +2597,17 @@ void MusicPlayerScene::refreshUi() {
   if (playlistSubtitleText != nullptr) {
     playlistSubtitleText->setLocalizedText(i18n::message(
         "music_player.playlist_group.summary",
-        {{"name", selectedPlaylistName()},
+        {{"name", selectedPlaylistDisplayName()},
          {"lists", i18n::plural("music_player.playlist_group.list_count", playlists.size())},
          {"tracks", i18n::plural("music_player.playlist.track_count", playlistTracks.size())}}));
   }
+  const auto queueLabel = asobmashow::text::trimWhitespace(displayedQueueName).empty()
+      ? playlistDisplayName(context.musicPlayer.PlayerStateSnapshot().queueSourcePlaylistId,
+                            displayedQueueName)
+      : displayedQueueName;
   if (playerSubtitleText != nullptr) {
     playerSubtitleText->setText(
-        queueDisplayName(displayedQueueName) + " · " +
+        queueLabel + " · " +
         i18n::plural("music_player.queue.track_count", queueTracks.size()).resolve() + " · " +
         repeatModeLabel(displayedRepeatMode) + " · " +
         std::to_string(context.musicPlayer.PlaybackRate().percent) + "% " +
@@ -2606,7 +2615,7 @@ void MusicPlayerScene::refreshUi() {
         (context.musicPlayer.ClubMode() ? i18n::tr("music_player.club_beat.suffix") : ""));
   }
   if (queueTitleText != nullptr) {
-    queueTitleText->setText(queueDisplayName(displayedQueueName));
+    queueTitleText->setText(queueLabel);
   }
   if (deletePlaylistButtonText != nullptr) {
     deletePlaylistButtonText->setText(pendingDeletePlaylistId != 0 &&
@@ -2995,14 +3004,20 @@ void MusicPlayerScene::rebindFavoriteAwareTrackLists() {
 
 std::string MusicPlayerScene::selectedLibraryPlaylistName() const {
   if (const auto playlist = selectedLibraryPlaylistInfo()) {
-    return playlist->name.empty() ? i18n::tr("music_player.playlist.untitled_playlist.label") : playlist->name;
+    return playlistDisplayName(playlist->id, playlist->name);
   }
   return i18n::tr("music_player.playlist.no_playlist.label");
 }
 
 std::string MusicPlayerScene::selectedPlaylistName() const {
+  // Rename drafts and persisted queue metadata use the original stored text.
+  if (const auto playlist = selectedPlaylistInfo()) return playlist->name;
+  return {};
+}
+
+std::string MusicPlayerScene::selectedPlaylistDisplayName() const {
   if (const auto playlist = selectedPlaylistInfo()) {
-    return playlist->name.empty() ? i18n::tr("music_player.playlist.untitled_playlist.label") : playlist->name;
+    return playlistDisplayName(playlist->id, playlist->name);
   }
   return i18n::tr("music_player.playlist.no_playlist.label");
 }
@@ -3171,7 +3186,7 @@ void MusicPlayerScene::deleteSelectedPlaylist() {
     return;
   }
 
-  const std::string playlistName = selectedPlaylistName();
+  const std::string playlistName = selectedPlaylistDisplayName();
   if (pendingDeletePlaylistId != selectedPlaylistId) {
     pendingDeletePlaylistId = selectedPlaylistId;
     setStatus(i18n::format("music_player.playlist.delete.title", {{"name", playlistName}}));
@@ -3657,13 +3672,13 @@ void MusicPlayerScene::clearPlaylist() {
   }
   if (playlistTracks.empty()) {
     pendingClearPlaylistId = 0;
-    setStatus(i18n::format("music_player.playlist.clear.already_empty", {{"name", selectedPlaylistName()}}));
+    setStatus(i18n::format("music_player.playlist.clear.already_empty", {{"name", selectedPlaylistDisplayName()}}));
     refreshUi();
     return;
   }
   if (pendingClearPlaylistId != selectedPlaylistId) {
     pendingClearPlaylistId = selectedPlaylistId;
-    setStatus(i18n::format("music_player.playlist.clear.title", {{"name", selectedPlaylistName()}}));
+    setStatus(i18n::format("music_player.playlist.clear.title", {{"name", selectedPlaylistDisplayName()}}));
     refreshUi();
     return;
   }
@@ -3834,7 +3849,7 @@ void MusicPlayerScene::playTrackBrowserTrack(TrackBrowserKind kind) {
 
 void MusicPlayerScene::playPlaylist() {
   if (playlistTracks.empty()) {
-    setStatus(i18n::format("music_player.playlist.empty_notice", {{"name", selectedPlaylistName()}}));
+    setStatus(i18n::format("music_player.playlist.empty_notice", {{"name", selectedPlaylistDisplayName()}}));
     return;
   }
   if (isNowPlayingPlaylistId(selectedPlaylistId)) {
@@ -3858,7 +3873,7 @@ void MusicPlayerScene::playPlaylist() {
   }
   context.musicPlayer.PlayCurrentAsync(
       status, i18n::message("music_player.playlist.playing_named.message",
-                            {{"name", selectedPlaylistName()}}));
+                            {{"name", selectedPlaylistDisplayName()}}));
   refreshActiveQueueList(true);
   setStatus(status);
 }

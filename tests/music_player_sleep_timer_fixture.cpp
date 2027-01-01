@@ -1,3 +1,4 @@
+#include "text/UnicodeWhitespace.h"
 #include "ThreadCompat.h"
 #include "i18n/Localization.h"
 #include <algorithm>

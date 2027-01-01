@@ -163,6 +163,7 @@ private:
   void rebindFavoriteAwareTrackLists();
   std::string selectedLibraryPlaylistName() const;
   std::string selectedPlaylistName() const;
+  std::string selectedPlaylistDisplayName() const;
   std::string nextPlaylistName() const;
   std::string uniquePlaylistName(std::string desiredName) const;
 
