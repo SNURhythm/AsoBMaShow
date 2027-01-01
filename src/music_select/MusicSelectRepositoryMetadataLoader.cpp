@@ -12,6 +12,24 @@
 #include <stdexcept>
 #include <unordered_set>
 
+std::map<std::string, int>
+MusicSelectRepositoryProjection::loadSongReviewFlags(
+    ChartRepository::Session &session, const bms_parser::ChartMeta &selected) {
+  // The selector can choose a physical copy whose preferred copy is elsewhere.
+  // Read that exact folder first, then apply the song bits once per chart hash.
+  const auto folder = selected.Folder.empty() ? selected.BmsPath.parent_path()
+                                               : selected.Folder;
+  if (folder.empty()) return {};
+  std::vector<ChartMetaRecord> records;
+  session.QueryChartMeta({.exactFolder = folder, .rawSongData = true}, records);
+  std::map<std::string, int> flags;
+  for (const auto &record : records) {
+    const auto hash = asobmshow::bms_metadata::normalizedHash(record.meta.SHA256);
+    if (!hash.empty()) flags.try_emplace(hash, record.songReviewFavorite);
+  }
+  return flags;
+}
+
 std::vector<ChartMetaRecord>
 MusicSelectRepositoryProjection::loadDirectoryRecords(
     ChartRepository::Session &session, const MusicSelectBar &directory,

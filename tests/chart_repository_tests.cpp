@@ -1711,6 +1711,18 @@ void testRawExactFolderKeepsNonpreferredDuplicate() {
   assert(records.size() == 1);
   assert(records.front().meta.BmsPath == duplicate.BmsPath);
   assert(records.front().meta.SHA256 == preferred.SHA256);
+  assert(session->SetSongReviewFavorite(preferred.SHA256, 10));
+  auto anotherCopy = duplicate;
+  anotherCopy.BmsPath = duplicate.Folder / "copy.bms";
+  assert(session->InsertChartMeta(anotherCopy));
+  auto sibling = duplicate;
+  sibling.BmsPath = duplicate.Folder / "other.bms";
+  sibling.SHA256 = std::string(64, 'b');
+  assert(session->InsertChartMeta(sibling));
+  const auto flags = MusicSelectRepositoryProjection::loadSongReviewFlags(
+      *session, duplicate);
+  assert(flags.size() == 2 && flags.at(duplicate.SHA256) == 10);
+  assert(flags.at(sibling.SHA256) == 0);
 }
 
 void testExactFolderQuery() {

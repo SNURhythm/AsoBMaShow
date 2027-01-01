@@ -3024,16 +3024,11 @@ void MusicSelectScene::changeSelectedFavorite(bool song, int direction) {
     return;
   }
 
-  ChartMetaQuery query;
-  query.exactFolder = !selected.chart->meta.Folder.empty()
-                          ? selected.chart->meta.Folder
-                          : selected.chart->meta.BmsPath.parent_path();
-  std::vector<ChartMetaRecord> records;
-  chartSession_->QueryChartMeta(query, records);
-  for (const auto &record : records) {
-    const int flags = musicSelectApplyFavoriteState(
-        record.songReviewFavorite, bits, state);
-    if (!chartSession_->SetSongReviewFavorite(record.meta.SHA256, flags)) {
+  for (const auto &[hash, current] :
+       MusicSelectRepositoryProjection::loadSongReviewFlags(
+           *chartSession_, selected.chart->meta)) {
+    const int flags = musicSelectApplyFavoriteState(current, bits, state);
+    if (!chartSession_->SetSongReviewFavorite(hash, flags)) {
       SDL_Log("Unable to update song favorite state");
     }
   }

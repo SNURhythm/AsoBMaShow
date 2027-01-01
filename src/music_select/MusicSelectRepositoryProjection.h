@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -92,6 +93,8 @@ public:
                        int selectedLongNoteMode,
                        const RecentScoreImprovements * = nullptr,
                        std::stop_token stop = {});
+  [[nodiscard]] static std::map<std::string, int>
+  loadSongReviewFlags(ChartRepository::Session &, const bms_parser::ChartMeta &);
   [[nodiscard]] static skin::MusicSelectBarFrame
   loadFolderStatus(ChartRepository::Session &, MusicSelectBar,
                     MusicSelectRepositoryProjectionInput,
