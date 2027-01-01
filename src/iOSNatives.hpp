@@ -237,6 +237,7 @@ void ShowIOSNativeTextEditor(const IOSNativeTextEditorConfig &config,
 void HideIOSNativeTextEditor(void *context, bool notifyFinished);
 // Deliver copied UIKit state on the application owner, before scene events.
 void PollIOSNativeTextEditorCallbacks();
+void SetIOSNativeTextEditorHint(void *context, const std::string &hint);
 void SetIOSNativeTextEditorSelection(void *context,
                                      std::size_t selectionStart,
                                      std::size_t selectionEnd);

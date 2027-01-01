@@ -31,6 +31,8 @@ public:
   };
   [[nodiscard]] EditingDraft editingDraft() const;
   void restoreEditingDraft(const EditingDraft &draft);
+  void setEditingHint(const i18n::Text &hint);
+  [[nodiscard]] std::string editingHint() const { return editingHint_.resolve(); }
   void setEditingText(const std::string &newText);
   void beginEditing();
   void endEditing();
@@ -65,6 +67,9 @@ private:
   void onPointerEventConsumed(const SDL_Event &event) override;
   void onPointerInputCancelled() override;
   void renderImpl(RenderContext &context) override;
+  void onLanguageChanged() override;
+  void syncEditingHint();
+  i18n::Text editingHint_;
   std::string editingText;
   asobmashow::text::GraphemeBoundaries graphemes;
   std::string composition;

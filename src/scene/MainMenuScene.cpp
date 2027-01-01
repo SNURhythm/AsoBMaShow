@@ -2152,7 +2152,9 @@ void MainMenuScene::initView(ApplicationContext &context) {
   searchBox->setThemedColor(main_menu_theme::ink);
   auto *searchHint = new TextView(main_menu_theme::font, 22);
   searchHint->setName("mainMenuSearchHint");
-  searchHint->setLocalizedText(i18n::message("menu.selector.search.label"));
+  const auto searchLabel = i18n::message("menu.selector.search.label");
+  searchHint->setLocalizedText(searchLabel);
+  searchBox->setEditingHint(searchLabel);
   searchHint->setThemedColor(main_menu_theme::muted);
   searchHint->setPositionType(YGPositionTypeAbsolute)->setPosition(Edge::Left, 44)->setPosition(Edge::Top, 0);
   searchHint->setHeight(kMenuActionHeight)->setMinWidth(0);

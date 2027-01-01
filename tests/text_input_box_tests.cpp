@@ -555,6 +555,9 @@ void testLanguageRefreshPreservesRawTextAndFocusedInput() {
   root.addView(raw);
   auto *input = new TextInputBox("assets/fonts/notosanscjkjp.ttf", 20);
   input->setSize(200, 40);
+  input->setEditingHint(i18n::message("menu.selector.search.label"));
+  expect(input->editingHint() == "Search songs…" && input->getText().empty(),
+         "the empty editor has a translated purpose separate from the value");
   input->setEditingText("Reset");
   root.addView(input);
   input->beginEditing();
@@ -567,6 +570,8 @@ void testLanguageRefreshPreservesRawTextAndFocusedInput() {
   expect(label->textureWidth() > 0 && label->textureHeight() > 0,
          "language refresh updates text geometry");
   expect(raw->getText() == "Reset", "raw metadata equal to English copy stays raw");
+  expect(input->editingHint() == "곡 검색…" && input->editingDraft().cursor == 5,
+         "the native hint follows language changes without replacing the selection");
   expect(input->getText() == "Reset" && input->getSelected() && edits == 0,
          "language refresh preserves focused input without an edit event");
 

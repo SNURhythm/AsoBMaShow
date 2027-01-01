@@ -229,6 +229,22 @@ void TextInputBox::syncTextInputRect(int cursorX, int cursorY) {
   platform::onMain([&] { SDL_SetTextInputArea(SDL_GetKeyboardFocus(), &viewRect, 0); });
 }
 
+void TextInputBox::setEditingHint(const i18n::Text &hint) {
+  editingHint_ = hint;
+  syncEditingHint();
+}
+
+void TextInputBox::onLanguageChanged() {
+  TextView::onLanguageChanged();
+  syncEditingHint();
+}
+
+void TextInputBox::syncEditingHint() {
+#if TARGET_OS_IOS || TARGET_OS_SIMULATOR
+  if (nativeTextEditorVisible) SetIOSNativeTextEditorHint(this, editingHint());
+#endif
+}
+
 void TextInputBox::setEditingText(const std::string &newText) {
   if (editingText == newText && composition.empty() &&
       cursorPos == newText.size() && selectionAnchor == cursorPos &&
@@ -1015,6 +1031,7 @@ void TextInputBox::showNativeTextEditor() {
 
   IOSNativeTextEditorConfig config;
   config.text = editingText;
+  config.placeholder = editingHint();
   config.selectionStart = selectionStart();
   config.selectionEnd = selectionEnd();
   config.fontSize = std::max(12, fontSize);

@@ -933,6 +933,7 @@ void PollIOSNativeTextEditorCallbacks() {
 - (void)setSelectionStart:(std::size_t)selectionStart
                       end:(std::size_t)selectionEnd;
 - (void)setState:(const IOSNativeTextEditorState &)state;
+- (void)setHint:(const std::string &)hint;
 - (UIViewAnimationOptions)animationOptionsForKeyboardNotification:
     (NSNotification *)notification;
 - (void)updateFrameAnimated:(BOOL)animated
@@ -995,7 +996,7 @@ static constexpr CGFloat kNativeTextEditorVerticalPadding = 6.0;
   _textField.delegate = self;
   NSString *text = NSStringFromUtf8(config.text);
   _textField.text = text != nil ? text : @"";
-  _textField.placeholder = NSStringFromUtf8(config.placeholder);
+  [self setHint:config.placeholder];
   [_textField addTarget:self
                  action:@selector(textFieldEditingChanged:)
        forControlEvents:UIControlEventEditingChanged];
@@ -1095,6 +1096,12 @@ static constexpr CGFloat kNativeTextEditorVerticalPadding = 6.0;
   if (range != nil) {
     _textField.selectedTextRange = range;
   }
+}
+
+- (void)setHint:(const std::string &)hint {
+  NSString *label = hint.empty() ? nil : NSStringFromUtf8(hint);
+  _textField.placeholder = label;
+  _textField.accessibilityLabel = label;
 }
 
 - (void)setState:(const IOSNativeTextEditorState &)state {
@@ -1269,6 +1276,15 @@ void HideIOSNativeTextEditor(void *context, bool notifyFinished) {
   nativeTextGeneration = 0;
   nativeTextContext = nullptr;
   nativeTextCallback = nullptr;
+}
+
+void SetIOSNativeTextEditorHint(void *context, const std::string &hint) {
+  if (context != nativeTextContext) return;
+  platform::onMain([&] {
+    if (gNativeTextEditor != nil && [gNativeTextEditor context] == context) {
+      [gNativeTextEditor setHint:hint];
+    }
+  });
 }
 
 void SetIOSNativeTextEditorSelection(void *context,
