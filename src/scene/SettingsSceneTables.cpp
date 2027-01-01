@@ -573,18 +573,15 @@ void SettingsScene::refreshChartLibrary() {
 #endif
 
         ChartLibraryScanner scanner;
-        const int changedCount =
-            token.stop_requested()
-                ? -1
-                : (session->ClearChartMeta()
-                       ? scanner.Scan(*session, roots, &token)
-                       : -1);
+        const auto result = roots.empty() || token.stop_requested()
+            ? ChartScanResult{} : scanner.RebuildWithResult(*session, roots, &token);
+        const int changedCount = result.changedCount;
 
         if (token.stop_requested()) {
           return;
         }
 
-        const bool succeeded = changedCount >= 0;
+        const bool succeeded = result.completed && result.committed;
         i18n::Text statusText;
         if (!succeeded) {
           statusText = i18n::message("settings.difficulty_tables.refresh_failed.message");
