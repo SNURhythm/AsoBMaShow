@@ -205,8 +205,7 @@ private:
     std::vector<std::string> retainedActivationKeys;
     ActivationMap::node_type activationNode;
     ValidatedSkinActivation terminalActivation;
-    SkinPackageCatalogSnapshot catalogUpdate;
-    bool catalogChanged = false;
+    std::optional<SkinPackageCatalog::PreparedWrite> catalogUpdate;
     PresentationOrientation orientation = PresentationOrientation::Landscape;
   };
   std::map<std::uint64_t, PendingActivationCommit> pendingActivationCommits_;

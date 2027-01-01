@@ -270,7 +270,8 @@ public:
   pollSnapshotAllProfiles(std::uint64_t) override {
     return AllSkinProfileSnapshotsResult{
         .complete = true,
-        .inventory = ProfileInventorySnapshot{.inventoryGeneration = 1}};
+        .inventory = ProfileInventorySnapshot{.inventoryGeneration = 1,
+                                              .profiles = selectedProfiles}};
   }
 
   void cancelSnapshotAllProfiles(std::uint64_t) noexcept override {}
@@ -294,6 +295,7 @@ public:
       ProfileInventoryMutationBarrier &&) noexcept override {}
 
   int releaseCount = 0;
+  std::vector<VersionedSkinProfileSettings> selectedProfiles;
   bool rejectFence = false;
   std::function<void()> beforeFence;
 };
@@ -2825,6 +2827,90 @@ void testReplacementPublishesExactlyTheNewWholePackage() {
   }
 }
 
+void testBoundedActivationCatalogPreservesSelectedConfigurations() {
+  TempDirectory temp;
+  auto roots = rootsBelow(temp.root());
+  roots.liveSources = true;
+  NoAliases aliases;
+  FakeProfileSnapshots profiles;
+  SelectableValidator validator;
+  writeOldTree(roots.visiblePackages / "FixtureSkin");
+  SkinEntryId entry;
+  {
+    SkinPackageCatalog catalog(roots.privateCatalog);
+    SkinPackageStore store(roots, catalog, aliases, profiles);
+    store.recoverBeforeServiceStart();
+    store.rescanVisibleSources({}, {}, {}, validator);
+    if (catalog.snapshot()->entries.empty()) {
+      expect(false, "bounded activation test discovers a live skin");
+      return;
+    }
+    entry = catalog.snapshot()->entries.front().entry;
+  }
+  const auto path = roots.privateCatalog / "catalog.json";
+  auto full = nlohmann::json::parse(readText(path));
+  auto &digests = full["entries"][0]["validatedConfigurationDigests"];
+  digests = nlohmann::json::array();
+  for (int i = 0; i < 256; ++i) {
+    validator.setConfigurationVariant(i);
+    digests.push_back(validator.currentConfigurationDigest());
+    auto &selection = profiles.selectedProfiles.emplace_back();
+    selection.profileId.opaque = "profile-" + std::to_string(i);
+    selection.orientation = PresentationOrientation::Portrait;
+    if (i == 0) {
+      selection.settings.selected7KeyEntry = entry;
+    } else {
+      selection.settings.selectedSkinEntries.emplace(0, entry);
+    }
+    selection.settings.entries.emplace(entry, validator.reconciledSettings);
+  }
+  validator.setConfigurationVariant(300);
+  const auto requested = validator.currentConfigurationDigest();
+  VersionedSkinProfileSettings base{.profileId = {.opaque = "active"}, .generation = 42};
+  base.settings.selectedSkinEntries.emplace(0, entry);
+  base.settings.entries.emplace(entry, validator.reconciledSettings);
+  base.settings.sanitize();
+  for (const bool allSelected : {true, false}) {
+    writeText(path, full.dump());
+    if (!allSelected) {
+      profiles.selectedProfiles.resize(2);
+    }
+    SkinPackageCatalog catalog(roots.privateCatalog);
+    SkinPackageStore store(roots, catalog, aliases, profiles);
+    expect(store.recoverBeforeServiceStart().disposition == SkinRecoveryDisposition::Recovered,
+           "legacy 256-configuration catalog still opens");
+    auto validation = store.prepareActivation(base, entry, base.settings, validator, {});
+    FakeProfileOwner owner(base);
+    owner.persisted = true;
+    auto admitted = validation.prepared
+                        ? store.beginPreparedActivationCommit(std::move(*validation.prepared), owner)
+                        : CommitActivationResult{};
+    if (allSelected) {
+      expect(!admitted.ticket && !owner.pending,
+             "a full catalog with no unreferenced configurations rejects before saving");
+      continue;
+    }
+    const auto committed = store.pollPreparedActivationCommit(admitted.ticket, owner);
+    expect(committed.disposition == ActivationCommitDisposition::ActivatedRequested &&
+               store.acquireValidatedActivation(base.profileId, entry, requested).activation,
+           "a previously saved 257th configuration activates without a retry loop");
+    const auto snapshot = catalog.snapshot();
+    const auto &kept = snapshot->entries.front().validatedConfigurationDigests;
+    expect(kept.size() <= 256 &&
+               std::ranges::find(kept, digests[0].get<std::string>()) != kept.end() &&
+               std::ranges::find(kept, digests[1].get<std::string>()) != kept.end(),
+           "trimming stale hashes preserves other profiles and orientations");
+  }
+  SkinPackageCatalog reopened(roots.privateCatalog);
+  SkinPackageStore restored(roots, reopened, aliases, profiles);
+  restored.recoverBeforeServiceStart();
+  const auto snapshot = reopened.snapshot();
+  expect(!snapshot->entries.empty() &&
+             std::ranges::find(snapshot->entries.front().validatedConfigurationDigests, requested) !=
+                 snapshot->entries.front().validatedConfigurationDigests.end(),
+         "validated activation remains admitted after restarting");
+}
+
 void testActivationCommitRemovalAndLeaseAwareGarbageCollection() {
   TempDirectory temp;
   const SkinStorageRoots roots = rootsBelow(temp.root());
@@ -3221,6 +3307,7 @@ int main(int argc, char **argv) {
   testManualInvalidEditRetainsActivationButDeleteHidesIt();
   testReplacementPublishesExactlyTheNewWholePackage();
   testActivationCommitRemovalAndLeaseAwareGarbageCollection();
+  testBoundedActivationCatalogPreservesSelectedConfigurations();
   testActivationCommitRetainsOtherSelectedTraitActivation();
 
   if (failures != 0) {

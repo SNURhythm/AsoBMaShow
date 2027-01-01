@@ -17,6 +17,7 @@ struct SkinDiagnosticHistoryRecord;
 class SkinPackageStore;
 
 struct SkinCatalogEntrySnapshot {
+  static constexpr std::size_t maxConfigurations = 256;
   SkinEntryId entry;
   std::string revisionDigest;
   SkinValidationDisposition validation = SkinValidationDisposition::Invalid;
@@ -54,10 +55,14 @@ private:
                            SkinPackageCatalogSnapshot &) const;
   bool replaceSnapshotDurably(SkinPackageCatalogSnapshot,
                               std::vector<SkinDiagnostic> &);
-  bool replaceSnapshotAsync(SkinPackageCatalogSnapshot);
+  struct PreparedWrite {
+    std::shared_ptr<const SkinPackageCatalogSnapshot> snapshot;
+    std::string bytes;
+  };
+  static std::optional<PreparedWrite> prepareWrite(SkinPackageCatalogSnapshot);
   bool replaceSnapshotAsyncIfGeneration(std::uint64_t expectedCatalog,
                                         std::uint64_t expectedSource,
-                                        SkinPackageCatalogSnapshot);
+                                        PreparedWrite);
   std::string snapshotDigest(const SkinPackageCatalogSnapshot &) const;
   bool writeSnapshotFile(const std::filesystem::path &,
                          const SkinPackageCatalogSnapshot &,

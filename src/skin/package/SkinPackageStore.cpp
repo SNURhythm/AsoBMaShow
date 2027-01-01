@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -4021,6 +4022,34 @@ PrepareActivationResult SkinPackageStore::prepareActivation(
         "validated skin settings do not match their durable profile digest"));
     return result;
   }
+  std::optional<ProfileInventorySnapshot> evictionInventory;
+  const auto &digests = catalogEntry->validatedConfigurationDigests;
+  if (digests.size() == SkinCatalogEntrySnapshot::maxConfigurations &&
+      std::ranges::find(digests, validation.configurationDigest) == digests.end()) {
+    // Only the preparation worker waits for the independent profile reader.
+    // Never discard a configuration on the basis of the current user alone.
+    const auto ticket = profileSnapshots_.beginSnapshotAllProfiles();
+    while (ticket && !stop.stop_requested()) {
+      auto inventory = profileSnapshots_.pollSnapshotAllProfiles(ticket);
+      if (inventory) {
+        if (inventory->complete && !inventory->cancelled) {
+          evictionInventory = std::move(inventory->inventory);
+        }
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (ticket) {
+      profileSnapshots_.cancelSnapshotAllProfiles(ticket);
+    }
+    if (!evictionInventory || stop.stop_requested()) {
+      result.cancelled = stop.stop_requested();
+      result.diagnostics.push_back(storeDiagnostic(
+          "skin_activation_inventory_incomplete",
+          "Cannot check which saved skin configurations are still selected"));
+      return result;
+    }
+  }
   result.prepared = PreparedSkinActivation{
       .sourceGeneration = capturedSourceGeneration,
       .catalogGeneration = capturedCatalogGeneration,
@@ -4033,7 +4062,8 @@ PrepareActivationResult SkinPackageStore::prepareActivation(
               .reconciledSettings = *validation.reconciledSettings,
               .configurationDigest = std::move(validation.configurationDigest)},
       .candidateProfileSettings = std::move(candidateProfileSettings),
-      .orientation = base.orientation};
+      .orientation = base.orientation,
+      .evictionInventory = std::move(evictionInventory)};
   return result;
 }
 
@@ -4071,22 +4101,76 @@ CommitActivationResult SkinPackageStore::beginPreparedActivationCommit(
   const std::uint64_t sourceGeneration = prepared.sourceGeneration;
   const std::uint64_t catalogGeneration = prepared.catalogGeneration;
   const auto currentCatalog = catalog_.snapshot();
-  SkinPackageCatalogSnapshot catalogUpdate = *currentCatalog;
-  bool catalogChanged = false;
-  auto catalogEntry = std::ranges::find_if(
-      catalogUpdate.entries, [&](const SkinCatalogEntrySnapshot &entry) {
+  std::optional<SkinPackageCatalog::PreparedWrite> catalogUpdate;
+  const auto catalogEntry = std::ranges::find_if(
+      currentCatalog->entries, [&](const SkinCatalogEntrySnapshot &entry) {
         return entry.entry == prepared.activation.entry &&
                entry.revisionDigest ==
                    prepared.activation.revision.revision().lowercaseSha256;
       });
-  if (catalogEntry != catalogUpdate.entries.end() &&
-      std::ranges::find(catalogEntry->validatedConfigurationDigests,
+  if (catalogEntry == currentCatalog->entries.end() ||
+      currentCatalog->catalogGeneration != catalogGeneration ||
+      currentCatalog->sourceGeneration != sourceGeneration) {
+    result.disposition = ActivationCommitDisposition::SourceGenerationChanged;
+    return result;
+  }
+  if (std::ranges::find(catalogEntry->validatedConfigurationDigests,
                         prepared.activation.configurationDigest) ==
           catalogEntry->validatedConfigurationDigests.end()) {
-    catalogEntry->validatedConfigurationDigests.push_back(
-        prepared.activation.configurationDigest);
-    ++catalogUpdate.catalogGeneration;
-    catalogChanged = true;
+    auto update = *currentCatalog;
+    auto &digests = update.entries[static_cast<std::size_t>(
+        catalogEntry - currentCatalog->entries.begin())].validatedConfigurationDigests;
+    if (digests.size() == SkinCatalogEntrySnapshot::maxConfigurations) {
+      auto fence = prepared.evictionInventory
+                       ? profileSnapshots_.tryAcquireInventoryCommitFence(*prepared.evictionInventory)
+                       : std::nullopt;
+      if (!fence) {
+        result.diagnostics.push_back(storeDiagnostic(
+            "skin_activation_inventory_changed",
+            "Profile selections changed during skin validation"));
+        return result;
+      }
+      const auto &entry = prepared.activation.entry;
+      std::set<std::string, std::less<>> retained;
+      const auto retainSelections = [&](const SkinProfileSettings &settings) {
+        for (const auto &[target, selected] :
+             selectedGameplayEntriesInPackage(settings, entry.package)) {
+          if (selected != entry) continue;
+          const auto &entries = settings.entriesForTarget(target);
+          const auto saved = entries.find(entry);
+          retained.insert(saved == entries.end()
+                              ? skinConfigurationDigest({})
+                              : skinConfigurationDigest(saved->second));
+        }
+      };
+      for (const auto &snapshot : prepared.evictionInventory->profiles) {
+        retainSelections(snapshot.settings);
+      }
+      retainSelections(ownerCandidate);
+      {
+        std::scoped_lock lock(stateMutex_);
+        for (const auto &[_, activation] : activations_) {
+          if (activation.entry == entry) retained.insert(activation.configurationDigest);
+        }
+        for (const auto &[_, pending] : pendingActivationCommits_) {
+          if (pending.terminalActivation.entry == entry) {
+            retained.insert(pending.terminalActivation.configurationDigest);
+          }
+        }
+      }
+      // Digests are sorted for serialization, not by recency. Removing only
+      // unused entries also amortizes the all-profile scan across many edits.
+      std::erase_if(digests, [&](const auto &digest) { return !retained.contains(digest); });
+    }
+    digests.push_back(prepared.activation.configurationDigest);
+    ++update.catalogGeneration;
+    catalogUpdate = SkinPackageCatalog::prepareWrite(std::move(update));
+    if (!catalogUpdate) {
+      result.diagnostics.push_back(storeDiagnostic(
+          "skin_activation_catalog_full",
+          "The skin catalog cannot hold another configuration"));
+      return result;
+    }
   }
   ValidatedSkinActivation terminalActivation =
       cloneActivation(prepared.activation);
@@ -4123,7 +4207,6 @@ CommitActivationResult SkinPackageStore::beginPreparedActivationCommit(
                     .activationNode = std::move(activationNode),
                     .terminalActivation = std::move(terminalActivation),
                     .catalogUpdate = std::move(catalogUpdate),
-                    .catalogChanged = catalogChanged,
                     .orientation = prepared.orientation});
   }
   SkinProfileCommitResult ownerResult;
@@ -4238,6 +4321,7 @@ CommitActivationResult SkinPackageStore::pollPreparedActivationCommit(
   }
 
   bool sourceChanged = false;
+  bool catalogRejected = false;
   {
     std::scoped_lock lock(stateMutex_);
     const auto pending = pendingActivationCommits_.find(ticket);
@@ -4251,16 +4335,16 @@ CommitActivationResult SkinPackageStore::pollPreparedActivationCommit(
     sourceChanged = catalogMutationInFlight_ ||
                     stateSourceGeneration_ != commit.sourceGeneration ||
                     stateCatalogGeneration_ != commit.catalogGeneration;
-    if (!sourceChanged && commit.catalogChanged) {
+    if (!sourceChanged && commit.catalogUpdate) {
       if (!catalog_.replaceSnapshotAsyncIfGeneration(
               commit.catalogGeneration, commit.sourceGeneration,
-              std::move(commit.catalogUpdate))) {
-        sourceChanged = true;
+              std::move(*commit.catalogUpdate))) {
+        catalogRejected = true;
       } else {
         stateCatalogGeneration_ = commit.catalogGeneration + 1;
       }
     }
-    if (!sourceChanged) {
+    if (!sourceChanged && !catalogRejected) {
       // Modes can select the same entry with independent configurations.
       // Retain configurations still selected elsewhere in this profile.
       const std::string entryPrefix =
@@ -4277,7 +4361,11 @@ CommitActivationResult SkinPackageStore::pollPreparedActivationCommit(
     }
     pendingActivationCommits_.erase(pending);
   }
-  if (sourceChanged) {
+  if (catalogRejected) {
+    result.disposition = ActivationCommitDisposition::RetainedPrevious;
+    appendDiagnosticNoThrow(result.diagnostics, "skin_activation_catalog_rejected",
+                            "Unable to register the validated skin configuration");
+  } else if (sourceChanged) {
     result.disposition =
         ActivationCommitDisposition::ProfileCommittedNeedsRevalidation;
     result.profileSnapshot = std::move(ownerResult.snapshot);

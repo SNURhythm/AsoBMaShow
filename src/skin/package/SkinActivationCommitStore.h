@@ -25,6 +25,8 @@ struct PreparedSkinActivation {
   ValidatedSkinActivation activation;
   SkinProfileSettings candidateProfileSettings;
   PresentationOrientation orientation = PresentationOrientation::Landscape;
+  // Only needed when making room in a full configuration cache.
+  std::optional<ProfileInventorySnapshot> evictionInventory;
 };
 
 enum class ActivationCommitDisposition : std::uint8_t {

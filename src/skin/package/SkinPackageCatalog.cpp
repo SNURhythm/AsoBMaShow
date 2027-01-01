@@ -522,7 +522,7 @@ bool validateAndCanonicalize(SkinPackageCatalogSnapshot &snapshot) {
         !entryKeys.insert(entry.entry.collisionKey).second ||
         !lowercaseSha256(entry.revisionDigest) ||
         !uniqueBoundedStrings(entry.validatedConfigurationDigests,
-                              maximumDeclarations, true) ||
+                              SkinCatalogEntrySnapshot::maxConfigurations, true) ||
         entry.diagnostics.size() > maximumDeclarations ||
         (entry.metadata && !validateMetadata(*entry.metadata)) ||
         !std::ranges::all_of(entry.diagnostics, validateDiagnostic)) {
@@ -537,7 +537,7 @@ bool validateAndCanonicalize(SkinPackageCatalogSnapshot &snapshot) {
   return true;
 }
 
-bool encodedCatalogBytes(SkinPackageCatalogSnapshot snapshot,
+bool encodedCatalogBytes(SkinPackageCatalogSnapshot &snapshot,
                          std::string &bytes) {
   try {
     if (!validateAndCanonicalize(snapshot)) {
@@ -943,11 +943,11 @@ bool decodeCatalog(const Json &document, SkinPackageCatalogSnapshot &snapshot) {
       if (!entryIdentities.insert(entry.entry.collisionKey).second ||
           !packageIdentities.contains(entry.entry.package.collisionKey) ||
           !lowercaseSha256(entry.revisionDigest) ||
-          configurationDigests->size() > 256) {
+          configurationDigests->size() > SkinCatalogEntrySnapshot::maxConfigurations) {
         return false;
       }
       entry.validation = *parsedValidation;
-      if (!decodeStringArray(*configurationDigests, 256,
+      if (!decodeStringArray(*configurationDigests, SkinCatalogEntrySnapshot::maxConfigurations,
                              entry.validatedConfigurationDigests) ||
           !std::ranges::all_of(entry.validatedConfigurationDigests,
                                lowercaseSha256)) {
@@ -990,7 +990,7 @@ bool decodeCatalog(const Json &document, SkinPackageCatalogSnapshot &snapshot) {
 }
 
 bool writeCatalogFile(const fs::path &path,
-                      const SkinPackageCatalogSnapshot &snapshot,
+                      SkinPackageCatalogSnapshot snapshot,
                       std::string &error) {
   std::string encoded;
   if (!encodedCatalogBytes(snapshot, encoded)) {
@@ -1025,7 +1025,7 @@ struct SkinPackageCatalog::Impl {
   };
 
   struct WriteWork {
-    SkinPackageCatalogSnapshot snapshot;
+    std::string bytes;
     std::uint64_t sequence = 0;
     std::shared_ptr<WriteCompletion> completion;
   };
@@ -1076,8 +1076,9 @@ struct SkinPackageCatalog::Impl {
       std::string error;
       try {
         const bool directoryReady = ensureDirectoryNoFollow(root);
-        saved = directoryReady &&
-                writeCatalogFile(root / "catalog.json", work.snapshot, error);
+        const auto operations = atomic_file::privateFileOperations();
+        saved = directoryReady && atomic_file::writeWithBackup(
+            root / "catalog.json", std::as_bytes(std::span(work.bytes)), error, &operations);
         if (!directoryReady) {
           error = "private catalog directory is unavailable";
         }
@@ -1143,24 +1144,15 @@ struct SkinPackageCatalog::Impl {
   }
 
   std::optional<Submission>
-  enqueue(SkinPackageCatalogSnapshot snapshot, bool durable,
-          bool publishImmediately,
+  enqueue(PreparedWrite prepared, bool durable,
           std::optional<std::uint64_t> expectedCatalog = std::nullopt,
           std::optional<std::uint64_t> expectedSource = std::nullopt) noexcept {
     try {
-      std::string boundedEncoding;
-      if (!encodedCatalogBytes(snapshot, boundedEncoding)) {
-        return std::nullopt;
-      }
-      auto published =
-          publishImmediately
-              ? std::make_shared<SkinPackageCatalogSnapshot>(snapshot)
-              : nullptr;
       auto completion = durable
                             ? std::make_shared<WriteCompletion>(WriteCompletion{
                                   .error = "private catalog write failed"})
                             : nullptr;
-      WriteWork work{.snapshot = std::move(snapshot), .completion = completion};
+      WriteWork work{.bytes = std::move(prepared.bytes), .completion = completion};
       std::scoped_lock lock(mutex);
       if (closing) {
         return std::nullopt;
@@ -1178,8 +1170,8 @@ struct SkinPackageCatalog::Impl {
         queue.push_back(std::move(work));
       }
       submittedSequence = queue.back().sequence;
-      if (publishImmediately) {
-        current = std::move(published);
+      if (!durable) {
+        current = std::move(prepared.snapshot);
       }
       changed.notify_one();
       return Submission{.sequence = submittedSequence,
@@ -1337,16 +1329,15 @@ bool SkinPackageCatalog::recover(std::string_view expectedDigest) {
 bool SkinPackageCatalog::replaceSnapshotDurably(
     SkinPackageCatalogSnapshot snapshot,
     std::vector<SkinDiagnostic> &diagnostics) {
-  std::string boundedEncoding;
-  if (!validateAndCanonicalize(snapshot) ||
-      !encodedCatalogBytes(snapshot, boundedEncoding)) {
+  auto prepared = prepareWrite(std::move(snapshot));
+  if (!prepared) {
     diagnostics.push_back(catalogDiagnostic(
         "skin_catalog_snapshot_invalid",
         "private skin catalog snapshot violates its bounded typed contract"));
     return false;
   }
-  auto committed = std::make_shared<SkinPackageCatalogSnapshot>(snapshot);
-  const auto sequence = impl_->enqueue(std::move(snapshot), true, false);
+  auto committed = prepared->snapshot;
+  const auto sequence = impl_->enqueue(std::move(*prepared), true);
   if (!sequence) {
     diagnostics.push_back(catalogDiagnostic(
         "skin_catalog_closed", "private skin catalog is already closed"));
@@ -1366,16 +1357,22 @@ bool SkinPackageCatalog::replaceSnapshotDurably(
   return true;
 }
 
-bool SkinPackageCatalog::replaceSnapshotAsync(
+std::optional<SkinPackageCatalog::PreparedWrite> SkinPackageCatalog::prepareWrite(
     SkinPackageCatalogSnapshot snapshot) {
-  return impl_->enqueue(std::move(snapshot), false, true).has_value();
+  std::string bytes;
+  if (!encodedCatalogBytes(snapshot, bytes)) {
+    return std::nullopt;
+  }
+  return PreparedWrite{
+      .snapshot = std::make_shared<SkinPackageCatalogSnapshot>(std::move(snapshot)),
+      .bytes = std::move(bytes)};
 }
 
 bool SkinPackageCatalog::replaceSnapshotAsyncIfGeneration(
     std::uint64_t expectedCatalog, std::uint64_t expectedSource,
-    SkinPackageCatalogSnapshot snapshot) {
+    PreparedWrite prepared) {
   return impl_
-      ->enqueue(std::move(snapshot), false, true, expectedCatalog,
+      ->enqueue(std::move(prepared), false, expectedCatalog,
                 expectedSource)
       .has_value();
 }
@@ -1383,7 +1380,8 @@ bool SkinPackageCatalog::replaceSnapshotAsyncIfGeneration(
 std::string SkinPackageCatalog::snapshotDigest(
     const SkinPackageCatalogSnapshot &snapshot) const {
   std::string encoded;
-  if (!encodedCatalogBytes(snapshot, encoded)) {
+  auto copy = snapshot;
+  if (!encodedCatalogBytes(copy, encoded)) {
     return {};
   }
   return file_checksum::sha256(encoded);
