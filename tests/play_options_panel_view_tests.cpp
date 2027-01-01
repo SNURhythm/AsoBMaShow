@@ -2264,6 +2264,12 @@ int main() {
   init.resolution.width = 64;
   init.resolution.height = 64;
   require(bgfx::init(init), "headless bgfx initializes for panel resources");
+  // Noop defers texture destruction until submitted frames retire. Give it
+  // the same opportunity as the app between groups of temporary panels.
+  const auto retirePanelTextures = [] {
+    bgfx::frame();
+    bgfx::frame();
+  };
 
   testQuickRetryStartButtonLayoutAndActivation();
   testDropdownPreservesAllocatedWidthAcrossRefreshes();
@@ -2284,12 +2290,15 @@ int main() {
   testColorPickerDragAndRelease();
   testSliderReleaseConsumedByDisabledSiblingEndsOnlyItsGesture();
   testLanguageRefreshPreservesPlayOptionsEditingAndScroll();
+  retirePanelTextures();
   testPhoneOptionsReflowWithoutLosingSelection();
+  retirePanelTextures();
   testLaneCoverControlsAreAvailableInPlayOptions();
   testViewerCanReselectRandomizedPlayOptions();
   testLaneOrderDraftTracksAuthoritativeSelectionAndProfile();
   testCustomLaneOrderRemainsVisibleInShuffleDropdown();
   testFocusNavigatesTheRetainedPlayOptionsModal();
+  retirePanelTextures();
   testEffectiveCourseAndChartOptions();
   testPlayOptionsChoiceCallbacksLocksAndPopupClosure();
   testScrollViewUsesPreciseWheelDeltaAndNaturalDirection();
@@ -2297,11 +2306,13 @@ int main() {
   testDropdownDefersOptionViewsUntilOpen();
   testInputSelectorWidthsStayStableAcrossRefreshes();
   testRetainedDropdownChangesDensity();
+  retirePanelTextures();
   testChartKeyModeFilterChoices();
   testChartFiltersScrollInShortLandscape();
   testChartFilterRowsContainCompactDropdowns();
   testDropdownSelectionDefersTeardownUntilItsCallbackReturns();
   testStoragePolicyDirectSelection();
+  retirePanelTextures();
 
   {
     GameplayRuleset selected = GameplayRuleset::LR2;
@@ -2449,6 +2460,7 @@ int main() {
   }
   rendering::UniformCache::getInstance().destroyAll();
   rendering::ShaderManager::getInstance().release();
+  retirePanelTextures();
   bgfx::shutdown();
   return 0;
 }
