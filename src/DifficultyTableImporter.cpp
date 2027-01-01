@@ -648,28 +648,25 @@ std::vector<difficulty_table::Chart> readCourseCharts(const json &course) {
   }
   const auto chartIt = course.find("charts");
   if (chartIt != course.end() && chartIt->is_array()) {
+    // An unknown stage must keep its position. Dropping it creates a different
+    // playable course and can attach that shorter course's score.
     for (const auto &chartValue : *chartIt) {
-      if (chartValue.is_object()) {
-        charts.push_back(readChartItem(chartValue, ""));
-      }
+      charts.push_back(chartValue.is_object() ? readChartItem(chartValue, "")
+                                              : difficulty_table::Chart{});
     }
   }
   const auto md5It = course.find("md5");
   if (md5It != course.end() && md5It->is_array()) {
     for (const auto &md5Value : *md5It) {
       const std::string md5 = normalizedHash(jsonValueToString(md5Value));
-      if (!md5.empty()) {
-        charts.push_back({.md5 = md5});
-      }
+      charts.push_back({.md5 = md5});
     }
   }
   const auto sha256It = course.find("sha256");
   if (sha256It != course.end() && sha256It->is_array()) {
     for (const auto &sha256Value : *sha256It) {
       const std::string sha256 = normalizedHash(jsonValueToString(sha256Value));
-      if (!sha256.empty()) {
-        charts.push_back({.sha256 = sha256});
-      }
+      charts.push_back({.sha256 = sha256});
     }
   }
   return charts;
@@ -945,9 +942,6 @@ std::optional<difficulty_table::Document> difficulty_table::Parse(
     auto courseCharts = readCourseCharts(*courseValue);
     course.charts.reserve(courseCharts.size());
     for (auto &chart : courseCharts) {
-      if (chart.md5.empty() && chart.sha256.empty()) {
-        continue;
-      }
       if (const auto *tableChart = findChartInLookup(chartLookup, chart)) {
         fillMissingCourseChartMetadata(chart, *tableChart);
       }

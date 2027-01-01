@@ -344,6 +344,15 @@ bool ensureDifficultySchema(sqlite3 *db) {
       "course_key TEXT NOT NULL DEFAULT '',"
       "sort_order INTEGER NOT NULL DEFAULT 0"
       ")",
+      "CREATE TABLE IF NOT EXISTS retired_difficulty_courses ("
+      "course_id INTEGER PRIMARY KEY,"
+      "table_id INTEGER NOT NULL,"
+      "course_key TEXT NOT NULL,"
+      "name TEXT NOT NULL,"
+      "group_name TEXT NOT NULL,"
+      "constraint_json TEXT NOT NULL,"
+      "charts_json TEXT NOT NULL"
+      ")",
       "CREATE TABLE IF NOT EXISTS difficulty_course_entries ("
       "id INTEGER PRIMARY KEY AUTOINCREMENT,"
       "course_id INTEGER NOT NULL,"
@@ -651,6 +660,43 @@ bool readRetainedDifficultyCourses(sqlite3 *database, int tableId,
   return true;
 }
 
+// Keep the evidence for old numeric IDs outside the selectable catalog. A
+// corrected stage sequence cannot safely inherit a shortened course's scores.
+bool archiveRemovedCourses(sqlite3 *database, int tableId,
+                           const RetainedDifficultyCourses &removed) {
+  SqliteStatementHandle statement;
+  for (const auto &course : removed) {
+    if (course.courseKey.empty()) {
+      continue;
+    }
+    if (!statement.get() && prepareSqliteStatement(
+                                database,
+                                "INSERT INTO retired_difficulty_courses "
+                                "(course_id, table_id, course_key, name, group_name, "
+                                "constraint_json, charts_json) VALUES (?,?,?,?,?,?,?)",
+                                statement) != SQLITE_OK) {
+      return false;
+    }
+    auto charts = nlohmann::json::array();
+    for (const auto &stage : course.charts) {
+      charts.push_back({{"md5", stage.md5}, {"sha256", stage.sha256}});
+    }
+    sqlite3_stmt *stmt = statement.get();
+    if (sqlite3_reset(stmt) != SQLITE_OK ||
+        sqlite3_bind_int(stmt, 1, course.courseId) != SQLITE_OK ||
+        sqlite3_bind_int(stmt, 2, tableId) != SQLITE_OK ||
+        !bindSqliteText(stmt, 3, course.courseKey) ||
+        !bindSqliteText(stmt, 4, course.name) ||
+        !bindSqliteText(stmt, 5, course.groupName) ||
+        !bindSqliteText(stmt, 6, course.constraintJson) ||
+        !bindSqliteText(stmt, 7, charts.dump()) ||
+        sqlite3_step(stmt) != SQLITE_DONE) {
+      return false;
+    }
+  }
+  return true;
+}
+
 int upsertDifficultyTable(sqlite3 *database,
                           const difficulty_table::Document &document,
                           RetainedDifficultyCourses &retainedCourses) {
@@ -839,6 +885,9 @@ bool replaceDifficultyTable(sqlite3 *database,
     }
   }
 
+  if (!archiveRemovedCourses(database, tableId, retainedCourses)) {
+    return false;
+  }
   if (!transaction.commit(transactionError)) {
     SDL_Log("Failed to commit difficulty table import transaction: %s",
             transactionError.c_str());
@@ -863,7 +912,10 @@ bool deleteDifficultyTable(sqlite3 *db, int tableId) {
             transactionError.c_str());
     return false;
   }
-  if (!clearDifficultyTableContent(db, tableId)) {
+  RetainedDifficultyCourses removed;
+  if (!readRetainedDifficultyCourses(db, tableId, removed) ||
+      !archiveRemovedCourses(db, tableId, removed) ||
+      !clearDifficultyTableContent(db, tableId)) {
     return false;
   }
 

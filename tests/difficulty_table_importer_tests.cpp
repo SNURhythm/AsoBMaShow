@@ -414,6 +414,55 @@ void testParseAndReplacementRollback() {
   }
 }
 
+void testCourseRefreshPreservesUnknownPositionsAndHistoricalDefinitions() {
+  TempDirectory temporary;
+  const auto path = temporary.path() / "chart.db";
+  ChartRepository repository(path);
+  assert(repository.EnsureReady());
+  auto session = repository.OpenSession();
+  assert(session);
+  const Fixture fixture;
+  const std::string a(32, '1'), b(32, '2'), c(32, '3');
+  const auto import = [&](const nlohmann::json &course) {
+    const nlohmann::json header{
+        {"name", "Table"}, {"symbol", "*"},
+        {"course", nlohmann::json::array({course})}};
+    std::string error;
+    auto document = difficulty_table::Parse(
+        header.dump(), fixture.dataJson, fixture.sourceUrl, error);
+    assert(document && session->ReplaceDifficultyTable(*document));
+    const auto definitions = session->SelectDifficultyCourseDefinitions();
+    assert(definitions.size() == 1);
+    return definitions.front();
+  };
+  const auto ac = import({{"name", "Course *1"}, {"md5", {a, c}}});
+  assert(!ac.courseKey.empty() && ac.charts.size() == 2);
+  const auto unknown = import(
+      {{"name", "Course *1"},
+       {"charts", {{{"md5", a}}, {{"title", "Missing"}}, {{"md5", c}}}}});
+  assert(unknown.courseId != ac.courseId && unknown.courseKey.empty());
+  assert(unknown.charts.size() == 3);
+  assert(unknown.charts[1].md5.empty() && unknown.charts[1].sha256.empty());
+  const auto archived = snapshotTable(path, "retired_difficulty_courses");
+  assert(archived.find(ac.courseKey) != std::string::npos);
+  assert(archived.find(a) < archived.find(c));
+  for (const auto &course : std::vector<nlohmann::json>{
+           {{"name", "Missing"}, {"md5", {a, "", c}}},
+           {{"name", "Missing"}, {"sha256", {fixture.sha256, nullptr}}},
+           {{"name", "Missing"}, {"charts", {{{"md5", a}}, nullptr}}}}) {
+    const auto unresolved = import(course);
+    assert(unresolved.courseKey.empty() && unresolved.charts.size() >= 2);
+    assert(unresolved.charts[1].md5.empty() && unresolved.charts[1].sha256.empty());
+  }
+  const auto abc = import({{"name", "Course *1"}, {"md5", {a, b, c}}});
+  assert(!abc.courseKey.empty() && abc.courseKey != ac.courseKey);
+  assert(abc.courseId != ac.courseId && abc.courseId != unknown.courseId);
+  const auto renamed = import({{"name", "Renamed"}, {"md5", {a, b, c}}});
+  assert(renamed.courseId == abc.courseId && renamed.courseKey == abc.courseKey);
+  const auto aba = import({{"name", "Repeated"}, {"md5", {a, b, a}}});
+  assert(aba.charts.size() == 3 && aba.courseKey != abc.courseKey);
+}
+
 void testGenocideLegacyUrlsImportAndUpdateMirrorTables() {
   for (const std::string kind : {"normal", "insane"}) {
     TempDirectory temporary;
@@ -934,6 +983,7 @@ void testCompletedOnlineRevisionPreventsBundledRestoration() {
 }
 
 int main() {
+  testCourseRefreshPreservesUnknownPositionsAndHistoricalDefinitions();
   testInvalidRefreshPreservesTheWholeTableAndCourseOnlyDataWorks();
   testRelativeListEntriesAndMixedFailures();
   testEventTableWithEmptySymbolImportsAndUpdates();
