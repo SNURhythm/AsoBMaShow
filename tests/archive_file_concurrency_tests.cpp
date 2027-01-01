@@ -1,3 +1,4 @@
+#include "../src/archive/ChartImageBatch.h"
 #include "archive/MediaLookup.h"
 #include "audio/ChartVisualAssetResolver.h"
 #include "../src/ArchiveFile.h"
@@ -1267,6 +1268,31 @@ void testZipBoundedReadAcceptsEmptyStoredEntry() {
       &error));
   assert(bytes.empty());
   assert(error.empty());
+}
+
+void testChartImageBatch() {
+  TempDirectory temporary;
+  const auto zip = temporary.path() / "chart-images.zip";
+  writeStoredZip(zip, {"STAGE.bmp", "banner.png"});
+  const std::map<int, std::filesystem::path> paths = {
+      {100, zip / "stage.bmp"}, {101, zip / "STAGE.bmp"}, {102, zip / "banner.png"}, {103, zip / "missing.png"}};
+  struct Image { int reference; std::vector<unsigned char> bytes; };
+  std::vector<Image> images;
+  const auto opens = archive_file::zipStreamingOpenCountForTesting();
+  assert(archive_file::readChartImageBatch(paths, images, 5, {}));
+  assert(archive_file::zipStreamingOpenCountForTesting() == opens + 1);
+  assert(images.size() == 3);
+  std::set<int> references;
+  for (const auto &image : images) {
+    assert(std::string(image.bytes.begin(), image.bytes.end()) == "entry");
+    references.insert(image.reference);
+  }
+  assert(references == std::set<int>({100, 101, 102}));
+  images.clear();
+  assert(archive_file::readChartImageBatch(paths, images, 4, {}) && images.empty());
+  std::stop_source cancelled;
+  cancelled.request_stop();
+  assert(!archive_file::readChartImageBatch(paths, images, 5, cancelled.get_token()) && images.empty());
 }
 
 void testSharedVisualLookup() {
@@ -4918,6 +4944,7 @@ int main(int argc, char **argv) {
   }
   testZipBoundedReadAcceptsEmptyStoredEntry();
   testZipBoundedReadRejectsCorruptStoredPayloadWithUnchangedCrc();
+  testChartImageBatch();
   testSharedVisualLookup();
   testBoundedReadFallsBackToAlternativeAudioExtension();
   testLooseResourceCaseFallback();
