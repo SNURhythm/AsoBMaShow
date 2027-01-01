@@ -513,6 +513,57 @@ void singlePartialExtractionRecoveryCleansOutputAndAllowsRetry(bool cancel) {
   assert(std::filesystem::exists(original.meta.BmsPath));
 }
 
+void cancelledRetryKeepsItsCompletedFolder() {
+  namespace fs = std::filesystem;
+  Fixture fixture;
+  const auto record = fixture.archive(16, "retry.zip");
+  std::stop_source stop;
+  const auto cancelled = ArchiveUnzipOperation::Run(record, fixture.repository, stop.get_token(),
+      [&](const archive_file::UnzipProgress &progress) {
+        if (progress.message == "Unzipping archive" && progress.current && progress.current < progress.total)
+          stop.request_stop();
+      });
+  assert(cancelled.cancelled && !cancelled.success);
+  auto session = fixture.repository.OpenSession();
+  const auto partial = session->LoadUnzipRecovery()->front().outputFolder;
+  const auto retry = ArchiveUnzipOperation::Run(record, fixture.repository, {});
+  assert(retry.success && retry.outputFolder != partial && session->CountAllChartMeta() == 16);
+  const auto marker = partial / ".asobmashow_unzip_incomplete";
+  for (int i = 0; i < 32; ++i) std::ofstream(partial / ("part-" + std::to_string(i))) << "data";
+  const auto count = [&] {
+    return std::distance(fs::recursive_directory_iterator(partial), fs::recursive_directory_iterator{});
+  };
+  for (int pass = 0; pass < 2; ++pass) {
+    const auto before = count();
+    const auto paused = archive_unzip_recovery::recover(*session, {}, {}, [&] { return count() == before; });
+    assert(!paused.completed && fs::exists(marker) && count() < before);
+    assert(session->LoadUnzipRecovery()->size() == 1 && fs::exists(retry.chartPath));
+  }
+  assert(archive_unzip_recovery::recover(*session).completed && !fs::exists(partial));
+  double fraction = 0;
+  const auto final = ArchiveUnzipOperation::Run(record, fixture.repository, {}, [&](const auto &progress) {
+    assert(progress.fraction >= fraction);
+    fraction = progress.fraction;
+    if (progress.message == "Using existing unzipped folder") assert(fraction < 1);
+  });
+  assert(final.success && final.reusedCompletedFolder && final.outputFolder == retry.outputFolder && fraction == 1);
+  assert(session->CountAllChartMeta() == 16 && fs::exists(record.meta.BmsPath));
+}
+
+void replacementArchivePreservesIncompleteOutput() {
+  Fixture fixture;
+  const auto original = fixture.indexedArchive("a.zip", 4);
+  runCrashingChild(fixture.root, "partial");
+  auto session = fixture.repository.OpenSession();
+  const auto record = session->LoadUnzipRecovery()->front();
+  std::filesystem::rename(original.meta.BmsPath, fixture.root / "moved.zip");
+  fixture.archive(4, "a.zip");
+  assert(!archive_unzip_recovery::recover(*session).completed);
+  assert(session->LoadUnzipRecovery()->size() == 1);
+  assert(std::filesystem::exists(record.outputFolder / ".asobmashow_unzip_incomplete"));
+  assert(std::filesystem::exists(record.outputFolder / "song/chart0.bms"));
+}
+
 void singleSuccessfulIndexAcknowledgesRecovery(bool failAcknowledgement) {
   Fixture fixture;
   const auto record = fixture.archive();
@@ -2123,6 +2174,8 @@ int main(int argc, char **argv) {
   }
   singlePartialExtractionRecoveryCleansOutputAndAllowsRetry(true);
   singlePartialExtractionRecoveryCleansOutputAndAllowsRetry(false);
+  cancelledRetryKeepsItsCompletedFolder();
+  replacementArchivePreservesIncompleteOutput();
   singleSuccessfulIndexAcknowledgesRecovery(false);
   singleSuccessfulIndexAcknowledgesRecovery(true);
   singleJournalFailurePreventsOutputCreation();

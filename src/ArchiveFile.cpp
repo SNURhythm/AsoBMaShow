@@ -10981,9 +10981,14 @@ unzipArchiveFully(const std::filesystem::path &archivePath,
       return std::nullopt;
     }
     if (!candidateExists) {
-      outputFolder = candidate;
-      markerPath = candidateMarker;
-      break;
+      // Recovery can leave an earlier name vacant after a successful retry
+      // used a numbered folder. Prefer that verified output over a new copy.
+      if (outputFolder.empty()) {
+        outputFolder = candidate;
+        markerPath = candidateMarker;
+      }
+      if (!reuseCompletedFolder) break;
+      continue;
     }
     if (reuseCompletedFolder && unzipFolderMarkerMatches(
             candidate, ".asobmashow_unzip_complete", archivePath, key) &&

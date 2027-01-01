@@ -1,7 +1,9 @@
 #include "ArchiveUnzipRecovery.h"
 #include "../ArchiveFile.h"
+#include "../ArchiveSourceIdentity.h"
 
 #include <chrono>
+#include <fstream>
 
 namespace archive_unzip_recovery {
 
@@ -18,19 +20,69 @@ void logPending(const ArchiveUnzipRecoveryRecord &record, const char *reason,
              : ""));
 }
 
-bool removeIncompleteOutput(const std::filesystem::path &outputFolder,
-                            std::error_code &error) {
-  std::filesystem::directory_iterator entry(outputFolder, error), end;
-  while (!error && entry != end) {
-    if (entry->path().filename() != ".asobmashow_unzip_incomplete") {
-      std::filesystem::remove_all(entry->path(), error);
-      if (error) return false;
+enum class Cleanup { Complete, Interrupted, Pending };
+
+Cleanup removeIncompleteOutput(const ArchiveUnzipRecoveryRecord &record,
+                               const std::stop_token &stop,
+                               const ChartScanPauseCallback &checkpoint,
+                               std::error_code &error) {
+  namespace fs = std::filesystem;
+  const auto &root = record.outputFolder;
+  const auto marker = root / ".asobmashow_unzip_incomplete";
+  const auto verify = [&] {
+    if (stop.stop_requested() || (checkpoint && !checkpoint())) return Cleanup::Interrupted;
+    if (record.archiveKey.empty() || archive_source_identity::KeyForPath(record.archivePath) != record.archiveKey ||
+        !archive_file::unzipFolderHasMatchingIncompleteMarker(root, record.archivePath, record.archiveKey, &error))
+      return Cleanup::Pending;
+    const auto completePath = root / ".asobmashow_unzip_complete";
+    const auto complete = fs::symlink_status(completePath, error);
+    if (error && error != std::errc::no_such_file_or_directory) return Cleanup::Pending;
+    if (fs::exists(complete)) {
+      // A crash may leave just this job's key before the path line is
+      // written. Any other completion evidence needs a fresh recovery pass.
+      if (!fs::is_regular_file(complete) || fs::file_size(completePath, error) != record.archiveKey.size() || error)
+        return Cleanup::Pending;
+      std::ifstream torn(completePath, std::ios::binary);
+      std::string key(record.archiveKey.size(), '\0');
+      if (!torn.read(key.data(), key.size()) || key != record.archiveKey || torn.peek() != EOF)
+        return Cleanup::Pending;
     }
-    entry.increment(error);
+    error.clear();
+    return Cleanup::Complete;
+  };
+  // Iterate in post-order with one cursor per level. Never follow a link or
+  // remove the ownership marker while there are still payloads to clean up.
+  struct Level { fs::path directory; fs::directory_iterator cursor; };
+  std::vector<Level> stack;
+  stack.push_back({root, fs::directory_iterator(root, error)});
+  std::size_t visited = 0;
+  while (!stack.empty() && !error) {
+    if ((visited++ % 8) == 0) {
+      const auto state = verify();
+      if (state != Cleanup::Complete) return state;
+    }
+    auto &level = stack.back();
+    if (level.cursor == fs::directory_iterator{}) {
+      if (stack.size() == 1) break;
+      fs::remove(level.directory, error);
+      stack.pop_back();
+      continue;
+    }
+    const auto path = level.cursor->path();
+    level.cursor.increment(error);
+    if (error || path == marker) continue;
+    const auto status = fs::symlink_status(path, error);
+    if (error) break;
+    if (fs::is_directory(status)) stack.push_back({path, fs::directory_iterator(path, error)});
+    else fs::remove(path, error);
   }
-  if (error) return false;
-  std::filesystem::remove_all(outputFolder, error);
-  return !error;
+  if (error) return Cleanup::Pending;
+  const auto state = verify();
+  if (state != Cleanup::Complete) return state;
+  for (fs::directory_iterator cursor(root, error), end; !error && cursor != end; cursor.increment(error))
+    if (cursor->path() != marker) return Cleanup::Pending;
+  if (error || !fs::remove(marker, error) || !fs::remove(root, error)) return Cleanup::Pending;
+  return Cleanup::Complete;
 }
 
 }
@@ -134,7 +186,9 @@ Result recover(ChartRepository::Session &session,
       error.clear();
       if (sourceExists && archive_file::unzipFolderHasMatchingIncompleteMarker(
               record.outputFolder, record.archivePath, record.archiveKey, &error)) {
-        if (removeIncompleteOutput(record.outputFolder, error)) {
+        const auto cleaned = removeIncompleteOutput(record, stopToken, checkpoint, error);
+        if (cleaned == Cleanup::Interrupted) return result;
+        if (cleaned == Cleanup::Complete) {
           acknowledged.push_back(record.outputFolder);
         } else {
           logPending(record, "could not remove owned incomplete output", error);
