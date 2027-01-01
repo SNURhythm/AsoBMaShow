@@ -5,6 +5,7 @@
 #include "skin/beatoraja/SkinMovieCatalog.h"
 #include "skin/beatoraja/SkinBitmapFontParser.h"
 #include "skin/beatoraja/SkinTextAtlas.h"
+#include "skin/beatoraja/SkinTextVariation.h"
 #include "skin/beatoraja/PomyuCharaResource.h"
 #include "skin/package/SkinAliasDetector.h"
 #include "skin/package/SkinPathPolicy.h"
@@ -516,6 +517,26 @@ void testScalableColorGlyphsSurviveFallbackAndCache() {
       expect(skin::skinTextAtlasGlyphCacheHitsForTesting() == 1,
              "a later text corpus reuses the cached emoji");
     }
+  }
+  for (const bool warm : {false, true}) {
+    skin::resetSkinTextAtlasGlyphCacheHitsForTesting();
+    const auto shaped = skin::buildSkinTextAtlas(
+        2, key, faces, {U'A', U'\U0001f642', U'\ufe0f'},
+        {{U'\U0001f642', U'\ufe0f'}, {U'A', U'\ufe0f'}}, skin::SkinSafetyPolicy{},
+        skin::SkinResourcePolicy::maximumScalableFontPaintBlendOperations, {}, {}, &cache);
+    expect(shaped.atlas.has_value(), "mixed base and variant glyphs build an atlas");
+    if (!shaped.atlas) continue;
+    const auto &glyphs = shaped.atlas->glyphs;
+    const auto wide = skin::skinVariationKey(U'\U0001f642', U'\ufe0f');
+    const auto ordinary = skin::skinVariationKey(U'A', U'\ufe0f');
+    expect(glyphs.contains(wide) && glyphs.at(wide).advance == 45 &&
+               glyphs.at(U'\U0001f642').advance == 22 &&
+               glyphs.at(wide).region.w > glyphs.at(U'\U0001f642').region.w,
+           "the same fallback face provides the wider selected emoji and the base glyph");
+    expect(glyphs.contains(ordinary) && glyphs.at(ordinary).advance == glyphs.at(U'A').advance,
+           "a face without a requested variation keeps the base advance");
+    if (warm) expect(skin::skinTextAtlasGlyphCacheHitsForTesting() == 5,
+                     "glyph cache retains independent scalar and variation keys");
   }
   skin::ScalableGlyphCacheAccessor halfPixel;
   halfPixel.find = [](char32_t c) {

@@ -1,4 +1,5 @@
 #include "skin/beatoraja/Skin2DRenderer.h"
+#include "skin/beatoraja/SkinTextVariation.h"
 #include "music_select_runtime_ledger_assertions.h"
 #include "skin/beatoraja/SkinBpmGraphRenderer.h"
 #include "skin/beatoraja/SkinGaugeGraphRenderer.h"
@@ -2799,6 +2800,34 @@ void testTextUsesPreparedMetricsKerningAndAtlasUvs() {
   expect(run.glyphs[1].codepoint == U'V' &&
              run.glyphs[1].vertices[0].x == 111.0F,
          "AV placement consumes the prepared negative pair kerning");
+}
+
+void testScalableTextCombinesOnlyAvailableVariations() {
+  RuntimeHarness runtime;
+  Skin2DRenderer renderer;
+  FakeResources resources;
+  auto atlas = avAtlas();
+  const auto variant = skinVariationKey(U'A', U'\ufe0f');
+  atlas.glyphs.emplace(variant, atlas.glyphs.at(U'A'));
+  atlas.glyphs.at(variant).advance = 24;
+  resources.addTextAtlas(1, std::move(atlas));
+  FakeState state;
+  ValidatedBeatorajaSkinModel model;
+  auto text = textObject(1, true);
+  std::get<SkinTextObject>(text.payload).literal = "AA\ufe0fA\ufe0e";
+  model.model.objects.push_back(std::move(text));
+  auto presented = destination(1, 10, 100.0);
+  presented.presentation.frames.front().width = 100.0;
+  presented.presentation.frames.front().height = 20.0;
+  model.model.destinations.push_back(std::move(presented));
+  const auto result = evaluate(renderer, runtime, model, resources, state);
+  const auto *run = result.submitReady && result.submitReady->commands.size() == 1
+      ? std::get_if<SkinGlyphRunCommand>(&result.submitReady->commands.front().payload)
+      : nullptr;
+  expect(run && run->glyphs.size() == 3 && run->glyphs[0].codepoint == U'A' &&
+             run->glyphs[1].codepoint == variant && run->glyphs[2].codepoint == U'A' &&
+             run->glyphs[2].vertices[0].x == 136.0F,
+         "mixed text uses variant advance and falls back to base for an unavailable selector");
 }
 
 void testBitmapTextUsesPinnedScaleShadowAndDistanceFieldState() {
@@ -8055,6 +8084,7 @@ int main(int argc, char **argv) {
   testLuaNumericTextUsesPinnedFormatting();
   testRepeatedTextKeepsValuesAtlasChecksAndLineBreaksCurrent();
   testTextUsesPreparedMetricsKerningAndAtlasUvs();
+  testScalableTextCombinesOnlyAvailableVariations();
   testBitmapTextUsesPinnedScaleShadowAndDistanceFieldState();
   testDistanceFieldTextAddsStandardFallbackColorOverlay();
   testLr2ImageTextUsesHeightMarginAlignmentShrinkAndMissingNoDraw();

@@ -1,4 +1,5 @@
 #include "SkinTextAtlas.h"
+#include "SkinTextVariation.h"
 #include "../LuaGameplaySkinFeature.h"
 
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
@@ -90,8 +91,7 @@ using GlyphBitmap = skin::SkinPreparedGlyphBitmap;
 
 bool isTextFormatControl(char32_t codepoint) {
   return codepoint == U'\u200c' || codepoint == U'\u200d' ||
-         codepoint == U'\ufe0e' || codepoint == U'\ufe0f' ||
-         (codepoint >= U'\U000e0100' && codepoint <= U'\U000e01ef');
+         isSkinVariationSelector(codepoint);
 }
 
 #if defined(ASOBMASHOW_SKIN_RESOURCE_TESTING)
@@ -238,6 +238,7 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
     return std::pair{faceIndex, sourceCodepoint};
   };
   std::map<std::pair<char32_t, char32_t>, int> kerning;
+  std::vector<char32_t> variants;
   std::map<char32_t, std::size_t> kerningFaces;
   const auto kerningFace = [&](char32_t codepoint) {
     const auto found = kerningFaces.find(codepoint);
@@ -255,6 +256,15 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
     const auto leftFace = kerningFace(left);
     const auto rightFace = kerningFace(right);
     int amount = 0;
+    if (isSkinVariationSelector(right) && !isTextFormatControl(left) &&
+        codepoints.contains(left) && codepoints.contains(right)) {
+      if (codepoints.size() + variants.size() >=
+          skinResourceLimit(safetyPolicy, SkinResourcePolicy::maximumGlyphs)) {
+        result.error = "font variations exceed atlas glyph limit";
+        return result;
+      }
+      variants.push_back(skinVariationKey(left, right));
+    }
     if (leftFace == rightFace && codepoints.contains(left) && codepoints.contains(right)) {
       TTF_GetGlyphKerning(opened[leftFace].font,
                           static_cast<Uint32>(left), static_cast<Uint32>(right), &amount);
@@ -311,7 +321,7 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
   }
 
   std::vector<GlyphBitmap> glyphs;
-  glyphs.reserve(codepoints.size());
+  glyphs.reserve(codepoints.size() + variants.size());
   std::size_t temporaryGlyphBytes = 0;
   std::size_t paintBlendOperations = 0;
   const int shadowX = shadowActive
@@ -361,12 +371,15 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
   const auto rasterizeGlyph = [&](char32_t codepoint)
       -> std::optional<GlyphBitmap> {
     if (codepoint == U'\n' || codepoint == U'\r') return std::nullopt;
-    if (isTextFormatControl(codepoint)) return GlyphBitmap{.codepoint = codepoint};
-    auto [faceIndex, sourceCodepoint] = selectGlyphSource(codepoint);
+    if (isTextFormatControl(codepoint)) {
+      return GlyphBitmap{.codepoint = codepoint, .width = 1, .height = 1};
+    }
+    const auto base = skinVariationBase(codepoint);
+    auto [faceIndex, sourceCodepoint] = selectGlyphSource(base);
     const std::size_t maximumAtlasBytes =
         skinResourceLimit(safetyPolicy, SkinResourcePolicy::maximumAtlasBytes);
-    auto systemGlyph = faceIndex == opened.size() || sourceCodepoint != codepoint
-        ? systemText.glyph(codepoint, maximumAtlasBytes - temporaryGlyphBytes)
+    auto systemGlyph = faceIndex == opened.size() || sourceCodepoint != base
+        ? systemText.glyph(base, maximumAtlasBytes - temporaryGlyphBytes)
         : std::nullopt;
     // Unsupported codepoints (commonly from chart runtime strings such as the
     // title or artist) fall back to the synthetic missing-glyph box below
@@ -377,6 +390,7 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
     const bool syntheticMissing = !systemGlyph && faceIndex == opened.size();
     if (syntheticMissing) faceIndex = 0;
     int minX = 0, maxX = 0, minY = 0, maxY = 0, advance = 0;
+    std::string variation;
     const int missingHeight = std::max(8, key.pointSize);
     const int missingWidth = std::max(
         6, static_cast<int>(std::lround(missingHeight * 0.75)));
@@ -391,6 +405,14 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
       maxX = missingWidth;
       maxY = missingHeight;
       advance = missingWidth + missingStroke;
+    } else if (base != codepoint && sourceCodepoint == base) {
+      variation = utf8(base) + utf8(skinVariationSelector(codepoint));
+      if (!TTF_GetStringSize(opened[faceIndex].font, variation.data(), variation.size(),
+                             &maxX, &maxY)) {
+        result.error = "font variation metrics failed";
+        return std::nullopt;
+      }
+      advance = maxX;
     } else if (!TTF_GetGlyphMetrics(
                    opened[faceIndex].font,
                    static_cast<Uint32>(sourceCodepoint), &minX, &maxX, &minY,
@@ -444,9 +466,12 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
         }
       }
     } else {
-      SDL_Surface *raw = TTF_RenderGlyph_Blended(
-          opened[faceIndex].font, static_cast<Uint32>(sourceCodepoint),
-          SDL_Color{255,255,255,255});
+      constexpr SDL_Color white{255, 255, 255, 255};
+      SDL_Surface *raw = variation.empty()
+          ? TTF_RenderGlyph_Blended(opened[faceIndex].font,
+                                    static_cast<Uint32>(sourceCodepoint), white)
+          : TTF_RenderText_Blended(opened[faceIndex].font, variation.data(),
+                                   variation.size(), white);
       if (!raw) {
         result.error = "font glyph rasterization failed";
         return std::nullopt;
@@ -545,6 +570,9 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
     if (systemGlyph && hasPixels) {
       minX = systemGlyph->offsetX + alphaMinX;
       maxY = systemGlyph->ascent - alphaMinY;
+    } else if (!variation.empty() && hasPixels) {
+      minX = alphaMinX;
+      maxY = selectedFaceAscent - alphaMinY;
     }
     return GlyphBitmap{
         .codepoint = codepoint,
@@ -565,35 +593,38 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
         .alpha = std::move(alpha),
         .colorRgb = std::move(colorRgb)};
   };
-  for (char32_t codepoint : codepoints) {
+  const auto prepareGlyph = [&](char32_t codepoint) {
     if (cancellationRequested && cancellationRequested()) {
       result.error = "font atlas preparation cancelled";
-      return result;
+      return false;
     }
-    if (codepoint == U'\n' || codepoint == U'\r') continue;
+    if (codepoint == U'\n' || codepoint == U'\r') return true;
     if (glyphCache != nullptr) {
       if (auto cached = glyphCache->find(codepoint); cached) {
         const std::size_t glyphBytes =
             static_cast<std::size_t>(cached->width) *
             static_cast<std::size_t>(cached->height) * 4U;
-        if (!chargeGlyph(cached->opaquePixels, glyphBytes)) return result;
+        if (!chargeGlyph(cached->opaquePixels, glyphBytes)) return false;
 #if defined(ASOBMASHOW_SKIN_RESOURCE_TESTING)
         glyphCacheHitsForTesting.fetch_add(1, std::memory_order_relaxed);
 #endif
         glyphs.push_back(std::move(*cached));
-        continue;
+        return true;
       }
     }
     auto glyph = rasterizeGlyph(codepoint);
-    if (!glyph) return result;
+    if (!glyph) return false;
     const std::size_t glyphBytes = static_cast<std::size_t>(glyph->width) *
                                    static_cast<std::size_t>(glyph->height) * 4U;
-    if (!chargeGlyph(glyph->opaquePixels, glyphBytes)) return result;
+    if (!chargeGlyph(glyph->opaquePixels, glyphBytes)) return false;
     if (glyphCache != nullptr) {
       glyphCache->store(codepoint, *glyph);
     }
     glyphs.push_back(std::move(*glyph));
-  }
+    return true;
+  };
+  for (char32_t codepoint : codepoints) if (!prepareGlyph(codepoint)) return result;
+  for (char32_t key : variants) if (!prepareGlyph(key)) return result;
   // FreeTypeFontGenerator's pinned incremental packer is 1024x1024 and adds
   // pages as required. Retain that page boundary instead of turning a second
   // page into a host-only load failure.

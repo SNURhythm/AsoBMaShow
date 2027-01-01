@@ -3,6 +3,7 @@
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
 
 #include "Skin2DRenderer.h"
+#include "SkinTextVariation.h"
 #include "LuaJValueCoercion.h"
 #include "SkinBpmGraphRenderer.h"
 #include "SkinCoverNormalization.h"
@@ -1335,6 +1336,7 @@ TextLayoutInput prepareTextLayoutForValue(const SkinFrameInputs &inputs,
   std::size_t offset = 0;
   std::size_t decodedOffset = 0;
   std::size_t keptCodepoints = 0;
+  std::optional<char32_t> previousScalar;
   const auto discardScalar = [&] {
     if (!filtered) {
       // Copy only when a CR or unavailable glyph actually needs filtering.
@@ -1363,6 +1365,16 @@ TextLayoutInput prepareTextLayoutForValue(const SkinFrameInputs &inputs,
       }
       offset += static_cast<std::size_t>(consumed);
       scalar = static_cast<char32_t>(codepoint);
+    }
+    const auto previous = std::exchange(previousScalar, scalar);
+    if (!result.atlas->bitmapFont && isSkinVariationSelector(scalar)) {
+      discardScalar();
+      if (previous && !result.filteredCodepoints.empty() &&
+          result.filteredCodepoints.back() == *previous) {
+        const auto variant = skinVariationKey(*previous, scalar);
+        if (result.atlas->glyphs.contains(variant)) result.filteredCodepoints.back() = variant;
+      }
+      continue;
     }
     if (scalar != U'\n' && scalar != U'\r' &&
         !result.atlas->glyphs.contains(scalar)) {

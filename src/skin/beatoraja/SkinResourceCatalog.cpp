@@ -3,6 +3,7 @@
 
 #include "../../ArchiveFile.h"
 #include "SkinTextAtlas.h"
+#include "SkinTextVariation.h"
 #include "../LuaGameplaySkinFeature.h"
 #include "../package/SkinPackageTypes.h"
 #include "../../FileChecksum.h"
@@ -3755,6 +3756,11 @@ SkinResourcePreparationService::prepareTextAtlasUpdates(
         std::ranges::all_of(request.codepoints, [&](char32_t codepoint) {
           return resident->second.contains(codepoint);
         }) && std::ranges::all_of(request.pairs, [&](const auto &pair) {
+          if (!request.font.bitmap && isSkinVariationSelector(pair.second) &&
+              !isSkinVariationSelector(pair.first) &&
+              !resident->second.contains(skinVariationKey(pair.first, pair.second))) {
+            return false;
+          }
           return resident->second.contains(pair.first) &&
                  resident->second.contains(pair.second);
         });
