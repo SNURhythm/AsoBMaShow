@@ -429,6 +429,7 @@ TimelinePositionWalk walkTimelinePositions(
         y = gameplay_scroll_geometry::initialFutureTimelineY(
             timeline->scrollPosition, currentScrollPosition, traversal->rxhs,
             traversal->judgeY);
+        futureY = y;
       } else {
         const auto *previous = retainedTimelines[index - 1U];
         futureY = gameplay_scroll_geometry::advanceFutureTimelineY(
@@ -1119,7 +1120,13 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
       }
     }
 
-    if (!isVisible(*scrollDelta, visibleInterval)) {
+    // The default forward interval begins at zero. Let showpastnote retain
+    // an unresolved normal below that line within the active traversal.
+    // Explicit viewport limits and dst2 keep their own clipping policy.
+    const bool belowLine = !hasPmsPoorDestination && request.showPastNormalNotes &&
+        request.visibleScrollBefore == 0.0 && request.visibleScrollAfter == 0.0 &&
+        timeline->timeMicros < timeMicros && *scrollDelta < 0.0;
+    if (!belowLine && !isVisible(*scrollDelta, visibleInterval)) {
       return;
     }
 
@@ -1216,7 +1223,7 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
         }
         const auto source = effectiveSource(*note);
         const auto *noteState = stateFor(note->id);
-        if (timeline->second->timeMicros > timeMicros ||
+        if (timeline->second->timeMicros >= timeMicros ||
             !isPmsPoorEligibleNormal(*note, source, noteState)) {
           continue;
         }
@@ -1675,8 +1682,7 @@ adaptPlayfieldProjectionForSkin(const PlayfieldProjectionResult &projection) {
   // hispeed; Skin2DRenderer then applies each skin's note.dst lane height.
   const std::optional<double> scrollSpeed =
       projection.builtInTraversal &&
-              std::isfinite(projection.builtInTraversal->hispeed) &&
-              projection.builtInTraversal->hispeed > 0.0F
+              std::isfinite(projection.builtInTraversal->hispeed)
           ? std::optional<double>{projection.builtInTraversal->hispeed}
           : std::nullopt;
   for (const auto &note : projection.notes) {

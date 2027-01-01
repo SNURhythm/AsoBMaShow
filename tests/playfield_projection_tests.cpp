@@ -153,6 +153,51 @@ bool testShowPastNotesKeepsOnlyAnUnprocessedPastNormalNote() {
          !containsNote(result.notes, 12);
 }
 
+bool testSelectedSkinScrollAtJudgementLine() {
+  PlayfieldChartVisualModel model;
+  model.laneOrder = {0, 1, 2, 3};
+  model.timelines = {
+      {.id = 1, .timeMicros = 0, .beat = 0, .scrollPosition = 0, .bpm = 120,
+       .retainedForProjection = true, .authoredOrdinal = 0, .retainedOrdinal = 0},
+      {.id = 2, .timeMicros = 500'000, .beat = 0.25, .scrollPosition = 0.25, .bpm = 120,
+       .retainedForProjection = true, .authoredOrdinal = 1, .retainedOrdinal = 1}};
+  model.notes = {
+      {.id = 10, .timelineId = 1, .lane = 0},
+      {.id = 11, .timelineId = 1, .lane = 1},
+      {.id = 12, .timelineId = 1, .lane = 2, .kind = ChartVisualNoteKind::Mine},
+      {.id = 13, .timelineId = 1, .lane = 3, .kind = ChartVisualNoteKind::Invisible},
+      {.id = 14, .timelineId = 2, .lane = 0}};
+  PlayfieldVisualState state;
+  state.notes = {{.id = 10}, {.id = 11, .judged = true}, {.id = 12}, {.id = 13}, {.id = 14}};
+  PlayfieldProjection projection;
+  PlayfieldProjectionRequest request{
+      .includeInvisibleNotes = true, .latePoorTimingMicros = 200'000, .buildBuiltInPlan = false,
+      .builtInTraversal = BuiltInRendererTraversal{
+          .judgeY = 0, .upperBound = 100, .rxhs = 200, .hispeed = 2}};
+  state.clock.visualTimeMicros = -500'000;
+  const auto lead = projection.project(model, state, request);
+  if (lead.timelines.size() != 2 || !closeTo(lead.timelines[0].scrollDelta, 0.25) ||
+      !closeTo(lead.timelines[1].scrollDelta, 0.5)) return false;
+  state.clock.visualTimeMicros = 50'000;
+  if (containsNote(projection.project(model, state, request).notes, 10)) return false;
+  request.showPastNormalNotes = true;
+  const auto past = projection.project(model, state, request);
+  if (past.notes.size() != 2 || past.notes.front().noteId != 10 ||
+      !closeTo(past.notes.front().scrollDelta, -0.025) || !containsNote(past.notes, 14)) return false;
+  request.pmsPoorDestination = PmsPoorDestinationGeometry{10, 100, -50};
+  for (const auto time : {-1, 0, 1, 499'999, 500'000, 500'001}) {
+    state.clock.visualTimeMicros = time;
+    const auto frame = projection.project(model, state, request);
+    const auto id = time < 2 ? 10U : 14U;
+    const auto hitTime = id == 10 ? 0 : 500'000;
+    const auto match = std::ranges::find(frame.notes, id, &ProjectedPlayfieldNote::noteId);
+    if (std::ranges::count(frame.notes, id, &ProjectedPlayfieldNote::noteId) != 1 ||
+        match->pmsPoorYDisplacement.has_value() != (time > hitTime) ||
+        containsNote(frame.notes, 11)) return false;
+  }
+  return true;
+}
+
 bool testPmsDst2ProjectsSourceLatePoorDescent() {
   // Removing the dedicated PMS path, treating its late-BAD hold as moving
   // time, or reusing a processed-note visual must all make this fail.
@@ -1144,6 +1189,10 @@ int main() {
     std::cerr << "showpastnote must retain only source-state-zero normal notes\n";
     return EXIT_FAILURE;
   }
+  if (!testSelectedSkinScrollAtJudgementLine()) {
+    std::cerr << "selected skin pre-roll, showpastnote or dst2 boundary failed\n";
+    return EXIT_FAILURE;
+  }
   if (!testPmsDst2ProjectsSourceLatePoorDescent()) {
     std::cerr << "PMS dst2 late-POOR descent projection failed\n";
     return EXIT_FAILURE;
@@ -1571,6 +1620,23 @@ int main() {
       !closeTo(skinSpeedViews.lines.front().authoredYDisplacement, 0.25)) {
     std::cerr << "skin projection must preserve LaneRenderer hispeed and "
                  "abstract scroll deltas\n";
+    return EXIT_FAILURE;
+  }
+
+  for (float speed : {0.0F, -2.0F}) {
+    skinSpeedProjection.builtInTraversal->hispeed = speed;
+    const auto views = adaptPlayfieldProjectionForSkin(skinSpeedProjection);
+    if (views.notes.front().scrollSpeed != speed ||
+        views.longNotes.front().scrollSpeed != speed || views.lines.front().scrollSpeed != speed) {
+      std::cerr << "zero and negative SPEED remain unitless multipliers\n";
+      return EXIT_FAILURE;
+    }
+  }
+  skinSpeedProjection.builtInTraversal.reset();
+  const auto pixels = adaptPlayfieldProjectionForSkin(skinSpeedProjection);
+  if (pixels.notes.front().scrollSpeed || pixels.longNotes.front().scrollSpeed ||
+      pixels.lines.front().scrollSpeed) {
+    std::cerr << "a projection with no traversal keeps authored pixel units\n";
     return EXIT_FAILURE;
   }
 
