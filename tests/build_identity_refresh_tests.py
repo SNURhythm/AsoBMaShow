@@ -36,6 +36,61 @@ class BuildIdentityRefreshTests(unittest.TestCase):
             )
         return completed
 
+    @unittest.skipUnless(shutil.which("cmake") and shutil.which("ninja"), "CMake and Ninja required")
+    def test_desktop_assets_follow_edits_without_relink_and_install_with_shaders(self):
+        rules = (ROOT / "CMakeLists.txt").read_text().split("# Assets\n", 1)[1].split("# Subdirectories", 1)[0]
+        for macos in ("ON", "OFF"):
+            with self.subTest(macos=macos), tempfile.TemporaryDirectory() as temporary:
+                fixture = Path(temporary)
+                (fixture / "CMakeLists.txt").write_text(
+                    "cmake_minimum_required(VERSION 3.22)\n"
+                    "project(resources LANGUAGES CXX)\n"
+                    "add_executable(main main.cpp)\n"
+                    f"set(PLATFORM_MACOS {macos})\n" + rules)
+                (fixture / "main.cpp").write_text("int main() {}\n")
+                script = ROOT / "cmake/SyncDesktopAssets.cmake"
+                (fixture / "cmake").mkdir()
+                shutil.copy(script, fixture / "cmake")
+                assets = fixture / "assets"
+                assets.mkdir()
+                (assets / "stable").write_text("same")
+                (assets / "edit").write_text("initial")
+                (assets / "delete").write_text("remove me")
+                (assets / "rename").write_text("moved")
+                for backend in ("metal", "glsl"):
+                    folder = fixture / "shaders" / backend
+                    folder.mkdir(parents=True)
+                    (folder / "fs_simple.bin").write_bytes(backend.encode())
+                self.run_command("cmake", "-G", "Ninja", "-S", ".", "-B", "build", cwd=fixture)
+
+                def build():
+                    self.run_command("cmake", "--build", "build", "--target", "main", "-j", "6", cwd=fixture)
+
+                build()
+                binary = fixture / "build/main"
+                if not binary.exists():
+                    binary = binary.with_suffix(".exe")
+                staged = fixture / "build/assets"
+                (staged / "local").write_text("unmanaged")
+                timestamps = (binary.stat().st_mtime_ns, (staged / "stable").stat().st_mtime_ns)
+                (assets / "edit").write_text("changed")
+                (assets / "delete").unlink()
+                (assets / "rename").rename(assets / "new name")
+                (assets / "folder").mkdir()
+                (assets / "folder/added").write_text("new")
+                build()
+                self.assertEqual(timestamps, (binary.stat().st_mtime_ns, (staged / "stable").stat().st_mtime_ns))
+                self.assertEqual("unmanaged", (staged / "local").read_text())
+                def files(folder):
+                    return {item.relative_to(folder): item.read_bytes() for item in folder.rglob("*")
+                            if item.is_file() and item.name != "local"}
+                self.assertEqual(files(assets), files(staged))
+                self.run_command("cmake", "--install", "build", "--prefix", str(fixture / "installed"), cwd=fixture)
+                installed = fixture / "installed/bin"
+                self.assertEqual(files(assets), files(installed / "assets"))
+                self.assertEqual(b"metal", (installed / "shaders/metal/fs_simple.bin").read_bytes())
+                self.assertEqual(macos == "OFF", (installed / "shaders/glsl/fs_simple.bin").exists())
+
     @unittest.skipUnless(shutil.which("cmake") and shutil.which("git") and shutil.which("ninja"),
                          "CMake, Git and Ninja are required")
     def test_incremental_build_refreshes_dirty_source_identity(self) -> None:

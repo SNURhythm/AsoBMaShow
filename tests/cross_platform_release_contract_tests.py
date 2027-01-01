@@ -422,7 +422,9 @@ class CrossPlatformReleaseContractTests(unittest.TestCase):
             self.cmake,
             flags=re.DOTALL,
         )
-        self.assertTrue(target_post_build)
+        self.assertIn("add_custom_target(sync_desktop_assets", self.cmake)
+        self.assertIn("add_dependencies(main sync_desktop_assets)", self.cmake)
+        self.assertTrue(all("copy_directory" not in body or "/assets" not in body for body in target_post_build))
         self.assertTrue(all("DEPENDS" not in body for body in target_post_build))
 
     def test_first_party_portability_diagnostics_are_type_correct(self):

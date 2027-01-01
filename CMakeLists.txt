@@ -635,29 +635,26 @@ endif()
 
 
 # ------------------------------------------------------------------------------
-# Post-Build Assets & Shaders
+# Desktop Assets & Shaders
 # ------------------------------------------------------------------------------
 
 # Assets
 if (ANDROID)
     # Gradle packages assets/ and shaders/ into the APK from sourceSets.
-elseif (PLATFORM_MACOS AND BUILD_MACOS_BUNDLE)
-    add_custom_command(
-        TARGET main POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_DIR:main>/Contents/Resources
-        COMMAND ${CMAKE_COMMAND} -E rm -f
-            $<TARGET_BUNDLE_DIR:main>/Contents/Resources/assets/select.wav
-            $<TARGET_BUNDLE_DIR:main>/Contents/Resources/assets/audio/sample.wav
-        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets $<TARGET_BUNDLE_DIR:main>/Contents/Resources/assets
-    )
 else()
-    add_custom_command(
-        TARGET main POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E rm -f
-            $<TARGET_FILE_DIR:main>/assets/select.wav
-            $<TARGET_FILE_DIR:main>/assets/audio/sample.wav
-        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets $<TARGET_FILE_DIR:main>/assets
+    if (PLATFORM_MACOS AND BUILD_MACOS_BUNDLE)
+        set(asset_destination "$<TARGET_BUNDLE_DIR:main>/Contents/Resources/assets")
+    else()
+        set(asset_destination "$<TARGET_FILE_DIR:main>/assets")
+    endif()
+    add_custom_target(sync_desktop_assets
+        COMMAND "${CMAKE_COMMAND}" "-Dsource=${CMAKE_SOURCE_DIR}/assets"
+            "-Ddestination=${asset_destination}"
+            "-Dmanifest=${CMAKE_CURRENT_BINARY_DIR}/assets-$<CONFIG>-${BUILD_MACOS_BUNDLE}.txt"
+            -P "${CMAKE_SOURCE_DIR}/cmake/SyncDesktopAssets.cmake"
+        VERBATIM
     )
+    add_dependencies(main sync_desktop_assets)
 endif()
 
 # Shaders
@@ -712,6 +709,11 @@ endif()
 # Installation
 install(TARGETS main DESTINATION bin)
 install(DIRECTORY assets DESTINATION bin)
+if (PLATFORM_MACOS AND NOT BUILD_MACOS_BUNDLE)
+    install(DIRECTORY shaders/metal DESTINATION bin/shaders)
+elseif (NOT ANDROID AND NOT PLATFORM_MACOS)
+    install(DIRECTORY shaders DESTINATION bin)
+endif()
 
 # Subdirectories
 add_subdirectory(bgfx)
