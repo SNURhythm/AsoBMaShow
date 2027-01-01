@@ -71,9 +71,8 @@ void start(std::uint64_t id, const std::string &text, const std::string &target,
       {"download", i18n::tr("readme.translation.download")},
       {"download_message", i18n::tr("readme.translation.download_message")}};
   if (!highFidelity) {
-    payload["parts"] = nlohmann::json::array();
-    for (const auto &part : standardParts(text))
-      payload["parts"].push_back({{"text", part.text}, {"translate", part.translate}});
+    const auto lengths = standardTranslationUnits(text);
+    if (!lengths.empty()) payload["utf16Units"] = lengths;
   }
   const auto json = payload.dump();
 #if TARGET_OS_ANDROID

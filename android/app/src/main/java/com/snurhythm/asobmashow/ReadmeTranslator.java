@@ -28,7 +28,7 @@ final class ReadmeTranslator {
     private LanguageIdentifier identifier;
     private AlertDialog prompt;
     private String input;
-    private JSONArray parts;
+    private int[] utf16Units;
     private JSONObject labels;
     private final ReadmeTranslationOutput output = new ReadmeTranslationOutput(4 * 1024 * 1024);
     private static native void deliver(long id, int state, byte[] text);
@@ -45,8 +45,10 @@ final class ReadmeTranslator {
         if (identifier != null) { identifier.close(); identifier = null; }
         if (translator != null) { translator.close(); translator = null; }
         source = null;
+        destination = null;
         input = null;
-        parts = null;
+        utf16Units = null;
+        labels = null;
         output.clear();
     }
     private void finish(long id, int state, String text) {
@@ -73,7 +75,13 @@ final class ReadmeTranslator {
         try {
             labels = new JSONObject(new String(data, StandardCharsets.UTF_8));
             input = labels.getString("text");
-            parts = labels.optJSONArray("parts");
+            labels.remove("text");
+            JSONArray units = labels.optJSONArray("utf16Units");
+            if (units != null) {
+                labels.remove("utf16Units");
+                utf16Units = new int[units.length()];
+                for (int i = 0; i < utf16Units.length; ++i) utf16Units[i] = units.getInt(i);
+            }
             destination = TranslateLanguage.fromLanguageTag(target);
             if (destination == null) { finish(id, 3, ""); return; }
             String selected = labels.getString("source");
@@ -133,30 +141,33 @@ final class ReadmeTranslator {
     private void translate(long id) {
         if (!active(id)) return;
         publish(id, 1, "");
-        if (parts == null) {
+        if (utf16Units == null) {
             translator.translate(input).addOnSuccessListener(text -> {
                 if (!active(id)) return;
                 if (append(id, text)) finish(id, 2, output.toString());
             }).addOnFailureListener(error -> fail(id, error));
-        } else translatePart(id, 0);
+        } else translatePart(id, 0, 0);
     }
-    private void translatePart(long id, int index) {
+    private void translatePart(long id, int index, int offset) {
         if (!active(id)) return;
         try {
-            while (index < parts.length()) {
-                JSONObject part = parts.getJSONObject(index++);
-                String text = part.getString("text");
-                if (!part.getBoolean("translate")) {
+            while (index < utf16Units.length) {
+                int units = utf16Units[index++];
+                final int end = ReadmeTranslationOutput.partEnd(input, offset, units);
+                String text = input.substring(offset, end);
+                offset = end;
+                if (units < 0) {
                     if (!append(id, text)) return;
                     continue;
                 }
                 final int next = index;
                 translator.translate(text).addOnSuccessListener(translated -> {
                     if (!active(id) || !append(id, translated)) return;
-                    translatePart(id, next);
+                    translatePart(id, next, end);
                 }).addOnFailureListener(error -> fail(id, error));
                 return;
             }
+            if (offset != input.length()) { finish(id, 3, ""); return; }
             finish(id, 2, output.toString());
         } catch (Exception error) { fail(id, error); }
     }

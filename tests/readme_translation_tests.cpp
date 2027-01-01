@@ -31,6 +31,19 @@ int main() {
   assert(whole.size() == 1 && whole[0].translate && whole[0].text == "Whole document\nwith no URL.\n");
   const auto onlyUrl = standardParts("https://example.com/한글?q=1#part");
   assert(onlyUrl.size() == 1 && !onlyUrl[0].translate && onlyUrl[0].text == "https://example.com/한글?q=1#part");
+  CHECK_FIXTURE(standardTranslationUnits("일반 문서🙂").empty());
+  const auto lengths = standardTranslationUnits("한🙂  https://example.com/a\n文");
+  CHECK_FIXTURE(lengths == std::vector<int>({3, -24, 1}));
+  CHECK_FIXTURE(standardTranslationUnits("https://example.com/🙂") == std::vector<int>({-22}));
+  std::string many;
+  for (int i = 0; i < 16384; ++i) many += "read https://example.org/ ";
+  const auto compact = standardTranslationUnits(many);
+  std::size_t total = 0, encodedBytes = 1;
+  for (int units : compact) {
+    total += static_cast<std::size_t>(std::abs(units));
+    encodedBytes += std::to_string(units).size() + 1;
+  }
+  CHECK_FIXTURE(total == many.size() && compact.size() == 32768 && encodedBytes < many.size() / 4);
   Request first;
   const auto old = first.begin();
   first.cancel();

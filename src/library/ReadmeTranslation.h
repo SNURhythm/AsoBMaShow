@@ -13,6 +13,9 @@ struct Result { State state; std::string text; };
 struct Part { std::string text; bool translate; };
 // Standard models receive prose separately; URLs and boundary whitespace stay verbatim.
 std::vector<Part> standardParts(std::string_view text);
+// Android and NSString use UTF-16. Positive lengths are prose, negative
+// lengths are verbatim text. No entries means translate the entire document.
+std::vector<int> standardTranslationUnits(std::string_view text);
 class Request {
 public:
   struct Mailbox;

@@ -119,6 +119,13 @@ class AndroidDocumentsActivityTests(unittest.TestCase):
         readme_path = Path(cls.output.name) / "AndroidReadmeListingFixture.java"
         readme_path.write_text(readme.replace("// PRODUCTION_METHOD", readme_method))
         sources.append(str(readme_path))
+        translator = (JAVA / "ReadmeTranslator.java").read_text()
+        translation = (ROOT / "tests/java/AndroidReadmeTranslationFixture.java").read_text()
+        translation_methods = "\n".join(method(translator, signature) for signature in (
+            "void cancel(", "private void finish(", "private boolean append(", "private void translatePart("))
+        translation_path = Path(cls.output.name) / "AndroidReadmeTranslationFixture.java"
+        translation_path.write_text(translation.replace("// PRODUCTION_METHODS", translation_methods))
+        sources += [str(translation_path), str(JAVA / "ReadmeTranslationOutput.java")]
         handoff = (ROOT / "tests/java/AndroidDocumentHandoffFixture.java").read_text()
         handoff_methods = "\n".join(method(activity, signature) for signature in (
             "public String importDocument(", "private long queryDocumentSize(",
@@ -145,6 +152,11 @@ class AndroidDocumentsActivityTests(unittest.TestCase):
     def test_provider_races_and_copy_errors(self):
         subprocess.run([self.java, "-cp", self.output.name,
                         "com.snurhythm.asobmashow.AndroidDocumentHandoffFixture", self.output.name],
+                       check=True, timeout=15)
+
+    def test_readme_translation_clears_request_and_ignores_stale_completion(self):
+        subprocess.run([self.java, "-cp", self.output.name,
+                        "com.snurhythm.asobmashow.AndroidReadmeTranslationFixture"],
                        check=True, timeout=15)
 
     def test_readme_listing_filters_direct_children_and_reports_overflow(self):

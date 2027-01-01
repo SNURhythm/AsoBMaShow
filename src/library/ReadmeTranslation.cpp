@@ -4,14 +4,13 @@
 #include <unordered_map>
 
 namespace readme_translation {
-std::vector<Part> standardParts(std::string_view text) {
+namespace {
+template <class Visit>
+void visitLinkedParts(std::string_view text, Visit visit) {
   const auto links = document_links::find(text);
-  if (links.empty()) return {{std::string(text), true}};
-  std::vector<Part> parts;
+  if (links.empty()) return;
   const auto literal = [&](std::string_view value) {
-    if (value.empty()) return;
-    if (!parts.empty() && !parts.back().translate) parts.back().text += value;
-    else parts.push_back({std::string(value), false});
+    if (!value.empty()) visit(value, false);
   };
   const auto prose = [&](std::string_view value) {
     if (value.find_first_not_of(" \t\r\n.,;:!?()[]{}<>\"'") == std::string_view::npos) {
@@ -20,7 +19,7 @@ std::vector<Part> standardParts(std::string_view text) {
     const auto first = value.find_first_not_of(" \t\r\n");
     const auto last = value.find_last_not_of(" \t\r\n") + 1;
     literal(value.substr(0, first));
-    parts.push_back({std::string(value.substr(first, last - first)), true});
+    visit(value.substr(first, last - first), true);
     literal(value.substr(last));
   };
   std::size_t position = 0;
@@ -30,7 +29,30 @@ std::vector<Part> standardParts(std::string_view text) {
     position = link.end;
   }
   prose(text.substr(position));
+}
+} // namespace
+
+std::vector<Part> standardParts(std::string_view text) {
+  std::vector<Part> parts;
+  visitLinkedParts(text, [&](std::string_view value, bool translate) {
+    if (!translate && !parts.empty() && !parts.back().translate) parts.back().text += value;
+    else parts.push_back({std::string(value), translate});
+  });
+  if (parts.empty()) parts.push_back({std::string(text), true});
   return parts;
+}
+
+std::vector<int> standardTranslationUnits(std::string_view text) {
+  std::vector<int> lengths;
+  visitLinkedParts(text, [&](std::string_view value, bool translate) {
+    int units = 0;
+    for (const unsigned char byte : value) {
+      if ((byte & 0xc0) != 0x80) units += byte >= 0xf0 ? 2 : 1;
+    }
+    if (!translate && !lengths.empty() && lengths.back() < 0) lengths.back() -= units;
+    else lengths.push_back(translate ? units : -units);
+  });
+  return lengths;
 }
 struct Request::Mailbox { std::optional<Result> result; };
 namespace {
