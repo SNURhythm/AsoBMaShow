@@ -1,4 +1,6 @@
 #include "replay/ChartReplayPersistence.h"
+#include "ResultPersistenceCoordinator.h"
+#include "scene/ResultSkinApplicationOverlays.h"
 #include "replay/ChartReplayCapture.h"
 #include "replay/ReplayCapabilities.h"
 #include "replay/ReplayFileActionService.h"
@@ -670,6 +672,22 @@ void testAmbiguousInstallOccupiedSlotAndCleanupBoundaries() {
 }
 
 void testProjectionAcknowledgementAndRecoveryStates() {
+  {
+    Harness harness;
+    harness.installed = {.state = ReplayInstallState::Failed,
+                         .diagnostic = "temporary write failed"};
+    harness.projected = {
+        .status = result_persistence::ProjectionStatus::StorageFailure,
+        .diagnostic = "score unavailable"};
+    ChartReplayPersistence persistence(harness.dependencies());
+    const auto pending = persistence.persist(harness.attempt);
+    expect(pending.state == ChartReplayPersistenceState::PendingScore &&
+               pending.durable() && !pending.replayAttached &&
+               resultReplayUnavailable(&harness.attempt, &pending) &&
+               !result_persistence::saveStateUserMessage(
+                   result_persistence::SaveState::PendingScore).contains("replay"),
+           "score recovery after failed replay installation promises only a result");
+  }
   {
     Harness harness;
     harness.staged.receipt->attemptId = "123e4567-e89b-42d3-a456-426614174099";

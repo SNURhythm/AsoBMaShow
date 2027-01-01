@@ -1500,6 +1500,14 @@ void testReplayNoticeOnlyForMissingExpectedFiles() {
   outcome->state = PendingScore;
   expect(!resultReplayUnavailable(chart, outcome),
          "an unresolved score save never claims success");
+  chart->result.attemptId = "chart-attempt";
+  outcome->receipt = ModernChartStageReceipt{.attemptId = chart->result.attemptId,
+                                              .resultId = 8, .createdAt = "now"};
+  expect(resultReplayUnavailable(chart, outcome),
+         "an unconfirmed score does not hide a missing chart replay");
+  outcome->state = PendingAcknowledgement;
+  expect(resultReplayUnavailable(chart, outcome),
+         "pending acknowledgement keeps a separate missing replay warning");
   outcome->state = SavedWithReplay;
   outcome->replayAttached = true;
   expect(!resultReplayUnavailable(chart, outcome),
@@ -1513,6 +1521,18 @@ void testReplayNoticeOnlyForMissingExpectedFiles() {
   course->replay.emplace();
   expect(resultReplayUnavailable(course, courseOutcome),
          "a missing expected course replay receives the same notice");
+  course->result.attemptId = "course-attempt";
+  courseOutcome->state = replay::CourseResultPersistenceState::PendingScore;
+  courseOutcome->receipt = ModernCourseStageReceipt{
+      .attemptId = course->result.attemptId, .resultId = 7, .createdAt = "now"};
+  expect(resultReplayUnavailable(course, courseOutcome),
+         "pending course scores surface missing replay attachments independently");
+  courseOutcome->state = replay::CourseResultPersistenceState::IntegrityConflict;
+  expect(resultReplayUnavailable(course, courseOutcome),
+         "a saved result with a score conflict still reports missing replay bytes");
+  courseOutcome->receipt->attemptId = "other";
+  expect(!resultReplayUnavailable(course, courseOutcome),
+         "an unrelated receipt never claims this course was saved");
 }
 
 void testResultPhotoExportLabelsDoNotRequireNativeButton() {

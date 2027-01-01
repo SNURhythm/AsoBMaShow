@@ -452,6 +452,7 @@ private:
   View *normalResultActions = nullptr;
   View *resultPersistenceStatus = nullptr;
   TextView *persistenceStatusMessage = nullptr;
+  TextView *persistenceContinueText = nullptr;
   Button *persistenceRetryButton = nullptr;
   Button *persistenceDetailsButton = nullptr;
   BlockingOverlayView *persistenceDetailsModalRoot = nullptr;

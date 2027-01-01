@@ -33,7 +33,12 @@ struct CourseResultPersistenceOutcome {
   }
 
   [[nodiscard]] bool durableResult() const noexcept {
-    return receipt.has_value();
+    return receipt && receipt->resultId > 0 && !receipt->attemptId.empty() &&
+           !receipt->createdAt.empty();
+  }
+
+  [[nodiscard]] bool durableResultFor(std::string_view attemptId) const noexcept {
+    return durableResult() && receipt->attemptId == attemptId;
   }
 
   [[nodiscard]] bool retryable() const noexcept {

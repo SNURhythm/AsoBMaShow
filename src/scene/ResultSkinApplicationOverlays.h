@@ -1,9 +1,13 @@
 #pragma once
 
 // Chart and course saves can both intentionally omit the replay document.
-// Only a completed save that lost a supplied document warrants a notice.
+// A pending score can recover independently of the replay attachment.
 [[nodiscard]] bool resultReplayUnavailable(const auto &attempt, const auto &outcome) {
-  return attempt && attempt->replay && outcome && outcome->saved() && !outcome->replayAttached;
+  if (!attempt || !attempt->replay || !outcome || outcome->replayAttached) return false;
+  if (outcome->saved()) return true;
+  const auto &receipt = outcome->receipt;
+  return receipt && receipt->resultId > 0 && !receipt->createdAt.empty() &&
+         !receipt->attemptId.empty() && receipt->attemptId == attempt->result.attemptId;
 }
 
 struct ResultSkinApplicationOverlayState {

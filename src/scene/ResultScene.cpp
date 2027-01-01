@@ -102,6 +102,22 @@ std::int64_t nowUnixMillis() {
       .count();
 }
 
+std::string_view persistenceAttemptId(const ResultCourseOptions &course,
+                                      const ResultPersistenceOptions &save) {
+  if (course.mode == ResultCourseMode::CourseResult && course.session) {
+    if (course.session->modernCourseAttempt)
+      return course.session->modernCourseAttempt->result.attemptId;
+    return course.session->modernCourseAttemptId;
+  }
+  if (save.chartAttempt) return save.chartAttempt->result.attemptId;
+  return {};
+}
+
+const char *persistenceContinueLabel(const result_persistence::SaveOutcome &outcome) {
+  return outcome.durable() ? i18n::tr("result.continue.label")
+                           : i18n::tr("result.continue_without_saving.label");
+}
+
 void applyModernCoursePersistencePresentation(
     CoursePlaySession &session, ResultPersistenceOptions &presentation) {
   const auto &outcome = *session.modernCoursePersistenceOutcome;
@@ -123,7 +139,11 @@ void applyModernCoursePersistencePresentation(
     presentationState = result_persistence::SaveState::InvalidAttempt;
     break;
   case replay::CourseResultPersistenceState::IntegrityConflict:
-    presentationState = result_persistence::SaveState::UnstagedConflict;
+    presentationState = session.modernCourseAttempt &&
+                                outcome.durableResultFor(
+                                    session.modernCourseAttempt->result.attemptId)
+                            ? result_persistence::SaveState::PendingConflict
+                            : result_persistence::SaveState::UnstagedConflict;
     break;
   }
   presentation.outcome = {
@@ -1514,11 +1534,8 @@ void ResultScene::addResultPersistenceStatus() {
         if (current == nullptr || persistenceDetailsModalRoot == nullptr) {
           return;
         }
-        const std::string_view attemptId =
-            current->persistenceOptions.chartAttempt == nullptr
-                ? std::string_view{}
-                : std::string_view(
-                      current->persistenceOptions.chartAttempt->result.attemptId);
+        const auto attemptId = persistenceAttemptId(current->courseOptions,
+                                                    current->persistenceOptions);
         const auto details = result_persistence::saveConflictDetails(
             current->persistenceOptions.outcome, attemptId);
         if (!details.has_value()) {
@@ -1546,10 +1563,7 @@ void ResultScene::addResultPersistenceStatus() {
         persistenceDetailsModalRoot->setVisible(true);
         persistenceDetailsModalRoot->applyYogaLayout();
       });
-  const std::string_view attemptId =
-      persistenceOptions.chartAttempt == nullptr
-          ? std::string_view{}
-          : std::string_view(persistenceOptions.chartAttempt->result.attemptId);
+  const auto attemptId = persistenceAttemptId(local->courseOptions, persistenceOptions);
   const bool hasConflictDetails = result_persistence::saveConflictDetails(
                                       persistenceOptions.outcome, attemptId)
           .has_value();
@@ -1557,13 +1571,12 @@ void ResultScene::addResultPersistenceStatus() {
   persistenceDetailsButton->setDisplay(hasConflictDetails ? YGDisplayFlex
                                                            : YGDisplayNone);
   actions->addView(persistenceDetailsButton);
-  actions->addView(makeButton(
-      persistenceOptions.outcome.durable()
-          ? i18n::tr("result.continue.label")
-          : i18n::tr("result.continue_without_saving.label"),
-      app_theme::warningAction(),
+  auto *continueButton = makeButton(
+      persistenceContinueLabel(persistenceOptions.outcome), app_theme::warningAction(),
       app_theme::warningActionHover(), app_theme::warningActionPressed(),
-      app_theme::coral(), [this]() { continueWithoutSaving(); }));
+      app_theme::coral(), [this]() { continueWithoutSaving(); });
+  persistenceContinueText = static_cast<TextView *>(continueButton->getContentView());
+  actions->addView(continueButton);
   status->addView(actions);
 
   if (normalResultActions != nullptr) {
@@ -2006,7 +2019,11 @@ void ResultScene::updateResultPersistencePresentation() {
       (isCourseFinalResult() && !course.savedResultBrowsing && course.session &&
        resultReplayUnavailable(course.session->modernCourseAttempt,
                                course.session->modernCoursePersistenceOutcome));
-  if (missingReplay && rootLayout && !rootLayout->findViewByName("resultReplayNotice")) {
+  if (auto *existing = rootLayout ? rootLayout->findViewByName("resultReplayNotice")
+                                  : nullptr) {
+    existing->setVisible(missingReplay);
+    existing->setDisplay(missingReplay ? YGDisplayFlex : YGDisplayNone);
+  } else if (missingReplay && rootLayout) {
     auto *notice = new TextView(app_theme::boldFont, 22);
     notice->setName("resultReplayNotice");
     notice->setLocalizedText(i18n::message("result.replay.unavailable"));
@@ -2027,6 +2044,9 @@ void ResultScene::updateResultPersistencePresentation() {
     persistenceStatusMessage->setText(
         local->persistenceOptions.outcome.userMessage);
   }
+  if (persistenceContinueText != nullptr) {
+    persistenceContinueText->setText(persistenceContinueLabel(save.outcome));
+  }
   if (persistenceRetryButton != nullptr) {
     const bool courseRetryable =
         isCourseFinalResult() && local->courseOptions.session != nullptr &&
@@ -2039,11 +2059,8 @@ void ResultScene::updateResultPersistencePresentation() {
         courseRetryable || (local->persistenceOptions.chartAttempt != nullptr &&
                             local->persistenceOptions.outcome.retryable()));
   }
-  const std::string_view attemptId =
-      local->persistenceOptions.chartAttempt == nullptr
-          ? std::string_view{}
-          : std::string_view(
-                local->persistenceOptions.chartAttempt->result.attemptId);
+  const auto attemptId =
+      persistenceAttemptId(local->courseOptions, local->persistenceOptions);
   const bool hasConflictDetails =
       result_persistence::saveConflictDetails(local->persistenceOptions.outcome,
                                               attemptId)
@@ -5097,6 +5114,7 @@ void ResultScene::cleanupScene() {
   normalResultActions = nullptr;
   resultPersistenceStatus = nullptr;
   persistenceStatusMessage = nullptr;
+  persistenceContinueText = nullptr;
   persistenceRetryButton = nullptr;
   persistenceDetailsButton = nullptr;
   persistenceDetailsModalRoot = nullptr;

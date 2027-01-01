@@ -16,17 +16,17 @@ constexpr std::string_view kInvalidAttemptMessage =
     "This result could not be prepared for saving and cannot be retried. "
     "Continuing will discard it.";
 constexpr std::string_view kPendingScoreMessage =
-    "The replay is safe, but the score is still pending. Retry now or it will "
-    "be retried automatically later.";
+    "The result was stored. The score is still pending. Retry now or let the "
+    "app retry later.";
 constexpr std::string_view kPendingAcknowledgementMessage =
     "The result was stored, but save confirmation is pending. Retrying is "
     "safe.";
 constexpr std::string_view kUnstagedConflictMessage =
-    "This result conflicts with an existing save and was not stored. Retry "
-    "before leaving; continuing will discard this result.";
+    "An existing save conflicts with this result. Continuing will discard "
+    "the new result.";
 constexpr std::string_view kPendingConflictMessage =
-    "This saved replay could not be verified against its score. It was kept "
-    "for recovery and was not overwritten.";
+    "The result was stored. A conflict prevented score confirmation. "
+    "The saved result will be kept.";
 constexpr std::string_view kRecoveryMessage =
     "Some previously completed results are still waiting to be saved. They "
     "were kept safely and will be retried later.";

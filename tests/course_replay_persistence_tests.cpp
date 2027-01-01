@@ -1,4 +1,6 @@
 #include "replay/CourseReplayPersistence.h"
+#include "ResultPersistenceCoordinator.h"
+#include "scene/ResultSkinApplicationOverlays.h"
 #include "replay/CourseResultPersistence.h"
 #include "replay/ReplayFileStore.h"
 #include "replay/ReplaySetupProvenance.h"
@@ -660,6 +662,47 @@ void testResultFirstCoordinatorProjectsScoreOnlyAfterDurableResult() {
          "retryable score projection reuses the exact durable course result");
 }
 
+void testCourseConflictsRetainOnlyMatchingResultReceipts() {
+  using namespace result_persistence;
+  const auto captured = attempt();
+  for (int phase = 0; phase < 3; ++phase) {
+    TemporaryDirectory profile;
+    ReplayRepository repository(profile.path / "replays.db");
+    expect(repository.EnsureSchema(), "conflict fixture initializes");
+    CourseReplayPersistence durable(repository);
+    CourseResultPersistence persistence({
+        .persistResult = [&](const auto &input) {
+          if (phase == 0) return CourseReplayPersistenceOutcome{
+              .state = CourseReplayPersistenceState::IntegrityConflict};
+          return durable.persist(input);
+        },
+        .projectScore = [&](const auto &) {
+          return ProjectionOutcome{.status = phase == 1
+              ? ProjectionStatus::IntegrityConflict : ProjectionStatus::Inserted};
+        },
+        .acknowledgeScore = [&](auto, int) {
+          return AcknowledgeOutcome{.status = AcknowledgeStatus::IntegrityConflict};
+        }});
+    auto conflict = persistence.persist(captured);
+    const auto stored = repository.LoadModernCourseResultByAttempt(
+        captured.result.attemptId);
+    expect(conflict.state == CourseResultPersistenceState::IntegrityConflict &&
+               !conflict.retryable() && stored.record.has_value() == (phase != 0) &&
+               conflict.durableResult() == (phase != 0),
+           "only projection and acknowledgement conflicts keep a stored result");
+    const auto state = conflict.durableResultFor(captured.result.attemptId)
+                           ? SaveState::PendingConflict : SaveState::UnstagedConflict;
+    expect(!conflict.durableResultFor("wrong-attempt"),
+           "another course receipt never proves this result durable");
+    const auto message = saveStateUserMessage(state);
+    const auto details = saveConflictDetails({.state = state}, captured.result.attemptId);
+    expect(!message.contains("Retry") && !message.contains("replay") &&
+               message.contains("discard") == (phase == 0) &&
+               details && details->attemptId == captured.result.attemptId,
+           "conflict instructions reflect available actions and identify the course");
+  }
+}
+
 void testProfileSwitchCannotAcquireGateMidCoursePersist() {
   const auto value = attempt();
   std::mutex mutex;
@@ -1002,8 +1045,11 @@ void testCourseScoreProjectionRecoversAfterRestartWithoutReplayFile() {
                 .diagnostic = "injected score write failure"};
           },
   });
-  const auto replayless = attempt(false, true);
+  auto replayless = attempt(true, true);
+  replayless.replay->playback.stages[1].setup.chart.sha256 = repeated('e', 64);
   const auto interruptedSave = interrupted.persist(replayless);
+  expect(resultReplayUnavailable(&replayless, &interruptedSave),
+         "a rejected BRD stays visible during course score recovery");
   expect(interruptedSave.state == CourseResultPersistenceState::PendingScore &&
              interruptedSave.durableResult() &&
              queryInt(replayPath,
@@ -1019,6 +1065,7 @@ void testCourseScoreProjectionRecoversAfterRestartWithoutReplayFile() {
   expect(recovered.attempted == 1 && recovered.saved == 1 &&
              recovered.pending == 0 && recovered.conflicts == 0 &&
              recoveredAgain.attempted == 0 && recoveredAgain.saved == 0 &&
+             queryInt(replayPath, "SELECT COUNT(*) FROM modern_replay_files") == 0 &&
              recoveredAgain.pending == 0 && recoveredAgain.conflicts == 0 &&
              queryInt(replayPath,
                       "SELECT COUNT(*) FROM "
@@ -1039,6 +1086,7 @@ int main() {
   testReplayFailuresAndDatabaseAmbiguity();
   testRealRepositoryPersistsPartialCourseBrdWithoutLegacyRows();
   testResultFirstCoordinatorProjectsScoreOnlyAfterDurableResult();
+  testCourseConflictsRetainOnlyMatchingResultReceipts();
   testProfileSwitchCannotAcquireGateMidCoursePersist();
   testRealResultFirstPersistenceIsIdempotentAndReplayIndependent();
   testCoursePathsSkipConflictingReferencesAndReservations();
