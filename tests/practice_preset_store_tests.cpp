@@ -77,6 +77,25 @@ directoryFilenames(const std::filesystem::path &directory) {
   return result;
 }
 
+void testStoredCountInOverridesFreshMeter() {
+  TempDirectory temp;
+  practice::PresetStore store(temp.path());
+  for (int beats : {0, 4}) {
+    auto saved = configuration(0, 6'000'000);
+    saved.countInBeats = beats;
+    std::string error;
+    expect(store.saveLastUsed(kHash, saved, error), "count-in preset saves");
+    practice::Configuration active;
+    active.countInBeats = practice::defaultCountInBeatsForChart(3);
+    std::vector<practice::NamedPreset> named;
+    std::optional<std::string> selected;
+    expect(active.countInBeats == 3 && practice::installPresetLoadState(
+               store.load(kHash, 6'000'000), true, active, named, selected) &&
+               active.countInBeats == beats,
+           "a saved zero or four beats overrides the new three-beat chart default");
+  }
+}
+
 void testRoundTripAndMutations() {
   TempDirectory temp;
   practice::PresetStore store(temp.path());
@@ -663,6 +682,7 @@ void testLoadResultUsabilityAndNotices() {
 } // namespace
 
 int main() {
+  testStoredCountInOverridesFreshMeter();
   testRoundTripAndMutations();
   testSaveAsPreservesExistingRangesAndChecksUtf8Bytes();
   testEncodedSizeLimitProtectsPrimaryAndBackup();

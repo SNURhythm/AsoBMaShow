@@ -292,6 +292,31 @@ int main() {
   ASSERT_TRUE(plan.clicks[7].accent,
               "last real barline in the span is accented");
 
+  for (bool explicitLines : {false, true}) {
+    const auto lines = explicitLines
+        ? R"("lines":[{"y":0},{"y":720},{"y":1440},{"y":2160}],)" : "";
+    const auto source = std::string(R"({"version":"1.0.0","info":{"init_bpm":120,"resolution":240},)") +
+        lines + R"("sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":0},{"x":1,"y":240},
+        {"x":1,"y":480},{"x":1,"y":720},{"x":1,"y":960},{"x":1,"y":1200},
+        {"x":1,"y":1440},{"x":1,"y":1680},{"x":1,"y":1920},{"x":1,"y":2160}]}]})";
+    std::vector<unsigned char> bytes(source.begin(), source.end());
+    bms_parser::Parser parser;
+    std::atomic_bool cancelled{false};
+    bms_parser::Chart *raw = nullptr;
+    parser.Parse(bytes, &raw, false, false, cancelled, "meter.bmson");
+    std::unique_ptr<bms_parser::Chart> parsed(raw);
+    ASSERT_TRUE(parsed && parsed->Meta.TotalNotes == 10, "bmson meter fixture");
+    const auto countIn = prep_metronome::buildPlan(*parsed, true, false, 0);
+    ASSERT_EQ((explicitLines ? 3 : 4), countIn.beatsPerMeasure,
+              "only explicit bmson measure lines change the default count-in");
+    ASSERT_EQ((explicitLines ? 1'500'000 : 2'000'000), countIn.leadInMicros,
+              "120 BPM preparation duration follows the meter");
+    const auto disabled = prep_metronome::buildPracticeCountInPlan(*parsed, 0, 0, {});
+    ASSERT_TRUE(!disabled.enabled, "a saved zero-beat count-in stays disabled");
+    const auto four = prep_metronome::buildPracticeCountInPlan(*parsed, 0, 4, {});
+    ASSERT_EQ(2'000'000LL, four.leadInMicros, "a four-beat preset overrides the chart meter");
+  }
+
   bms_parser::Chart tripleMeterChart;
   tripleMeterChart.Meta.Bpm = 120.0;
   tripleMeterChart.Meta.GuessedBeatsPerMeasure = 3;
