@@ -517,6 +517,28 @@ void testScalableColorGlyphsSurviveFallbackAndCache() {
              "a later text corpus reuses the cached emoji");
     }
   }
+  skin::ScalableGlyphCacheAccessor halfPixel;
+  halfPixel.find = [](char32_t c) {
+    return skin::SkinPreparedGlyphBitmap{
+        .codepoint = c, .advance = 4, .width = 5, .height = 5, .padding = 2,
+        .contentWidth = 1, .contentHeight = 1, .opaquePixels = 1, .alpha = {128}};
+  };
+  for (std::uint8_t opacity : {254, 255}) {
+    const auto white = skin::buildSkinTextAtlas(
+        1, {.font = 1, .pointSize = 16, .outlineRgba = {255, 255, 255, opacity},
+            .outlineWidth = 1, .fallbackChainDigest = "white"},
+        faces, {U'.'}, {}, skin::SkinSafetyPolicy{},
+        skin::SkinResourcePolicy::maximumScalableFontPaintBlendOperations, {}, {}, &halfPixel);
+    expect(white.atlas.has_value(), "a translucent white outline rasterizes");
+    if (!white.atlas) continue;
+    const auto &pixels = white.atlas->pixels;
+    const auto &region = white.atlas->glyphs.at(U'.').region;
+    const auto center = ((region.y + 2) * pixels.width + region.x + 2) * 4;
+    expect(pixels.rgba->at(center) == 255 && pixels.rgba->at(center + 1) == 255 &&
+               pixels.rgba->at(center + 2) == 255 &&
+               pixels.rgba->at(center + 3) == (opacity == 255 ? 192 : 191),
+           "overlapping half-transparent white pixels stay white and round alpha once");
+  }
 }
 
 void testBundledHangulFallbackPrecedesSystemFonts() {

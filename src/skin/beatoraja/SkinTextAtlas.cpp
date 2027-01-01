@@ -101,16 +101,20 @@ std::atomic_size_t glyphCacheHitsForTesting{0};
 
 void alphaOver(unsigned char *destination, const std::array<std::uint8_t, 4> color,
                unsigned char alpha) {
-  const unsigned int sourceAlpha = static_cast<unsigned int>(color[3]) * alpha / 255U;
-  const unsigned int destinationAlpha = destination[3];
-  const unsigned int outputAlpha = sourceAlpha + destinationAlpha * (255U - sourceAlpha) / 255U;
-  if (outputAlpha == 0) return;
+  // Preserve the common denominator until the final quantization. Rounding
+  // alpha before unpremultiplying can turn a white channel into 256.
+  constexpr std::uint32_t scale = 255U * 255U;
+  const std::uint32_t coverage = static_cast<std::uint32_t>(color[3]) * alpha;
+  if (!coverage) return;
+  const std::uint32_t sourceWeight = coverage * 255U;
+  const std::uint32_t destinationWeight = destination[3] * (scale - coverage);
+  const std::uint32_t total = sourceWeight + destinationWeight;
   for (int channel = 0; channel != 3; ++channel) {
-    const unsigned int source = color[static_cast<std::size_t>(channel)] * sourceAlpha;
-    const unsigned int destinationValue = static_cast<unsigned int>(destination[channel]) * destinationAlpha * (255U - sourceAlpha) / 255U;
-    destination[channel] = static_cast<unsigned char>((source + destinationValue) / outputAlpha);
+    const auto mixed = color[static_cast<std::size_t>(channel)] * sourceWeight +
+                       destination[channel] * destinationWeight;
+    destination[channel] = static_cast<unsigned char>((mixed + total / 2U) / total);
   }
-  destination[3] = static_cast<unsigned char>(outputAlpha);
+  destination[3] = static_cast<unsigned char>((total + scale / 2U) / scale);
 }
 
 std::string utf8(char32_t codepoint) {
