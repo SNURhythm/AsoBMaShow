@@ -18,11 +18,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 final class AsoBMaShowMidiManager {
     private static final long OPEN_RETRY_DELAY_MILLIS = 250;
@@ -30,7 +27,7 @@ final class AsoBMaShowMidiManager {
     private final Activity activity;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<Integer, DeviceConnection> connections = new HashMap<>();
-    private final Set<Integer> pendingDeviceIds = new HashSet<>();
+    private final Map<Integer, Object> pendingOpens = new HashMap<>();
     private final MidiOpenRetryPolicy retryPolicy = new MidiOpenRetryPolicy();
 
     private MidiManager midiManager;
@@ -100,7 +97,7 @@ final class AsoBMaShowMidiManager {
             }
         }
         deviceCallback = null;
-        pendingDeviceIds.clear();
+        pendingOpens.clear();
         retryPolicy.clear();
         for (DeviceConnection connection : new ArrayList<>(connections.values())) {
             connection.close(false);
@@ -112,8 +109,8 @@ final class AsoBMaShowMidiManager {
     private synchronized void requestOpen(MidiDeviceInfo info, long callbackGeneration,
                                           boolean resetRetryBudget) {
         if (!started || generation != callbackGeneration || midiManager == null
-                || !hasOutputPort(info) || connections.containsKey(info.getId())
-                || pendingDeviceIds.contains(info.getId())
+                || !hasMissingOutputPort(info)
+                || pendingOpens.containsKey(info.getId())
                 || retryPolicy.isRetryScheduled(info.getId())) {
             return;
         }
@@ -125,8 +122,7 @@ final class AsoBMaShowMidiManager {
 
     private synchronized void attemptOpen(MidiDeviceInfo info, long callbackGeneration) {
         if (!started || generation != callbackGeneration || midiManager == null
-                || connections.containsKey(info.getId())
-                || pendingDeviceIds.contains(info.getId())
+                || pendingOpens.containsKey(info.getId())
                 || !retryPolicy.beginAttempt(info.getId())) {
             return;
         }
@@ -134,21 +130,27 @@ final class AsoBMaShowMidiManager {
     }
 
     private void openAfterAttemptReserved(MidiDeviceInfo info, long callbackGeneration) {
-        pendingDeviceIds.add(info.getId());
+        DeviceConnection existing = connections.get(info.getId());
+        if (existing != null) {
+            openMissingPorts(info, existing, callbackGeneration);
+            return;
+        }
+        Object token = new Object();
+        pendingOpens.put(info.getId(), token);
         try {
             midiManager.openDevice(info,
-                    device -> completeOpen(info, device, callbackGeneration),
+                    device -> completeOpen(info, device, callbackGeneration, token),
                     mainHandler);
         } catch (RuntimeException exception) {
-            pendingDeviceIds.remove(info.getId());
-            scheduleRetry(info, callbackGeneration);
+            if (pendingOpens.remove(info.getId(), token)) {
+                scheduleRetry(info, callbackGeneration);
+            }
         }
     }
 
     private synchronized void scheduleRetry(MidiDeviceInfo info, long callbackGeneration) {
         if (!started || generation != callbackGeneration || midiManager == null
-                || connections.containsKey(info.getId())
-                || pendingDeviceIds.contains(info.getId())) {
+                || pendingOpens.containsKey(info.getId())) {
             return;
         }
         long retryToken = retryPolicy.scheduleRetry(info.getId());
@@ -164,8 +166,7 @@ final class AsoBMaShowMidiManager {
                                                 long callbackGeneration,
                                                 long retryToken) {
         if (!started || generation != callbackGeneration || midiManager == null
-                || connections.containsKey(info.getId())
-                || pendingDeviceIds.contains(info.getId())
+                || pendingOpens.containsKey(info.getId())
                 || !retryPolicy.beginScheduledAttempt(info.getId(), retryToken)) {
             return;
         }
@@ -173,9 +174,9 @@ final class AsoBMaShowMidiManager {
     }
 
     private synchronized void completeOpen(MidiDeviceInfo info, MidiDevice device,
-                                           long callbackGeneration) {
-        boolean expected = pendingDeviceIds.remove(info.getId());
-        if (!expected || !started || generation != callbackGeneration) {
+                                           long callbackGeneration, Object token) {
+        if (!started || generation != callbackGeneration ||
+                !pendingOpens.remove(info.getId(), token)) {
             closeDevice(device);
             return;
         }
@@ -184,45 +185,61 @@ final class AsoBMaShowMidiManager {
             return;
         }
 
-        DeviceConnection connection = new DeviceConnection(device);
-        String deviceStableId = stableDeviceId(info);
-        String baseDisplayName = displayName(info);
-        for (MidiDeviceInfo.PortInfo portInfo : info.getPorts()) {
-            if (portInfo.getType() != MidiDeviceInfo.PortInfo.TYPE_OUTPUT) {
+        DeviceConnection connection = new DeviceConnection(device, stableDeviceId(info));
+        connections.put(info.getId(), connection);
+        openMissingPorts(info, connection, callbackGeneration);
+    }
+
+    private void openMissingPorts(MidiDeviceInfo info, DeviceConnection connection,
+                                  long callbackGeneration) {
+        boolean complete = true;
+        for (MidiDeviceInfo.PortInfo port : info.getPorts()) {
+            if (port.getType() != MidiDeviceInfo.PortInfo.TYPE_OUTPUT) {
                 continue;
             }
-            MidiOutputPort outputPort = device.openOutputPort(portInfo.getPortNumber());
-            if (outputPort == null) {
-                continue;
-            }
-            String stableId = deviceStableId + ":out:" + portInfo.getPortNumber();
-            String portName = portInfo.getName();
-            String portDisplayName = portName == null || portName.trim().isEmpty()
-                    ? baseDisplayName
-                    : baseDisplayName + " — " + portName.trim();
-            PortReceiver receiver = new PortReceiver(stableId);
-            boolean published = false;
-            try {
-                nativeMidiDevice(stableId, portDisplayName, true);
-                published = true;
-                outputPort.connect(receiver);
-                connection.ports.add(new PortConnection(
-                        outputPort, receiver, stableId, portDisplayName));
-            } catch (RuntimeException exception) {
-                receiver.closeReceiver();
-                closePort(outputPort);
-                if (published) {
-                    nativeMidiDevice(stableId, portDisplayName, false);
-                }
+            if (!MidiOpenRetryPolicy.openMissingPort(connection.ports, port.getPortNumber(),
+                    () -> openOutputPort(info, connection, port))) {
+                complete = false;
             }
         }
         if (connection.ports.isEmpty()) {
+            connections.remove(info.getId());
             connection.close(false);
-            scheduleRetry(info, callbackGeneration);
-            return;
         }
-        connections.put(info.getId(), connection);
-        retryPolicy.remove(info.getId());
+        if (complete) {
+            retryPolicy.remove(info.getId());
+        } else {
+            scheduleRetry(info, callbackGeneration);
+        }
+    }
+
+    private PortConnection openOutputPort(MidiDeviceInfo info, DeviceConnection connection,
+                                          MidiDeviceInfo.PortInfo portInfo) {
+        String stableId = connection.stableId + ":out:" + portInfo.getPortNumber();
+        String portName = portInfo.getName();
+        String portDisplayName = portName == null || portName.trim().isEmpty()
+                ? displayName(info)
+                : displayName(info) + " — " + portName.trim();
+        PortReceiver receiver = new PortReceiver(stableId);
+        MidiOutputPort outputPort = null;
+        boolean published = false;
+        try {
+            outputPort = connection.device.openOutputPort(portInfo.getPortNumber());
+            if (outputPort == null) {
+                return null;
+            }
+            nativeMidiDevice(stableId, portDisplayName, true);
+            published = true;
+            outputPort.connect(receiver);
+            return new PortConnection(outputPort, receiver, stableId, portDisplayName);
+        } catch (RuntimeException exception) {
+            receiver.closeReceiver();
+            closePort(outputPort);
+            if (published) {
+                nativeMidiDevice(stableId, portDisplayName, false);
+            }
+            return null;
+        }
     }
 
     private synchronized void removeDevice(int deviceId, boolean notifyNative,
@@ -230,7 +247,7 @@ final class AsoBMaShowMidiManager {
         if (!started || generation != callbackGeneration) {
             return;
         }
-        pendingDeviceIds.remove(deviceId);
+        pendingOpens.remove(deviceId);
         retryPolicy.remove(deviceId);
         DeviceConnection connection = connections.remove(deviceId);
         if (connection != null) {
@@ -238,9 +255,11 @@ final class AsoBMaShowMidiManager {
         }
     }
 
-    private boolean hasOutputPort(MidiDeviceInfo info) {
+    private boolean hasMissingOutputPort(MidiDeviceInfo info) {
+        DeviceConnection connection = connections.get(info.getId());
         for (MidiDeviceInfo.PortInfo portInfo : info.getPorts()) {
-            if (portInfo.getType() == MidiDeviceInfo.PortInfo.TYPE_OUTPUT) {
+            if (portInfo.getType() == MidiDeviceInfo.PortInfo.TYPE_OUTPUT
+                    && (connection == null || !connection.ports.containsKey(portInfo.getPortNumber()))) {
                 return true;
             }
         }
@@ -354,14 +373,16 @@ final class AsoBMaShowMidiManager {
 
     private final class DeviceConnection {
         final MidiDevice device;
-        final List<PortConnection> ports = new ArrayList<>();
+        final String stableId;
+        final Map<Integer, PortConnection> ports = new HashMap<>();
 
-        DeviceConnection(MidiDevice device) {
+        DeviceConnection(MidiDevice device, String stableId) {
             this.device = device;
+            this.stableId = stableId;
         }
 
         void close(boolean notifyNative) {
-            for (PortConnection port : ports) {
+            for (PortConnection port : ports.values()) {
                 port.receiver.closeReceiver();
                 closePort(port.outputPort);
                 if (notifyNative) {

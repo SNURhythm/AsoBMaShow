@@ -1,11 +1,34 @@
 package com.snurhythm.asobmashow;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.util.HashMap;
+import java.util.Map;
+
 public final class MidiOpenRetryPolicyTest {
+    @Test
+    public void partialRetryOpensOnlyTheMissingPort() {
+        Map<Integer, String> ports = new HashMap<>();
+        int[] opens = {0, 0};
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertTrue(MidiOpenRetryPolicy.openMissingPort(ports, 0, () -> {
+                ++opens[0];
+                return "pad:out:0";
+            }));
+            boolean second = MidiOpenRetryPolicy.openMissingPort(ports, 1, () ->
+                    ++opens[1] == 1 ? null : "pad:out:1");
+            assertEquals(attempt == 1, second);
+        }
+        assertEquals(1, opens[0]);
+        assertEquals(2, opens[1]);
+        assertEquals("pad:out:0", ports.get(0));
+        assertEquals("pad:out:1", ports.get(1));
+    }
+
     @Test
     public void capsAutomaticAttemptsPerDevice() {
         MidiOpenRetryPolicy policy = new MidiOpenRetryPolicy();

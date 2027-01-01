@@ -2,6 +2,7 @@ package com.snurhythm.asobmashow;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 final class MidiOpenRetryPolicy {
     static final int MAX_ATTEMPTS = 3;
@@ -9,6 +10,18 @@ final class MidiOpenRetryPolicy {
     private final Map<Integer, Integer> attempts = new HashMap<>();
     private final Map<Integer, Long> scheduledRetries = new HashMap<>();
     private long nextRetryToken = 1;
+
+    static <P> boolean openMissingPort(Map<Integer, P> ports, int number, Supplier<P> open) {
+        if (ports.containsKey(number)) {
+            return true;
+        }
+        P port = open.get();
+        if (port == null) {
+            return false;
+        }
+        ports.put(number, port);
+        return true;
+    }
 
     boolean beginAttempt(int deviceId) {
         int attempted = attempts.containsKey(deviceId) ? attempts.get(deviceId) : 0;
