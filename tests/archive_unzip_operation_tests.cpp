@@ -523,9 +523,13 @@ void singleSuccessfulIndexAcknowledgesRecovery(bool failAcknowledgement) {
         "BEGIN SELECT RAISE(FAIL, 'test acknowledgement failure'); END");
   }
   bool sawPendingRecovery = false;
+  double fraction = 0;
   const auto result = ArchiveUnzipOperation::Run(record, fixture.repository, {},
       [&](const archive_file::UnzipProgress &progress) {
+        assert(progress.fraction >= fraction);
+        fraction = progress.fraction;
         if (progress.message == "Unzip complete") {
+          assert(fraction <= 0.98);
           const auto pending = session->LoadUnzipRecovery();
           assert(pending && pending->size() == 1);
           assert(!pending->front().deleteOriginal);
@@ -534,6 +538,7 @@ void singleSuccessfulIndexAcknowledgesRecovery(bool failAcknowledgement) {
         }
       });
   assert(sawPendingRecovery && result.scanCommitted && !result.cancelled);
+  assert(failAcknowledgement ? fraction < 1 : fraction == 1);
   assert(session->CountAllChartMeta() == 1);
   assert(std::filesystem::exists(record.meta.BmsPath));
   assert(session->LoadUnzipRecovery()->size() == (failAcknowledgement ? 1 : 0));

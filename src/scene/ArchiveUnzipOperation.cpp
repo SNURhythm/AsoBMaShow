@@ -521,7 +521,14 @@ ArchiveUnzipResult ArchiveUnzipOperation::Run(
     bool reuseCompletedFolder) {
   auto lock = archive_unzip_recovery::acquireOperationLock(stopToken);
   const auto initialRevision = repository.GetLibraryRevision();
-  auto result = extractArchive(record, stopToken, progress, reuseCompletedFolder,
+  double extractedFraction = 0.0;
+  archive_file::UnzipProgressCallback extraction;
+  if (progress) extraction = [&](archive_file::UnzipProgress update) {
+    extractedFraction = std::max(extractedFraction, std::clamp(update.fraction, 0.0, 1.0) * 0.98);
+    update.fraction = extractedFraction;
+    progress(update);
+  };
+  auto result = extractArchive(record, stopToken, std::move(extraction), reuseCompletedFolder,
       [&](const std::filesystem::path &folder, const std::string &key) {
         auto session = repository.OpenSession();
         return session && session->EnsureSchema() && session->SaveUnzipRecovery({
@@ -612,5 +619,6 @@ ArchiveUnzipResult ArchiveUnzipOperation::Run(
   if (stopToken.stop_requested()) {
     cancel();
   }
+  if (progress && result.success) progress({.fraction = 1.0, .message = "Archive finished"});
   return finish();
 }
