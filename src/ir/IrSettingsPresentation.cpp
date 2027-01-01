@@ -67,8 +67,10 @@ std::string recordSyncStatusText(const IrReconciliationStatusSnapshot &status,
     return i18n::tr("settings.ir.request_2_2_fetching_14_k_records.message");
   case IrReconciliationPhase::Applying:
     return i18n::tr("settings.ir.remote_history.applying_status");
-  case IrReconciliationPhase::Succeeded:
-    return recordSyncMutationSummary(status);
+  case IrReconciliationPhase::Succeeded: {
+    const auto warning = status.omittedRows ? status.omissionWarning() : sanitizeDiagnostic(status.diagnostic);
+    return recordSyncMutationSummary(status) + (warning.empty() ? "" : " " + warning);
+  }
   case IrReconciliationPhase::Failed:
     return recordSyncFailureSummary(status.diagnostic);
   case IrReconciliationPhase::Cooldown:

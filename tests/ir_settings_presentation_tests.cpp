@@ -206,6 +206,11 @@ void testRecordSyncProjectsEveryPhaseAndBoundedMutationSummary() {
           "confirmed, 1 removed, 5 ambiguous. Settled outbox rows: 6.");
   REQUIRE(succeeded.recordSyncCooldownText == "Available again in 42 seconds.");
 
+  succeededInput.reconciliationStatus.omittedRows = 7;
+  const auto partial = ir::makeIrSettingsPresentation(succeededInput);
+  REQUIRE(partial.recordSyncStatusText.find("7 local records") != std::string::npos);
+  REQUIRE(partial.recordSyncStatusText.starts_with("Sync complete."));
+
   auto failedInput = recordSyncInput(ir::IrReconciliationPhase::Failed);
   failedInput.reconciliationStatus.diagnostic = std::string(2048, 'x');
   const auto failed = ir::makeIrSettingsPresentation(failedInput);

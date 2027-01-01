@@ -64,9 +64,16 @@ struct IrReconciliationStatusSnapshot {
   int receiptsDeleted = 0;
   int outboxRowsSettled = 0;
   int ambiguousReceiptsPreserved = 0;
+  std::size_t omittedRows = 0;
   std::optional<std::chrono::steady_clock::time_point> nextAllowedAt;
   std::string diagnostic;
 
+  [[nodiscard]] std::string omissionWarning() const {
+    if (!omittedRows) return {};
+    return "Skipped " + std::to_string(omittedRows) +
+        (omittedRows == 1 ? " local record" : " local records") +
+        " with inconsistent stored data.";
+  }
   bool operator==(const IrReconciliationStatusSnapshot &) const = default;
 };
 

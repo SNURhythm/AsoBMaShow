@@ -3099,6 +3099,30 @@ void testPauseCancelsAQueuedReconciliationBeforeAnyApply() {
          "paused queued reconciliation performs no fetch or repository apply");
 }
 
+void testSuccessfulReconciliationReportsAllOmittedRows() {
+  Harness harness({.scoreSubmission = true, .deferredSubmission = true,
+                   .scoreReconciliation = true});
+  harness.setCredential("record-sync-key");
+  harness.reconciliationCandidateLoader =
+      [](std::string_view, std::string_view, std::optional<int> before,
+         std::size_t, std::stop_token) {
+        return ir::IrReconciliationReadOutcome{
+            .status = ir::IrReconciliationReadOutcome::Status::Loaded,
+            .nextBeforeModernChartResultId = before ? std::nullopt : std::optional<int>{20},
+            .omittedRows = before ? 5u : 2u,
+            .diagnostic = "individual page warning"};
+      };
+  harness.driver->releaseReconciliationStage(2);
+  harness.service->start(profile(true, true, "https://boku.tachi.ac"));
+  expect(harness.service->requestUserScoreReconciliation("fake") ==
+             ir::IrReconciliationRequestStatus::Accepted &&
+             waitForReconciliationPhase(harness, ir::IrReconciliationPhase::Succeeded),
+         "omitted local rows allow reconciliation of valid rows");
+  const auto status = harness.service->reconciliationStatus("fake");
+  expect(status.omittedRows == 7 && status.diagnostic.find("7 local records") != std::string::npos,
+         "successful synchronization reports omissions across all pages");
+}
+
 void testPauseCancelsReconciliationBetweenLocalCandidatePages() {
   Harness harness({.readOnly = false,
                    .chartRankings = false,
@@ -3928,6 +3952,7 @@ int main() {
   testReconciliationPublishesEverySuccessfulWorkerPhase();
   testQueuedReconciliationRejectsAChangedCredentialGeneration();
   testPauseCancelsAQueuedReconciliationBeforeAnyApply();
+  testSuccessfulReconciliationReportsAllOmittedRows();
   testPauseCancelsReconciliationBetweenLocalCandidatePages();
   testReconciliationCoalescesAndSerializesNewOutboxDelivery();
   testDefaultWaitRetainsWorkQueuedDuringInspection();

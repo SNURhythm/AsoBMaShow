@@ -262,8 +262,8 @@ struct IrSubmissionService::Impl {
 
   void publishReconciliationSuccessLocked(
       std::string_view providerId,
-      const IrRemoteSnapshotApplyOutcome &outcome,
-      SteadyTimePoint nextAllowedAt) {
+      const IrRemoteSnapshotApplyOutcome &outcome, std::size_t omittedRows,
+      bool hasWarning, SteadyTimePoint nextAllowedAt) {
     auto &snapshot = reconciliationSnapshots[std::string(providerId)];
     snapshot.revision = ++reconciliationRevision;
     snapshot.phase = IrReconciliationPhase::Succeeded;
@@ -276,7 +276,10 @@ struct IrSubmissionService::Impl {
     snapshot.ambiguousReceiptsPreserved =
         outcome.ambiguousReceiptsPreserved;
     snapshot.nextAllowedAt = nextAllowedAt;
-    snapshot.diagnostic.clear();
+    snapshot.omittedRows = omittedRows;
+    snapshot.diagnostic = snapshot.omissionWarning();
+    if (!omittedRows && hasWarning)
+      snapshot.diagnostic = "Some local records could not be checked.";
   }
 
   void publishReconciliationFailureLocked(std::string_view providerId,
@@ -676,6 +679,11 @@ struct IrSubmissionService::Impl {
       for (auto &candidate : page.candidates) {
         candidates.candidates.push_back(std::move(candidate));
       }
+      if (page.omittedRows > std::numeric_limits<std::size_t>::max() - candidates.omittedRows) {
+        failReconciliation(command, "Invalid IR omission count");
+        return;
+      }
+      candidates.omittedRows += page.omittedRows;
       if (candidates.diagnostic.empty() && !page.diagnostic.empty()) {
         candidates.diagnostic = std::move(page.diagnostic);
       }
@@ -806,6 +814,7 @@ struct IrSubmissionService::Impl {
     }
     if (generation == command.serviceGeneration) {
       publishReconciliationSuccessLocked(command.providerId, applied,
+                                         candidates.omittedRows, !candidates.diagnostic.empty(),
                                          nextAllowedAt);
     }
   }
