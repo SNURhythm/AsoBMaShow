@@ -234,23 +234,20 @@ bool ApplicationEventQueue::poll(OwnedApplicationEvent &event, FrameBatch *batch
   {
     const std::lock_guard lock(mutex_);
     if (recovering_) {
-      SDL_Event recovery{};
-      if (lowMemory_) {
-        recovery = *std::exchange(lowMemory_, std::nullopt);
-      } else if (focus_) {
-        recovery = *std::exchange(focus_, std::nullopt);
-      } else if (visibility_) {
-        recovery = *std::exchange(visibility_, std::nullopt);
-      } else if (lifecycle_) {
-        recovery = *std::exchange(lifecycle_, std::nullopt);
-      } else if (quit_) {
-        recovery = *std::exchange(quit_, std::nullopt);
-      } else {
+      // Retained state bypasses the original input budget once per slot.
+      // Repeated warnings arriving mid-frame cannot starve quit or rendering.
+      const std::array slots{&lowMemory_, &focus_, &visibility_, &lifecycle_, &quit_};
+      static_assert(slots.size() == std::tuple_size_v<decltype(FrameBatch::recoveryDelivered)>);
+      std::size_t index = 0;
+      while (index < slots.size() &&
+             (!*slots[index] || (batch && batch->recoveryDelivered[index]))) ++index;
+      if (index == slots.size()) {
         recoveryDrained_ = true;
         finishRecovery();
         return false;
       }
-      next = OwnedApplicationEvent(recovery);
+      if (batch) batch->recoveryDelivered[index] = true;
+      next = OwnedApplicationEvent(*std::exchange(*slots[index], std::nullopt));
     } else {
       // Overflow replaces the backlog with retained system events. Drain
       // those above even if the interrupted batch had no room left.

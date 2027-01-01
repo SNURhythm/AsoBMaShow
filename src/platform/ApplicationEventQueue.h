@@ -1,6 +1,7 @@
 #pragma once
 
 #include <SDL3/SDL_events.h>
+#include <array>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -29,6 +30,11 @@ private:
   mutable std::vector<const char *> pointers_;
 };
 
+struct ApplicationEventBatch {
+  std::optional<std::size_t> remaining;
+  std::array<bool, 5> recoveryDelivered{};
+};
+
 // Main produces, application worker consumes. No caller code runs under the
 // lock. Compatible motion is coalesced between input edges. Pressure invalidates
 // buffered input, without synthesizing focus loss. Low-memory warnings and final
@@ -44,9 +50,7 @@ public:
             const DiscardCallback &onDiscard = {});
   // Use a fresh batch for each frame. The first poll snapshots the backlog
   // under the queue lock so concurrent pushes cannot prolong that frame.
-  struct FrameBatch {
-    std::optional<std::size_t> remaining;
-  };
+  using FrameBatch = ApplicationEventBatch;
   bool poll(OwnedApplicationEvent &event, FrameBatch *batch = nullptr);
   // The single consumer sleeps until the next event, overflow or owner deadline.
   bool wait(OwnedApplicationEvent &event, int timeoutMs);

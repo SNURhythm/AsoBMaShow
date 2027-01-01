@@ -4,6 +4,7 @@
 #include "settings/PresentationOrientationState.h"
 #include "targets.h"
 #include "platform/SDLMainThread.h"
+#include "platform/ApplicationEventQueue.h"
 #include "RAII.h"
 #include "AppDatabaseInitializer.h"
 #include "ApplicationResultRecovery.h"
@@ -1571,14 +1572,14 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
       }
     };
 
-#if TARGET_OS_IPHONE
     platform::ApplicationEventQueue::FrameBatch frameEvents;
     const auto pollApplicationEvent = [&](SDL_Event *event) {
+#if TARGET_OS_IPHONE
       return PollIOSApplicationEvent(event, &frameEvents);
-    };
 #else
-    const auto pollApplicationEvent = platform::pollApplicationEvent;
+      return platform::pollApplicationEvent(event, &frameEvents);
 #endif
+    };
     while (pollApplicationEvent(&e)) {
 
       // A later Start/touch callback may enter gameplay and lock orientation.
@@ -2088,8 +2089,8 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
         const auto waitDeadline = waitStartedAt + waitDuration;
         while (!context.quitFlag &&
                !context.appInBackground.load(std::memory_order_acquire)) {
-          while (platform::pollApplicationEvent(&e)) {
-
+          platform::ApplicationEventQueue::FrameBatch waitingEvents;
+          while (!context.quitFlag && platform::pollApplicationEvent(&e, &waitingEvents)) {
             context.inputDeviceRegistry.handleSdlEventAndDispatch(e);
             processEvent(e);
           }
@@ -2107,6 +2108,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
     } else {
       SDL_Delay(1);
     }
+    if (context.quitFlag) break;
     sceneManager.handleDeferred();
     context.currentFrame++;
     //
@@ -2277,10 +2279,11 @@ public:
 static bool recoverStorageWithProgress(ApplicationContext &context) {
   const auto pumpEvents = [&] {
     SDL_Event event;
+    platform::ApplicationEventQueue::FrameBatch recoveryEvents;
 #if TARGET_OS_IPHONE
-    while (PollIOSApplicationEvent(&event)) {
+    while (PollIOSApplicationEvent(&event, &recoveryEvents)) {
 #else
-    while (platform::pollApplicationEvent(&event)) {
+    while (platform::pollApplicationEvent(&event, &recoveryEvents)) {
 #endif
       if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_TERMINATING) context.quitFlag = true;
       if (input::isBackgroundLifecycleEvent(event)) context.appInBackground = true;

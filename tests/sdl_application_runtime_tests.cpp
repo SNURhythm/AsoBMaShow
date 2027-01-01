@@ -1,4 +1,5 @@
 #include "platform/SDLMainThread.h"
+#include "platform/ApplicationEventQueue.h"
 #include "platform/SDLApplicationRuntime.h"
 #include "platform/ApplicationThreadHost.h"
 #include <SDL3/SDL.h>
@@ -68,6 +69,23 @@ void testEventWaitHonorsDeadlineAndWakesOnQueuedInput(SDL_Window *window) {
     platform::onMain([] {});
     SDL_Event event{};
     while (platform::pollApplicationEvent(&event)) {}
+    const auto enqueue = [](int code) {
+      platform::onMain([code] {
+        SDL_Event input{};
+        input.type = SDL_EVENT_USER;
+        input.user.code = code;
+        SDL_PushEvent(&input);
+      });
+      platform::onMain([] {});
+    };
+    enqueue(41);
+    platform::ApplicationEventQueue::FrameBatch frame;
+    require(platform::pollApplicationEvent(&event, &frame) && event.user.code == 41, "frame lost initial backlog");
+    enqueue(42);
+    require(!platform::pollApplicationEvent(&event, &frame), "new arrivals extended a frame");
+    platform::ApplicationEventQueue::FrameBatch next;
+    require(platform::pollApplicationEvent(&event, &next) && event.user.code == 42,
+            "next batch missed or reordered deferred input");
     const auto idle = std::chrono::steady_clock::now();
     require(!platform::waitApplicationEvent(&event, 80), "idle wait returned an event");
     require(std::chrono::steady_clock::now() - idle >= 70ms, "idle wait was capped to a gameplay slice");

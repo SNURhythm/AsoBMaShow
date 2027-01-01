@@ -393,6 +393,27 @@ void testDiscardCallbacksRunUnlockedForEverySuppressedOrLostEvent() {
           "discard notification lost a queued, rejected, suppressed, or oversized event");
 }
 
+void testFrameBatchBoundsRepeatedRecoveryEvents() {
+  platform::ApplicationEventQueue queue(1);
+  platform::OwnedApplicationEvent owned;
+  platform::ApplicationEventQueue::FrameBatch frame;
+  SDL_Event event{};
+  event.type = SDL_EVENT_KEY_UP;
+  queue.push(event);
+  event.type = SDL_EVENT_LOW_MEMORY;
+  queue.push(event);
+  require(queue.poll(owned, &frame) && owned.event().type == SDL_EVENT_LOW_MEMORY, "initial warning lost");
+  queue.push(event);
+  event.type = SDL_EVENT_QUIT;
+  queue.push(event);
+  require(queue.poll(owned, &frame) && owned.event().type == SDL_EVENT_QUIT,
+          "a replenished recovery slot starved quit");
+  require(!queue.poll(owned, &frame), "recovery extended an exhausted frame");
+  platform::ApplicationEventQueue::FrameBatch next;
+  require(queue.poll(owned, &next) && owned.event().type == SDL_EVENT_LOW_MEMORY,
+          "new warning was dropped instead of deferred");
+}
+
 void testFocusAndApplicationLifecycleRecoverIndependently() {
   for (bool regain : {false, true}) {
     platform::ApplicationEventQueue queue(2);
@@ -562,6 +583,7 @@ int main() {
   testPayloadSurvivesSourceAndQueueMoves();
   testEdgesRemainOrderedAndOverflowPreservesLifecycleWithoutFocusLoss();
   testDiscardCallbacksRunUnlockedForEverySuppressedOrLostEvent();
+  testFrameBatchBoundsRepeatedRecoveryEvents();
   testFocusAndApplicationLifecycleRecoverIndependently();
   testRealFocusLossRemainsDeliverableDuringRecovery();
   testExportStartDiscardsBufferedInputAndRetainsSystemState();

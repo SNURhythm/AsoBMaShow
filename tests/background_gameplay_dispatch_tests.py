@@ -17,9 +17,13 @@ background_start = source.index("if (context.appInBackground.load", pending_star
 background = extract(source[background_start:], "if (context.appInBackground.load")
 export_recovery = extract(source, "if (ranApplicationWork)")
 assert source.index("if (ranApplicationWork)") < source.index("while (pollApplicationEvent(&e))")
+deferred_end = source.index("context.currentFrame++;", source.index("sceneManager.handleDeferred();", source.index("const auto waitDeadline")))
+deferred_start = source.rindex("    }\n", 0, source.index("sceneManager.handleDeferred();", source.index("const auto waitDeadline"))) + len("    }\n")
+deferred = source[deferred_start:deferred_end]
 fixture = r'''
 #include <atomic>
 #include <cassert>
+#include <initializer_list>
 constexpr int kBackgroundEventWaitTimeoutMs = 100;
 struct SDL_Event {};
 struct { void invalidate() {} } s_fullscreenBgaCache;
@@ -46,6 +50,8 @@ int main() {
   Scene scene;
   struct {
     Scene *currentScene;
+    int transitions = 0;
+    void handleDeferred() { ++transitions; }
     int navigationResets = 0;
     void resetNavigationInput() { ++navigationResets; }
   } sceneManager{&scene};
@@ -57,10 +63,18 @@ int main() {
       void handleSdlEventAndDispatch(SDL_Event &) { ++events; }
       void pump() { ++pumps; }
     } inputDeviceRegistry;
+    std::atomic_bool quitFlag{false};
     std::atomic_bool appInBackground{true}, replayVideoExportActive{false};
     int currentFrame = 0;
   } context;
   struct { bool pending() const { return true; } } iosPreparedFrame;
+  for (const bool quit : {true, false}) {
+    context.quitFlag = quit;
+    do {
+      PRODUCTION_DEFERRED
+    } while (false);
+    assert(sceneManager.transitions == (quit ? 0 : 1));
+  }
   int processed = 0, foregroundUpdates = 0;
   const auto processEvent = [&](SDL_Event) { ++processed; };
   bool ranApplicationWork = false;
@@ -103,7 +117,7 @@ int main() {
   assert(context.inputDeviceRegistry.pumps == 2);
 #endif
 }
-'''.replace("PRODUCTION_EXPORT_RECOVERY", export_recovery).replace("PRODUCTION_WAIT", wait).replace("PRODUCTION_BACKGROUND", background).replace("PRODUCTION_PENDING", pending)
+'''.replace("PRODUCTION_DEFERRED", deferred).replace("PRODUCTION_EXPORT_RECOVERY", export_recovery).replace("PRODUCTION_WAIT", wait).replace("PRODUCTION_BACKGROUND", background).replace("PRODUCTION_PENDING", pending)
 compiler = FixtureCompiler.from_environment()
 with tempfile.TemporaryDirectory(prefix="background-gameplay-dispatch-") as directory:
     for name, ios, android in (("desktop", 0, 0), ("ios", 1, 0), ("android", 0, 1)):

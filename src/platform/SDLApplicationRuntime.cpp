@@ -230,10 +230,10 @@ void setApplicationSurfaceAvailable(bool available) {
   if (!available) cancelOwnerWork(*state);
 }
 
-bool pollApplicationEvent(SDL_Event *event) {
+bool pollApplicationEvent(SDL_Event *event, ApplicationEventBatch *batch) {
   const auto state = currentRuntime();
   if (!state) return SDL_PollEvent(event);
-  if (!state->events.poll(currentEvent)) return false;
+  if (!state->events.poll(currentEvent, batch)) return false;
   if (event) *event = currentEvent.event();
   return true;
 }

@@ -21,7 +21,8 @@ struct WindowSnapshot {
 // SDL's bootstrap thread owns events/windows until worker cleanup completes.
 // On Android this is SDLThread, not Java's UI thread.
 int runSDLApplication(SDL_Window *window, std::function<int()> application);
-bool pollApplicationEvent(SDL_Event *event);
+struct ApplicationEventBatch;
+bool pollApplicationEvent(SDL_Event *event, ApplicationEventBatch *batch = nullptr);
 bool waitApplicationEvent(SDL_Event *event, int timeoutMs);
 bool applicationActive();
 bool applicationCanPresent();
