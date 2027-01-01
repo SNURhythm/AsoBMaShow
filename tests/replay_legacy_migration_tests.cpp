@@ -432,6 +432,21 @@ void testHeaderOnlyCutover() {
   assert(replay_repository_test::RunSchemaMigration(database.get()));
   assert(guard.readAttempts == 0);
   assert(guard.rawHeaderIndexBuilds == 0);
+  assert(sqlite3_set_authorizer(database.get(), nullptr, nullptr) == SQLITE_OK);
+  assert(tableExists(database.get(), "legacy_raw_replays"));
+  assert(queryInt(database.get(), "SELECT score FROM legacy_raw_replay_events "
+                                  "WHERE replay_id=11 AND event_index=0") == 999999);
+  assert(queryInt(database.get(), "SELECT finger_id FROM legacy_raw_replay_touch_samples "
+                                  "WHERE replay_id=11 AND sample_index=0") == 1);
+  assert(queryInt(database.get(), "SELECT note_start_position_percent FROM "
+                                  "legacy_raw_replay_lane_cover_events WHERE replay_id=11") == 25);
+  assert(queryInt(database.get(), "SELECT rest_micros_after_stage FROM "
+                                  "legacy_raw_course_replay_stages WHERE "
+                                  "course_replay_id=21 AND replay_id=11") == 123456);
+  assert(queryText(database.get(), "SELECT final_score FROM legacy_raw_replays "
+                                   "WHERE id=12") == "malformed");
+  assert(!tableExists(database.get(), "legacy_raw_pending_chart_score_writes"));
+  assert(queryInt(database.get(), "SELECT COUNT(*) FROM pragma_foreign_key_check") == 0);
   assert(queryInt(database.get(), "PRAGMA user_version") == ReplayRepository::kCurrentSchemaVersion);
 
   assert(queryInt(database.get(),
@@ -468,6 +483,22 @@ void testHeaderOnlyCutover() {
   for (const auto table : rawTables) {
     assert(!tableExists(database.get(), table));
   }
+}
+
+void testArchiveNameCollisionPreservesBothSources() {
+  TemporaryDirectory temporary;
+  const auto path = temporary.path / "collision.db";
+  createVersion2Fixture(path);
+  auto database = openDatabase(path);
+  exec(database.get(), "CREATE TABLE legacy_raw_replays(id INTEGER);"
+                       "INSERT INTO legacy_raw_replays VALUES(77)");
+  assert(!replay_repository_test::RunSchemaMigration(database.get()));
+  assert(queryInt(database.get(), "PRAGMA user_version") == 2);
+  assert(queryInt(database.get(), "SELECT id FROM legacy_raw_replays") == 77);
+  assert(queryInt(database.get(), "SELECT COUNT(*) FROM replays") == 2);
+  assert(queryInt(database.get(), "SELECT score FROM replay_events") == 999999);
+  assert(!tableExists(database.get(), "legacy_raw_replay_events"));
+  assert(!tableExists(database.get(), "legacy_chart_result_summaries"));
 }
 
 void testSchema10LegacySummaryBoundaryIsHeaderOnly() {
@@ -557,6 +588,7 @@ void testDurableReceiptsAndOutboxWorkSurvive() {
                   "SELECT COUNT(*) FROM legacy_chart_result_summaries") == 2);
   assert(queryInt(database.get(),
                   "SELECT COUNT(*) FROM legacy_course_result_summaries") == 1);
+  assert(tableExists(database.get(), "legacy_raw_pending_chart_score_writes"));
   assert(queryInt(database.get(), "SELECT id FROM ir_submission_receipts") ==
          77);
   assert(queryInt(database.get(),
@@ -1184,7 +1216,7 @@ enum class MigrationPhase : std::uint8_t {
   Create,
   Copy,
   Receipt,
-  Drop,
+  Archive,
   Verify,
 };
 
@@ -1197,27 +1229,11 @@ struct MigrationProbe {
   int callbacks = 0;
   int interruptAt = 0;
   bool fired = false;
-  bool sawRawDrop = false;
+  bool sawRawArchive = false;
   MigrationPhase current = MigrationPhase::None;
   MigrationPhase interrupted = MigrationPhase::None;
   std::array<int, 5> firstCallback{};
 };
-
-bool isRawDrop(std::string_view sql) {
-  constexpr std::array rawTables{
-      std::string_view("pending_chart_score_writes"),
-      std::string_view("course_replay_stages"),
-      std::string_view("replay_events"),
-      std::string_view("replay_touch_samples"),
-      std::string_view("replay_lane_cover_events"),
-      std::string_view("course_replays"),
-      std::string_view("replays"),
-  };
-  return sql.starts_with("DROP TABLE ") &&
-         std::ranges::any_of(rawTables, [&](std::string_view table) {
-           return sql.find(table) != std::string_view::npos;
-         });
-}
 
 int traceMigrationSql(unsigned mask, void *raw, void *statement, void *) {
   if (mask != SQLITE_TRACE_STMT || statement == nullptr) {
@@ -1236,10 +1252,11 @@ int traceMigrationSql(unsigned mask, void *raw, void *statement, void *) {
     probe.current = MigrationPhase::Copy;
   } else if (sql.find("ir_submission_receipts") != std::string_view::npos) {
     probe.current = MigrationPhase::Receipt;
-  } else if (isRawDrop(sql)) {
-    probe.current = MigrationPhase::Drop;
-    probe.sawRawDrop = true;
-  } else if (probe.sawRawDrop) {
+  } else if (sql.starts_with("ALTER TABLE ") &&
+             sql.find(" RENAME TO legacy_raw_") != std::string_view::npos) {
+    probe.current = MigrationPhase::Archive;
+    probe.sawRawArchive = true;
+  } else if (probe.sawRawArchive) {
     probe.current = MigrationPhase::Verify;
   }
   return 0;
@@ -1359,7 +1376,7 @@ std::uintmax_t databaseFamilySize(const std::filesystem::path &path) {
   return total;
 }
 
-void testPathMigrationReclaimsDroppedReplayDetailPages() {
+void testPathMigrationReclaimsFreePagesAndRetainsReplayDetails() {
   TemporaryDirectory temporary;
   const auto path = temporary.path / "large-legacy.db";
   createVersion13Fixture(path);
@@ -1369,6 +1386,9 @@ void testPathMigrationReclaimsDroppedReplayDetailPages() {
          "WITH RECURSIVE rows(value) AS (VALUES(1) UNION ALL SELECT value+1 "
          "FROM rows WHERE value<1536) INSERT INTO replay_events(id,replay_id) "
          "SELECT value+100,zeroblob(4096) FROM rows");
+    // Live historical events must survive. Only free pages may be reclaimed.
+    exec(database.get(), "DELETE FROM replay_events WHERE id>110");
+    assert(queryInt(database.get(), "PRAGMA freelist_count") > 1000);
     exec(database.get(), "PRAGMA wal_checkpoint(TRUNCATE)");
   }
   const auto before = databaseFamilySize(path);
@@ -1384,6 +1404,8 @@ void testPathMigrationReclaimsDroppedReplayDetailPages() {
   assert(after < before / 2U);
   assert(queryText(database.get(), "PRAGMA integrity_check") == "ok");
   assert(!tableExists(database.get(), "replay_events"));
+  assert(queryInt(database.get(), "SELECT COUNT(*) FROM legacy_raw_replay_events "
+                                  "WHERE id>100 AND length(replay_id)=4096") == 10);
 }
 
 void testVersion16CompactionMarkerReclaimsAlreadyDroppedPages() {
@@ -1397,6 +1419,8 @@ void testVersion16CompactionMarkerReclaimsAlreadyDroppedPages() {
          "FROM rows WHERE value<1536) INSERT INTO replay_events(id,replay_id) "
          "SELECT value+100,zeroblob(4096) FROM rows");
     assert(replay_repository_test::RunSchemaMigration(database.get()));
+    // A released v16 producer had already discarded its raw event table.
+    exec(database.get(), "DROP TABLE IF EXISTS legacy_raw_replay_events");
     restoreClosedKeyModeChecks(database.get());
     exec(database.get(), "PRAGMA user_version=16");
     exec(database.get(), "PRAGMA wal_checkpoint(TRUNCATE)");
@@ -1824,6 +1848,7 @@ int main(int argc, char **argv) {
   if (argc > 1 && std::strcmp(argv[1], "--error-ownership") == 0) return 0;
   static_assert(ReplayRepository::kCurrentSchemaVersion == 21);
   testHeaderOnlyCutover();
+  testArchiveNameCollisionPreservesBothSources();
   testSchema10LegacySummaryBoundaryIsHeaderOnly();
   testVersion10MigrationPreservesLegacyReceiptOwnership();
   testFreshReplayInitializationSkipsHistoricalRewrites();
@@ -1839,7 +1864,7 @@ int main(int argc, char **argv) {
   testSessionSchemaValidationDoesNotCacheConcurrentMarker();
   testVersion17KeyModeMigrationRollbackFaultMatrix();
   testRollbackFaultMatrixPreservesOriginalDatabase();
-  testPathMigrationReclaimsDroppedReplayDetailPages();
+  testPathMigrationReclaimsFreePagesAndRetainsReplayDetails();
   testVersion16CompactionMarkerReclaimsAlreadyDroppedPages();
   testPathMigrationRetainsWriteOwnershipAcrossInstall();
 #if defined(__APPLE__) || defined(__linux__)

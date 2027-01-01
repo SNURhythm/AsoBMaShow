@@ -511,24 +511,40 @@ bool retireLegacyWork(sqlite3 *database) {
       "UPDATE ir_outbox SET state=3,next_attempt_at_ms=NULL,"
       "next_request_user_intent=0,last_error_code='legacy_result_cutover',"
       "last_error_message='Submission remains historical because its legacy "
-      "result cannot be activated after replay detail removal.' "
+      "result belongs to the read-only historical archive.' "
       "WHERE local_result_ready=0 AND EXISTS(SELECT 1 FROM replays r "
       "WHERE r.attempt_id=ir_outbox.attempt_id) AND NOT EXISTS(SELECT 1 FROM "
       "modern_chart_results m WHERE m.attempt_id=ir_outbox.attempt_id)",
       "retiring inactive legacy IR work");
 }
 
-bool dropRawTables(sqlite3 *database) {
+bool archiveRawTables(sqlite3 *database, bool hasResultOutbox) {
+  // Retain the original rows and primary keys next to their summaries.
+  // Renaming avoids decoding historical events or duplicating the replay
+  // payload. The active writers never address the archived table names.
+  if (hasResultOutbox &&
+      (!run(database, "DROP INDEX idx_replays_attempt_id",
+            "retiring legacy attempt lookup") ||
+       !run(database, "DROP INDEX idx_pending_chart_score_created",
+            "retiring legacy recovery lookup") ||
+       !run(database, "ALTER TABLE pending_chart_score_writes RENAME TO "
+                      "legacy_raw_pending_chart_score_writes",
+            "archiving legacy score outbox"))) {
+    return false;
+  }
   constexpr std::array statements{
-      std::string_view("DROP TABLE course_replay_stages"),
-      std::string_view("DROP TABLE replay_events"),
-      std::string_view("DROP TABLE replay_touch_samples"),
-      std::string_view("DROP TABLE replay_lane_cover_events"),
-      std::string_view("DROP TABLE course_replays"),
-      std::string_view("DROP TABLE replays"),
+      std::string_view("ALTER TABLE course_replay_stages RENAME TO "
+                       "legacy_raw_course_replay_stages"),
+      std::string_view("ALTER TABLE replay_events RENAME TO legacy_raw_replay_events"),
+      std::string_view("ALTER TABLE replay_touch_samples RENAME TO "
+                       "legacy_raw_replay_touch_samples"),
+      std::string_view("ALTER TABLE replay_lane_cover_events RENAME TO "
+                       "legacy_raw_replay_lane_cover_events"),
+      std::string_view("ALTER TABLE course_replays RENAME TO legacy_raw_course_replays"),
+      std::string_view("ALTER TABLE replays RENAME TO legacy_raw_replays"),
   };
   return std::ranges::all_of(statements, [&](std::string_view statement) {
-    return run(database, statement, "dropping legacy replay storage");
+    return run(database, statement, "archiving legacy replay storage");
   });
 }
 
@@ -601,11 +617,8 @@ bool migrateToSummarySchema(sqlite3 *database, int sourceVersion,
   if (!copyChartHeaders(database, sourceVersion, chartSourceCount) ||
       !copyCourseHeaders(database, sourceVersion, courseSourceCount) ||
       !rebuildReceipts(database) ||
-      (hasResultOutbox &&
-       (!retireLegacyWork(database) ||
-        !run(database, "DROP TABLE pending_chart_score_writes",
-             "dropping legacy score outbox"))) ||
-      !dropRawTables(database)) {
+      (hasResultOutbox && !retireLegacyWork(database)) ||
+      !archiveRawTables(database, hasResultOutbox)) {
     return false;
   }
   sqlite3_int64 chartSummaryCount = 0;
