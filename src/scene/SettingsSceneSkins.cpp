@@ -1196,7 +1196,9 @@ View *SettingsScene::buildGameplaySkinsTab(const LayoutMetrics &metrics) {
     soundSetInput->setEditingText(context.settings.skinSelectSoundSetPath);
     soundSetInput->onEditingFinished(
         [this, soundSetInput](const std::string &) {
-          context.settings.skinSelectSoundSetPath = soundSetInput->getText();
+          const auto &path = soundSetInput->getText();
+          if (path == context.settings.skinSelectSoundSetPath) return;
+          context.settings.skinSelectSoundSetPath = path;
           context.settings.skinSelectSoundSetBookmark.clear();
           lastLayoutWidth = -1;
           persistSettings();

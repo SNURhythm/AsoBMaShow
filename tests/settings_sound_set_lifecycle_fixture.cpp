@@ -21,6 +21,7 @@ struct View {
   void setText(const std::string &value) { text = value; localizedText = value; }
   void setLocalizedText(const i18n::Text &value) { localizedText = value; text = value.resolve(); }
   void setEditingText(const std::string &value) { text = value; }
+  const std::string &getText() const { return text; }
   float scrollOffset = 0;
   float getScrollOffset() { return scrollOffset; }
   void setScrollOffset(float value) { scrollOffset = value; }
@@ -93,6 +94,10 @@ struct SettingsScene {
   View *visibleTabRail = nullptr;
   int saves = 0;
   void persistSettings() { ++saves; }
+  void finishSoundEdit() {
+    auto *soundSetInput = skinSelectSoundSetInput.pointer;
+    SOUND_EDIT_BODY
+  }
   void revealSettingsSearchResult() {} // No search is pending in the picker fixture.
   void initView() {
     visibleTabRail = nullptr;
@@ -245,6 +250,14 @@ int main() {
         if (sameTab) {
           expect(scene.gameplaySkinUiMessageText->localizedText.resolve() == retained.resolve(),
                  "visible sound folder feedback retains the same descriptor");
+          scene.finishSoundEdit();
+          expect(scene.saves == 1 && scene.context.settings.skinSelectSoundSetBookmark == "bookmark",
+                 "ending an unchanged text edit preserves folder access without saving");
+          scene.skinSelectSoundSetInput->setEditingText("manual/path");
+          scene.finishSoundEdit();
+          expect(scene.saves == 2 && scene.context.settings.skinSelectSoundSetBookmark.empty() &&
+                     scene.context.settings.skinSelectSoundSetPath == "manual/path",
+                 "a different path is saved once and clears the previous folder access");
         }
       }
       expect(TrackedInput::staleAccesses == 0, "late picker must never dereference a deleted view");
