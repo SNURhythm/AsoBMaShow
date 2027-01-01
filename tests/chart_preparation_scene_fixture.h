@@ -35,7 +35,7 @@ Judge presentationJudgeForPolicy(const gameplay::GameplayPolicyBuildOutcome &, i
 std::optional<NoteTimeRange> practiceAllowedNoteRange(const StartOptions &);
 bool prepareRetryChart(const bms_parser::ChartMeta &, const StartOptions &,
                        std::unique_ptr<bms_parser::Chart> &, StartOptions &,
-                       std::atomic_bool &);
+                       std::atomic_bool &, const play_options::RetryChartLookup & = {});
 
 using PreparationVisualModel = PlayfieldChartVisualModel;
 PreparationVisualModel buildPreparationVisualModel(

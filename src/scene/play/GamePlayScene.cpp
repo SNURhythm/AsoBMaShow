@@ -847,8 +847,12 @@ bool prepareRetryChart(const bms_parser::ChartMeta &meta,
                        const StartOptions &sourceOptions,
                        std::unique_ptr<bms_parser::Chart> &retryChart,
                        StartOptions &retryOptions,
-                       std::atomic_bool &cancelled) {
-  retryChart = play_options::parseChart(meta.BmsPath, cancelled, "retry");
+                       std::atomic_bool &cancelled,
+                       const play_options::RetryChartLookup &lookup) {
+  retryChart = play_options::parseVerifiedRetrySource(
+      meta, meta.BmsPath, cancelled, lookup, [&](const auto &path) {
+        return play_options::parseChart(path, cancelled, "retry");
+      });
   if (retryChart == nullptr || cancelled) {
     return false;
   }
@@ -5435,7 +5439,8 @@ void GamePlayScene::retryWithNewPattern() {
         std::unique_ptr<bms_parser::Chart> retryChart;
         StartOptions retryOptions;
         if (!prepareRetryChart(chart->Meta, options, retryChart, retryOptions,
-                               parseCancelled)) {
+                               parseCancelled, play_options::retryChartLookup(
+                                                   context.chartRepository))) {
           SDL_Log("Failed to prepare retry chart for: %s",
                   chart->Meta.Title.c_str());
           reset();

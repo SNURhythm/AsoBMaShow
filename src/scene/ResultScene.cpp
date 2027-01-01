@@ -3682,7 +3682,8 @@ void ResultScene::startRetry(bool samePattern) {
           }
         } else {
           ownedRetryChart = play_options::parseChartForRetry(
-              retrySource, local->meta, parseCancelled, samePattern);
+              retrySource, local->meta, parseCancelled, samePattern,
+              play_options::retryChartLookup(context.chartRepository));
           retryChart = ownedRetryChart.get();
         }
         if (retryChart == nullptr || parseCancelled) {

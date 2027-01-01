@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cctype>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -824,13 +825,64 @@ prepareReplayChart(const std::filesystem::path &path, const ReplayData &replay,
   return chart;
 }
 
+using RetryChartLookup = std::function<std::vector<bms_parser::ChartMeta>(
+    const std::string &, const std::string &)>;
+
+inline RetryChartLookup retryChartLookup(auto &repository) {
+  return [&repository](const std::string &sha256, const std::string &md5) {
+    auto session = repository.OpenSession();
+    return session ? session->SelectChartMetaByHash(sha256, md5)
+                   : std::vector<bms_parser::ChartMeta>{};
+  };
+}
+
+// A library path may have been reused since the attempt. Check the parsed
+// bytes at every location, including candidates from a stale library index.
+// A new RANDOM branch can legitimately change both key mode and note count.
+inline std::unique_ptr<bms_parser::Chart> parseVerifiedRetrySource(
+    const bms_parser::ChartMeta &source, const std::filesystem::path &livePath,
+    std::atomic_bool &cancelled, const RetryChartLookup &lookup,
+    const auto &parse) {
+  if (cancelled || !result_contract::canonicalChartHashes(
+                       source.MD5, source.SHA256, false)) return nullptr;
+  const auto read = [&](const std::filesystem::path &path)
+      -> std::unique_ptr<bms_parser::Chart> {
+    if (cancelled || path.empty()) return nullptr;
+    try {
+      auto chart = parse(path);
+      if (chart && !cancelled && chart->Meta.SHA256 == source.SHA256 &&
+          (source.MD5.empty() || chart->Meta.MD5 == source.MD5)) return chart;
+    } catch (const std::exception &error) {
+      SDL_Log("Retry source could not be read: %s", error.what());
+    }
+    return nullptr;
+  };
+  if (auto chart = read(livePath)) return chart;
+  if (source.BmsPath != livePath) {
+    if (auto chart = read(source.BmsPath)) return chart;
+  }
+  if (lookup && !cancelled) {
+    try {
+      for (const auto &candidate : lookup(source.SHA256, source.MD5)) {
+        if (cancelled) break;
+        if (candidate.BmsPath == source.BmsPath || candidate.BmsPath == livePath)
+          continue;
+        if (auto chart = read(candidate.BmsPath)) return chart;
+      }
+    } catch (const std::exception &error) {
+      SDL_Log("Retry source lookup failed: %s", error.what());
+    }
+  }
+  return nullptr;
+}
+
 inline std::unique_ptr<bms_parser::Chart>
 parseChartForRetry(const ReplayData &retrySource,
                    const bms_parser::ChartMeta &fallbackMeta,
-                   std::atomic_bool &cancelled, bool samePattern) {
-  const bms_parser::ChartMeta &chartMeta = retrySource.chartMeta.BmsPath.empty()
-                                               ? fallbackMeta
-                                               : retrySource.chartMeta;
+                   std::atomic_bool &cancelled, bool samePattern,
+                   const RetryChartLookup &lookup = {}) {
+  const auto &chartMeta = retrySource.chartMeta.SHA256.empty()
+                              ? fallbackMeta : retrySource.chartMeta;
   std::optional<std::string> randomPrng;
   std::optional<unsigned int> randomSeed;
   std::optional<std::vector<int>> randomValues;
@@ -843,14 +895,18 @@ parseChartForRetry(const ReplayData &retrySource,
                        ? randomValuesOrNull(retrySource.randomValues)
                        : randomValuesOrNull(chartMeta.RandomValues);
   }
-  auto chart = samePattern
-      ? parseChartForSavedPlay(
-            chartMeta.BmsPath, retrySource.provenance.ruleset,
+  auto chart = parseVerifiedRetrySource(
+      chartMeta, fallbackMeta.BmsPath, cancelled, lookup, [&](const auto &path) {
+        if (!samePattern) return parseChart(path, cancelled, "retry");
+        auto prepared = parseChartForSavedPlay(
+            path, retrySource.provenance.ruleset,
             {.md5 = chartMeta.MD5, .sha256 = chartMeta.SHA256,
              .keyMode = chartMeta.KeyMode},
-            randomSeed, randomPrng, randomValues, cancelled, "retry")
-      : parseChart(chartMeta.BmsPath, randomSeed, randomPrng, randomValues,
-                   cancelled, "retry");
+            randomSeed, randomPrng, randomValues, cancelled, "retry");
+        if (prepared && prepared->Meta.KeyMode != chartMeta.KeyMode)
+          prepared.reset();
+        return prepared;
+      });
   if (chart != nullptr && !cancelled) {
     applyEffectiveLongNoteModeToChart(*chart, chartMeta.LnMode);
   }

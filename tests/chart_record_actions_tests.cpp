@@ -145,6 +145,53 @@ void testResultOnlyFallbackAndLifetime() {
           "completion owns the chart referenced by its rhythm state after input and file removal");
 }
 
+void testRetryRejectsReplacedSourceAndRecoversAnIndexedMove() {
+  Fixture fixture;
+  std::atomic_bool cancelled = false;
+  ReplayData source;
+  source.chartMeta = fixture.record.meta;
+  const auto &path = source.chartMeta.BmsPath;
+  const auto moved = fixture.directory / "moved.bms";
+  std::filesystem::rename(path, moved);
+  std::ofstream(path) << "#BPM 130\n#00011:01\n";
+  for (const bool same : {true, false}) {
+    require(!play_options::parseChartForRetry(source, {}, cancelled, same),
+            "a replacement at the original path cannot inherit a retry");
+    int queries = 0;
+    const auto chart = play_options::parseChartForRetry(
+        source, {}, cancelled, same, [&](const auto &sha, const auto &md5) {
+          ++queries;
+          require(sha == source.chartMeta.SHA256 && md5 == source.chartMeta.MD5,
+                  "lookup uses the attempted source digests");
+          auto candidate = source.chartMeta;
+          candidate.BmsPath = moved;
+          return std::vector{source.chartMeta, candidate};
+        });
+    require(queries == 1 && chart && chart->Meta.BmsPath == moved &&
+                chart->Meta.SHA256 == source.chartMeta.SHA256,
+            "an indexed move is verified against the bytes at the new path");
+  }
+  source.chartMeta.BmsPath = moved;
+  source.chartMeta.MD5.assign(32, '0');
+  require(!play_options::parseChartForRetry(source, {}, cancelled, false),
+          "an existing MD5 must also match the retried source");
+  std::ofstream(moved) << "#PLAYER 1\n#BPM 120\n#RANDOM 2\n#IF 1\n#00111:01\n"
+                          "#ENDIF\n#IF 2\n#00112:01\n#00119:01\n#ENDIF\n#ENDRANDOM\n";
+  const auto first = play_options::parseChart(moved, {}, {}, std::vector{1}, cancelled);
+  require(first != nullptr, "first RANDOM branch parses");
+  source.chartMeta = first->Meta;
+  const auto second = play_options::parseVerifiedRetrySource(
+      source.chartMeta, moved, cancelled, {}, [&](const auto &candidate) {
+        return play_options::parseChart(candidate, {}, {}, std::vector{2}, cancelled);
+      });
+  require(second && second->Meta.TotalNotes != first->Meta.TotalNotes &&
+              second->Meta.KeyMode != first->Meta.KeyMode,
+          "another RANDOM branch of the same file may change key mode and note count");
+  cancelled = true;
+  require(!play_options::parseChartForRetry(source, {}, cancelled, false),
+          "a cancelled retry cannot start the recovered chart");
+}
+
 void testHistoricalPmsMappingUsesVerifiedSavedKeyMode() {
   const auto path = std::filesystem::path(__FILE__).parent_path() /
                     "fixtures/historical_replays/charts/mapping.pms";
@@ -330,6 +377,7 @@ int main() {
   try {
 #if HAS_CHART_RECORD_ACTIONS
     testHistoricalPmsMappingUsesVerifiedSavedKeyMode();
+    testRetryRejectsReplacedSourceAndRecoversAnIndexedMove();
     testResultOnlyFallbackAndLifetime();
     testPreparedReplayReuseAndOwnership();
     testPreparedReplayReuseAndOwnership(true);
