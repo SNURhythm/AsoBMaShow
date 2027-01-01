@@ -35,6 +35,7 @@ void SDL_Log(const char *, ...) {}
 
 struct Metadata {
   std::string BmsPath = "selected-bga.bms";
+  std::string SHA256 = std::string(64, 'a');
   bool IsDP = false;
   int LnMode = 0;
   std::optional<unsigned int> RandomSeed;

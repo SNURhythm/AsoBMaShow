@@ -9,24 +9,36 @@ void ChartPreloadWorker::configure(Processor processor) {
   processor_ = std::move(processor);
 }
 
+bool ChartPreloadWorker::alreadyRequestedLocked(const ChartMetaRecord &record,
+                                                std::uint64_t libraryRevision,
+                                                bool promote) {
+  const auto matches = [&](const ChartMetaRecord &other, std::uint64_t revision) {
+    return revision == libraryRevision && other.meta.BmsPath == record.meta.BmsPath &&
+           other.meta.SHA256 == record.meta.SHA256;
+  };
+  if (pending_ && matches(*pending_, pendingRevision_)) {
+    if (promote) {
+      pendingReadyAt_ = std::chrono::steady_clock::now();
+      cv_.notify_one();
+    }
+    return true;
+  }
+  return inFlight_ && inFlightCancellation_ &&
+         !inFlightCancellation_->load(std::memory_order_acquire) &&
+         matches(*inFlight_, inFlightRevision_);
+}
+
+bool ChartPreloadWorker::promoteIfRequested(const ChartMetaRecord &record,
+                                             std::uint64_t libraryRevision) {
+  std::lock_guard lock(mutex_);
+  return alreadyRequestedLocked(record, libraryRevision, true);
+}
+
 void ChartPreloadWorker::request(const ChartMetaRecord &record,
-                                 bool bypassDebounce) {
+                                 bool bypassDebounce, std::uint64_t libraryRevision) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (pending_ &&
-        fspath_to_path_t(pending_->meta.BmsPath) ==
-            fspath_to_path_t(record.meta.BmsPath)) {
-      if (bypassDebounce) {
-        pendingReadyAt_ = std::chrono::steady_clock::now();
-        cv_.notify_one();
-      }
-      return;  // this exact chart is already queued
-    }
-    if (inFlightPath_ && inFlightCancellation_ &&
-        !inFlightCancellation_->load(std::memory_order_acquire) &&
-        *inFlightPath_ == fspath_to_path_t(record.meta.BmsPath)) {
-      return;  // this exact chart is already being processed
-    }
+    if (alreadyRequestedLocked(record, libraryRevision, bypassDebounce)) return;
     // A request that supersedes a different in-flight chart must abort that
     // load promptly (it may be a long jukebox chart load that only checks its
     // cancellation flag between phases), so the new selection is served
@@ -38,6 +50,7 @@ void ChartPreloadWorker::request(const ChartMetaRecord &record,
     // on the idle worker; ensureWorker() starts a thread after stop() joined it.
     stop_.store(false, std::memory_order_release);
     pending_ = record;
+    pendingRevision_ = libraryRevision;
     pendingReadyAt_ = std::chrono::steady_clock::now() +
                       (bypassDebounce ? std::chrono::milliseconds(0) : debounceDelay_);
   }
@@ -58,7 +71,7 @@ void ChartPreloadWorker::cancel() {
       inFlightCancellation_->store(true, std::memory_order_release);
     }
     pending_.reset();
-    inFlightPath_.reset();
+    inFlight_ = nullptr;
     idleNotificationPending_ = true;
   }
   cv_.notify_all();
@@ -88,7 +101,8 @@ bool ChartPreloadWorker::isRequesting(std::string_view path) const {
       fspath_to_path_t(pending_->meta.BmsPath) == nativePath) {
     return true;
   }
-  return inFlightPath_.has_value() && *inFlightPath_ == nativePath;
+  return inFlight_ && !inFlightCancellation_->load(std::memory_order_acquire) &&
+         fspath_to_path_t(inFlight_->meta.BmsPath) == nativePath;
 }
 
 void ChartPreloadWorker::setOnIdle(std::function<void()> onIdle) {
@@ -141,7 +155,8 @@ void ChartPreloadWorker::workerLoop(std::stop_token stop) {
       }
       request = std::move(*pending_);
       pending_.reset();
-      inFlightPath_ = fspath_to_path_t(request.meta.BmsPath);
+      inFlight_ = &request;
+      inFlightRevision_ = pendingRevision_;
       inFlightCancellation_ = std::make_shared<std::atomic_bool>(false);
     }
     std::shared_ptr<std::atomic_bool> cancellation = inFlightCancellation_;
@@ -158,7 +173,7 @@ void ChartPreloadWorker::workerLoop(std::stop_token stop) {
     }
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      inFlightPath_.reset();
+      inFlight_ = nullptr;
       if (inFlightCancellation_ == cancellation) {
         inFlightCancellation_.reset();
       }

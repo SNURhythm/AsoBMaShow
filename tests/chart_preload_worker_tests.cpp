@@ -255,6 +255,47 @@ void testImmediateRequestsAndPendingPromotion() {
   }
 }
 
+void testSamePathReplacementAndExplicitPromotion() {
+  using namespace std::chrono_literals;
+  for (const bool inFlight : {false, true}) {
+    for (const bool mediaOnly : {false, true}) {
+      auto first = makeRecord("replace");
+      first.meta.SHA256.assign(64, 'a');
+      auto replacement = first;
+      replacement.meta.Title = "updated";
+      if (!mediaOnly) replacement.meta.SHA256.assign(64, 'b');
+      const auto revision = mediaOnly ? 2u : 1u;
+      std::binary_semaphore entered{0}, resume{0}, published{0};
+      std::vector<std::string> completed;
+      ChartPreloadWorker worker(5s);
+      worker.configure([&](const ChartMetaRecord &record, std::atomic_bool &cancelled) {
+        if (inFlight && record.meta.Title == first.meta.Title) {
+          entered.release();
+          resume.acquire();
+        }
+        if (!cancelled.load()) {
+          completed.push_back(record.meta.Title);
+          published.release();
+        }
+      });
+      worker.request(first, inFlight, 1);
+      if (inFlight) expect(entered.try_acquire_for(2s), "first chart enters worker");
+      expect(!worker.promoteIfRequested(replacement, revision),
+             "a replaced chart cannot be promoted as the new selection");
+      worker.request(replacement, false, revision);
+      expect(worker.promoteIfRequested(replacement, revision),
+             "Start promotes the exact queued version");
+      if (inFlight) resume.release();
+      expect(published.try_acquire_for(1s), "Start skips the remaining browsing debounce");
+      worker.stop();
+      expect(completed == std::vector<std::string>{"updated"},
+             "same-path chart and media replacements retire the previous version");
+      expect(!worker.promoteIfRequested(replacement, revision),
+             "promotion cannot resurrect completed work");
+    }
+  }
+}
+
 void testImmediateSelectionDoesNotBypassLaterBrowsing() {
   using namespace std::chrono_literals;
   ChartPreloadWorker worker(2s);
@@ -539,6 +580,7 @@ void testActiveCancelDefersCleanupUntilProcessorReturns() {
 
 int main() {
   testImmediateRequestsAndPendingPromotion();
+  testSamePathReplacementAndExplicitPromotion();
   testImmediateSelectionDoesNotBypassLaterBrowsing();
   testUnicodeSelectionQueriesDuringSupersession();
   testProcessorFailureReleasesTheRequest();

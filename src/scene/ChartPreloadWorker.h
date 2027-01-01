@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -25,7 +26,7 @@
 // starting-and-abandoning work for every intermediate bar. The scene supplies
 // a Processor that performs parse + jukebox + publish and calls superseded()
 // between phases. request() is latest-wins and dedups a re-request for the
-// same path. cancel() stops cooperatively without joining; stop() joins (for
+// same path, hash and library revision. cancel() stops cooperatively without joining; stop() joins (for
 // teardown and before launching gameplay). onIdle fires on the worker thread
 // after each processed request finishes, whether published or abandoned, and
 // after cancellation, including cancellation while idle.
@@ -46,7 +47,13 @@ public:
   // Requests a load of the given chart (latest-wins, non-blocking). Direct
   // selection bypasses the debounce, including a previously queued request.
   // An identical in-flight request is always a no-op.
-  void request(const ChartMetaRecord &record, bool bypassDebounce = false);
+  void request(const ChartMetaRecord &record, bool bypassDebounce = false,
+               std::uint64_t libraryRevision = 0);
+
+  // Start can promote an existing request without accidentally scheduling a
+  // duplicate if the worker has already finished publishing it.
+  [[nodiscard]] bool promoteIfRequested(const ChartMetaRecord &record,
+                                        std::uint64_t libraryRevision);
 
   // Cancels any debounced pending request and cooperatively stops the worker
   // without joining. The worker abandons the current request at its next
@@ -70,6 +77,8 @@ public:
   void setOnIdle(std::function<void()> onIdle);
 
 private:
+  bool alreadyRequestedLocked(const ChartMetaRecord &record,
+                              std::uint64_t libraryRevision, bool promote);
   void ensureWorker();
   void workerLoop(std::stop_token stop);
   void joinIfRunning();
@@ -87,6 +96,9 @@ private:
   std::condition_variable cv_;
   std::optional<ChartMetaRecord> pending_;
   bool idleNotificationPending_ = false;
-  std::optional<path_t> inFlightPath_;
+  std::uint64_t pendingRevision_ = 0;
+  // Points at workerLoop's immutable request until it retires under mutex_.
+  const ChartMetaRecord *inFlight_ = nullptr;
+  std::uint64_t inFlightRevision_ = 0;
   std::chrono::steady_clock::time_point pendingReadyAt_{};
 };
