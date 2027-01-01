@@ -1,6 +1,7 @@
 #include "../src/AppSettingsStore.h"
 #include "../src/AssistOptionUtils.h"
 #include "../src/settings/AppearanceSections.h"
+#include "../src/settings/ScratchlessTables.h"
 #include "../src/scene/SettingsSearch.h"
 #include "../src/i18n/Localization.h"
 #include "../src/ScratchlessGameplayPolicy.h"
@@ -3265,6 +3266,37 @@ void testScratchlessPolicyRoundTripAndSelection() {
          "existing profiles receive mode-specific Aery defaults");
 }
 
+void testScratchlessSelectionLimits() {
+  TempDirectory temp;
+  const auto path = temp.path() / "tables.json";
+  AppSettings settings;
+  for (int keyMode : {-5, -7}) {
+    auto &urls = settings.scratchlessForKeyMode(keyMode).tableUrls;
+    const auto defaultTable = urls.front();
+    expect(!scratchless_tables::canAppend(urls, defaultTable),
+           "the default counts once toward the per-mode limit");
+    for (int i = 0; i < 254; ++i) {
+      expect(scratchless_tables::toggle(urls, "table" + std::to_string(i)),
+             "selections below the limit are accepted");
+    }
+    expect(urls.size() == 255 && !scratchless_tables::toggle(urls, std::string(4097, 'x')) &&
+               scratchless_tables::toggle(urls, std::string(4096, 'x')),
+           "the byte limit applies before adding a table");
+    const auto full = urls;
+    expect(full.size() == 256 && !scratchless_tables::toggle(urls, "257") && urls == full,
+           "a rejected addition cannot change the selection or reorder tables");
+    expect(scratchless_tables::toggle(urls, defaultTable) &&
+               scratchless_tables::toggle(urls, defaultTable) && urls.back() == defaultTable,
+           "a full selection still allows removal and reselection");
+  }
+  std::string error;
+  expect(AppSettingsStore::Save(path, settings, error), error);
+  const auto saved = AppSettingsStore::Load(path).settings;
+  expect(saved.scratchless5K == settings.scratchless5K &&
+             saved.scratchless7K == settings.scratchless7K,
+         "every accepted table survives profile reload in its original order");
+}
+
 void testSharedScratchlessPolicyMigration() {
   TempDirectory temp;
   const auto path = temp.path() / "shared-scratchless.json";
@@ -3525,6 +3557,7 @@ int main() {
   testKeybombModeResolution();
   testScratchlessPolicyDefaultsPersist();
   testScratchlessPolicyRoundTripAndSelection();
+  testScratchlessSelectionLimits();
   testSharedScratchlessPolicyMigration();
   testBuiltInAppearancePresetColors();
   testBuiltInLaneAppearance();

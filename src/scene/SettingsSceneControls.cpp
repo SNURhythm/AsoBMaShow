@@ -2,6 +2,7 @@
 #include "../GameplayKeyMode.h"
 #include "SettingsSceneShared.h"
 #include "../settings/NumericInput.h"
+#include "../settings/ScratchlessTables.h"
 #include "../view/ScrollView.h"
 #include "../view/IconText.h"
 #include "../view/ActionButtonContent.h"
@@ -261,6 +262,21 @@ void SettingsScene::appendScratchlessModeSettings(
         i18n::message("settings.scratchless.tables.message",
                       {{"table", keyMode == -5 ? "5KEYS AERY" : "7KEYS AERY"}}),
         metrics.bodyTextSize, app_theme::textSecondary()));
+    struct TableControl {
+      std::string url;
+      Button *button;
+      ToggleButtonContent *content;
+    };
+    auto controls = std::make_shared<std::vector<TableControl>>();
+    const auto refreshTables = [this, keyMode, enabled, controls] {
+      const auto &urls = context.settings.scratchlessForKeyMode(keyMode).tableUrls;
+      for (const auto &[url, button, content] : *controls) {
+        const bool selected = std::ranges::find(urls, url) != urls.end();
+        content->setChecked(selected);
+        button->setEnabled(enabled && (selected || scratchless_tables::canAppend(urls, url)));
+        toggle_button::style(button, selected);
+      }
+    };
     for (const auto &table : difficultyTables) {
       if (table.sourceUrl.empty()) continue;
       auto *content = new ToggleButtonContent(table.name, metrics.bodyTextSize,
@@ -270,23 +286,16 @@ void SettingsScene::appendScratchlessModeSettings(
       content->setPadding(Edge::Left, 12.0f);
       content->setPadding(Edge::Right, 12.0f);
       content->labelView()->setFlex(1)->setMinWidth(0);
-      content->setChecked(std::ranges::find(policy.tableUrls,
-                                           table.sourceUrl) !=
-                          policy.tableUrls.end());
       auto *button = toggle_button::makeButton(content, metrics.actionButtonHeight);
-      button->setEnabled(enabled);
-      toggle_button::style(button, content->checked());
-      button->setOnClickListener([this, keyMode, url = table.sourceUrl, button, content]() {
+      controls->push_back({table.sourceUrl, button, content});
+      button->setOnClickListener([this, keyMode, url = table.sourceUrl, refreshTables]() {
         auto &urls = context.settings.scratchlessForKeyMode(keyMode).tableUrls;
-        const auto found = std::ranges::find(urls, url);
-        if (found == urls.end()) urls.push_back(url);
-        else urls.erase(found);
-        content->setChecked(std::ranges::find(urls, url) != urls.end());
-        toggle_button::style(button, content->checked());
-        persistSettings();
+        if (scratchless_tables::toggle(urls, url)) persistSettings();
+        refreshTables();
       });
       scratchlessControls->addView(button);
     }
+    refreshTables();
     if (difficultyTables.empty()) {
       scratchlessControls->addView(makeWrappedText(
           i18n::message("settings.difficulty_tables.no_difficulty_tables_installed.message"),

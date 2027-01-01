@@ -5,6 +5,7 @@
 #include "scene/play/GameplayRuleset.h"
 #include "scene/play/PacemakerDisplayMode.h"
 #include "settings/NumericInput.h"
+#include "settings/ScratchlessTables.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -421,8 +422,7 @@ void AppSettings::sanitize() {
     }
     std::vector<std::string> tableUrls;
     for (const auto &url : policy->tableUrls) {
-      if (!url.empty() && url.size() <= 4096 && tableUrls.size() < 256 &&
-          std::find(tableUrls.begin(), tableUrls.end(), url) == tableUrls.end()) {
+      if (scratchless_tables::canAppend(tableUrls, url)) {
         tableUrls.push_back(url);
       }
     }
