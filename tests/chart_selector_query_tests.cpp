@@ -640,6 +640,28 @@ void durationOverflowCompatibility() {
   auto query = fixture.query();
   query.best = best;
   query.sortId = "DURATION";
+  auto resolved = query;
+  resolved.best = std::make_shared<const ScoreBestCache>();
+  QueryTrace trace;
+  fixture.trace(&trace);
+  assert(fixture.session->ResolveChartSelectorQuery(resolved) > 0);
+  fixture.session->SelectChartSelectorPage(resolved, 0, 3);
+  fixture.session->SelectChartSelectorPage(resolved, 3, 3);
+  fixture.session->FindChartSelectorIndex(resolved, "sha256:missing");
+  const auto ranges = [&] {
+    return std::ranges::count_if(trace.statements, [](const auto &text) {
+      return text.starts_with("SELECT MIN(selector_score(");
+    });
+  };
+  assert(ranges() == 1);
+  auto changed = resolved;
+  ++changed.selectedLongNoteMode;
+  fixture.session->SelectChartSelectorPage(changed, 0, 3);
+  changed = resolved;
+  changed.includeHidden = !changed.includeHidden;
+  fixture.session->SelectChartSelectorPage(changed, 0, 3);
+  assert(ranges() == 3);
+  fixture.trace(nullptr);
   std::vector<ChartMetaRecord> records;
   ChartMetaQuery raw;
   raw.recursiveFolder = query.recursiveFolder;
@@ -662,6 +684,8 @@ void durationOverflowCompatibility() {
     assert(failed);
   };
   expectCompatibility([&] { fixture.session->ResolveChartSelectorQuery(query); });
+  resolved.best = best;
+  expectCompatibility([&] { fixture.session->SelectChartSelectorPage(resolved, 0, 3); });
   expectCompatibility([&] { fixture.session->SelectChartSelectorPage(query, 0, 3); });
   expectCompatibility([&] { fixture.session->FindChartSelectorIndex(query, "sha256:x"); });
   query.sortId = "TITLE";

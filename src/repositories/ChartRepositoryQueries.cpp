@@ -1573,6 +1573,14 @@ struct ChartSelectorQueryResolution {
   bool includeHidden;
   bool broadFolder;
   ChartSelectorQuerySnapshot snapshot;
+  std::weak_ptr<const ScoreBestCache> validatedDurationScores;
+  int validatedLongNoteMode;
+
+  bool matchesFilters(const ChartSelectorQuery &query) const {
+    return folder == query.recursiveFolder && keyword == query.keyword &&
+           mode == query.modeFilter && difficulty == query.difficultyFilter &&
+           includeHidden == query.includeHidden;
+  }
 };
 
 namespace {
@@ -1913,6 +1921,14 @@ std::string selectorOrder(const ChartSelectorQuery &query, bool reverse = false)
 void validateSelectorDuration(sqlite3 *database, const ChartSelectorQuery &query,
                               std::stop_token stop) {
   if (query.sortId != "DURATION" || !query.best) return;
+  // Pages and index lookups validate the SQLite snapshot before reaching
+  // this point. Reuse the range only for that exact immutable score cache.
+  if (const auto &resolved = query.resolution;
+      resolved && resolved->matchesFilters(query) &&
+      resolved->validatedLongNoteMode == query.selectedLongNoteMode &&
+      resolved->validatedDurationScores.lock() == query.best) {
+    return;
+  }
   SelectorReadQuery range(database, query,
       "SELECT MIN(" + kSelectorScore + "), MAX(" + kSelectorScore + ")" +
       selectorFrom(query), stop);
@@ -1941,7 +1957,9 @@ std::size_t ChartRepository::Session::ResolveChartSelectorQuery(
         readSelectorSnapshot(database, impl_->storage, resolved, stop));
     resolved.resolution = std::make_shared<ChartSelectorQueryResolution>(
         ChartSelectorQueryResolution{resolved.recursiveFolder, resolved.keyword, resolved.modeFilter,
-            resolved.difficultyFilter, count, resolved.includeHidden, broadFolder, snapshot});
+            resolved.difficultyFilter, count, resolved.includeHidden, broadFolder, snapshot,
+            resolved.sortId == "DURATION" ? resolved.best : nullptr,
+            resolved.selectedLongNoteMode});
     query = std::move(resolved);
     return count;
   };
@@ -2019,10 +2037,7 @@ std::vector<ChartMetaRecord> ChartRepository::Session::SelectChartSelectorPage(
   validateSelectorDuration(database, query, stop);
   bool reverse = false;
   if (const auto &resolved = query.resolution;
-      resolved && resolved->folder == query.recursiveFolder &&
-      resolved->keyword == query.keyword &&
-      resolved->mode == query.modeFilter && resolved->difficulty == query.difficultyFilter &&
-      resolved->includeHidden == query.includeHidden) {
+      resolved && resolved->matchesFilters(query)) {
     if (offset >= resolved->count) { offset = 0; limit = 0; }
     else {
       limit = std::min(limit, resolved->count - offset);
