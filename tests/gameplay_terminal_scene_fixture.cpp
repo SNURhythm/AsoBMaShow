@@ -2944,6 +2944,33 @@ void testAndroidBackgroundReleasesHeldPhysicalInputWithoutPause() {
  }
 }
 
+void testFallbackWaitsForLongLatePoorWindow() {
+  for (const bool background : {false, true}) {
+    GamePlayScene scene;
+    scene.useProductionJudging = true;
+    scene.chart->Meta.Rank = 3000;
+    scene.chart->Meta.RankType = bms_parser::JudgeRankType::DefExRank;
+    scene.rulesetPolicyBuild = gameplay::buildGameplayRulesetPolicy(
+        scene.chart->Meta, {.ruleset = GameplayRuleset::Beatoraja, .sourceRank = 3000});
+    scene.latePoorTiming = scene.rulesetPolicyBuild.policy->judge.automaticPoorLateMicros();
+    scene.state->configureGauge(GaugeType::Hazard, GaugeAutoShiftMode::None);
+    scene.sourcePlaytime = 8'000;
+    const auto tick = [&](long long time) {
+      scene.context.jukebox.time = time;
+      if (background) scene.updateWhileBackgrounded();
+      else scene.update(0.0F);
+    };
+    tick(8'002'000);
+    require(!scene.state->isEnding && !scene.context.jukebox.isPaused() &&
+                scene.state->judgeCount[Poor] == 0,
+            "the source margin cannot cut off a pending fallback judgement");
+    tick(3'000'000 + scene.latePoorTiming + 1);
+    require(scene.state->judgeCount[Poor] == 1 && scene.state->activeGaugeFailed() &&
+                scene.state->isEnding != background,
+            "a late fallback HAZARD miss fails even after the source margin");
+  }
+}
+
 void testBackgroundSameTickFailureStopsScoring() {
   for (const bool background : {false, true}) {
     GamePlayScene scene;
@@ -3248,6 +3275,7 @@ void testBackgroundGameplayProgress() {
   scene.practiceMenuActive = true;
   require(!scene.continuesAudioInBackground(), "practice setup is not active gameplay");
   scene.practiceMenuActive = false;
+  scene.state->stagePassedNotes = scene.chart->Meta.TotalNotes;
   scene.sourcePlaytime = 1;
   scene.updateWhileBackgrounded();
   require(scene.transitions == 0 && !scene.state->isEnding,
@@ -3442,12 +3470,14 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc > 1 && std::string_view(argv[1]) == "background-same-tick-failure") {
+    testFallbackWaitsForLongLatePoorWindow();
     testBackgroundSameTickFailureStopsScoring();
     testBackgroundFailureLatchReplayAndHcnBoundaries();
     return 0;
   }
   for (auto test : {"pms-head", "pms-tap", "pms-tail", "hold", "scratch", "mine", "hazard"})
     testMaterializedWatchState(test);
+  testFallbackWaitsForLongLatePoorWindow();
   testBackgroundSameTickFailureStopsScoring();
   testBackgroundFailureLatchReplayAndHcnBoundaries();
   if (argc > 1 && std::string_view(argv[1]) == "background-final-failure") {

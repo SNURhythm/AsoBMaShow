@@ -4454,12 +4454,13 @@ void GamePlayScene::updateWhileBackgrounded() {
     return state->activeGaugeFailed() &&
         (!isReplayPlayback() || !options.replayData->abortedAtSongTimeMicros.has_value());
   };
-  if (isReplayPlayback()) {
-    processReplayEvents(gameplayTimeMicros);
-    sourcePlaytimeElapsed = sourcePlaytimeElapsed &&
-        (state->stagePassedNotes >= chart->Meta.TotalNotes ||
-         replayEventCursor == options.replayData->events.size());
-  }
+  if (isReplayPlayback()) processReplayEvents(gameplayTimeMicros);
+  // A long late window can outlast the skin margin in fallback play too.
+  // A recorded attempt ends with its own events, even if it ended early.
+  sourcePlaytimeElapsed = sourcePlaytimeElapsed &&
+      (state->stagePassedNotes >= chart->Meta.TotalNotes ||
+       (isReplayPlayback() ? replayEventCursor == options.replayData->events.size()
+                           : state->passedMeasureCount == chart->Measures.size()));
   if (!gaugeFailed() &&
       !gameplay::shouldCompleteLegacyGameplayState(
           playtimeMillis.has_value(), sourcePlaytimeElapsed,
@@ -7745,8 +7746,9 @@ void GamePlayScene::update(float dt) {
   const bool sourcePlaytimeElapsed =
       (resultDelaySkipRequested && canSkipResultDelay()) ||
       (playtimeMillis.has_value() &&
-       (!isReplayPlayback() || state->stagePassedNotes >= chart->Meta.TotalNotes ||
-        replayEventCursor == options.replayData->events.size()) &&
+       (realtimeAtFrameStart || state->stagePassedNotes >= chart->Meta.TotalNotes ||
+        (isReplayPlayback() ? replayEventCursor == options.replayData->events.size()
+                            : state->passedMeasureCount == chart->Measures.size())) &&
        skin::beatorajaGameplayStateFinished(gameplayTimeMicros,
                                             *playtimeMillis));
   if (realtimeAtFrameStart) {
