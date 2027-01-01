@@ -126,6 +126,15 @@ void testRuntimeKeepsMainAliveAndOwnsPayloads(SDL_Window *window) {
     for (int i = 0; i < 100 && platform::applicationActive(); ++i) SDL_Delay(1);
     require(!platform::applicationActive(), "lifecycle state waited for owner consumption");
     platform::onMain([] {
+      for (auto type : {SDL_EVENT_WINDOW_FOCUS_GAINED, SDL_EVENT_WINDOW_SHOWN,
+                        SDL_EVENT_WILL_ENTER_FOREGROUND}) {
+        SDL_Event event{}; event.type = type;
+        SDL_PushEvent(&event);
+        require(!platform::applicationActive() && !platform::applicationCanPresent(),
+                "window event reopened a suspended application");
+      }
+    });
+    platform::onMain([] {
       SDL_Event foreground{}; foreground.type = SDL_EVENT_DID_ENTER_FOREGROUND;
       SDL_PushEvent(&foreground);
     });
@@ -274,6 +283,12 @@ void testOwnerWorkKeepsNativeCancellationAlive(SDL_Window *window) {
         SDL_Event quit{}; quit.type = SDL_EVENT_QUIT; SDL_PushEvent(&quit);
       });
       require(next.stop_requested(), "quit did not cancel occupied renderer owner");
+      platform::onMain([] {
+        SDL_Event event{}; event.type = SDL_EVENT_WINDOW_SHOWN; SDL_PushEvent(&event);
+        event.type = SDL_EVENT_DID_ENTER_FOREGROUND; SDL_PushEvent(&event);
+      });
+      require(!platform::applicationActive() && !platform::applicationCanPresent(),
+              "window or foreground event reopened a terminating application");
     }, next);
     platform::pollApplicationWork();
     return 0;

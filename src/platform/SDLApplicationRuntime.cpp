@@ -27,6 +27,11 @@ struct Runtime {
   std::mutex cancellationMutex;
   std::optional<std::stop_source> workStop;
   std::atomic_bool active{true};
+  bool canRunForeground() const {
+    return active.load(std::memory_order_acquire) &&
+           !applicationSuspended.load(std::memory_order_acquire) &&
+           !terminating.load(std::memory_order_acquire);
+  }
   std::atomic_bool applicationSuspended{false}, terminating{false}, surfaceAvailable{true};
 #ifndef NDEBUG
   std::atomic_uint64_t mainServiceCount{0};
@@ -82,8 +87,7 @@ bool SDLCALL lifecycleWatch(void *opaque, SDL_Event *event) {
                          event->type == SDL_EVENT_DID_ENTER_BACKGROUND;
   if (quitting) state.terminating.store(true, std::memory_order_release);
   if (suspended) state.applicationSuspended.store(true, std::memory_order_release);
-  else if (event->type == SDL_EVENT_WILL_ENTER_FOREGROUND ||
-           event->type == SDL_EVENT_DID_ENTER_FOREGROUND)
+  else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND)
     state.applicationSuspended.store(false, std::memory_order_release);
   if (input::isBackgroundLifecycleEvent(*event) || quitting)
     state.active.store(false, std::memory_order_release);
@@ -244,13 +248,12 @@ bool waitApplicationEvent(SDL_Event *event, int timeoutMs) {
 
 bool applicationActive() {
   const auto state = currentRuntime();
-  return !state || state->active.load(std::memory_order_acquire);
+  return !state || state->canRunForeground();
 }
 
 bool applicationCanPresent() {
   const auto state = currentRuntime();
-  return !state || (state->active.load(std::memory_order_acquire) &&
-                    state->surfaceAvailable.load(std::memory_order_acquire));
+  return !state || (state->canRunForeground() && state->surfaceAvailable.load(std::memory_order_acquire));
 }
 
 bool takeApplicationOverflow() {

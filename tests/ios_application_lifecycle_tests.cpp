@@ -46,6 +46,35 @@ void testPermissionAndBackgroundCancellation() {
   send(state, SDL_EVENT_DID_ENTER_FOREGROUND);
   require(!state.presentation().active, "termination must not reopen presentation");
 }
+void testSceneResumeFollowsActivationEvenWhenNativeEventsArriveTogether() {
+  for (const bool grouped : {false, true}) {
+    platform::IOSApplicationLifecycle lifecycle;
+    input::ApplicationSuspension owner;
+    const auto sequence = {SDL_EVENT_WILL_ENTER_BACKGROUND, SDL_EVENT_DID_ENTER_BACKGROUND,
+                           SDL_EVENT_WILL_ENTER_FOREGROUND, SDL_EVENT_WINDOW_FOCUS_GAINED,
+                           SDL_EVENT_DID_ENTER_FOREGROUND, SDL_EVENT_WINDOW_SHOWN};
+    if (grouped) for (auto type : sequence) send(lifecycle, type);
+    bool background = false;
+    int stops = 0, resumes = 0;
+    for (auto type : sequence) {
+      if (!grouped) send(lifecycle, type);
+      SDL_Event event{};
+      event.type = type;
+      owner.observe(event);
+      if (input::isBackgroundLifecycleEvent(event) && !background) {
+        background = true;
+        ++stops;
+      }
+      if (background && owner.acceptsForeground(event) && lifecycle.presentation().active) {
+        require(type == SDL_EVENT_DID_ENTER_FOREGROUND, "resumed before the activation event");
+        background = false;
+        ++resumes;
+      }
+    }
+    require(stops == 1 && resumes == 1 && !background, "scene should suspend and resume exactly once");
+  }
+}
+
 void testExportStartingDuringPermissionInterruption() {
   platform::IOSApplicationLifecycle state;
   send(state, SDL_EVENT_WILL_ENTER_BACKGROUND);
@@ -146,6 +175,7 @@ void testInterruptedFrameRetiresBeforeFreshDraws() {
 }
 int main() {
   testPermissionAndBackgroundCancellation();
+  testSceneResumeFollowsActivationEvenWhenNativeEventsArriveTogether();
   testExportStartingDuringPermissionInterruption();
   testGameplayMetalEligibility();
   testInterruptedFrameRetiresBeforeFreshDraws();

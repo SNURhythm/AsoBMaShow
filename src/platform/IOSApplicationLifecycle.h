@@ -64,7 +64,6 @@ public:
         if (state.active) ++state.generation;
         state.active = false;
       } else if (!interrupted && !background && !terminating &&
-                 event.type != SDL_EVENT_WILL_ENTER_FOREGROUND &&
                  input::isForegroundLifecycleEvent(event)) {
         state.active = true;
       }

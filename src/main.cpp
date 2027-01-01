@@ -804,6 +804,14 @@ static void reportResultRecoveryWarning(
   }
 }
 
+static bool applicationActiveForScene() {
+#if TARGET_OS_IPHONE
+  return IOSApplicationActive();
+#else
+  return platform::applicationActive();
+#endif
+}
+
 static void
 runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
 #if TARGET_OS_IPHONE || TARGET_OS_ANDROID
@@ -1077,8 +1085,9 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
   auto isAppBackgroundEvent = [](const SDL_Event &event) {
     return input::isBackgroundLifecycleEvent(event);
   };
-  auto isAppForegroundEvent = [](const SDL_Event &event) {
-    return input::isForegroundLifecycleEvent(event);
+  input::ApplicationSuspension suspension;
+  auto isAppForegroundEvent = [&](const SDL_Event &event) {
+    return suspension.acceptsForeground(event) && !context.quitFlag && applicationActiveForScene();
   };
   reminders::Coordinator reminderCoordinator;
   auto setAppBackground = [&](bool background) {
@@ -1460,6 +1469,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
 #endif
 
     auto processEvent = [&](SDL_Event event) {
+      suspension.observe(event);
 
       if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_TERMINATING) {
         context.quitFlag = true;
@@ -2274,7 +2284,8 @@ static bool recoverStorageWithProgress(ApplicationContext &context) {
 #endif
       if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_TERMINATING) context.quitFlag = true;
       if (input::isBackgroundLifecycleEvent(event)) context.appInBackground = true;
-      if (input::isForegroundLifecycleEvent(event)) context.appInBackground = false;
+      if (input::isForegroundLifecycleEvent(event) && !context.quitFlag && applicationActiveForScene())
+        context.appInBackground = false;
       context.inputDeviceRegistry.discardRealtimeSdlInput(event);
     }
   };
