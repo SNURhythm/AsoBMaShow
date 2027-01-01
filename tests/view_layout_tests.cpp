@@ -1089,6 +1089,11 @@ void testInputSettingsLayoutPolicy() {
 }
 
 void testInputBindingEditorCapabilitiesMatchControlSemantics() {
+  assert(settings_scene::formatThreshold(0.204F) == "0.204");
+  assert(settings_scene::formatThreshold(0.20F) == "0.2");
+  assert(std::stof(settings_scene::formatThreshold(0.20456789F)) ==
+         0.20456789F);
+
   const auto key = settings_scene::inputBindingEditorCapabilities(
       input::ControlKind::Key);
   assert(!key.deadZone && !key.activationThreshold &&

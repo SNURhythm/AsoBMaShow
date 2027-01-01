@@ -166,6 +166,17 @@ void InputCaptureController::updateBinding(std::string_view bindingId,
     edited.inverted = *edit.inverted;
   }
 
+  // MIDI note editors expose activation only. An invalid edit must not
+  // silently reset all three thresholds through the profile repair path.
+  if (edited.control.kind == input::ControlKind::MidiNote &&
+      edit.activationThreshold &&
+      !(edited.activationThreshold > edited.releaseThreshold &&
+        edited.activationThreshold <= 1.0F)) {
+    lastError_ = "MIDI activation must exceed the release threshold (" +
+                 std::to_string(edited.releaseThreshold) + ") and be at most 1.";
+    return;
+  }
+
   InputProfile sanitizer{.bindings = {edited}};
   std::vector<std::string> diagnostics;
   sanitizer.sanitize(diagnostics);

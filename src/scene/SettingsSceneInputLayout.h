@@ -5,6 +5,7 @@
 #include "../input/InputTypes.h"
 
 #include <algorithm>
+#include <charconv>
 #include <string>
 #include <string_view>
 
@@ -23,6 +24,14 @@ constexpr bool shouldShowGyroscopeSettingsCard(std::string_view stableId) {
 
 inline std::string gyroscopeSettingsErrorLabel(std::string_view error) {
   return error.empty() ? std::string() : i18n::tr("settings.input.not_saved.prefix") + std::string(error);
+}
+
+inline std::string formatThreshold(float value) {
+  // Even the smallest float fits in 64 characters of fixed decimal notation.
+  char buffer[64];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value,
+                                    std::chars_format::fixed);
+  return {buffer, result.ptr};
 }
 
 struct InputSettingsLayout {

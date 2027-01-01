@@ -938,6 +938,37 @@ void testDisconnectRearmsFirstCaptureAfterReconnect() {
           "captures without a synthetic release");
 }
 
+void testMidiActivationEditsPreserveTheHiddenReleaseThreshold() {
+  RegistryHarness harness;
+  const auto note = midiNoteControl("midi:one", 60);
+  auto midi = binding("midi", {1, 7}, lane(0), note);
+  InputProfile profile{.bindings = {midi}};
+  int saves = 0;
+  InputCaptureController controller(
+      harness.registry, profile, [&](const InputProfile &, std::string &) {
+        ++saves;
+        return true;
+      });
+  controller.updateBinding("midi", {.activationThreshold = 0.11F});
+  const auto saved = profile;
+  for (const float invalid : {0.05F, 0.10F, 1.01F,
+                              std::numeric_limits<float>::quiet_NaN()}) {
+    controller.updateBinding("midi", {.activationThreshold = invalid});
+    require(!controller.lastError().empty() && sameProfile(saved, profile) &&
+                saves == 1,
+            "a bad MIDI edit reports the constraint and preserves the profile");
+  }
+  std::vector<bool> edges;
+  InputBindingResolver resolver(profile, {{1, 7}}, {
+      .onTransitions = [&](auto transitions) {
+        for (const auto &edge : transitions) edges.push_back(edge.pressed);
+      }});
+  resolver.consume(event(note, 15.0F / 127));
+  resolver.consume(event(note, 0.0F));
+  require(edges == std::vector<bool>{true, false},
+          "velocity 15 still activates and zero releases the saved note");
+}
+
 void testNegativeAxisHatAndMidiCapturePreserveControlIdentity() {
   RegistryHarness harness;
   InputProfile profile;
@@ -1137,6 +1168,7 @@ int main() {
     testAmbiguousUnbindFailsClosed();
     testAmbiguousBindingIdsFailClosed();
     testDisconnectRearmsFirstCaptureAfterReconnect();
+    testMidiActivationEditsPreserveTheHiddenReleaseThreshold();
     testNegativeAxisHatAndMidiCapturePreserveControlIdentity();
     testNonAxisCaptureThresholdRemainsUnchanged();
     testProfileReplacementCancelsPendingConflictAndRegistrationLifetime();

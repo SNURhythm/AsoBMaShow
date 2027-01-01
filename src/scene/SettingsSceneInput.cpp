@@ -165,12 +165,6 @@ i18n::Text actionLabel(input::LogicalAction action) {
   return "action";
 }
 
-std::string formatThreshold(float value) {
-  std::ostringstream output;
-  output << std::fixed << std::setprecision(2) << value;
-  return output.str();
-}
-
 bool matchesDeviceFilter(const input::InputBinding &binding,
                          std::string_view filter) {
   if (filter.empty()) {
@@ -1093,7 +1087,8 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
         field->addView(
             makeText(label, metrics.smallTextSize, app_theme::textMuted()));
         auto *input = new TextInputBox(kFontPath, metrics.bodyTextSize);
-        input->setEditingText(formatThreshold(value));
+        const auto initial = formatThreshold(value);
+        input->setEditingText(initial);
         input->setSize(editorControlWidth, metrics.actionButtonHeight);
         input->setThemedBackgroundColor(app_theme::control);
         input->setThemedBorderColor(app_theme::hairline);
@@ -1103,9 +1098,13 @@ View *SettingsScene::buildInputTab(const LayoutMetrics &metrics) {
         input->setVAlign(TextView::MIDDLE);
         input->setThemedColor(app_theme::textPrimary);
         input->onEditingFinished(
-            [onCommit = std::move(onCommit)](const std::string &text) {
-              onCommit(player_settings::parseFloat(text).value_or(
-                  std::numeric_limits<float>::quiet_NaN()));
+            [this, initial, value, onCommit = std::move(onCommit)](
+                const std::string &text) {
+              if (!inputCaptureController || text == initial) return;
+              const auto parsed = player_settings::parseFloat(text);
+              if (parsed != value) {
+                onCommit(parsed.value_or(std::numeric_limits<float>::quiet_NaN()));
+              }
             });
         field->addView(input);
         return field;
