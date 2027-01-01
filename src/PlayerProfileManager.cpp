@@ -6,6 +6,7 @@
 #include "ProfileDatabaseTools.h"
 #include "repositories/ReplayRepository.h"
 #include "repositories/ScoreRepository.h"
+#include "repositories/ScoreMigrationStatus.h"
 #include "Uuid.h"
 #include "VersionedJson.h"
 #include "input/InputProfileStore.h"
@@ -36,6 +37,7 @@ enum class ProfileUse : unsigned char {
   Manage,
   Activate,
   RuntimeReady,
+  JustInstalled,
   RecoverOverwrite,
 };
 
@@ -60,6 +62,8 @@ constexpr ProfileValidationPolicy validationPolicy(ProfileUse use) {
     return {.deep = true, .allowSupportedOlderDatabases = true};
   case ProfileUse::RuntimeReady:
     return {.deep = true, .allowSupportedOlderDatabases = false};
+  case ProfileUse::JustInstalled:
+    return {.deep = false, .allowSupportedOlderDatabases = false};
   case ProfileUse::RecoverOverwrite:
     // Only proven corruption permits replacing the destination with its
     // backup. A link or failed inspection leaves both versions intact.
@@ -883,22 +887,24 @@ ProfileResult validateProfileFiles(const std::filesystem::path &applicationRoot,
   for (const auto &[file, currentVersion] : {
            std::pair{paths.scoresDb, ScoreRepository::kCurrentSchemaVersion},
            std::pair{paths.replaysDb, ReplayRepository::kCurrentSchemaVersion}}) {
+    // Even an empty or truncated main file can pass integrity_check when
+    // pages survive in the WAL. An initialized main DB has at least one page.
+    const auto size = std::filesystem::file_size(file, error);
+    if (error) return failure(policy.unsafeFileError, error.message());
+    if (size < 512) {
+      return failure(ProfileError::IntegrityFailure, "truncated profile database");
+    }
     const auto version = sqliteDatabaseUserVersion(file, errorMessage, &confirmedCorrupt);
     if (!version) return databaseFailure();
     if (*version > currentVersion) {
       return failure(ProfileError::FutureVersion,
                      "profile database is newer than supported");
     }
-    if (!policy.allowSupportedOlderDatabases && *version != currentVersion) {
+    if (!policy.allowSupportedOlderDatabases && *version != currentVersion &&
+        !(file == paths.scoresDb && *version == 12 &&
+          score_migration::durationBackfillPending(file))) {
       return failure(ProfileError::IntegrityFailure,
                      "profile database schema is not current");
-    }
-    // SQLite reports version zero and a successful integrity_check for an
-    // empty file. A profile database always has an initialized schema.
-    if (*version == 0) {
-      const auto size = std::filesystem::file_size(file, error);
-      if (error) return failure(policy.unsafeFileError, error.message());
-      if (size == 0) return failure(ProfileError::IntegrityFailure, "empty profile database");
     }
   }
   if (policy.deep &&
@@ -942,7 +948,8 @@ ProfileResult finalizeNewProfileDirectory(
     }
     message += std::move(detail);
   };
-  auto inspectState = [&](DirectoryState &state, std::string &inspectionError) {
+  auto inspectState = [&](DirectoryState &state, std::string &inspectionError,
+                          bool moved = false) {
     if (!ensureContainedPath(applicationRoot, staging.root, inspectionError) ||
         !ensureContainedPath(applicationRoot, destination.root,
                              inspectionError) ||
@@ -953,7 +960,9 @@ ProfileResult finalizeNewProfileDirectory(
     }
     if (state.destinationExists) {
       state.destinationValidation = validateProfileFiles(
-          applicationRoot, destination, profile.id, ProfileUse::RuntimeReady);
+          applicationRoot, destination, profile.id,
+          moved && !state.stagingExists ? ProfileUse::JustInstalled
+                                        : ProfileUse::RuntimeReady);
     }
     return true;
   };
@@ -1011,7 +1020,7 @@ ProfileResult finalizeNewProfileDirectory(
   const std::string renameError = errorMessage;
   DirectoryState afterRename;
   std::string inspectionError;
-  if (!inspectState(afterRename, inspectionError)) {
+  if (!inspectState(afterRename, inspectionError, renameReportedSuccess)) {
     return failure(ProfileError::IoFailure,
                    "unable to inspect profile finalization outcome: " +
                        inspectionError);
@@ -1290,6 +1299,30 @@ finalizeProfileDeletion(const std::filesystem::path &applicationRoot,
   return cleanupCommittedTombstone();
 }
 
+// The marker follows the staging directory through its atomic rename. If
+// interrupted before reporting success, a retry can identify the installed
+// UUID without mistaking any other player with the same name for this copy.
+std::string duplicateMarker(std::string_view source, std::string_view target) {
+  return ".duplicate-" + std::string(source) + "-" + std::string(target) +
+         ".pending";
+}
+
+void acknowledgeDuplicate(const std::filesystem::path &root,
+                          const std::filesystem::path &marker,
+                          ProfileResult &result) {
+  std::string detail;
+  std::error_code error;
+  if (validatePrivateProfileFile(root, marker, false, ProfileError::IoFailure,
+                                 detail) == ProfileError::None &&
+      std::filesystem::remove(marker, error) &&
+      atomic_file::syncDirectory(marker.parent_path(), detail)) {
+    return;
+  }
+  if (!result.message.empty()) result.message += " ";
+  result.message += "The duplicate is installed, but its recovery marker "
+                    "could not be cleared.";
+}
+
 ProfileResult buildProfile(
     const std::filesystem::path &applicationRoot,
     const PlayerProfileManagerDependencies &dependencies, std::string id,
@@ -1509,17 +1542,17 @@ ProfileResult buildProfile(
                 "unable to snapshot replay database: " + errorMessage);
   }
 
-  // Prove the SQLite backups match their sources before schema owners perform
-  // any intentional migration. In particular, replay schema v14 atomically
-  // replaces legacy playback tables with summary tables, so comparing table
-  // names after migration would incorrectly reject the required cutover.
+  // The built-in snapshot already compared every table in its original
+  // transaction. A fresh source read may see newer rows. Require a separate
+  // check only for an alternate copier, before schema owners migrate tables.
   if (!migrationPhase(ProfileMigrationPhase::CompareRows)) {
     return fail(ProfileError::MigrationFailure, errorMessage);
   }
-  if ((hasScoreSource &&
-       !compareSourceRows(*scoreSource, staging.scoresDb, errorMessage)) ||
-      (hasReplaySource &&
-       !compareSourceRows(*replaySource, staging.replaysDb, errorMessage))) {
+  if (dependencies.snapshotDatabase &&
+      ((hasScoreSource &&
+        !compareSourceRows(*scoreSource, staging.scoresDb, errorMessage)) ||
+       (hasReplaySource &&
+        !compareSourceRows(*replaySource, staging.replaysDb, errorMessage)))) {
     return fail(ProfileError::IntegrityFailure, errorMessage);
   }
 
@@ -1539,14 +1572,6 @@ ProfileResult buildProfile(
     return fail(mode == BuildMode::Migration ? ProfileError::MigrationFailure
                                              : ProfileError::IntegrityFailure,
                 "unable to initialize profile replay database");
-  }
-
-  if (!migrationPhase(ProfileMigrationPhase::ValidateIntegrity)) {
-    return fail(ProfileError::MigrationFailure, errorMessage);
-  }
-  if (!sqliteIntegrityCheck(staging.scoresDb, errorMessage) ||
-      !sqliteIntegrityCheck(staging.replaysDb, errorMessage)) {
-    return fail(ProfileError::IntegrityFailure, errorMessage);
   }
 
   if (mode == BuildMode::Duplicate &&
@@ -1596,6 +1621,22 @@ ProfileResult buildProfile(
     return fail(mode == BuildMode::Migration ? ProfileError::MigrationFailure
                                              : ProfileError::IoFailure,
                 errorMessage);
+  }
+
+  // Validate the actual result after migrations and account cleanup, while
+  // the whole directory can still be discarded without exposing a player.
+  if (!migrationPhase(ProfileMigrationPhase::ValidateIntegrity)) {
+    return fail(ProfileError::MigrationFailure, errorMessage);
+  }
+  const auto ready = validateProfileFiles(applicationRoot, staging, profile.id,
+                                          ProfileUse::RuntimeReady);
+  if (!ready.ok()) return fail(ready.error, ready.message);
+  if (mode == BuildMode::Duplicate) {
+    const auto marker = staging.root /
+        duplicateMarker(duplicateSource->root.filename().string(), profile.id);
+    if (!atomic_file::privateFileOperations().writeAndSync(marker, {}, errorMessage)) {
+      return fail(ProfileError::IoFailure, errorMessage);
+    }
   }
 
   for (const auto &file :
@@ -1800,9 +1841,6 @@ PlayerProfileManager::PlayerProfileManager(
   }
   if (!dependencies_.utcNow) {
     dependencies_.utcNow = defaultUtcNow;
-  }
-  if (!dependencies_.snapshotDatabase) {
-    dependencies_.snapshotDatabase = snapshotSqliteDatabase;
   }
   if (!dependencies_.filesystem.syncFile) {
     dependencies_.filesystem.syncFile = atomic_file::syncFile;
@@ -2063,6 +2101,31 @@ ProfileResult PlayerProfileManager::duplicateProfile(std::string_view sourceId,
   if (!name) {
     return failure(ProfileError::InvalidName, "profile name is invalid");
   }
+  std::error_code inspectionError;
+  const auto profiles = applicationDataRoot_ / "profiles";
+  for (std::filesystem::directory_iterator entry(profiles, inspectionError), end;
+       !inspectionError && entry != end; entry.increment(inspectionError)) {
+    const auto candidate = entry->path().filename().string();
+    if (!uuid::isStructurallyValid(candidate) || candidate == sourceId) continue;
+    const auto marker = entry->path() / duplicateMarker(sourceId, candidate);
+    if (validatePrivateProfileFile(applicationDataRoot_, marker, false,
+                                   ProfileError::IoFailure, rootError) !=
+        ProfileError::None) {
+      continue;
+    }
+    auto installed = validateProfile(candidate, ProfileUse::RuntimeReady);
+    if (!installed.ok()) return installed;
+    if (installed.profile->displayName != *name) continue;
+    if (!dependencies_.filesystem.syncDirectory(profiles, rootError)) {
+      return failure(ProfileError::IoFailure, rootError);
+    }
+    installed.message = "Recovered the installed copy after an interrupted duplication.";
+    acknowledgeDuplicate(applicationDataRoot_, marker, installed);
+    return installed;
+  }
+  if (inspectionError) {
+    return failure(ProfileError::IoFailure, inspectionError.message());
+  }
   std::string id;
   std::string errorMessage;
   for (int attempt = 0; attempt < 64; ++attempt) {
@@ -2080,8 +2143,13 @@ ProfileResult PlayerProfileManager::duplicateProfile(std::string_view sourceId,
                        ? "unable to generate a unique profile UUID"
                        : errorMessage);
   }
-  return buildProfile(applicationDataRoot_, dependencies_, id, *name,
-                      BuildMode::Duplicate, pathsFor(sourceId));
+  auto result = buildProfile(applicationDataRoot_, dependencies_, id, *name,
+                             BuildMode::Duplicate, pathsFor(sourceId));
+  if (result.ok()) {
+    acknowledgeDuplicate(applicationDataRoot_,
+                         pathsFor(id).root / duplicateMarker(sourceId, id), result);
+  }
+  return result;
 }
 
 ProfileResult PlayerProfileManager::renameProfile(std::string_view id,
@@ -2110,6 +2178,26 @@ ProfileResult PlayerProfileManager::renameProfile(std::string_view id,
   return success(std::move(updated));
 }
 
+bool PlayerProfileManager::hasOtherManageableProfile(
+    std::string_view excluded) const {
+  const auto &activeId = activeProfile_->id;
+  if (activeId != excluded && validateProfile(activeId, ProfileUse::Manage).ok()) {
+    return true;
+  }
+  std::error_code error;
+  for (std::filesystem::directory_iterator entry(applicationDataRoot_ / "profiles",
+                                                  error), end;
+       !error && entry != end; entry.increment(error)) {
+    const auto candidate = entry->path().filename().string();
+    if (candidate != excluded && candidate != activeId &&
+        uuid::isStructurallyValid(candidate) &&
+        validateProfile(candidate, ProfileUse::Manage).ok()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 ProfileResult PlayerProfileManager::deleteProfile(std::string_view id) {
   if (!activeProfile_) {
     return failure(ProfileError::SwitchBlocked,
@@ -2123,8 +2211,7 @@ ProfileResult PlayerProfileManager::deleteProfile(std::string_view id) {
   if (!validated.ok()) {
     return validated;
   }
-  const auto profiles = listProfiles(ProfileUse::Manage);
-  if (profiles.size() <= 1) {
+  if (!hasOtherManageableProfile(id)) {
     return failure(ProfileError::LastProfileDeletion,
                    "the last profile cannot be deleted");
   }
@@ -2267,7 +2354,7 @@ ProfileResult PlayerProfileManager::installProfile(
     if (!target.ok()) {
       return target;
     }
-    if (listProfiles(ProfileUse::Manage).size() <= 1) {
+    if (!hasOtherManageableProfile(*overwriteProfileId)) {
       return failure(ProfileError::LastProfileDeletion,
                      "the last profile cannot be overwritten");
     }

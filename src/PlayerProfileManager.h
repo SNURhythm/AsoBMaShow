@@ -102,6 +102,7 @@ private:
                               std::string &errorMessage);
 
   [[nodiscard]] std::vector<PlayerProfile> listProfiles(ProfileUse use) const;
+  [[nodiscard]] bool hasOtherManageableProfile(std::string_view excluded) const;
   [[nodiscard]] ProfileResult validateProfile(std::string_view id,
                                               ProfileUse use) const;
 

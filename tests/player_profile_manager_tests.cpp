@@ -3271,6 +3271,135 @@ void testFutureVersionsFailClosed() {
   expect(!std::filesystem::exists(orphanTemp.path() / "active-profile.json"),
          "future orphan profile does not create a replacement bootstrap");
 }
+void testSnapshotComparisonStaysWithTheCopiedGeneration() {
+  TempDirectory temp("snapshot-generation");
+  auto legacy = seedLegacyData(temp.path());
+  expect(execute(legacy.scoreConnection.get(),
+                 "CREATE TABLE later_score(value); INSERT INTO later_score VALUES(150)"),
+         "snapshot generation fixture is seeded");
+  auto dependencies = dependenciesFor();
+  dependencies.beforeMigrationPhase = [&](ProfileMigrationPhase phase, std::string &) {
+    return phase != ProfileMigrationPhase::CompareRows ||
+           execute(legacy.scoreConnection.get(), "INSERT INTO later_score VALUES(175)");
+  };
+  PlayerProfileManager manager(temp.path(), dependencies);
+  const auto result = manager.Initialize();
+  expect(result.ok(), "a new row after the backup does not reject the validated snapshot");
+  if (result.ok()) {
+    expect(rowCount(manager.activePaths().scoresDb, "later_score") == 1 &&
+               rowCount(temp.path() / "db" / "score.db", "later_score") == 2,
+           "the copy retains its own generation and the source retains new rows");
+  }
+}
+
+void testDuplicateRetryUsesOnlyAnInterruptedDestination() {
+  for (int interruption : {0, 1, 2}) {
+    TempDirectory temp("duplicate-resume");
+    PlayerProfileManager initial(temp.path());
+    expect(initial.Initialize().ok(), "interrupted duplicate fixture initializes");
+    const auto sourceId = initial.activeProfile().id;
+    const auto existing = initial.createProfile("Copy");
+    expect(existing.ok(), "preexisting same-name player is created");
+    if (!existing.profile) return;
+    const auto root = temp.path() / "profiles";
+    std::string interruptedId;
+    struct Interrupted {};
+    PlayerProfileManagerDependencies dependencies;
+    dependencies.filesystem.durableRename =
+        [&](const auto &from, const auto &to, std::string &error) {
+          if (!from.filename().string().starts_with(".staging-")) {
+            return atomic_file::renameDurably(from, to, error);
+          }
+          interruptedId = to.filename().string();
+          if (interruption == 0) throw Interrupted{};
+          const bool moved = atomic_file::renameDurably(from, to, error);
+          if (moved && interruption == 1) throw Interrupted{};
+          return moved;
+        };
+    dependencies.filesystem.syncDirectory = [&](const auto &path, std::string &error) {
+      const bool synced = atomic_file::syncDirectory(path, error);
+      if (synced && !interruptedId.empty() && path == root && interruption == 2) {
+        throw Interrupted{};
+      }
+      return synced;
+    };
+    PlayerProfileManager running(temp.path(), dependencies);
+    expect(running.Initialize().ok(), "interruptible manager initializes");
+    try {
+      (void)running.duplicateProfile(sourceId, "Copy");
+      expect(false, "duplicate interruption point is reached");
+    } catch (const Interrupted &) {
+    }
+    PlayerProfileManager recovered(temp.path());
+    expect(recovered.Initialize().ok(), "interrupted duplicate restart initializes");
+    const auto retried = recovered.duplicateProfile(sourceId, "Copy");
+    expect(retried.ok() && retried.profile &&
+               retried.profile->id != existing.profile->id &&
+               (interruption == 0 || retried.profile->id == interruptedId) &&
+               recovered.listProfiles().size() == 3 &&
+               hasProfile(recovered, existing.profile->id),
+           "a retry publishes one copy without merging same-name players");
+    const auto distinct = recovered.duplicateProfile(sourceId, "Copy");
+    expect(distinct.ok() && recovered.listProfiles().size() == 4,
+           "a new completed request may use the same display name");
+  }
+}
+
+void testPendingDurationRequiresCompletedMigrations() {
+  TempDirectory temp("pending-score-structure");
+  PlayerProfileManager manager(temp.path());
+  expect(manager.Initialize().ok(), "pending score fixture initializes");
+  const auto id = manager.activeProfile().id;
+  const auto scores = manager.activePaths().scoresDb;
+  setDatabaseVersion(scores, 12, "deferred duration");
+  expect(manager.validateProfile(id).error == ProfileError::IntegrityFailure,
+         "version 12 requires the deferred completion marker");
+  auto db = openDatabase(scores);
+  expect(execute(db.get(),
+                 "CREATE TABLE score_v14_migration_state("
+                 "completed INTEGER NOT NULL PRIMARY KEY CHECK(completed=1)) WITHOUT ROWID;"
+                 "INSERT INTO score_v14_migration_state VALUES(1)"),
+         "deferred structural migration fixture records completion");
+  db.reset();
+  const auto pending = manager.validateProfile(id);
+  expect(pending.ok(),
+         "an otherwise migrated score database can wait for chart metadata: " +
+             pending.message);
+  db = openDatabase(scores);
+  expect(execute(db.get(), "DELETE FROM score_v15_migration_state"),
+         "incomplete migration fixture removes its completion marker");
+  db.reset();
+  expect(manager.validateProfile(id).error == ProfileError::IntegrityFailure,
+         "a bare version 12 does not imply completed migrations");
+}
+
+void testLastUsableProfileSurvivesCorruptSiblings() {
+  TempDirectory temp("last-manageable");
+  PlayerProfileManager manager(temp.path());
+  expect(manager.Initialize().ok(), "last manageable fixture initializes");
+  const auto target = manager.createProfile("Keep");
+  const auto damaged = manager.createProfile("Damaged");
+  if (!target.profile || !damaged.profile) {
+    expect(false, "last manageable fixture creates its players");
+    return;
+  }
+  writeFile(manager.activePaths().scoresDb, "damaged");
+  writeFile(manager.pathsFor(damaged.profile->id).replaysDb, "damaged");
+  expect(!manager.validateProfileForActivation(manager.activeProfile().id).ok() &&
+             !manager.validateProfileForActivation(damaged.profile->id).ok(),
+         "both damaged databases are excluded from the valid player count");
+  const auto deleted = manager.deleteProfile(target.profile->id);
+  expect(deleted.error == ProfileError::LastProfileDeletion,
+         "corrupt siblings cannot authorize deletion of the last valid player: " +
+             deleted.message);
+  const auto overwritten = manager.installProfile(*target.profile, target.profile->id,
+                                                 [](auto &, auto &) { return false; });
+  expect(overwritten.error == ProfileError::LastProfileDeletion &&
+             manager.validateProfile(target.profile->id).ok(),
+         "corrupt siblings cannot authorize overwrite of the last valid player: " +
+             overwritten.message);
+}
+
 void runBootstrapShard() {
   testTempDirectoryRetriesOccupiedCandidate();
   testSqliteSnapshotIncludesWalAndValidatesIdentifiers();
@@ -3283,6 +3412,8 @@ void runBootstrapShard() {
   testFailedDuplicateCommitSyncLeavesNoVisibleProfile();
   testNewProfileFaultFixturesReuseOneSeedAndRemainIsolated();
   testCreateAndDuplicateFaultMatrixHasFilesystemDerivedOutcomes();
+  testSnapshotComparisonStaysWithTheCopiedGeneration();
+  testDuplicateRetryUsesOnlyAnInterruptedDestination();
 }
 
 void runDeletionShard() {
@@ -3296,6 +3427,8 @@ void runDeletionShard() {
   testSupportedOlderDeleteRollbackRestoresManageableSource();
   testFutureDatabaseProfileIsNeverManageable();
   testSupportedOlderActiveProfileWaitsForSchemaOwners();
+  testPendingDurationRequiresCompletedMigrations();
+  testLastUsableProfileSurvivesCorruptSiblings();
 }
 
 void runIntegrityShard() {
