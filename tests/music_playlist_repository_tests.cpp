@@ -339,6 +339,105 @@ void createVersionZeroPlaylistDatabase(
   assert(sqlite3_step(queueInsert.get()) == SQLITE_DONE);
 }
 
+void testSavedQueueOccurrences() {
+  TempDirectory temporary;
+  const auto playlistPath = temporary.path() / "music_playlist.db";
+  const auto chartPath = temporary.path() / "chart.db";
+  const auto a = createChartDatabase(chartPath);
+  auto b = a;
+  b.BmsPath = temporary.path() / "second.bms";
+  b.Title = "Second Track";
+  b.MD5.clear();
+  b.SHA256.clear();
+  {
+    auto chartDb = openDatabase(chartPath);
+    SqliteStatementHandle insert;
+    assert(prepareSqliteStatement(chartDb.get(),
+        "INSERT INTO chart_meta(path,md5,sha256,title,folder,source_priority,source_archive_size) "
+        "VALUES(?1,'','','Second Track',?2,0,0)", insert) == SQLITE_OK);
+    bindSqliteText(insert.get(), 1, b.BmsPath.string());
+    bindSqliteText(insert.get(), 2, b.Folder.string());
+    assert(sqlite3_step(insert.get()) == SQLITE_DONE);
+  }
+  MusicPlaylistRepository repository(playlistPath, chartPath);
+  const int id = repository.EnsurePlaylistWithTracks("Repeated", {a, a, b, a}, true);
+  assert(id > 0);
+  repository.Shutdown();
+  const auto tracks = repository.SelectTracks(id);
+  assert(tracks.size() == 4);
+  assert(tracks[0].storedItemId != tracks[1].storedItemId);
+  assert(tracks[2].representativeChart.Title == "Second Track");
+  assert(repository.SelectPlaylists().front().trackCount == 4);
+  assert(repository.MoveTrack(id, a, -1, tracks[3].storedItemId));
+  assert(repository.SelectTracks(id)[2].storedItemId == tracks[3].storedItemId);
+  assert(!repository.DeleteTrack(id, a)); // Occurrences require an explicit row.
+  assert(repository.DeleteTrack(id, a, tracks[1].storedItemId));
+  const auto remaining = repository.SelectTracks(id);
+  assert(remaining.size() == 3 && remaining[0].storedItemId == tracks[0].storedItemId);
+  assert(remaining[1].storedItemId == tracks[3].storedItemId);
+  assert(repository.InsertTrack(id, b));
+  assert(repository.SelectTracks(id).size() == 4);
+  assert(repository.ClearPlaylist(id));
+  assert(repository.SelectTracks(id).empty());
+  assert(repository.InsertTrack(id, a));
+  assert(repository.DeletePlaylist(id));
+  const int ordinary = repository.EnsurePlaylist("Repeated");
+  assert(ordinary != id);
+  assert(repository.InsertTrack(ordinary, a));
+  assert(repository.InsertTrack(ordinary, a));
+  assert(repository.SelectTracks(ordinary).size() == 1);
+}
+
+void testLegacyQueueMigration() {
+  for (const int version : {1, 2}) {
+    TempDirectory temp;
+    const auto db = temp.path() / "music_playlist.db";
+    const auto chartDb = temp.path() / "chart.db";
+    const auto meta = createChartDatabase(chartDb);
+    createVersionZeroPlaylistDatabase(db, meta);
+    {
+      auto connection = openDatabase(db);
+      for (const std::string table : {"music_playlist_items", "music_now_playing_items"}) {
+        execOrAbort(connection.get(),
+            "ALTER TABLE " + table + " ADD COLUMN chart_path TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE " + table + " ADD COLUMN chart_md5 TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE " + table + " ADD COLUMN chart_sha256 TEXT NOT NULL DEFAULT '';"
+            "UPDATE " + table + " SET chart_path = music_key, chart_md5 = 'disconnected-hash'");
+      }
+      execOrAbort(connection.get(),
+          "INSERT INTO music_now_playing_items(id,position,music_key_type,music_key,chart_path) "
+          "VALUES(42,1,'path','offline.bms','offline.bms');"
+          "INSERT INTO music_now_playing_items(position,music_key_type,music_key,chart_path) "
+          "SELECT 2,music_key_type,music_key,chart_path FROM music_now_playing_items WHERE position=0;"
+          "INSERT INTO music_player_state(key,value) VALUES('queue_cursor_index','2'),('queue_repeat_mode','0');"
+          "CREATE TABLE music_playlist_occurrences(incomplete INTEGER);"
+          "PRAGMA user_version=" + std::to_string(version));
+    }
+    MusicPlaylistRepository repository(db, chartDb);
+    assert(!repository.EnsureReady()); // Index creation fails after ALTER TABLE.
+    {
+      auto connection = openDatabase(db);
+      assert(queryInt(connection.get(), "PRAGMA user_version") == version);
+      assert(!columnExists(connection.get(), "music_playlists", "preserve_occurrences"));
+      execOrAbort(connection.get(), "DROP TABLE music_playlist_occurrences");
+    }
+    for (int launch = 0; launch < 2; ++launch) {
+      assert(repository.EnsureReady());
+      assert(repository.SelectTracks(7).size() == 1);
+      assert(repository.SelectNowPlayingTracks().size() == 2);
+      const auto state = repository.SelectPlayerState();
+      assert(state.selectedPlaylistId == 7 && state.queueCursorIndex == 2 && state.repeatMode == 0);
+      repository.Shutdown();
+      auto connection = openDatabase(db);
+      assert(queryInt(connection.get(), "PRAGMA user_version") == 3);
+      assert(queryInt(connection.get(), "SELECT preserve_occurrences FROM music_playlists WHERE id=7") == 0);
+      assert(queryInt(connection.get(), "SELECT position FROM music_now_playing_items WHERE id=42") == 1);
+      assert(queryInt(connection.get(), "SELECT COUNT(*) FROM music_now_playing_items") == 3);
+      assert(queryInt(connection.get(), "SELECT id FROM music_playlist_items WHERE chart_md5='disconnected-hash'") == 1);
+    }
+  }
+}
+
 void testVersionZeroMigration() {
   TempDirectory temporary;
   const auto playlistPath = temporary.path() / "music_playlist.db";
@@ -360,7 +459,7 @@ void testVersionZeroMigration() {
   repository.Shutdown();
 
   auto database = openDatabase(playlistPath);
-  assert(queryInt(database.get(), "PRAGMA user_version") == 2);
+  assert(queryInt(database.get(), "PRAGMA user_version") == 3);
   constexpr std::array tables{"music_playlist_items",
                               "music_now_playing_items"};
   constexpr std::array columns{"chart_path", "chart_md5", "chart_sha256"};
@@ -447,7 +546,7 @@ void testInvalidInputsDoNotMutatePlaylistFamily() {
     execOrAbort(database.get(),
                 "CREATE TABLE sentinel(value TEXT);"
                 "INSERT INTO sentinel VALUES('unchanged');"
-                "PRAGMA user_version=3");
+                "PRAGMA user_version=4");
     database.reset();
     const auto before = repository_test::rawDatabaseFamilySnapshot(path);
     MusicPlaylistRepository repository(path, chartPath);
@@ -558,6 +657,8 @@ int main() {
   testMusicPlayerService(player.path(), createChartDatabase(player.path() / "charts.db"));
   testBatchedGroupsUseIndexedReusableStatements();
   testRoundTripAndConnectionReuse();
+  testSavedQueueOccurrences();
+  testLegacyQueueMigration();
   testVersionZeroMigration();
   testPlaylistNamesAreBoundAsData();
   testInvalidInputsDoNotMutatePlaylistFamily();

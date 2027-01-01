@@ -26,7 +26,7 @@ constexpr const char *kPlaylistDatabaseFileName = "music_playlist.db";
 constexpr const char *kChartDatabaseFileName = "chart.db";
 constexpr const char *kChartDatabaseSchema = "chart_library";
 constexpr const char *kChartMetaTable = "chart_library.chart_meta";
-constexpr int kMusicPlaylistDatabaseSchemaVersion = 2;
+constexpr int kMusicPlaylistDatabaseSchemaVersion = 3;
 
 using asobmshow::bms_metadata::normalizedHash;
 using asobmshow::bms_metadata::trimCopy;
@@ -220,9 +220,27 @@ bool validateChartDatabase(const std::filesystem::path &path,
   return true;
 }
 
-bool compactPlaylistPositions(sqlite3 *db, int playlistId) {
-  const char *selectQuery =
-      "SELECT id FROM music_playlist_items WHERE playlist_id = ?1 "
+constexpr const char *kOrdinaryItems = "music_playlist_items";
+constexpr const char *kOrderedItems = "music_playlist_occurrences";
+
+// Only these two constants can be interpolated in the item queries below.
+std::string playlistItemTable(sqlite3 *db, int playlistId) {
+  SqliteStatementHandle stmt;
+  if (prepareSqliteStatement(db, "SELECT preserve_occurrences FROM music_playlists WHERE id=?1",
+                             stmt) != SQLITE_OK) {
+    return {};
+  }
+  sqlite3_bind_int(stmt, 1, playlistId);
+  if (sqlite3_step(stmt) != SQLITE_ROW) {
+    return {};
+  }
+  return sqlite3_column_int(stmt, 0) ? kOrderedItems : kOrdinaryItems;
+}
+
+bool compactPlaylistPositions(sqlite3 *db, int playlistId,
+                               const std::string &table = kOrdinaryItems) {
+  const std::string selectQuery =
+      "SELECT id FROM " + table + " WHERE playlist_id = ?1 "
       "ORDER BY position, id";
   SqliteStatementHandle selectStmt;
   if (!prepareSqliteStatementLogged(
@@ -242,8 +260,8 @@ bool compactPlaylistPositions(sqlite3 *db, int playlistId) {
     return false;
   }
 
-  const char *updateQuery =
-      "UPDATE music_playlist_items SET position = ?1 WHERE id = ?2";
+  const std::string updateQuery =
+      "UPDATE " + table + " SET position = ?1 WHERE id = ?2";
   SqliteStatementHandle updateStmt;
   if (!prepareSqliteStatementLogged(
           db, updateQuery, updateStmt,
@@ -509,7 +527,7 @@ bool migrateMusicPlaylistDatabaseSchema(sqlite3 *db) {
   }
   // Version 1 on iOS could retain absolute paths containing an old app UUID.
   // Repair both the lookup key and the fallback path in the same transaction.
-  if ((version < 1 || TARGET_OS_IOS || TARGET_OS_SIMULATOR) &&
+  if (version < 2 && (version < 1 || TARGET_OS_IOS || TARGET_OS_SIMULATOR) &&
       (!normalizeStoredPathColumn(db, "music_playlist_items", "chart_path") ||
        !normalizePlaylistItemMusicKeys(db) ||
        !normalizeStoredPathColumn(db, "music_now_playing_items", "chart_path") ||
@@ -1069,6 +1087,17 @@ bool MusicPlaylistRepository::Impl::CreateTables(sqlite3 *db) {
        "UNIQUE(playlist_id, music_key_type, music_key)"
        ")",
        "creating music playlist item table"},
+      {"CREATE TABLE IF NOT EXISTS music_playlist_occurrences ("
+       "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+       "playlist_id INTEGER NOT NULL REFERENCES music_playlists(id) ON DELETE CASCADE,"
+       "position INTEGER NOT NULL,"
+       "music_key_type TEXT NOT NULL,"
+       "music_key TEXT NOT NULL,"
+       "chart_path TEXT NOT NULL,"
+       "chart_md5 TEXT NOT NULL,"
+       "chart_sha256 TEXT NOT NULL"
+       ")",
+       "creating ordered playlist items"},
       {"CREATE TABLE IF NOT EXISTS music_player_state ("
        "key TEXT PRIMARY KEY,"
        "value TEXT NOT NULL,"
@@ -1092,12 +1121,16 @@ bool MusicPlaylistRepository::Impl::CreateTables(sqlite3 *db) {
       return false;
     }
   }
-  if (!ensureStoredMusicTrackIdentityColumns(db, "music_playlist_items") ||
+  if (!addMissingColumn(db, "music_playlists", "preserve_occurrences",
+                        "preserve_occurrences INTEGER NOT NULL DEFAULT 0") ||
+      !ensureStoredMusicTrackIdentityColumns(db, "music_playlist_items") ||
       !ensureStoredMusicTrackIdentityColumns(db, "music_now_playing_items")) {
     return false;
   }
 
   const char *indexes[] = {
+      "CREATE INDEX IF NOT EXISTS idx_music_playlist_occurrences_position "
+      "ON music_playlist_occurrences(playlist_id, position)",
       "CREATE INDEX IF NOT EXISTS idx_music_playlist_items_playlist_position "
       "ON music_playlist_items(playlist_id, position)",
       "CREATE INDEX IF NOT EXISTS idx_music_playlist_items_music_key "
@@ -1227,11 +1260,10 @@ std::vector<MusicPlaylistInfo> MusicPlaylistRepository::Impl::SelectPlaylists(sq
   }
 
   const char *query =
-      "SELECT mp.id, mp.name, COUNT(mpi.id) AS track_count "
-      "FROM music_playlists mp "
-      "LEFT JOIN music_playlist_items mpi ON mpi.playlist_id = mp.id "
-      "GROUP BY mp.id, mp.name "
-      "ORDER BY mp.id";
+      "SELECT mp.id, mp.name, CASE WHEN mp.preserve_occurrences THEN "
+      "(SELECT COUNT(*) FROM music_playlist_occurrences WHERE playlist_id = mp.id) "
+      "ELSE (SELECT COUNT(*) FROM music_playlist_items WHERE playlist_id = mp.id) END "
+      "FROM music_playlists mp ORDER BY mp.id";
   SqliteStatementHandle stmt;
   if (!prepareSqliteStatementLogged(db, query, stmt,
                                     "selecting music playlists",
@@ -1261,7 +1293,11 @@ bool MusicPlaylistRepository::Impl::InsertTrack(sqlite3 *db, int playlistId,
     return false;
   }
 
-  const int existingRowId =
+  const auto table = playlistItemTable(db, playlistId);
+  if (table.empty()) {
+    return false;
+  }
+  const int existingRowId = table == kOrderedItems ? 0 :
       selectStoredMusicTrackRowId(db, playlistId, identity);
   if (existingRowId > 0) {
     if (!updateStoredMusicTrackRowIdentity(db, existingRowId, identity) ||
@@ -1274,17 +1310,12 @@ bool MusicPlaylistRepository::Impl::InsertTrack(sqlite3 *db, int playlistId,
     return true;
   }
 
-  const char *query =
-      "INSERT INTO music_playlist_items "
+  const std::string query =
+      "INSERT INTO " + table + " "
       "(playlist_id, position, music_key_type, music_key, chart_path, "
       "chart_md5, chart_sha256) "
       "VALUES (?1, (SELECT COALESCE(MAX(position) + 1, 0) "
-      "FROM music_playlist_items WHERE playlist_id = ?1), ?2, ?3, ?4, ?5, ?6) "
-      "ON CONFLICT(playlist_id, music_key_type, music_key) DO UPDATE SET "
-      "chart_path = excluded.chart_path,"
-      "chart_md5 = excluded.chart_md5,"
-      "chart_sha256 = excluded.chart_sha256,"
-      "added_at = CURRENT_TIMESTAMP";
+      "FROM " + table + " WHERE playlist_id = ?1), ?2, ?3, ?4, ?5, ?6)";
   SqliteStatementHandle stmt;
   if (!prepareSqliteStatementLogged(
           db, query, stmt, "preparing music playlist track insert",
@@ -1311,8 +1342,11 @@ bool MusicPlaylistRepository::Impl::DeleteTrack(sqlite3 *db, int playlistId,
     return false;
   }
 
-  std::string query = "DELETE FROM music_playlist_items "
-                      "WHERE playlist_id = ?1 AND ";
+  const auto table = playlistItemTable(db, playlistId);
+  if (table.empty() || (table == kOrderedItems && storedItemId <= 0)) {
+    return false;
+  }
+  std::string query = "DELETE FROM " + table + " WHERE playlist_id = ?1 AND ";
   StoredMusicTrackIdentity identity;
   if (storedItemId > 0) {
     query += "id = ?2";
@@ -1345,7 +1379,7 @@ bool MusicPlaylistRepository::Impl::DeleteTrack(sqlite3 *db, int playlistId,
 
   const bool deleted = sqlite3_changes(db) > 0;
   if (deleted) {
-    compactPlaylistPositions(db, playlistId);
+    compactPlaylistPositions(db, playlistId, table);
     touchPlaylistUpdatedAt(db, playlistId);
   }
   return deleted;
@@ -1358,8 +1392,12 @@ bool MusicPlaylistRepository::Impl::MoveTrack(sqlite3 *db, int playlistId,
     return false;
   }
 
+  const auto table = playlistItemTable(db, playlistId);
+  if (table.empty() || (table == kOrderedItems && storedItemId <= 0)) {
+    return false;
+  }
   std::string selectCurrentQuery =
-      "SELECT id, position FROM music_playlist_items "
+      "SELECT id, position FROM " + table + " "
       "WHERE playlist_id = ?1 AND ";
   StoredMusicTrackIdentity identity;
   if (storedItemId > 0) {
@@ -1394,12 +1432,12 @@ bool MusicPlaylistRepository::Impl::MoveTrack(sqlite3 *db, int playlistId,
   const int currentId = sqlite3_column_int(currentStmt, 0);
   const int currentPosition = sqlite3_column_int(currentStmt, 1);
 
-  const char *selectNeighborQuery =
+  const std::string selectNeighborQuery =
       delta < 0
-          ? "SELECT id, position FROM music_playlist_items "
+          ? "SELECT id, position FROM " + table + " "
             "WHERE playlist_id = ?1 AND position < ?2 "
             "ORDER BY position DESC, id DESC LIMIT 1"
-          : "SELECT id, position FROM music_playlist_items "
+          : "SELECT id, position FROM " + table + " "
             "WHERE playlist_id = ?1 AND position > ?2 "
             "ORDER BY position ASC, id ASC LIMIT 1";
   SqliteStatementHandle neighborStmt;
@@ -1416,8 +1454,8 @@ bool MusicPlaylistRepository::Impl::MoveTrack(sqlite3 *db, int playlistId,
   const int neighborId = sqlite3_column_int(neighborStmt, 0);
   const int neighborPosition = sqlite3_column_int(neighborStmt, 1);
 
-  const char *swapQuery =
-      "UPDATE music_playlist_items SET position = "
+  const std::string swapQuery =
+      "UPDATE " + table + " SET position = "
       "CASE id WHEN ?1 THEN ?2 WHEN ?3 THEN ?4 ELSE position END "
       "WHERE id IN (?1, ?3)";
   SqliteStatementHandle swapStmt;
@@ -1448,7 +1486,11 @@ bool MusicPlaylistRepository::Impl::ClearPlaylist(sqlite3 *db, int playlistId) {
     return false;
   }
 
-  const char *query = "DELETE FROM music_playlist_items WHERE playlist_id = ?1";
+  const auto table = playlistItemTable(db, playlistId);
+  if (table.empty()) {
+    return false;
+  }
+  const std::string query = "DELETE FROM " + table + " WHERE playlist_id = ?1";
   SqliteStatementHandle stmt;
   if (!prepareSqliteStatementLogged(db, query, stmt,
                                     "preparing music playlist clear",
@@ -1471,21 +1513,13 @@ bool MusicPlaylistRepository::Impl::DeletePlaylist(sqlite3 *db, int playlistId) 
     return false;
   }
 
-  const char *deleteItemsQuery =
-      "DELETE FROM music_playlist_items WHERE playlist_id = ?1";
-  SqliteStatementHandle deleteItemsStmt;
-  if (!prepareSqliteStatementLogged(
-          db, deleteItemsQuery, deleteItemsStmt,
-          "preparing music playlist item delete", logSqlErrorText)) {
+  // Both current tables have cascading foreign keys. Legacy databases
+  // can lack them, so explicitly clear those rows in this transaction.
+  std::string error;
+  SqliteTransactionHandle transaction(db, "BEGIN", error);
+  if (!transaction.active() || !ClearPlaylist(db, playlistId)) {
     return false;
   }
-  sqlite3_bind_int(deleteItemsStmt, 1, playlistId);
-  int rc = sqlite3_step(deleteItemsStmt);
-  if (rc != SQLITE_DONE) {
-    logSqlError("deleting music playlist items", db);
-    return false;
-  }
-
   const char *deletePlaylistQuery =
       "DELETE FROM music_playlists WHERE id = ?1";
   SqliteStatementHandle deletePlaylistStmt;
@@ -1495,12 +1529,12 @@ bool MusicPlaylistRepository::Impl::DeletePlaylist(sqlite3 *db, int playlistId) 
     return false;
   }
   sqlite3_bind_int(deletePlaylistStmt, 1, playlistId);
-  rc = sqlite3_step(deletePlaylistStmt);
+  const int rc = sqlite3_step(deletePlaylistStmt);
   if (rc != SQLITE_DONE) {
     logSqlError("deleting music playlist", db);
     return false;
   }
-  return sqlite3_changes(db) > 0;
+  return sqlite3_changes(db) > 0 && transaction.commit(error);
 }
 
 MusicPlayerStateRecord MusicPlaylistRepository::Impl::SelectPlayerState(sqlite3 *db) {
@@ -1828,7 +1862,10 @@ void MusicPlaylistRepository::Impl::SelectTracks(sqlite3 *db, int playlistId,
   auto &stmt = storedPlaylistTracks;
   if (!stmt) {
     const std::string query = storedMusicTrackSelectQuery(
-        {"music_playlist_items", "mpi", "playlist_position",
+        {"(SELECT id,playlist_id,position,music_key_type,chart_path,chart_md5,chart_sha256 "
+         "FROM music_playlist_items UNION ALL SELECT id,playlist_id,position,music_key_type,"
+         "chart_path,chart_md5,chart_sha256 FROM music_playlist_occurrences)",
+         "mpi", "playlist_position",
          "playlist_music_key_type", "mpi.playlist_id = ?1 AND "});
     if (!prepareSqliteStatementLogged(db, query, stmt,
                                       "selecting music playlist tracks",
@@ -1876,7 +1913,7 @@ int MusicPlaylistRepository::EnsurePlaylist(const std::string &name) {
 
 int MusicPlaylistRepository::EnsurePlaylistWithTracks(
     const std::string &name,
-    const std::vector<bms_parser::ChartMeta> &tracks) {
+    const std::vector<bms_parser::ChartMeta> &tracks, bool preserveOccurrences) {
   std::lock_guard lock(impl_->mutex);
   if (!impl_->EnsureDatabase()) {
     return 0;
@@ -1888,7 +1925,23 @@ int MusicPlaylistRepository::EnsurePlaylistWithTracks(
   if (!transaction.active()) {
     return 0;
   }
-  const int playlistId = impl_->EnsurePlaylist(impl_->database, name);
+  int playlistId = 0;
+  if (preserveOccurrences) {
+    SqliteStatementHandle insert;
+    const auto trimmed = trimCopy(name);
+    if (trimmed.empty() || prepareSqliteStatement(impl_->database,
+            "INSERT INTO music_playlists(name,preserve_occurrences) VALUES(?1,1)",
+            insert) != SQLITE_OK) {
+      return 0;
+    }
+    bindSqliteText(insert, 1, trimmed);
+    if (sqlite3_step(insert) != SQLITE_DONE) {
+      return 0;
+    }
+    playlistId = static_cast<int>(sqlite3_last_insert_rowid(impl_->database));
+  } else {
+    playlistId = impl_->EnsurePlaylist(impl_->database, name);
+  }
   if (playlistId <= 0) {
     return 0;
   }

@@ -41,7 +41,8 @@ public:
   int EnsurePlaylist(const std::string &name);
   int EnsurePlaylistWithTracks(
       const std::string &name,
-      const std::vector<bms_parser::ChartMeta> &tracks);
+      const std::vector<bms_parser::ChartMeta> &tracks,
+      bool preserveOccurrences = false);
   bool RenamePlaylist(int playlistId, const std::string &name);
   std::vector<MusicPlaylistInfo> SelectPlaylists();
   bool InsertTrack(int playlistId,

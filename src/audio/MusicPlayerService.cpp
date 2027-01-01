@@ -479,7 +479,7 @@ int MusicPlayerService::CreatePlaylistFromTracks(
     chartMetas.push_back(track.representativeChart);
   }
   const int playlistId =
-      repository.EnsurePlaylistWithTracks(name, chartMetas);
+      repository.EnsurePlaylistWithTracks(name, chartMetas, true);
   if (playlistId <= 0) {
     errorMessage = "Could not save every Now Playing track.";
     return 0;
