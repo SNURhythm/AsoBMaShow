@@ -145,6 +145,7 @@ struct FixtureWorker {
   auto copyGaugeHistoryWhileQuiescent() const { return native->copyGaugeHistoryWhileQuiescent(); }
   auto copyGaugeHistoriesWhileQuiescent() const { return native->copyGaugeHistoriesWhileQuiescent(); }
   auto copyAcceptedReplayInputWhileQuiescent() const { return native->copyAcceptedReplayInputWhileQuiescent(); }
+  auto copyJudgementTimelineWhileQuiescent() const { return native->copyJudgementTimelineWhileQuiescent(); }
   auto copyReplayEventsWhileQuiescent() const { return native->copyReplayEventsWhileQuiescent(); }
 };
 
@@ -319,12 +320,14 @@ public:
   ReplayData analyticsReplay;
   struct CompletedModernReplayCapture {
     std::optional<std::vector<replay::InputTransition>> acceptedInput;
+    std::optional<replay::ReplayJudgementTimeline> judgementTimeline;
     std::vector<replay::ReplayTouchSample> touchSamples;
     std::vector<replay::ReplayLaneCoverEvent> laneCoverEvents;
     replay::ReplayTimeBounds timeBounds;
   };
   std::unique_ptr<replay::ReplayInputRecorder> modernReplayInputRecorder;
   std::optional<std::vector<replay::InputTransition>> completedModernReplayInput;
+  std::optional<replay::ReplayJudgementTimeline> completedJudgementTimeline;
   std::string modernReplayCaptureDiagnostic;
   std::size_t replayEventCursor = 0;
   std::optional<GaugeStateSnapshot> courseStageInitialGauge;
@@ -2151,7 +2154,9 @@ void testResultFadeKeepsNativeInputAndCapturedResult() {
             .simulation = {.judge = policy.policy->judge, .gaugeRules = policy.policy->gauge},
             .clock = {.context = &clock, .mapSteadyToSong = &TerminalWorkerClock::map,
                       .currentSongTime = &TerminalWorkerClock::now},
-            .inputTriggeredKeysounds = false});
+            .inputTriggeredKeysounds = false,
+            .maximumReplayJudgementUpdates = 20'000,
+            .activationSongTimeMicros = 0});
     auto &worker = *session.worker->native;
     const auto input = [&](bool pressed, long long time) {
       require(worker.enqueueInput({.epoch = 17,
@@ -2179,7 +2184,9 @@ void testResultFadeKeepsNativeInputAndCapturedResult() {
             "result capture preserves held input and the worker through the final fade");
     const auto replaySize = scene.recordedReplay.events.size();
     require(replaySize == 3 && scene.completedModernReplayInput &&
-                scene.completedModernReplayInput->size() == 3,
+                scene.completedModernReplayInput->size() == 3 &&
+                scene.completedJudgementTimeline &&
+                scene.completedJudgementTimeline->activationSongTimeMicros == 0,
             "suspended capture retains the final note and raw input before resuming feedback");
     for (const auto [pressed, time] : {std::pair{false, 8'100'000LL},
                                      std::pair{true, 8'200'000LL},

@@ -2497,6 +2497,8 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
       .chatteringWindowMicros = context.settings.chatteringWindowMicros(),
       .publishQuickRetryProjection = !quickRetryTargets.empty() ||
           pacemaker::displayModeFromId(context.settings.pacemakerDisplayMode) == pacemaker::DisplayMode::ScoreMinus,
+      .maximumReplayJudgementUpdates = modernReplayInputRecorder
+          ? replay::kReplayLimits.maxJudgementUpdates : 0,
       .activationSongTimeMicros = policy.activationSongTimeMicros,
       .practiceCompletionSongTimeMicros =
           policy.practiceCompletionSongTimeMicros,
@@ -3311,6 +3313,7 @@ void GamePlayScene::transferRealtimeGameplayResult(bool transferReplay) {
     if (modernReplayInputRecorder != nullptr) {
       completedModernReplayInput =
           session.worker->copyAcceptedReplayInputWhileQuiescent();
+      completedJudgementTimeline = session.worker->copyJudgementTimelineWhileQuiescent();
       if (!completedModernReplayInput.has_value()) {
         modernReplayCaptureDiagnostic =
             "Realtime raw replay input capture was unavailable.";
@@ -6164,6 +6167,7 @@ void GamePlayScene::beginReplayRecording() {
   resultPersistenceAttemptCreationTried = false;
   modernReplayInputRecorder.reset();
   completedModernReplayInput.reset();
+  completedJudgementTimeline.reset();
   modernReplayCaptureDiagnostic.clear();
   practiceGhostPublished = false;
   recordedAttemptCompleted = false;
@@ -6327,6 +6331,7 @@ GamePlayScene::completeModernReplayCapture() {
   }
   capture.acceptedInput = completedModernReplayInput;
   if (capture.acceptedInput.has_value()) {
+    capture.judgementTimeline = completedJudgementTimeline;
     capture.timeBounds = replay::replayCaptureTimeBounds(
         capture.timeBounds, *capture.acceptedInput, capture.touchSamples,
         capture.laneCoverEvents);
@@ -6397,10 +6402,12 @@ void GamePlayScene::recordModernCourseStage(
         .input = *capture.acceptedInput,
         .touchSamples = capture.touchSamples,
         .laneCoverEvents = capture.laneCoverEvents,
+        .judgementTimeline = capture.judgementTimeline,
     };
+    replay::finalizeLocalJudgementTimeline(*replayCapture.playback, replayCapture.timeBounds);
     if (!replay::validateReplayPlayback(
              *replayCapture.playback, replay::ReplaySetupSource::LocalCapture,
-             capture.timeBounds)
+             replayCapture.timeBounds)
              .valid()) {
       replayCapture.playback.reset();
       diagnostic = "Course BRD playback validation failed.";
@@ -7313,6 +7320,7 @@ void GamePlayScene::scheduleResultTransition(std::uint64_t delayMillis) {
                                              .laneCoverEnabled,
                .coverState = recordedReplay.initialCoverState},
           .acceptedInput = modernCapture->acceptedInput,
+          .judgementTimeline = modernCapture->judgementTimeline,
           .touchSamples = modernCapture->touchSamples,
           .laneCoverEvents = modernCapture->laneCoverEvents,
           .timeBounds = modernCapture->timeBounds,

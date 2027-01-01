@@ -127,6 +127,7 @@ private:
   struct RealtimeGameplaySession;
   struct CompletedModernReplayCapture {
     std::optional<std::vector<replay::InputTransition>> acceptedInput;
+    std::optional<replay::ReplayJudgementTimeline> judgementTimeline;
     std::vector<replay::ReplayTouchSample> touchSamples;
     std::vector<replay::ReplayLaneCoverEvent> laneCoverEvents;
     replay::ReplayTimeBounds timeBounds;
@@ -445,6 +446,7 @@ private:
   std::optional<std::vector<replay::InputTransition>>
       completedModernReplayInput;
   std::optional<GaugeStateSnapshot> courseStageInitialGauge;
+  std::optional<replay::ReplayJudgementTimeline> completedJudgementTimeline;
   std::string modernReplayCaptureDiagnostic;
   ResultPersistenceOptions resultPersistenceOptions;
   std::string resultPersistenceAttemptId;
