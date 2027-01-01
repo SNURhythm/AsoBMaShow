@@ -39,8 +39,8 @@ B14,P2,낮음,입력 장치와 키 설정,설정에서 바꾼 메뉴 버튼이 �
 C01,P2,기록,선곡·스캔·난이도표,곡을 옮긴 뒤 옛 경로의 다른 곡에서 즐겨찾기를 해제하면 원래 곡의 별표도 사라진다,0c42cc3b 1c776586,tests/chart_repository_tests.cpp,../catalog.md#c01
 C02,P2,낮음,선곡·스캔·난이도표,스킨에서 중복 설치한 곡의 비대표 폴더를 열면 곡 전체 즐겨찾기 대상에서 선택한 채보가 빠진다,17544fda 1c776586,tests/chart_repository_tests.cpp,../catalog.md#c02
 C03,P2,기록,선곡·스캔·난이도표,난이도표의 두 해시가 서로 다른 채보를 가리키면 경로와 SHA-256이 섞인다,c04648c8 1c776586,tests/chart_goal_tests.cpp tests/chart_repository_tests.cpp tests/folder_goal_tests.cpp,../catalog.md#c03
-C04,P2,기록,선곡·스캔·난이도표,일반 새로고침에서 같은 경로에 덮어쓴 BMS와 새 미리듣기 파일을 놓친다,3a5a00fe 72d8b2d2 a2558e7f e26f7f7d 1c776586 fcd0737b 6e6b57f4 3b38b56b,tests/chart_audio_renderer_tests.cpp tests/chart_library_scanner_tests.cpp tests/chart_record_actions_tests.cpp tests/chart_repository_tests.cpp tests/main_menu_preview_lifecycle_tests.py tests/main_menu_preview_start_fixture.cpp,../catalog.md#c04
-C05,P2,기록,선곡·스캔·난이도표,폴더를 다시 읽어도 노트가 사라진 파일이 이전 채보로 남는다,bfdaf6aa 72d8b2d2 a2558e7f e26f7f7d 3322cf0d 1c776586 3b38b56b,tests/chart_library_scanner_tests.cpp tests/chart_record_actions_tests.cpp tests/folder_goal_tests.cpp tests/ir_score_import_projection_tests.cpp tests/main_menu_preview_lifecycle_tests.py tests/main_menu_preview_start_fixture.cpp,../catalog.md#c05
+C04,P2,기록,선곡·스캔·난이도표,일반 새로고침에서 같은 경로에 덮어쓴 BMS와 새 미리듣기 파일을 놓친다,3a5a00fe 72d8b2d2 a2558e7f e26f7f7d 1c776586 fcd0737b 6e6b57f4 3b38b56b 692d6af1,tests/chart_audio_renderer_tests.cpp tests/chart_library_scanner_tests.cpp tests/chart_record_actions_tests.cpp tests/chart_repository_tests.cpp tests/main_menu_preview_lifecycle_tests.py tests/main_menu_preview_start_fixture.cpp tests/music_select_error_flow_contract_tests.py tests/music_select_scene_course_audio_fixture.cpp,../catalog.md#c04
+C05,P2,기록,선곡·스캔·난이도표,폴더를 다시 읽어도 노트가 사라진 파일이 이전 채보로 남는다,bfdaf6aa 72d8b2d2 a2558e7f e26f7f7d 3322cf0d 1c776586 3b38b56b 692d6af1,tests/chart_library_scanner_tests.cpp tests/chart_record_actions_tests.cpp tests/folder_goal_tests.cpp tests/ir_score_import_projection_tests.cpp tests/main_menu_preview_lifecycle_tests.py tests/main_menu_preview_start_fixture.cpp tests/music_select_error_flow_contract_tests.py tests/music_select_scene_course_audio_fixture.cpp,../catalog.md#c05
 C06,P2,낮음,선곡·스캔·난이도표,폴더 하나를 추가할 때 연결이 끊긴 다른 폴더의 캐시까지 지워진다,cc3187d7 1c776586,tests/chart_library_scanner_tests.cpp,../catalog.md#c06
 C07,P2,낮음,선곡·스캔·난이도표,재구축 시 등록 폴더 한 곳이 없으면 정상 폴더의 곡 목록까지 사라진다,6c7c7258 548138c1 a09bb4d0 1c776586,tests/chart_library_operations_tests.cpp,../catalog.md#c07
 C08,P2,설정,선곡·스캔·난이도표,난이도표 갱신이 오류 응답이나 빈 본문으로 기존 곡을 덮어쓴다,d3849812 1c776586,tests/difficulty_table_importer_tests.cpp,../catalog.md#c08
@@ -355,7 +355,7 @@ P09,P2,낮음,채보 형식·시간·뷰어,같은 단타와 지뢰 배치에서
 P10,P3,낮음,채보 형식·시간·뷰어,BPM 값이 계속 바뀌는 채보의 MAIN 계산이 제곱으로 증가한다,52ea7d7c 51631ecd,tests/builtin_renderer_characterization_tests.cpp tests/playfield_chart_visual_model_tests.cpp,../formats.md#p10
 P11,P2,재생,채보 형식·시간·뷰어,중괄호로 시작하는 설명 한 줄 때문에 BMS·PMS 전체가 열리지 않는다,49b46809,tests/chart_record_actions_tests.cpp tests/score_provenance_tests.cpp,../formats.md#p11
 P12,P3,낮음,채보 형식·시간·뷰어,전각 숫자로 기록한 레벨 12를 상세 화면에서 3으로 표시한다,49b46809,tests/chart_record_actions_tests.cpp tests/score_provenance_tests.cpp,../formats.md#p12
-P13,P2,낮음,채보 형식·시간·뷰어,키보드 24키·48키 뷰어에서 어떤 수동 레인 순서도 적용할 수 없다,637d59c3,tests/play_option_summary_tests.cpp tests/play_options_panel_view_tests.cpp,../formats.md#p13
+P13,P2,낮음,채보 형식·시간·뷰어,키보드 24키·48키 뷰어에서 어떤 수동 레인 순서도 적용할 수 없다,637d59c3 489f8fc1,tests/play_option_summary_tests.cpp tests/play_options_panel_view_tests.cpp,../formats.md#p13
 P14,P2,낮음,채보 형식·시간·뷰어,DP FLIP 고스트를 연 뒤 뷰어에서 자동 연주하면 좌우가 바뀐다,71c039da,tests/chart_preparation_scene_fixture.h tests/gameplay_terminal_persistence_fixture.h tests/gameplay_terminal_scene_extract.py tests/practice_launch_tests.cpp tests/replay_playback_driver_tests.cpp,../formats.md#p14
 P15,P3,낮음,채보 형식·시간·뷰어,bmson 원문에서 전체 구간을 강조해도 일치하는 데이터가 없다고 안내한다,af323298,tests/chart_source_tests.cpp tests/text_input_box_tests.cpp,../formats.md#p15
 P16,P2,낮음,채보 형식·시간·뷰어,3박자 bmson의 연습 기본 카운트인이 한 박 길다,49b46809 901d8a87,tests/chart_record_actions_tests.cpp tests/practice_preset_store_tests.cpp tests/prep_metronome_tests.cpp tests/score_provenance_tests.cpp,../formats.md#p16
@@ -416,7 +416,7 @@ S02,P2,설정,옵션·미리보기·화면 설정,배경 설정을 바꿔도 스
 S03,P2,낮음,옵션·미리보기·화면 설정,빈 스크래치 레인을 표시하도록 바꿔도 미리보기에서는 숨긴다,4094bf32 a9f31f3a,tests/builtin_renderer_characterization_tests.cpp tests/settings_preview_chart_tests.cpp tests/settings_scene_preview_authority_tests.cpp,../settings.md#s03
 S04,P3,낮음,옵션·미리보기·화면 설정,257번째 스크래치 없는 표를 선택하면 체크만 남고 설정은 사라진다,5212dc10 1ed61445,tests/app_settings_store_tests.cpp,../settings.md#s04
 S05,P3,설정,옵션·미리보기·화면 설정,잘못된 리플레이 자동 저장 인덱스가 다른 숫자로 조용히 변환된다,16f7bc68,tests/app_settings_store_tests.cpp,../settings.md#s05
-S06,P2,낮음,옵션·미리보기·화면 설정,스킨 선곡에서 코스가 금지한 옵션을 바꾸면 다른 곡의 설정까지 바뀐다,6a4198a0 734a5935 a8b7d247,tests/main_menu_lane_cover_fixture.cpp tests/music_select_event_controller_tests.cpp tests/play_options_panel_view_tests.cpp,../settings.md#s06
+S06,P2,낮음,옵션·미리보기·화면 설정,스킨 선곡에서 코스가 금지한 옵션을 바꾸면 다른 곡의 설정까지 바뀐다,6a4198a0 734a5935 a8b7d247 489f8fc1,tests/main_menu_lane_cover_fixture.cpp tests/music_select_event_controller_tests.cpp tests/play_options_panel_view_tests.cpp,../settings.md#s06
 S07,P3,낮음,옵션·미리보기·화면 설정,고정 BPM 곡에서 BPM GUIDE만 켜도 보조 판정 경고가 나온다,6a4198a0 734a5935,tests/main_menu_lane_cover_fixture.cpp tests/music_select_event_controller_tests.cpp tests/play_options_panel_view_tests.cpp,../settings.md#s07
 S08,P2,낮음,옵션·미리보기·화면 설정,화면 자동 복원이 실패해도 이전 설정으로 돌아왔다고 안내한다,314741a7 a14e7574,tests/display_settings_manager_tests.cpp tests/sdl_display_backend_tests.cpp tests/settings_audio_video_model_tests.cpp tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp,../settings.md#s08
 S09,P2,낮음,옵션·미리보기·화면 설정,시간 만료로 화면 설정이 복구돼도 드롭다운에는 취소된 값이 남는다,a14e7574,tests/settings_audio_video_scene_extract.py tests/settings_audio_video_scene_fixture.cpp,../settings.md#s09
@@ -550,8 +550,8 @@ Z01,P2,낮음,압축 풀기와 중단 복구,일괄 압축 풀기의 마지막 �
 Z02,P3,낮음,압축 풀기와 중단 복구,단일 압축 풀기 진행률이 100%에서 98%로 내려간다,c8192895,tests/archive_unzip_operation_tests.cpp,../unzip.md#z02
 Z03,P3,낮음,압축 풀기와 중단 복구,종료된 단일 작업에도 ‘압축 파일 처리 중’이 남는다,dafb4c84,tests/archive_unzip_modal_indexing_fixture.cpp tests/archive_unzip_modal_tests.cpp,../unzip.md#z03
 Z04,P2,이관,압축 풀기와 중단 복구,취소 직후 재시도하면 복구가 끝난 뒤 같은 압축 파일이 두 폴더에 풀린다,4a91e5a4,tests/archive_unzip_operation_tests.cpp,../unzip.md#z04
-Z05,P2,낮음,압축 풀기와 중단 복구,기존에 풀어 둔 폴더에서 옮긴 채보를 압축 풀기 결과가 계속 가리킨다,0a510a93,tests/archive_unzip_modal_tests.cpp tests/archive_unzip_operation_tests.cpp,../unzip.md#z05
+Z05,P2,낮음,압축 풀기와 중단 복구,기존에 풀어 둔 폴더에서 옮긴 채보를 압축 풀기 결과가 계속 가리킨다,0a510a93 710303af,tests/archive_unzip_modal_tests.cpp tests/archive_unzip_operation_tests.cpp tests/chart_record_actions_tests.cpp,../unzip.md#z05
 Z06,P3,낮음,압축 풀기와 중단 복구,스킨 선곡에서 압축 풀기 창을 닫아도 매번 상위 뷰까지 다시 배치한다,dafb4c84,tests/archive_unzip_modal_indexing_fixture.cpp tests/archive_unzip_modal_tests.cpp,../unzip.md#z06
 Z07,P3,낮음,압축 풀기와 중단 복구,창 너비가 바뀌면 진행 막대가 테두리보다 길어진다,dafb4c84,tests/archive_unzip_modal_indexing_fixture.cpp tests/archive_unzip_modal_tests.cpp,../unzip.md#z07
-Z08,P3,낮음,압축 풀기와 중단 복구,바뀌지 않은 완료 폴더를 재사용해도 채보를 전부 다시 쓰고 라이브러리 버전을 올린다,62ed5b30 0a510a93,tests/archive_unzip_modal_tests.cpp tests/archive_unzip_operation_tests.cpp,../unzip.md#z08
+Z08,P3,낮음,압축 풀기와 중단 복구,바뀌지 않은 완료 폴더를 재사용해도 채보를 전부 다시 쓰고 라이브러리 버전을 올린다,62ed5b30 0a510a93 710303af,tests/archive_unzip_modal_tests.cpp tests/archive_unzip_operation_tests.cpp tests/chart_record_actions_tests.cpp,../unzip.md#z08
 Z09,P2,이관,압축 풀기와 중단 복구,미완료 폴더를 복구할 때 한 폴더 전체를 지울 때까지 일시 정지 요청을 확인하지 않는다,4a91e5a4 e5090ffa,tests/archive_unzip_operation_tests.cpp,../unzip.md#z09
