@@ -1360,6 +1360,38 @@ void testOrientationSwitchDetachesPendingProfileSave() {
          "detached old profile save remains durable and profile-scoped");
 }
 
+void testCancelReplacementReleasesOnlyPickedSource() {
+  auto observer = std::make_shared<FailFirstAndBlockReservedDisposal>(false);
+  Fixture fixture(observer);
+  const auto original = fixture.temp.root() / "CollisionOriginal";
+  writeText(original / "play/play7.luaskin", "return { type = 0 }");
+  fixture.folderResults.push_back(
+      picked(original, "Collision", PlatformTemporaryPathKind::Directory));
+  auto controller = fixture.makeController();
+  installQueuedImport(fixture, *controller, false);
+  const auto before = controller->snapshot().entries.front().revisionDigest;
+  auto [ownedFolder, ownedResult] = ownedPickedFolder("Collision");
+  fixture.folderResults.push_back(std::move(ownedResult));
+  expect(controller->beginFolderImport().accepted &&
+             pumpUntil(fixture, *controller, [&] {
+               return controller->snapshot().preparedName.has_value();
+             }) && controller->snapshot().canCancel,
+         "the replacement prompt offers cancellation");
+  controller->cancelPreparedImport();
+  controller->cancelPreparedImport();
+  const bool disposalStarted = observer->waitForReservedDisposal();
+  expect(disposalStarted && !controller->snapshot().preparedName &&
+             !controller->snapshot().collisionPackage &&
+             controller->snapshot().entries.front().revisionDigest == before &&
+             controller->requestRescan().accepted,
+         "abandoning replacement immediately unlocks other actions and preserves the package");
+  observer->releaseDisposal();
+  controller->close();
+  expect(pumpUntil(fixture, *controller, [&] { return !fs::exists(ownedFolder); }) &&
+             observer->reservedDisposals() == 1,
+         "abandoning replacement releases imported ownership exactly once");
+}
+
 void testCollisionRejectRetainsSourceAndReplacePublishesAtomically() {
   Fixture fixture;
   const auto original = fixture.temp.root() / "CollisionOriginal";
@@ -1939,6 +1971,7 @@ int main() {
   testProfileSwitchDetachesPendingActivationAndUnlocksNewProfile();
   testProfileSwitchDetachesPendingProfileSaveAndUnlocksNewProfile();
   testCollisionRejectRetainsSourceAndReplacePublishesAtomically();
+  testCancelReplacementReleasesOnlyPickedSource();
   testInventoryRaceRetriesThenSucceedsAndCancelDisposesRetry();
   testMalformedProfileInventoriesDisposePreparedStagingOnReservedLane();
   testPermanentPublishFailureCleansStagingAndPublishesNothing();

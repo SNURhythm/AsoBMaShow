@@ -1295,8 +1295,14 @@ View *SettingsScene::buildGameplaySkinsTab(const LayoutMetrics &metrics) {
     if (actionAvailability.canCancel) {
       importActions->addView(makeGameplaySkinAction(
           metrics, i18n::message("settings.skins.cancel.label"), true,
-          [this, rerender]() {
-            gameplaySkinSettingsController->cancelRescan();
+          [this, rerender, prepared = snapshot.preparedName.has_value()]() {
+            if (prepared) {
+              gameplaySkinSettingsController->cancelPreparedImport();
+              gameplaySkinReplaceConfirmationArmed = false;
+              gameplaySkinUiMessage = {};
+            } else {
+              gameplaySkinSettingsController->cancelRescan();
+            }
             rerender();
           },
           app_theme::coral()));

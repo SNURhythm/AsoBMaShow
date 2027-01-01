@@ -217,7 +217,7 @@ struct GameplaySkinSettingsController::Impl {
   }
 
   [[nodiscard]] bool phaseCanCancel() const noexcept {
-    return phase == Phase::Rescanning;
+    return phase == Phase::Rescanning || phase == Phase::NameReady;
   }
 
   std::shared_ptr<const SkinPackageCatalogSnapshot> catalog() const {
@@ -1126,6 +1126,12 @@ ControllerActionResult GameplaySkinSettingsController::setSuggestedPackageName(
 ControllerActionResult GameplaySkinSettingsController::confirmPreparedImport(
     PackageCollisionPolicy collisionPolicy) {
   return impl_->confirmPreparedImport(collisionPolicy);
+}
+
+void GameplaySkinSettingsController::cancelPreparedImport() noexcept {
+  if (impl_->phase == Impl::Phase::NameReady) {
+    impl_->abortUncommittedOperation();
+  }
 }
 
 ControllerActionResult GameplaySkinSettingsController::requestRescan() {

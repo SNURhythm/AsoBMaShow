@@ -126,6 +126,7 @@ public:
   setSuggestedPackageName(std::string packageName);
   [[nodiscard]] ControllerActionResult
   confirmPreparedImport(PackageCollisionPolicy collisionPolicy);
+  void cancelPreparedImport() noexcept;
   [[nodiscard]] ControllerActionResult requestRescan();
   [[nodiscard]] ControllerActionResult
   requestRevalidation(const SkinEntryId &entry);
