@@ -218,6 +218,13 @@ public:
       return {.status = SkinProfileCommitResult::Status::Pending,
               .ticket = ticket};
     }
+    if (rollbackOnFailure) {
+      auto &snapshot = snapshots_.at(found->second);
+      snapshot.settings = std::move(*rollbackOnFailure);
+      rollbackOnFailure.reset();
+      return {.status = SkinProfileCommitResult::Status::RetryableFailure,
+              .ticket = ticket, .snapshot = snapshot};
+    }
     return {.status = SkinProfileCommitResult::Status::Persisted,
             .ticket = ticket,
             .snapshot = snapshots_.at(found->second)};
@@ -295,6 +302,7 @@ public:
   bool inventoryComplete = true;
   bool inventoryPresent = true;
   bool commitsReady = true;
+  std::optional<SkinProfileSettings> rollbackOnFailure;
   bool rejectNextCommitGeneration = false;
   int inventoryFenceRejections = 0;
   std::atomic_int activeFences = 0;
@@ -1311,6 +1319,47 @@ void testProfileSwitchDetachesPendingProfileSaveAndUnlocksNewProfile() {
          "detached old profile save remains durable and profile-scoped");
 }
 
+void testOrientationChangeKeepsSubmittedEditsAndFailuresRefreshRows() {
+  Fixture fixture;
+  const auto folder = fixture.temp.root() / "Rotation";
+  writeText(folder / "play/play7.luaskin", "return { type = 0 }");
+  fixture.folderResults.push_back(picked(folder, "Rotation", PlatformTemporaryPathKind::Directory));
+  auto controller = fixture.makeController();
+  installQueuedImport(fixture, *controller, false);
+  const auto entry = controller->snapshot().entries.front().entry;
+  const auto rotate = [&](PresentationOrientation orientation) {
+    controller->profileChanged(fixture.profileA, fixture.commits.createClient(), orientation);
+  };
+  expect(controller->setOffset(entry, "Judge", {.x = 84}).accepted,
+         "orientation fixture submits a landscape edit");
+  rotate(PresentationOrientation::Portrait);
+  rotate(PresentationOrientation::Landscape);
+  expect(pumpUntil(fixture, *controller, [&] {
+    return controller->snapshot().state == GameplaySkinSettingsState::Ready;
+  }) && controller->snapshot().entries.front().settings.offsets.contains("Judge") &&
+             controller->snapshot().entries.front().settings.offsets.at("Judge").x == 84 &&
+             fixture.owner.snapshot(fixture.profileA, PresentationOrientation::Portrait)
+                 .settings.entries.empty(),
+         "rotation during validation preserves the original landscape edit only");
+  for (bool activate : {false, true}) {
+    const auto previous = controller->snapshot().entries.front().settings;
+    fixture.owner.rollbackOnFailure = fixture.owner.snapshot(fixture.profileA).settings;
+    fixture.owner.commitsReady = false;
+    const auto edit = activate ? controller->setOffset(entry, "Judge", {.x = 99})
+                               : controller->setViewport(entry, {.mode = ViewportMode::Stretch});
+    expect(edit.accepted && pumpUntil(fixture, *controller, [&] {
+      return controller->snapshot().entries.front().settings != previous;
+    }), "the pending optimistic edit reaches the projected row");
+    const auto generation = fixture.owner.snapshot(fixture.profileA).generation;
+    fixture.owner.commitsReady = true;
+    expect(pumpUntil(fixture, *controller, [&] {
+      return controller->snapshot().state == GameplaySkinSettingsState::Error;
+    }) && fixture.owner.snapshot(fixture.profileA).generation == generation &&
+           controller->snapshot().entries.front().settings == previous,
+           "save failure refreshes the row even when the generation is unchanged");
+  }
+}
+
 void testOrientationSwitchDetachesPendingProfileSave() {
   Fixture fixture;
   const auto folder = fixture.temp.root() / "PendingProfileSave";
@@ -1952,6 +2001,7 @@ void testMusicSelectSelectionDefaultsToBuiltInAndSurvivesSanitize() {
 } // namespace
 
 int main() {
+  testOrientationChangeKeepsSubmittedEditsAndFailuresRefreshRows();
   testOrientationSwitchDetachesPendingProfileSave();
   testSourceNameSuggestionPreservesTypedSemantics();
   testFallbackPackageIdentityIsStableAcrossLanguages();

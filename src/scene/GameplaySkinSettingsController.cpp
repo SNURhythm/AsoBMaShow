@@ -763,6 +763,8 @@ struct GameplaySkinSettingsController::Impl {
       if (disposition == ActivationCommitDisposition::ActivatedRequested) {
         setIdle(i18n::message("settings.skins.selected_skin_saved.message"));
       } else {
+        // Optimistic settings can roll back without reusing the generation.
+        projectionInputsReady = false;
         setError(
             firstDiagnosticMessage(activations.back().result.diagnostics,
                                    i18n::message("settings.skins.selected_skin_failed_activated.message")));
@@ -775,6 +777,7 @@ struct GameplaySkinSettingsController::Impl {
           SkinProfileCommitResult::Status::Persisted) {
         setIdle(i18n::message("settings.skins.gameplay_skin_settings_saved.message"));
       } else {
+        projectionInputsReady = false;
         setError(i18n::message("settings.skins.gameplay_skin_settings_failed_saved.message"));
       }
     }
@@ -1090,6 +1093,19 @@ void GameplaySkinSettingsController::poll() { impl_->poll(); }
 void GameplaySkinSettingsController::profileChanged(
     SkinProfileId profileId, SkinActivationClientId clientId, PresentationOrientation orientation) {
   if (impl_->closed) {
+    return;
+  }
+  if (impl_->phase == Impl::Phase::PreparingActivation &&
+      profileId == impl_->dependencies.profileId &&
+      orientation != impl_->dependencies.orientation) {
+    // Rotation finishes an active text field before rebinding the screen.
+    // The worker already captured that field's original orientation. Keep
+    // its ticket, and use the new client only for delivery of the result.
+    impl_->dependencies.commits.detachClient(impl_->dependencies.clientId);
+    impl_->dependencies.clientId = clientId;
+    impl_->dependencies.orientation = orientation;
+    impl_->projected.pendingSafetyLevel.reset();
+    impl_->refreshProjection();
     return;
   }
   impl_->abortUncommittedOperation();
