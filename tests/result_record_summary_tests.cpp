@@ -3,6 +3,7 @@
 #include "../src/DisplayTime.h"
 #include "../src/ScoreHistoryTime.h"
 #include "../src/ResultRecordFormatting.h"
+#include "../src/ReplayRecordFilters.h"
 #include "../src/replay/ReplayFileActionSelection.h"
 
 #include <climits>
@@ -648,6 +649,34 @@ void testRemoteConversionIsReadOnlyAndRetainsOptionalValues() {
   expect(!result.autoPlayReplay && result.remote &&
              result.remote->remoteScoreId == score.remoteScoreId,
          "remote conversion nests only the validated stored score model");
+
+  auto dp = score;
+  dp.game = "bms-14k";
+  dp.random = "RANDOM / MIRROR";
+  const auto mixed = makeRemoteResultRecord("tachi", "https://boku.tachi.ac", dp);
+  expect(mixed.playOption == "RANDOM" && mixed.playOption2 == "MIRROR" &&
+             mixed.remote->random == dp.random &&
+             result_record_ui::detailLabel(mixed) == "IR  RANDOM / MIRROR" &&
+             replay_record_filters::matchesPlayOption(mixed, "MIRROR") &&
+             replay_record_filters::matchesPlayOption(mixed, "RANDOM") &&
+             !replay_record_filters::matchesPlayOption(mixed, "NORMAL"),
+         "remote double play filters both sides without changing the stored pair");
+  dp.random = "NONRAN / RANDOM";
+  const auto oneSide = makeRemoteResultRecord("tachi", "https://boku.tachi.ac", dp);
+  expect(oneSide.playOption == "NORMAL" &&
+             replay_record_filters::matchesPlayOption(oneSide, "RANDOM") &&
+             !replay_record_filters::matchesPlayOption(oneSide, "NORMAL"),
+         "a normal left side does not hide right-side random");
+  dp.random = "NONRAN / NONRAN";
+  const auto neutral = makeRemoteResultRecord("tachi", "https://boku.tachi.ac", dp);
+  expect(replay_record_filters::matchesPlayOption(neutral, "NORMAL") &&
+             result_record_ui::detailLabel(neutral) == "IR  NORMAL / NORMAL",
+         "two NONRAN options map to NORMAL");
+  dp.game = "bms-7k";
+  dp.random = "NONRAN";
+  const auto single = makeRemoteResultRecord("tachi", "https://boku.tachi.ac", dp);
+  expect(single.playOption == "NORMAL" && !single.playOption2,
+         "single play maps NONRAN without inventing a second option");
 
   ir::IrRemoteScore fallback = score;
   fallback.remoteScoreId = "fallback-time";

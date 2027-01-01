@@ -104,6 +104,8 @@ inline std::string detailLabel(const ResultRecordSummary &summary) {
     std::string label = "IR";
     if (summary.playOption.has_value() && !summary.playOption->empty()) {
       label += "  " + *summary.playOption;
+      if (summary.playOption2 && !summary.playOption2->empty())
+        label += " / " + *summary.playOption2;
     }
     return label;
   }
@@ -128,7 +130,7 @@ scoreRank(const ResultRecordSummary &summary) {
 
 inline std::string secondaryScoreLabel(const ResultRecordSummary &summary) {
   if (const auto rank = scoreRank(summary); rank.has_value()) {
-    return score_rank::displayLabel(*rank);
+    return *rank;
   }
   return summary.clearRankAvailable ? clearTypeRankToLabel(summary.clearRank)
                                     : "—";

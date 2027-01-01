@@ -502,6 +502,19 @@ ResultRecordSummary makeRemoteResultRecord(std::string_view providerId,
   const std::int64_t displayedTime =
       score.timeAchievedUnixMillis.value_or(score.timeAddedUnixMillis);
   const std::string remoteScoreId = score.remoteScoreId;
+  auto left = score.random;
+  std::optional<std::string> right;
+  if (left && score.game == "bms-14k") {
+    const auto separator = left->find(" / ");
+    if (separator != std::string::npos) {
+      right = left->substr(separator + 3);
+      left->resize(separator);
+    }
+  }
+  // Keep the original provider spelling in the nested score, even when both
+  // sides use Tachi's NONRAN alias for the local NORMAL option.
+  if (left == "NONRAN") left = "NORMAL";
+  if (right == "NONRAN") right = "NORMAL";
   ResultRecordSummary result{
       .identity =
           IrRemoteRecordId{
@@ -526,7 +539,8 @@ ResultRecordSummary makeRemoteResultRecord(std::string_view providerId,
       .clearRank = normalizeClearLamp(score.lampRank),
       .displayedTimeUnixMillis = displayedTime,
       .displayedTime = formatUnixMillis(displayedTime),
-      .playOption = score.random,
+      .playOption = std::move(left),
+      .playOption2 = std::move(right),
       .irState = ir::IrRecordState::Uploaded,
       .autoPlayReplay = std::nullopt,
       .modern = std::nullopt,

@@ -1,5 +1,6 @@
 #include "../src/ReplayRecordFilters.h"
 #include "../src/ResultRecordSummary.h"
+#include "../src/ResultRecordFormatting.h"
 
 #include <iostream>
 
@@ -242,6 +243,16 @@ int main() {
   filters.sort = ReplayRecordSortCriterion::Newest;
   filtered = replay_record_filters::apply(summaries, filters);
   ASSERT_EQ(3, filtered[0].id, "newest sort first id");
+
+  for (const auto [score, maximum] : {std::pair{195, 200}, std::pair{25, 27},
+                                    std::pair{26, 27}, std::pair{27, 27}}) {
+    const auto row = makeResultRecord(
+        71, kClearTypeNormalClearRank, score, maximum, 5, 200);
+    ReplayRecordFilters gradeFilter;
+    gradeFilter.scoreRank = result_record_ui::secondaryScoreLabel(row);
+    ASSERT_EQ(true, replay_record_filters::matches(row, gradeFilter),
+              "the displayed score grade can find its row at every boundary");
+  }
 
   ResultRecordSummary autoPlay = makeResultRecord(
       -1, kClearTypeFailedRank, 0, 2'000, 0, 0, std::nullopt, false, true);
