@@ -76,6 +76,10 @@ struct Jukebox {
 };
 struct Scene {
   struct Context {
+    struct {
+      struct State { Player::Request request; };
+      State runtimeState() const { return {{"", 44100, 64}}; }
+    } applicationAudio;
     Jukebox jukebox;
     struct {
       unsigned revision = 0;
@@ -134,7 +138,10 @@ int main() {
          scene.chartPreviewPlayer_.playing->first == 40 * 44100 && scene.chartPreviewPlayer_.faded);
   assert(scene.chartPreviewPlayer_.playing->gains.bgm == 0.2f &&
          scene.chartPreviewPlayer_.playing->gains.keysound == 0.3f &&
-         scene.chartPreviewPlayer_.request.deviceId == "chosen");
+         scene.chartPreviewPlayer_.request.deviceId.empty() &&
+         scene.chartPreviewPlayer_.request.sampleRate == 44100 &&
+         scene.chartPreviewPlayer_.request.bufferFrames == 64 &&
+         scene.context.settings.audioVideo.audio.outputDeviceId == "chosen");
   assert(scene.playChartPreview("chart.bms", false, cancel, {}));
   assert(scene.chartPreviewPlayer_.playing->first == 0 && !scene.chartPreviewPlayer_.faded);
   assert(!scene.playChartPreview("other.bms", true, cancel, {}));

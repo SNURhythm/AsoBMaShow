@@ -92,7 +92,8 @@ struct Player {
     return !fail;
   }
   void Stop() { state = {}; events->push_back("audio-stop"); }
-  void SetRequest(Request) {}
+  Request request;
+  void SetRequest(Request next) { request = std::move(next); }
   void SetGain(float) {}
   bool monoAudio = false;
   void SetMonoAudio(bool enabled) { monoAudio = enabled; }
@@ -170,6 +171,10 @@ struct Details {
 };
 struct Scene {
   struct Context {
+    struct {
+      struct State { Player::Request request; };
+      State runtimeState() const { return {{"", 44100, 64}}; }
+    } applicationAudio;
     Visuals jukebox;
     Visuals &systemAudio() { return jukebox; }
     struct Settings {
@@ -179,7 +184,7 @@ struct Scene {
         struct Audio {
           bool monoAudio = false;
           float masterVolume = 1, bgmVolume = 1, keysoundVolume = 1;
-          std::string outputDeviceId;
+          std::string outputDeviceId = "missing-usb";
           unsigned requestedSampleRate = 48000, requestedBufferFrames = 128;
         } audio;
       } audioVideo;
@@ -227,6 +232,10 @@ int main() {
       require(modes.previewPlayer_.state.positionFrames == 40 * 44100 && modes.previewPlayer_.fadeIn,
               "default preview selects the highlight with fade-in");
       require(modes.previewPlayer_.monoAudio, "chart preview receives the saved mono preference");
+      require(modes.previewPlayer_.request.deviceId.empty() && modes.previewPlayer_.request.sampleRate == 44100 &&
+                  modes.previewPlayer_.request.bufferFrames == 64 &&
+                  modes.context.settings.audioVideo.audio.outputDeviceId == "missing-usb",
+              "preview follows the current fallback while the USB preference survives");
       modes.context.settings.audioVideo.audio.monoAudio = false;
       modes.context.settings.chartPreviewMode = audio::ChartPreviewMode::Beginning;
       modes.process({.meta = {.BmsPath = "chart.bms"}}, cancelled);

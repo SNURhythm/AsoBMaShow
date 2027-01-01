@@ -2155,9 +2155,7 @@ bool MusicSelectScene::playChartPreview(
               {.bgm = settings.masterVolume * settings.bgmVolume,
                .keysound = settings.masterVolume * settings.keysoundVolume});
           chartPreviewPlayer_.SetMonoAudio(settings.monoAudio);
-          chartPreviewPlayer_.SetRequest({.deviceId = settings.outputDeviceId,
-              .sampleRate = settings.requestedSampleRate,
-              .bufferFrames = settings.requestedBufferFrames});
+          chartPreviewPlayer_.SetRequest(context.applicationAudio.runtimeState().request);
         }
       }
       if (source) {

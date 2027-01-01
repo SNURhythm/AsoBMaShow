@@ -1925,9 +1925,7 @@ void MainMenuScene::initView(ApplicationContext &context) {
             return;
           }
           if (!willStart.load()) {
-            previewPlayer_.SetRequest({.deviceId = audioSettings.outputDeviceId,
-                .sampleRate = audioSettings.requestedSampleRate,
-                .bufferFrames = audioSettings.requestedBufferFrames});
+            previewPlayer_.SetRequest(this->context.applicationAudio.runtimeState().request);
             // Apply master before the source's overlap clipping, matching the
             // gameplay mixer's headroom when several loud keysounds overlap.
             previewPlayer_.SetGain(1.0f);
