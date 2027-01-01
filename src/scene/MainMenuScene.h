@@ -467,6 +467,7 @@ private:
     std::string assistOption = assist_options::kOff;
     bool longNoteModeLocked = false;
     bool assistOptionLocked = false;
+    std::optional<std::pair<double, double>> chartBpm;
     bool scrollSpeedLocked = false;
     bool doublePlayLocked = false;
   };

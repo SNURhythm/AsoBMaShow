@@ -20,6 +20,7 @@
 #include "view/PlayOptionsPanelView.h"
 #include "view/FocusNavigation.h"
 #include "scene/MainMenuPlayOptionsModal.h"
+#include "scene/SelectorPlayOptions.h"
 #include "input/NavigationInput.h"
 #include "music_select/MusicSelectInputProcessor.h"
 #include "view/ScrollView.h"
@@ -945,6 +946,51 @@ void testFocusNavigatesTheRetainedPlayOptionsModal() {
     rendering::window_height = oldHeight;
     rendering::compactMenuCanvasActive = oldCompact;
   }
+}
+
+void testEffectiveCourseAndChartOptions() {
+  PlayOptionsPanelState saved;
+  saved.playOption = "RANDOM";
+  saved.assistOption = "BPM-GUIDE";
+  saved.visibleTimeDurationMilliseconds = 623;
+  auto course = saved;
+  const auto locked = courseConstraintSettingsFromJson(R"(["grade","no_speed","cn"])");
+  selector_play_options::applyCourse(course, locked);
+  require(course.playOption == "NORMAL" && course.doublePlayLocked &&
+              !selector_play_options::allowed("RANDOM", locked) &&
+              course.assistOption == "OFF" && course.assistOptionLocked &&
+              course.longNoteMode == "CN" && course.longNoteModeLocked && course.scrollSpeedLocked &&
+              course.visibleTimeDurationMilliseconds == 623 && saved.playOption == "RANDOM" &&
+              saved.assistOption == "BPM-GUIDE",
+          "course restrictions project locked controls without mutating song selections");
+  const auto mirror = courseConstraintSettingsFromJson(R"(["grade_mirror"])");
+  require(selector_play_options::allowed("MIRROR", mirror) &&
+              !selector_play_options::allowed("RANDOM", mirror),
+          "only permitted mirror-course options can be selected");
+  OverlayPortal portal;
+  PlayOptionsPanelView panel({}, {.width = 620}, &portal);
+  bms_parser::ChartMeta meta;
+  meta.MinBpm = meta.MaxBpm = 150;
+  selector_play_options::applyChart(saved, meta);
+  panel.refresh(saved);
+  auto *heading = dynamic_cast<TextView *>(panel.findViewByName("assist-section-label"));
+  auto *guide = dynamic_cast<Button *>(panel.findViewByName("bpm-guide-checkbox"));
+  require(heading && guide && static_cast<CheckboxButtonContent *>(guide->getContentView())->checked() &&
+              heading->getText() == i18n::tr("play_options.assist_option.label"),
+          "constant-tempo BPM Guide remains checked without an assist warning");
+  const auto warns = [&] {
+    panel.refresh(saved);
+    return heading->getText() == i18n::tr("play_options.assist_option_light_assist_easy.label");
+  };
+  saved.playbackRatePercent = 75;
+  require(warns(), "altered playback still warns on a constant-tempo chart");
+  saved.playbackRatePercent = 100;
+  saved.assistOption = "DRAG+BPM-GUIDE";
+  require(warns(), "drag still warns on a constant-tempo chart");
+  saved.assistOption = "BPM-GUIDE";
+  meta.MaxBpm = 180;
+  selector_play_options::applyChart(saved, meta);
+  require(warns(), "BPM Guide warns on variable tempo");
 }
 
 void testPlayOptionsChoiceCallbacksLocksAndPopupClosure() {
@@ -2230,6 +2276,7 @@ int main() {
   testLaneOrderDraftTracksAuthoritativeSelectionAndProfile();
   testCustomLaneOrderRemainsVisibleInShuffleDropdown();
   testFocusNavigatesTheRetainedPlayOptionsModal();
+  testEffectiveCourseAndChartOptions();
   testPlayOptionsChoiceCallbacksLocksAndPopupClosure();
   testScrollViewUsesPreciseWheelDeltaAndNaturalDirection();
   testScrollViewTargetsWheelEventPosition();

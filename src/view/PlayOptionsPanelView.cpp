@@ -284,6 +284,7 @@ PlayOptionsPanelView::PlayOptionsPanelView(
   addView(longNoteModeChoice);
 
   assistOptionLabel = makeLabel(i18n::message("play_options.assist_option.label"));
+  assistOptionLabel->setName("assist-section-label");
   addSection(PlayOptionsSection::Assist, makeSectionHeader(assistOptionLabel, ui_icons::kLifeRing));
   auto *assists = new View();
   assists->setName("assist-checkboxes");
@@ -508,13 +509,13 @@ void PlayOptionsPanelView::refresh(const PlayOptionsPanelState &newState) {
   refreshCheckbox(dragCheckbox, assist_options::isDragMode(state.assistOption), !state.assistOptionLocked);
   refreshCheckbox(bpmGuideCheckbox, assist_options::isBpmGuide(state.assistOption), !state.assistOptionLocked);
   if (assistOptionLabel != nullptr) {
-    if (state.playbackRatePercent != 100) {
-      assistOptionLabel->setLocalizedText(i18n::message("play_options.assist_option_light_assist_easy.label"));
-    } else if (assist_options::isEnabled(state.assistOption)) {
-      assistOptionLabel->setLocalizedText(i18n::message("play_options.assist_option_light_assist_easy.label"));
-    } else {
-      assistOptionLabel->setLocalizedText(i18n::message("play_options.assist_option.label"));
-    }
+    const bool assisted = state.chartBpm
+        ? clear_policy::assistClearMarkRequired(state.assistOption, state.chartBpm->first,
+              state.chartBpm->second, {state.playbackRatePercent, state.playbackMode}) != AssistClearMark::None
+        : state.playbackRatePercent != 100 || assist_options::isEnabled(state.assistOption);
+    assistOptionLabel->setLocalizedText(i18n::message(assisted
+        ? "play_options.assist_option_light_assist_easy.label"
+        : "play_options.assist_option.label"));
   }
   if (playbackRateText != nullptr) {
     playbackRateText->setText(std::to_string(state.playbackRatePercent) + "%");

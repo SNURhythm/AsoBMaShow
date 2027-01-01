@@ -5,6 +5,7 @@
 #include "../i18n/Localization.h"
 #include "MainMenuScene.h"
 #include "SelectorChartSession.h"
+#include "SelectorPlayOptions.h"
 #include "../downloads/DownloadService.h"
 #include "play/QuickRetrySummary.h"
 #include "../view/PlayStartButton.h"
@@ -313,11 +314,6 @@ void normalizeDifficultyFilterRange(
     ChartRecordFilters &filters,
     const std::vector<DifficultyLevelInfo> &levels) {
   chart_record_filters::normalizeDifficultyRange(filters, levels);
-}
-
-std::string longNoteModeOptionFromCourseConstraint(CourseLongNoteMode mode) {
-  return long_note_mode::idFromValue(courseLongNoteModeToChartMetaValue(mode),
-                                     AppSettings::kDefaultLnMode);
 }
 
 std::string clearMarkFolderKey(const std::string &parentKey, int clearRank) {
@@ -4841,33 +4837,10 @@ MainMenuScene::currentEffectivePlayOptionSelection() const {
   if (selectedCourseStart) {
     const CourseConstraintSettings constraintSettings =
         courseConstraintSettingsFromJson(activeFolder.courseConstraintJson);
-    if (coursePlayOptionLocksSelection(constraintSettings)) {
-      selection.doublePlayLocked = true;
-      selection.playOption = coursePlayOptionForConstraints(
-          profileSelections.playOption, constraintSettings);
-    }
-    if (constraintSettings.rules.longNoteMode !=
-        CourseLongNoteMode::Unspecified) {
-      selection.longNoteMode = longNoteModeOptionFromCourseConstraint(
-          constraintSettings.rules.longNoteMode);
-      selection.longNoteModeLocked = true;
-    }
-    selection.assistOption = assist_options::kOff;
-    selection.assistOptionLocked = true;
-    selection.scrollSpeedLocked = constraintSettings.rules.noSpeed;
-    return selection;
+    selector_play_options::applyCourse(selection, constraintSettings);
+  } else if (record.has_value()) {
+    selector_play_options::applyChart(selection, record->meta);
   }
-
-  if (record.has_value()) {
-    const int chartLnMode =
-        normalizeChartLongNoteModeValue(record->meta.LnMode);
-    if (chartLnMode > 0) {
-      selection.longNoteMode =
-          long_note_mode::idFromValue(chartLnMode, AppSettings::kDefaultLnMode);
-      selection.longNoteModeLocked = true;
-    }
-  }
-
   return selection;
 }
 
@@ -4884,28 +4857,15 @@ bool MainMenuScene::currentPlayOptionSelectionAllowed(
 
   const CourseConstraintSettings constraintSettings =
       courseConstraintSettingsFromJson(activeFolder.courseConstraintJson);
-  return coursePlayOptionAllowedByConstraints(option, constraintSettings);
+  return selector_play_options::allowed(option, constraintSettings);
 }
 
-bool MainMenuScene::currentLongNoteModeSelectionAllowed(
-    const std::string &mode) const {
-  const EffectivePlayOptionSelection selection =
-      currentEffectivePlayOptionSelection();
-  if (!selection.longNoteModeLocked) {
-    return true;
-  }
-  return long_note_mode::parseId(mode, AppSettings::kDefaultLnMode) ==
-         selection.longNoteMode;
+bool MainMenuScene::currentLongNoteModeSelectionAllowed(const std::string &) const {
+  return !currentEffectivePlayOptionSelection().longNoteModeLocked;
 }
 
-bool MainMenuScene::currentAssistOptionSelectionAllowed(
-    const std::string &option) const {
-  const EffectivePlayOptionSelection selection =
-      currentEffectivePlayOptionSelection();
-  if (!selection.assistOptionLocked) {
-    return true;
-  }
-  return assist_options::normalize(option) == selection.assistOption;
+bool MainMenuScene::currentAssistOptionSelectionAllowed(const std::string &) const {
+  return !currentEffectivePlayOptionSelection().assistOptionLocked;
 }
 
 void MainMenuScene::setGameplayRulesetSelection(GameplayRuleset ruleset) {
@@ -4956,6 +4916,8 @@ void MainMenuScene::setPlayOptionSelection(const std::string &option) {
   if (!currentPlayOptionSelectionAllowed(option)) {
     return;
   }
+  const auto effective = currentEffectivePlayOptionSelection();
+  if (effective.doublePlayLocked && effective.playOption == play_options::normalizePlayOption(option)) return;
   profileSelections.playOption = play_options::normalizePlayOption(option);
   profileSelections.applyTo(context.settings);
   context.settings.sanitize();
@@ -5090,6 +5052,7 @@ void MainMenuScene::refreshPlayOptionsPanel() {
        .longNoteModeLocked = effective.longNoteModeLocked,
        .assistOption = effective.assistOption,
        .assistOptionLocked = effective.assistOptionLocked,
+       .chartBpm = effective.chartBpm,
        .playbackRatePercent = playbackRate,
        .playbackMode = playbackLocked ? course_rules::kRequiredPlaybackRate.mode : context.settings.selectedPlaybackMode,
        .playbackLocked = playbackLocked,
@@ -7706,6 +7669,7 @@ void MainMenuScene::buildPlayOptionsModal() {
          setPlaybackModeSelection(mode);
        },
        .onVisibleTimeChanged = [this](int milliseconds) {
+         if (currentEffectivePlayOptionSelection().scrollSpeedLocked) return;
          context.settings.visibleTimeDurationMilliseconds = milliseconds;
          if (!context.saveSettings()) SDL_Log("Failed to save visible time");
          refreshPlayOptionsPanel();

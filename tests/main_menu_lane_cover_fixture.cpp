@@ -112,6 +112,10 @@ int main() {
   assert(scene.playOptionsModal->panel()->state.laneCovers == edited);
   scene.playOptionsModal->callbacks.onVisibleTimeChanged(625);
   assert(scene.context.saves == 2 && scene.context.persisted.visibleTimeDurationMilliseconds == 625);
+  scene.profileSelections.scrollSpeedLocked = true;
+  scene.playOptionsModal->callbacks.onVisibleTimeChanged(400);
+  assert(scene.context.saves == 2 && scene.context.settings.visibleTimeDurationMilliseconds == 625);
+  scene.profileSelections.scrollSpeedLocked = false;
   assert(scene.context.persisted.selectedPlaybackMode == audio::PlaybackMode::TimeStretch);
   assert(scene.context.persisted.selectedPlaybackRatePercent == 85);
   scene.context.settings.bgaEnabled = false;

@@ -8,6 +8,7 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 #include <string>
 
 class Button;
@@ -36,6 +37,7 @@ struct PlayOptionsPanelState {
   bool longNoteModeLocked = false;
   std::string assistOption = "OFF";
   bool assistOptionLocked = false;
+  std::optional<std::pair<double, double>> chartBpm;
   int playbackRatePercent = 100;
   audio::PlaybackMode playbackMode = audio::PlaybackMode::PitchShift;
   bool playbackLocked = false;
