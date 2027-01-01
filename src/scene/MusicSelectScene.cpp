@@ -39,6 +39,7 @@
 #include "../ArchiveFile.h"
 #include "../AssistOptionUtils.h"
 #include "../CoursePlaySession.h"
+#include "SelectorPlayOptions.h"
 #include "../LongNoteModeUtils.h"
 #include "../PlayOptionUtils.h"
 #include "../audio/Jukebox.h"
@@ -98,6 +99,15 @@
 #include <utility>
 
 namespace {
+std::optional<CourseConstraintSettings> selectedCourseOptions(
+    const MusicSelectBarManagerReadView &snapshot) {
+  if (snapshot.selectedIndex >= snapshot.rowCount()) return std::nullopt;
+  const auto &bar = snapshot.rowAt(snapshot.selectedIndex);
+  if (bar.kind != skin::MusicSelectBarKind::Grade &&
+      bar.kind != skin::MusicSelectBarKind::RandomCourse) return std::nullopt;
+  return courseConstraintSettingsFromJson(bar.courseConstraintJson);
+}
+
 constexpr const char *kFontPath = app_theme::font;
 constexpr const char *kSkinSoundAssetRoot = "assets";
 // Coalesce quick wheel movement without adding seconds to every uncached song.
@@ -3282,6 +3292,9 @@ void MusicSelectScene::applyInputAction(
     openSettings();
     break;
   default:
+    if ((action.kind == MusicSelectInputActionKind::ToggleBpmGuide ||
+         action.kind == MusicSelectInputActionKind::ToggleMarkProcessedNote) &&
+        selectedCourseOptions(bars_.readView())) break;
     saveSettings = MusicSelectEventController::toggle(context.settings, action.kind);
     break;
   }
@@ -3299,6 +3312,7 @@ void MusicSelectScene::executeEvent(
       snapshot.selectedIndex < snapshot.rowCount()
           ? &snapshot.rowAt(snapshot.selectedIndex)
           : nullptr;
+  const auto course = selectedCourseOptions(snapshot);
   MusicSelectEventContext eventContext{
       .settings = context.settings,
       .source = source,
@@ -3311,6 +3325,7 @@ void MusicSelectScene::executeEvent(
           !selected->chart->meta.BmsPath.empty(),
       .rivalCount = 0,
       .currentRivalIndex = currentRivalIndex_,
+      .course = course ? &*course : nullptr,
   };
   const int argument1 = action.arguments.empty() ? 0 : action.arguments[0];
   const int argument2 =
@@ -4507,13 +4522,13 @@ PlayOptionsPanelState MusicSelectScene::playOptionsState() const {
   const auto snapshot = bars_.readView();
   if (snapshot.selectedIndex >= snapshot.rowCount()) return state;
   const auto &selected = snapshot.rowAt(snapshot.selectedIndex);
-  if (!selected.chart) return state;
-  const int chartLnMode = normalizeChartLongNoteModeValue(
-      selected.chart->meta.LnMode);
-  if (chartLnMode > 0) {
-    state.longNoteMode = long_note_mode::idFromValue(
-        chartLnMode, AppSettings::kDefaultLnMode);
-    state.longNoteModeLocked = true;
+  if (const auto course = selectedCourseOptions(snapshot)) {
+    selector_play_options::applyCourse(state, *course);
+    state.playbackLocked = true;
+    state.playbackRatePercent = course_rules::kRequiredPlaybackRate.percent;
+    state.playbackMode = course_rules::kRequiredPlaybackRate.mode;
+  } else if (selected.chart) {
+    selector_play_options::applyChart(state, selected.chart->meta);
   }
   return state;
 }
@@ -4567,28 +4582,33 @@ void MusicSelectScene::openPlayOptions() {
            });
          },
          .onPlayOptionSelected = [this](const std::string &option) {
+           if (const auto course = selectedCourseOptions(bars_.readView())) {
+             if (!selector_play_options::allowed(option, *course) ||
+                 playOptionsState().playOption == play_options::normalizePlayOption(option)) return;
+           }
            updatePlayOptions([&option](auto &selections) {
              selections.playOption = play_options::normalizePlayOption(option);
            });
          },
+         .isPlayOptionAllowed = [this](const std::string &option) {
+           const auto course = selectedCourseOptions(bars_.readView());
+           return !course || selector_play_options::allowed(option, *course);
+         },
          .onLongNoteModeSelected = [this](const std::string &mode) {
-           const auto state = playOptionsState();
-           if (state.longNoteModeLocked &&
-               long_note_mode::parseId(mode, AppSettings::kDefaultLnMode) !=
-                   state.longNoteMode) {
-             return;
-           }
+           if (playOptionsState().longNoteModeLocked) return;
            updatePlayOptions([&mode](auto &selections) {
              selections.longNoteMode = long_note_mode::parseId(
                  mode, AppSettings::kDefaultLnMode);
            });
          },
          .onAssistOptionSelected = [this](const std::string &option) {
+           if (playOptionsState().assistOptionLocked) return;
            updatePlayOptions([&option](auto &selections) {
              selections.assistOption = assist_options::normalize(option);
            });
          },
          .onPlaybackRateSelected = [this](int percent) {
+           if (selectedCourseOptions(bars_.readView())) return;
            context.settings.selectedPlaybackRatePercent = percent;
            context.settings.sanitize();
            if (!context.saveSettings()) {
@@ -4597,6 +4617,7 @@ void MusicSelectScene::openPlayOptions() {
            refreshPlayOptionsModal();
          },
          .onPlaybackModeSelected = [this](audio::PlaybackMode mode) {
+           if (selectedCourseOptions(bars_.readView())) return;
            context.settings.selectedPlaybackMode = mode;
            context.settings.sanitize();
            if (!context.saveSettings()) {
@@ -4605,6 +4626,8 @@ void MusicSelectScene::openPlayOptions() {
            refreshPlayOptionsModal();
          },
          .onVisibleTimeChanged = [this](int milliseconds) {
+           if (const auto course = selectedCourseOptions(bars_.readView());
+               course && course->rules.noSpeed) return;
            context.settings.visibleTimeDurationMilliseconds = milliseconds;
            if (!context.saveSettings()) SDL_Log("Failed to save music-select visible time");
            refreshPlayOptionsModal();

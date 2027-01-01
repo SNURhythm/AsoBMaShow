@@ -7,6 +7,7 @@
 #include <vector>
 
 enum class MusicSelectInputActionKind;
+struct CourseConstraintSettings;
 
 enum class MusicSelectEventSource { Skin, Shortcut };
 
@@ -43,6 +44,7 @@ struct MusicSelectEventContext {
   bool selectedSongHasPath = false;
   int rivalCount = 0;
   int currentRivalIndex = -1;
+  const CourseConstraintSettings *course = nullptr;
 };
 
 struct MusicSelectEventOutcome {

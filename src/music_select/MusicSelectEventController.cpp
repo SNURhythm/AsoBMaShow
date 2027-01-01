@@ -4,6 +4,7 @@
 #include "../AssistOptionUtils.h"
 #include "../replay/ReplayOption.h"
 #include "../settings/BackgroundSelection.h"
+#include "../scene/SelectorPlayOptions.h"
 
 #include <algorithm>
 #include <array>
@@ -173,6 +174,11 @@ MusicSelectEventOutcome MusicSelectEventController::execute(
   MusicSelectEventOutcome outcome;
   if (!eventName.empty()) eventId = eventIdForName(eventName);
   auto &settings = context.settings;
+  if (const auto *course = context.course) {
+    if (course->rules.noSpeed && (eventId == 55 || eventId == 57 || eventId == 59)) return outcome;
+    if (course->rules.longNoteMode != CourseLongNoteMode::Unspecified && eventId == 308) return outcome;
+    if (coursePlayOptionLocksSelection(*course) && (eventId == 43 || eventId == 54)) return outcome;
+  }
 
   switch (eventId) {
   case 10:
@@ -231,17 +237,27 @@ MusicSelectEventOutcome MusicSelectEventController::execute(
     break;
   }
   case 42: {
-    const auto index = sourceNextIndex(replay::kBeatorajaReplayOptions,
-                                       settings.selectedPlayOption, argument1);
-    settings.selectedPlayOption =
-        std::string(replay::kBeatorajaReplayOptions[index]);
-    changedWithSound(outcome);
+    const auto initial = context.course
+        ? coursePlayOptionsForConstraints(settings.selectedPlayOption, "NORMAL", false, *context.course).player1
+        : settings.selectedPlayOption;
+    std::string candidate = initial;
+    for (std::size_t i = 0; i < replay::kBeatorajaReplayOptions.size(); ++i) {
+      const auto index = sourceNextIndex(replay::kBeatorajaReplayOptions, candidate, argument1);
+      candidate = replay::kBeatorajaReplayOptions[index];
+      if (candidate == initial) break;
+      if (context.course && !selector_play_options::allowed(candidate, *context.course)) continue;
+      settings.selectedPlayOption = candidate;
+      changedWithSound(outcome);
+      break;
+    }
     break;
   }
   case 43:
     settings.independentPlayer2Option = true;
     settings.skinPlayer2RandomOption =
-        cycleInteger(settings.skinPlayer2RandomOption, 10, argument1);
+        cycleInteger(settings.skinPlayer2RandomOption,
+                     context.course && context.course->gradeConstraint == "grade_random" ? 6 : 10,
+                     argument1);
     changedWithSound(outcome);
     break;
   case 54:

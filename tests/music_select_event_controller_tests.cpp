@@ -1,4 +1,5 @@
 #include "music_select/MusicSelectEventController.h"
+#include "CourseConstraintUtils.h"
 #include "settings/BackgroundSelection.h"
 #include "music_select/MusicSelectInputProcessor.h"
 
@@ -30,6 +31,41 @@ MusicSelectEventOutcome run(MusicSelectEventContext &context, int id,
                             int argument1 = 0, int argument2 = 0) {
   return MusicSelectEventController::execute(context, id, {}, argument1,
                                              argument2);
+}
+
+void testCourseOptionsKeepSongDefaults() {
+  AppSettings settings;
+  settings.selectedPlayOption = "RANDOM";
+  settings.selectedLnMode = "HCN";
+  settings.selectedAssistOption = "BPM-GUIDE";
+  settings.visibleTimeDurationMilliseconds = 617;
+  settings.selectedPlaybackRatePercent = 75;
+  settings.selectedPlaybackMode = audio::PlaybackMode::TimeStretch;
+  const auto saved = settings;
+  const auto constraints = courseConstraintSettingsFromJson(R"(["grade","no_speed","cn"])");
+  MusicSelectEventContext context{.settings = settings, .hasSelectedPlayConfig = true,
+                                  .course = &constraints};
+  for (int id : {42, 43, 54, 55, 57, 59, 308}) {
+    const auto result = run(context, id);
+    require(!result.settingsChanged && result.effects.empty() && settings == saved,
+            "locked skin events leave ordinary song settings untouched");
+  }
+  require(!MusicSelectEventController::execute(context, -1, "duration1p", 1, 10).settingsChanged &&
+              settings == saved, "named skin events respect the same locks");
+  const auto mirror = courseConstraintSettingsFromJson(R"(["grade_mirror"])");
+  context.course = &mirror;
+  require(run(context, 42).settingsChanged && settings.selectedPlayOption == "MIRROR",
+          "course cycling starts from the effective allowed choice");
+  const auto random = courseConstraintSettingsFromJson(R"(["grade_random"])");
+  context.course = &random;
+  settings.selectedPlayOption = "SPIRAL";
+  settings.skinPlayer2RandomOption = 5;
+  require(run(context, 42).settingsChanged && settings.selectedPlayOption == "NORMAL" &&
+              run(context, 43).settingsChanged && settings.skinPlayer2RandomOption == 0,
+          "restricted random cycling skips options the course cannot apply");
+  context.course = nullptr;
+  require(run(context, 59).settingsChanged && settings.visibleTimeDurationMilliseconds == 618,
+          "returning to a song restores ordinary editing at its original duration");
 }
 
 void testSelectorAssistChords() {
@@ -393,6 +429,7 @@ void testRivalAndNameResolution() {
 
 int main(int argc, char **argv) {
   testSelectorAssistChords();
+  testCourseOptionsKeepSongDefaults();
   testShortcutCyclesUsePlayableModes();
   testFilterAndSortEventsUseLiteralSourceOrders();
   testLaunchAndExternalEventsEmitSourceActions();
