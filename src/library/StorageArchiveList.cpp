@@ -36,6 +36,26 @@ bool IncludeStorageArchiveDescendants(const std::vector<music_playlist::MusicTra
   }
   return previous != selection.Count();
 }
+void StorageArchiveSelectionCounts::SetVisible(const std::vector<music_playlist::MusicTrack> &visible) {
+  visible_.clear();
+  for (const auto &row : visible) visible_.insert(row.groupId);
+}
+void StorageArchiveSelectionCounts::Update(const StorageGroupArchives &archives, const StorageGroupSelection &selection) {
+  counts_.clear(); hidden_ = 0;
+  for (const auto &id : selection.SelectedIds()) {
+    const bool visible = visible_.contains(id);
+    if (!visible) ++hidden_;
+    if (const auto found = archives.find(id); found != archives.end()) {
+      auto &counts = counts_[found->second];
+      ++counts.selected;
+      if (visible) ++counts.matching;
+    }
+  }
+}
+StorageArchiveSelectionCounts::Counts StorageArchiveSelectionCounts::ForArchive(const std::filesystem::path &path) const {
+  const auto found = counts_.find(path);
+  return found == counts_.end() ? Counts{} : found->second;
+}
 unsigned StorageArchiveRow::IndentLevel() const {
   return archiveHeader ? 0 : (!archivePath.empty() ? 1 : 0) + (track.expandedChart && !songLeader ? 1 : 0);
 }

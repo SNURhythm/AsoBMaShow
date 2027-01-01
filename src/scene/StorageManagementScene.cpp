@@ -187,14 +187,14 @@ void StorageManagementScene::BuildView() {
     if (shownTask_.running) return;
     for (const auto &row : model_.Rows())
       if (!selection_.Contains(row.groupId)) selection_.Toggle(row);
-    InvalidatePreflight(); RefreshRows();
+    InvalidatePreflight(); RefreshSelection();
   }, nullptr, 22, ActionCategory::Primary));
   actions->addView(button("storage.ui.clear", [this] {
     if (shownTask_.running) return;
-    selection_.Clear(); InvalidatePreflight(); RefreshRows();
+    selection_.Clear(); InvalidatePreflight(); RefreshSelection();
   }));
   actions->addView(button("storage.ui.sort_title", [this] {
-    sortBySize_ = !sortBySize_; RefreshRows();
+    sortBySize_ = !sortBySize_; RefreshRows(true);
   }, &sortText_));
   actions->addView(button("storage.ui.refresh", [this] {
     if (!shownTask_.running) ReloadGroups(true);
@@ -220,13 +220,14 @@ void StorageManagementScene::BuildView() {
       row->disclosure->setText(item.expanded ? "▾" : "▸");
       row->title->setText(i18n::format("storage.ui.archive_group", {
           {"name", fspath_to_utf8(item.archivePath.filename())}}));
+      const auto counts = selectionCounts_.ForArchive(item.archivePath);
       auto detail = i18n::format("storage.ui.archive_selection", {
-          {"selected", std::to_string(item.selectedCount)}, {"total", std::to_string(item.songCount)},
+          {"selected", std::to_string(counts.selected)}, {"total", std::to_string(item.songCount)},
           {"matching", std::to_string(item.visibleCount)}}) + " · " + fspath_to_utf8(item.archivePath.parent_path());
       const auto size = archiveSizes_.find(item.archivePath);
       if (size != archiveSizes_.end() && size->second) detail = bytes(*size->second) + " · " + detail;
       row->detail->setText(detail);
-      const bool allMatching = item.visibleSelectedCount == item.visibleCount;
+      const bool allMatching = counts.matching == item.visibleCount;
       row->selectText->setLocalizedText(i18n::message(allMatching
           ? "storage.ui.archive_clear_matching" : "storage.ui.archive_select_matching"));
       action_button::applyStyle(row->select, row->selectText,
@@ -234,7 +235,7 @@ void StorageManagementScene::BuildView() {
       row->select->setOnClickListener([this, archive = item.archivePath] {
         if (shownTask_.running) return;
         ToggleStorageArchiveSelection(archive, model_.Rows(), groupArchives_, selection_);
-        InvalidatePreflight(); RefreshRows();
+        InvalidatePreflight(); RefreshSelection();
       });
       return;
     }
@@ -355,7 +356,6 @@ void StorageManagementScene::ReloadGroups(bool invalidateAll) {
   pendingMeasurements_.insert(changed.begin(), changed.end());
   selection_.SetGroups(groups_);
   model_ = GroupedChartListModel{};
-  model_.SetGroups(groups_);
   model_.SetQuery(search_->getText());
   std::vector<bms_parser::ChartMeta> expandedGroups;
   std::vector<std::string> expandedIds;
@@ -368,7 +368,7 @@ void StorageManagementScene::ReloadGroups(bool invalidateAll) {
     for (auto &child : children) { child.groupId = expandedIds[i]; child.expandedChart = true; child.groupRepresentative = false; }
     model_.SetChildren(expandedIds[i], std::move(children)); model_.SetExpanded(expandedIds[i], true);
   }
-  RefreshRows();
+  RefreshRows(true);
   MeasureGroups(pendingMeasurements_);
 }
 void StorageManagementScene::RefreshArchiveSizes() {
@@ -411,7 +411,7 @@ void StorageManagementScene::ApplyReport(const StorageReport &report) {
     pendingMeasurements_.insert(changed.begin(), changed.end());
     if (!report.changedRoots.empty()) RefreshArchiveSizes();
   }
-  RefreshRows();
+  if (sortBySize_) RefreshRows(true); else RefreshBindings();
   if (!report.recoveryRequired) MeasureGroups(pendingMeasurements_);
 }
 void StorageManagementScene::ResumeMeasurements() {
@@ -424,7 +424,7 @@ void StorageManagementScene::InvalidatePreflight() {
 }
 void StorageManagementScene::ToggleGroup(const Track &track) {
   if (shownTask_.running) return;
-  selection_.Toggle(track); InvalidatePreflight(); RefreshRows();
+  selection_.Toggle(track); InvalidatePreflight(); RefreshSelection();
 }
 void StorageManagementScene::ToggleExpanded(const Track &track) {
   if (expanded_.erase(track.groupId)) model_.SetExpanded(track.groupId, false);
@@ -453,17 +453,29 @@ std::string StorageManagementScene::MeasurementText(const Track &track) const {
       " · " + i18n::tr("storage.ui.video") + " " + bytes(value.videoBytes) +
       " · " + i18n::tr("storage.ui.images") + " " + bytes(value.imageBytes);
 }
-void StorageManagementScene::RefreshRows() {
-  std::stable_sort(groups_.begin(), groups_.end(), [this](const Track &a, const Track &b) {
-    if (sortBySize_) {
-      const auto x = measurements_.find(a.groupId), y = measurements_.find(b.groupId);
-      const auto ax = x == measurements_.end() ? std::optional<std::uint64_t>{} : x->second.totalBytes;
-      const auto by = y == measurements_.end() ? std::optional<std::uint64_t>{} : y->second.totalBytes;
-      if (ax != by) return ax > by;
-    }
-    return trackTitle(a) < trackTitle(b);
-  });
-  model_.SetGroups(groups_);
+void StorageManagementScene::RefreshBindings() {
+  list_->rebindVisibleItems();
+  RefreshState();
+}
+void StorageManagementScene::RefreshSelection() {
+  selectionCounts_.Update(groupArchives_, selection_);
+  RefreshBindings();
+}
+void StorageManagementScene::RefreshRows(bool reorder) {
+  if (reorder) {
+    std::stable_sort(groups_.begin(), groups_.end(), [this](const Track &a, const Track &b) {
+      if (sortBySize_) {
+        const auto x = measurements_.find(a.groupId), y = measurements_.find(b.groupId);
+        const auto ax = x == measurements_.end() ? std::optional<std::uint64_t>{} : x->second.totalBytes;
+        const auto by = y == measurements_.end() ? std::optional<std::uint64_t>{} : y->second.totalBytes;
+        if (ax != by) return ax > by;
+      }
+      return trackTitle(a) < trackTitle(b);
+    });
+    model_.SetGroups(groups_);
+  }
+  selectionCounts_.SetVisible(model_.Rows());
+  selectionCounts_.Update(groupArchives_, selection_);
   const float scroll = list_->scrollOffset;
   StorageArchiveSizeLookup sizeOrder;
   if (sortBySize_) sizeOrder = [this](const std::filesystem::path &archive, const std::string &id) {
@@ -477,13 +489,12 @@ void StorageManagementScene::RefreshRows() {
   list_->setItems(MakeStorageArchiveRows(model_.Rows(), groupArchives_, selection_, expandedArchives_, sizeOrder));
   list_->scrollOffset = std::clamp(scroll, 0.0f, std::max(0.0f,
       static_cast<float>(list_->size() * list_->itemHeight - list_->getContentHeight())));
-  list_->rebindVisibleItems();
-  RefreshState();
+  RefreshBindings();
 }
 void StorageManagementScene::ReviewOrApply() {
   if (shownTask_.running || (measuring_ && measuringSelection_) || selection_.Count() == 0 || IsNoOp(policy_)) return;
   if (!preflight_) {
-    if (IncludeStorageArchiveDescendants(groups_, groupArchives_, selection_)) RefreshRows();
+    if (IncludeStorageArchiveDescendants(groups_, groupArchives_, selection_)) RefreshSelection();
     Measure(true); return;
   }
   if (!preflight_->complete || preflight_->eligibleCount == 0 || !context.storageTask) return;
@@ -500,7 +511,7 @@ void StorageManagementScene::RefreshState() {
   shownTask_ = context.storageTask ? context.storageTask->Snapshot() : StorageTaskSnapshot{};
   selectionText_->setText(i18n::format("storage.ui.selected", {
       {"count", std::to_string(selection_.Count())},
-      {"hidden", std::to_string(selection_.HiddenCount(model_.Rows()))}}));
+      {"hidden", std::to_string(selectionCounts_.Hidden())}}));
   archiveHint_->setDisplay(groupArchives_.empty() ? YGDisplayNone : YGDisplayFlex);
   archiveHint_->setVisible(!groupArchives_.empty());
   sortText_->setLocalizedText(i18n::message(sortBySize_ ? "storage.ui.sort_size" : "storage.ui.sort_title"));
@@ -617,11 +628,13 @@ void StorageManagementScene::update(float) {
   }
   if (!task.running && libraryRevision_ != context.chartRepository.GetLibraryRevision()) ReloadGroups();
   measurementRevision_ = context.storageMeasurementRevision;
-  bool rowsChanged = false;
+  bool rowsChanged = false, sizeOrderChanged = false;
   const auto publish = [&](std::vector<GroupStorageMeasurement> rows) {
     for (auto &group : rows) {
       pendingMeasurements_.erase(group.groupId);
-      measurements_[group.groupId] = std::move(group); rowsChanged = true;
+      auto &measurement = measurements_[group.groupId];
+      sizeOrderChanged |= sortBySize_ && measurement.totalBytes != group.totalBytes;
+      measurement = std::move(group); rowsChanged = true;
     }
   };
   publish(inventoryTask_.TakeMeasurements());
@@ -636,7 +649,8 @@ void StorageManagementScene::update(float) {
     }
     rowsChanged = true;
   }
-  if (rowsChanged) RefreshRows();
+  if (sizeOrderChanged) RefreshRows(true);
+  else if (rowsChanged) RefreshBindings();
   if (task.running != shownTask_.running || task.cancelling != shownTask_.cancelling ||
       task.lastReport != shownTask_.lastReport || task.progress.phase != shownTask_.progress.phase ||
       task.progress.filesDone != shownTask_.progress.filesDone || task.progress.filesTotal != shownTask_.progress.filesTotal ||
@@ -649,7 +663,7 @@ void StorageManagementScene::update(float) {
     RefreshState();
   if (width_ != rendering::window_width || height_ != rendering::window_height) Layout();
 }
-void StorageManagementScene::onLanguageChanged() { Scene::onLanguageChanged(); RefreshRows(); }
+void StorageManagementScene::onLanguageChanged() { Scene::onLanguageChanged(); RefreshBindings(); }
 void StorageManagementScene::onApplicationBackgroundChanged(bool background) {
   if (background) { inventoryTask_.Cancel(); measuring_ = false; InvalidatePreflight(); }
   else if (!shownTask_.running) {

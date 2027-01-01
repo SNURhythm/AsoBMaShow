@@ -37,7 +37,9 @@ private:
   void RefreshArchiveSizes();
   void MeasureGroups(const std::set<std::string> &);
   void ApplyReport(const storage_management::StorageReport &);
-  void RefreshRows();
+  void RefreshRows(bool reorder = false);
+  void RefreshSelection();
+  void RefreshBindings();
   void RefreshState();
   void InvalidatePreflight();
   void ResumeMeasurements();
@@ -53,6 +55,7 @@ private:
   std::string profileId_;
   GroupedChartListModel model_;
   StorageGroupSelection selection_;
+  StorageArchiveSelectionCounts selectionCounts_;
   StorageGroupArchives groupArchives_;
   std::map<std::filesystem::path, std::optional<std::uint64_t>> archiveSizes_;
   std::vector<Track> groups_;

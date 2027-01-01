@@ -31,6 +31,7 @@ public:
   void Clear() { selected_.clear(); }
   bool Contains(const std::string &groupId) const { return selected_.contains(groupId); }
   std::size_t Count() const { return selected_.size(); }
+  const std::set<std::string> &SelectedIds() const { return selected_; }
   std::size_t HiddenCount(const std::vector<Track> &rows) const;
   std::vector<Track> SelectedGroups() const;
 private:

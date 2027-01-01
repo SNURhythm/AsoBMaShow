@@ -59,6 +59,31 @@ int main() {
     assert(!IncludeStorageArchiveDescendants({root, nested}, archives, selection) && selection.Count() == 1);
   }
 
+  {
+    std::vector<MusicTrack> groups;
+    StorageGroupArchives archives;
+    for (int i = 0; i < 10000; ++i) {
+      auto id = std::to_string(i);
+      groups.push_back(group(id, "Song"));
+      archives[id] = "music.zip";
+    }
+    StorageGroupSelection selection;
+    selection.SetGroups(groups);
+    StorageArchiveSelectionCounts counts;
+    counts.SetVisible(groups);
+    const auto folded = MakeStorageArchiveRows(groups, archives, selection);
+    assert(folded.size() == 1);
+    selection.Toggle(groups.front());
+    counts.Update(archives, selection);
+    assert(counts.ForArchive(folded.front().archivePath).selected == 1);
+    assert(counts.ForArchive("music.zip").matching == 1 && !counts.Hidden());
+    const auto expanded = MakeStorageArchiveRows(groups, archives, selection, {"music.zip"});
+    assert(expanded.size() == 10001 && expanded.front().selectedCount == 1 &&
+        selection.Contains(expanded[1].track.groupId));
+    counts.SetVisible({groups.back(), groups.back()});
+    counts.Update(archives, selection);
+    assert(counts.Hidden() == 1 && counts.ForArchive("music.zip").matching == 0);
+  }
   auto a = group("folder-a", "Alpha");
   auto b = group("folder-b", "Beta");
   auto child = a;
