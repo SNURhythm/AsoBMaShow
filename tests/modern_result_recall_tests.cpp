@@ -197,6 +197,39 @@ std::unique_ptr<bms_parser::Chart> parsedUndefinedLongNoteChartFor(
   return chart;
 }
 
+void testHistoricalCountDriftIsDisplayOnly() {
+  auto saved = chartResult();
+  saved.score.provenance = provenanceFor(saved.score, {2, 1, 3});
+  saved.score.provenance.ruleset.version = 4;
+  saved.resultFingerprint = result_persistence::modernResultFingerprint(saved);
+  std::atomic_bool cancelled{false};
+  const auto recall = [&](bool wrongHash, bool wrongBranch, bool wrongKeys) {
+    return result_recall::BuildChartResult(
+        saved, cancelled, [&](const std::filesystem::path &, std::atomic_bool &) {
+          auto chart = parsedUndefinedLongNoteChartFor(
+              saved.score, {2, 1, wrongBranch ? 1 : 3}, 7);
+          chart->Measures.front()->TimeLines.front()->SetNote(5, new bms_parser::Note(6));
+          if (wrongHash) chart->Meta.SHA256 = repeated('f', 64);
+          if (wrongKeys) chart->Meta.KeyMode = 5;
+          return chart;
+        });
+  };
+  auto old = recall(false, false, false);
+  expect(old.value && old.value->chart->Meta.TotalNotes == 6 &&
+             old.value->state.gaugeRules().totalNotes == 5 &&
+             old.value->state.getScore() == saved.score.score &&
+             old.value->result.score.maxScore == 10 &&
+             old.value->result.resultFingerprint == saved.resultFingerprint,
+         "old results keep their maximum without changing the playable chart");
+  expect(!recall(true, false, false).value && !recall(false, true, false).value &&
+             !recall(false, false, true).value,
+         "historical display cannot conceal changed chart, RANDOM branch or key mode");
+  saved.score.provenance.ruleset = RulesetDescriptor::Current();
+  saved.resultFingerprint = result_persistence::modernResultFingerprint(saved);
+  expect(!recall(false, false, false).value,
+         "current results still require the parsed denominator to match");
+}
+
 void testChartRecallReappliesSavedRandomAndLongNoteSetup() {
   auto saved = chartResult();
   saved.score.provenance = provenanceFor(saved.score, {2, 1, 3});
@@ -649,6 +682,7 @@ void testMovedCourseRecallUsesCurrentOrderedLocations() {
 int main() {
   testCourseRecallPreservesStageAchievements();
   testChartRecallUsesOnlySavedFacts();
+  testHistoricalCountDriftIsDisplayOnly();
   testChartRecallReappliesSavedRandomAndLongNoteSetup();
   testChartRecallFailsClosedBeforePublishing();
   testMovedChartRecallUsesCurrentLocationAndSavedIdentity();

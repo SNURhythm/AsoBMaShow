@@ -8922,16 +8922,12 @@ void MainMenuScene::startModernReplayResultRecall(
           auto completion = std::move(prepared.completion);
           queueReplayLoadCompletion([this, completion]() mutable {
             auto &result = completion->view;
+            const auto meta = result_recall::displayMetaForSavedResult(
+                *result.chart, result.result.score);
+            const auto gameplayGraph = completion->gameplayGraph();
             auto chart = std::move(result.chart);
-            const bms_parser::ChartMeta meta = chart->Meta;
             const std::string attemptId = result.result.attemptId;
             const ScoreProvenance provenance = result.result.score.provenance;
-            const SkinGameplayGraphState gameplayGraph =
-                completion->retryData != nullptr
-                    ? replay_result::BuildSkinGameplayGraphState(
-                          *chart, *completion->retryData, result.state)
-                    : replay_result::BuildSkinGameplayChartGraphState(
-                          *chart, result.state);
             replayResultRecallInProgress = false;
             if (recordsModal_ != nullptr) {
               recordsModal_->setResultRecallInProgress(false);

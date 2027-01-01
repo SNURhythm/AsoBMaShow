@@ -228,6 +228,7 @@ struct LocalResultSource {
   std::optional<long long> skinAverageJudgeMicros;
   std::vector<int> skinTimingDistribution;
   bool replayResult = false;
+  bool historicalNoteCount = false;
   bool retrySameAllowed = true;
   bool autoPlayResult = false;
   bool guidedAccessReminderSkipped = false;

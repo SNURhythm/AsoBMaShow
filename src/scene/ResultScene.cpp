@@ -642,6 +642,17 @@ ResultScene::ResultScene(
   local.reusableRetryChart = local.ownedReusableRetryChart != nullptr
                                  ? local.ownedReusableRetryChart.get()
                                  : reusableRetryChart;
+  const auto *sourceChart = local.modernReplayAttemptId ? local.reusableRetryChart : nullptr;
+  if (const auto &session = local.courseOptions.session;
+      isCourseStageResult() && session && session->modernCourseResultBrowsing &&
+      session->currentIndex < session->ownedResultBrowseCharts.size()) {
+    sourceChart = session->ownedResultBrowseCharts[session->currentIndex].get();
+  }
+  local.historicalNoteCount = sourceChart && sourceChart->Meta.TotalNotes != local.meta.TotalNotes;
+  if (local.historicalNoteCount) {
+    local.retrySameAllowed = false;
+    local.reusableRetryChart = nullptr;
+  }
   if ((local.gameplayGraph.chart == nullptr ||
        local.gameplayGraph.dynamic == nullptr) &&
       local.reusableRetryChart != nullptr && local.analyticsData.has_value()) {
@@ -679,9 +690,11 @@ ResultScene::ResultScene(
       courseSession->courseReplayPlayback &&
       courseSession->courseReplayData != nullptr &&
       courseSession->courseReplayData->staleResult;
-  if (staleChartReplay || staleCourseReplay) {
+  if (local.historicalNoteCount || staleChartReplay || staleCourseReplay) {
     if (!local.playModeLabel.empty()) local.playModeLabel += " · ";
-    local.playModeLabel += i18n::tr("result.replay.stale_label");
+    local.playModeLabel += local.historicalNoteCount
+        ? i18n::tr("result.replay.historical_count")
+        : i18n::tr("result.replay.stale_label");
   }
   if (isCourseStageResult()) {
     const int clearRank = result_presentation::courseStageClearRank(
@@ -3652,6 +3665,7 @@ void ResultScene::startRetry(bool samePattern) {
   if (local == nullptr) {
     return;
   }
+  if (local->historicalNoteCount) samePattern = false;
   const std::optional<practice::Configuration> practiceConfiguration =
       local->practiceOptions.session != nullptr
           ? std::optional<practice::Configuration>(

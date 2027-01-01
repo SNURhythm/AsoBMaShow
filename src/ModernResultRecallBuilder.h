@@ -16,6 +16,11 @@ namespace result_recall {
 using ModernChartLoader = std::function<std::unique_ptr<bms_parser::Chart>(
     const std::filesystem::path &, std::atomic_bool &)>;
 
+// For a validated result, use the historical denominator for display only.
+// Never change the chart used by play, replay or practice to fit old facts.
+[[nodiscard]] bms_parser::ChartMeta displayMetaForSavedResult(
+    const bms_parser::Chart &chart, const result_persistence::ChartScoreWrite &score);
+
 struct ModernChartResultView {
   std::unique_ptr<bms_parser::Chart> chart;
   result_persistence::ModernChartResult result;

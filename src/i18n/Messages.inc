@@ -1425,6 +1425,7 @@
 {"result.rankings.label", "Rankings", "랭킹", "ランキング", "排行榜", "排行榜"},
 {"result.read_only_synchronized_result.label", "Read-only synchronized result", "동기화된 결과 (읽기 전용)", "読み取り専用の同期リザルト", "只读同步成绩", "唯讀同步成績"},
 {"result.reason.label", "Reason\n", "사유\n", "理由\n", "原因\n", "原因\n"},
+{"result.replay.historical_count", "Saved result · note count has changed", "저장 당시 결과 · 현재 노트 수와 다름", "保存時のリザルト · 現在のノーツ数と異なります", "保存时的成绩 · 当前音符数已变化", "儲存時的成績 · 目前音符數已變更"},
 {"result.replay.label", "Replay", "리플레이", "リプレイ", "回放", "重播"},
 {"result.replay.stale_label", "Replay · saved result is stale", "리플레이 · 저장된 결과와 다름", "リプレイ · 保存結果と相違あり", "回放 · 已保存成绩已过期", "重播 · 已儲存成績已過期"},
 {"result.replay.unavailable", "Replay unavailable.", "리플레이를 저장하지 못했습니다.", "リプレイを保存できませんでした。", "回放未能保存。", "重播未能儲存。"},

@@ -2,6 +2,7 @@
 #if __has_include("scene/ChartRecordActions.h")
 #include "scene/ChartRecordActions.h"
 #include "PlayOptionUtils.h"
+#include "scene/play/SkinGameplayGraphState.h"
 #include "repositories/ChartRepository.h"
 #include "repositories/ReplayRepository.h"
 #include "replay/ChartReplayConsumer.h"
@@ -190,6 +191,32 @@ void testRetryRejectsReplacedSourceAndRecoversAnIndexedMove() {
   cancelled = true;
   require(!play_options::parseChartForRetry(source, {}, cancelled, false),
           "a cancelled retry cannot start the recovered chart");
+}
+
+void testHistoricalMaximumDoesNotPublishCurrentGraphs() {
+  Fixture fixture;
+  auto &score = fixture.result.score;
+  score.good = 0;
+  score.comboBreak = 0;
+  score.maxScore = 8;
+  score.provenance.ruleset.version = 4;
+  score.provenance.stages.front().totalNotes = 4;
+  fixture.result.resultFingerprint = result_persistence::modernResultFingerprint(fixture.result);
+  ReplayRepository repository(fixture.directory / "replay.db");
+  require(repository.EnsureSchema(), "repository schema initializes");
+  fixture.stageResult(repository);
+  std::atomic_bool cancelled{false};
+  auto prepared = chart_records::prepareChartResult(
+      repository, fixture.record, fixture.result.attemptId, cancelled);
+  require(prepared.completion && !prepared.completion->retryData,
+          "old saved result without an attachment remains readable: " + prepared.diagnostic);
+  const auto &view = prepared.completion->view;
+  const auto meta = result_recall::displayMetaForSavedResult(*view.chart, view.result.score);
+  const auto graph = prepared.completion->gameplayGraph();
+  require(meta.TotalNotes == 4 && view.chart->Meta.TotalNotes == 5 &&
+              !graph.chart && !graph.dynamic && view.state.getScore() == 7 &&
+              view.result.resultFingerprint == fixture.result.resultFingerprint,
+          "an old 7/8 score remains distinct from the five-note playable chart");
 }
 
 void testBmsHeaderRevisionFollowsTheSavedStage() {
@@ -423,6 +450,7 @@ void testFailuresAndCancellation() {
 int main() {
   try {
 #if HAS_CHART_RECORD_ACTIONS
+    testHistoricalMaximumDoesNotPublishCurrentGraphs();
     testBmsHeaderRevisionFollowsTheSavedStage();
     testHistoricalPmsMappingUsesVerifiedSavedKeyMode();
     testRetryRejectsReplacedSourceAndRecoversAnIndexedMove();

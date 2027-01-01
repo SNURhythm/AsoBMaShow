@@ -10,6 +10,13 @@
 #include <utility>
 
 namespace result_recall {
+bms_parser::ChartMeta displayMetaForSavedResult(
+    const bms_parser::Chart &chart, const result_persistence::ChartScoreWrite &score) {
+  auto meta = chart.Meta;
+  meta.TotalNotes = score.maxScore / 2;
+  return meta;
+}
+
 namespace {
 
 struct SavedChartSetup {
@@ -17,7 +24,7 @@ struct SavedChartSetup {
   std::optional<unsigned int> randomSeed;
   std::optional<std::string> randomPrng;
   std::vector<int> randomValues;
-  int expectedTotalNotes = 0;
+  bool allowHistoricalNoteCount = false;
   bool provenanceBacked = false;
 };
 
@@ -61,7 +68,10 @@ savedChartSetup(const result_persistence::ChartScoreWrite &score,
       .randomSeed = randomSetup->randomSeed,
       .randomPrng = randomSetup->randomPrng,
       .randomValues = randomSetup->randomValues.value_or(std::vector<int>{}),
-      .expectedTotalNotes = stage->totalNotes,
+      // The stage total already agrees with the authenticated maximum. Old
+      // LN parsers could count a different number of notes in the same bytes.
+      .allowHistoricalNoteCount = !score.chartSha256.empty() && !stage->revisedBmsHeaders &&
+                                  isObsoleteRulesetDescriptor(score.provenance.ruleset),
       .provenanceBacked = true,
   };
 }
@@ -96,8 +106,7 @@ bool chartSetupAgrees(const SavedChartSetup &setup,
   }
   if ((setup.randomSeed && chart.Meta.RandomSeed != setup.randomSeed) ||
       (setup.randomPrng && chart.Meta.RandomPrng != setup.randomPrng) ||
-      chart.Meta.RandomValues != setup.randomValues ||
-      chart.Meta.TotalNotes != setup.expectedTotalNotes) {
+      chart.Meta.RandomValues != setup.randomValues) {
     return false;
   }
   return !chartContainsLongNote(chart) ||
@@ -107,7 +116,8 @@ bool chartSetupAgrees(const SavedChartSetup &setup,
 
 bool chartIdentityAgrees(const result_persistence::ChartScoreWrite &score,
                          int keyMode,
-                         const bms_parser::ChartMeta &parsed) noexcept {
+                         const bms_parser::ChartMeta &parsed,
+                         const SavedChartSetup &setup) noexcept {
   using asobmshow::bms_metadata::normalizedHash;
   const result_contract::ChartIdentity expected{
       .md5 = score.chartMd5,
@@ -126,7 +136,7 @@ bool chartIdentityAgrees(const result_persistence::ChartScoreWrite &score,
       result_contract::compareChartIdentity(expected, selected) !=
           result_contract::ChartIdentityMatch::Match ||
       parsed.TotalNotes <= 0 || !maximumScore ||
-      *maximumScore != score.maxScore) {
+      (*maximumScore != score.maxScore && !setup.allowHistoricalNoteCount)) {
     return false;
   }
   return true;
@@ -156,7 +166,11 @@ RhythmState resultStateFrom(
     GaugeType selectedGaugeType, GaugeProfile gaugeProfile,
     GaugeAutoShiftMode gaugeAutoShift, GaugeType gaugeAutoShiftLowerBound,
     const std::string &assistOption) {
-  RhythmState state(&chart, false, rulesetFor(score.provenance), gaugeProfile);
+  const auto ruleset = rulesetFor(score.provenance);
+  RhythmState state = chart.Meta.TotalNotes == score.maxScore / 2
+      ? RhythmState(&chart, false, ruleset, gaugeProfile)
+      : RhythmState(&chart, false, compileGameplayGaugeRules(
+            ruleset, displayMetaForSavedResult(chart, score), gaugeProfile));
   state.configureGauge(selectedGaugeType, gaugeAutoShift, gaugeProfile,
                        gaugeAutoShiftLowerBound);
   if (score.provenance.startingGaugePercent.has_value()) {
@@ -264,7 +278,7 @@ ModernChartBuildOutcome BuildChartResult(
     if (!chartSetupAgrees(*setup, *chart)) {
       return {.diagnostic = "saved chart setup does not match"};
     }
-    if (!chartIdentityAgrees(result.score, result.keyMode, chart->Meta)) {
+    if (!chartIdentityAgrees(result.score, result.keyMode, chart->Meta, *setup)) {
       return {.diagnostic = "saved chart identity does not match"};
     }
 
@@ -327,7 +341,7 @@ ModernCourseBuildOutcome BuildCourseResult(
       if (!chartSetupAgrees(*setup, *loaded)) {
         return {.diagnostic = "saved course stage setup does not match"};
       }
-      if (!chartIdentityAgrees(stage.score, stage.keyMode, loaded->Meta)) {
+      if (!chartIdentityAgrees(stage.score, stage.keyMode, loaded->Meta, *setup)) {
         return {.diagnostic = "saved course stage identity does not match"};
       }
       applySavedDisplayFacts(stage.score, setup->longNoteMode, loaded->Meta);

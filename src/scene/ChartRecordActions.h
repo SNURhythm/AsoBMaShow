@@ -9,6 +9,7 @@
 
 struct ChartMetaRecord;
 struct ReplayData;
+struct SkinGameplayGraphState;
 class ReplayRepository;
 
 namespace chart_records {
@@ -16,6 +17,8 @@ namespace chart_records {
 struct ChartResultCompletion {
   result_recall::ModernChartResultView view;
   std::shared_ptr<ReplayData> retryData;
+
+  [[nodiscard]] SkinGameplayGraphState gameplayGraph() const;
 };
 
 struct PreparedChartResult {

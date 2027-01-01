@@ -250,11 +250,9 @@ void MusicSelectScene::recallChartResult(
         recordsTask_.publish([this, completion = std::move(prepared.completion), pacemaker]() mutable {
           auto &result = completion->view;
           auto &retryData = completion->retryData;
-          const auto meta = result.chart->Meta;
-          const auto gameplayGraph = retryData
-              ? replay_result::BuildSkinGameplayGraphState(
-                    *result.chart, *retryData, result.state)
-              : replay_result::BuildSkinGameplayChartGraphState(*result.chart, result.state);
+          const auto meta = result_recall::displayMetaForSavedResult(
+              *result.chart, result.result.score);
+          const auto gameplayGraph = completion->gameplayGraph();
           auto scene = std::make_unique<ResultScene>(
               context, meta, result.state, result.result.score.provenance, nullptr,
               ResultPersistenceOptions{}, retryData.get(),
