@@ -194,8 +194,8 @@ void SettingsScene::init() {
   ensureLayoutUpToDate();
 }
 
-void SettingsScene::onPresentationOrientationWillChange() {
-  closeAppearanceColorPopup();
+namespace {
+void finishSelectedSettingsEdit(const std::vector<View *> &views) {
   const auto finishSelected = [&](auto &&self, View *view) -> bool {
     if (auto *input = dynamic_cast<TextInputBox *>(view); input && input->getSelected()) {
       input->endEditing();
@@ -210,6 +210,55 @@ void SettingsScene::onPresentationOrientationWillChange() {
     return false;
   };
   for (auto *view : views) if (finishSelected(finishSelected, view)) break;
+}
+} // namespace
+
+void SettingsScene::onPresentationOrientationWillChange() {
+  closeAppearanceColorPopup();
+  finishSelectedSettingsEdit(views);
+}
+
+std::function<void()> SettingsScene::captureLayoutEdit() {
+  if (layoutEditProfile != context.profileManager.activeProfile().id) return {};
+  // Keep the field identity, never a pointer to a view about to be destroyed.
+  // Rotation already commits the old orientation in onPresentationOrientationWillChange.
+  for (auto **field : {&visibleTimeInput, &bgaBrightnessInput, &bgaBlurInput,
+                       &noteStartPositionInput, &prepMetronomeMaxDurationInput,
+                       &offsetInput, &visualOffsetInput, &tableUrlInput,
+                       &profileCreateNameInput, &irServerOriginInput, &irApiKeyInput,
+#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
+                       &skinSelectSoundSetInput,
+#endif
+                       }) {
+    if (!*field || !(*field)->getSelected()) continue;
+    if (field == &visibleTimeInput &&
+        layoutEditMilliseconds != context.settings.visibleTimeUseMilliseconds) return {};
+    if ((field == &offsetInput || field == &visualOffsetInput) &&
+        layoutEditBluetooth != context.settings.bluetoothAudioTimingActive()) return {};
+    return [field, draft = (*field)->editingDraft()]() {
+      if (*field) (*field)->restoreEditingDraft(draft);
+    };
+  }
+  for (const auto &[input, member] : volumeInputs) {
+    if (!input || !input->getSelected()) continue;
+    return [this, member, draft = input->editingDraft()]() {
+      for (const auto &replacement : volumeInputs) {
+        if (replacement.member == member && replacement.input) {
+          replacement.input->restoreEditingDraft(draft);
+          return;
+        }
+      }
+    };
+  }
+  // A dynamic control (for example, one binding's threshold) has no
+  // stable field pointer after rebuilding. Let its own editor finish while
+  // it still targets the original setting. Explicit selection changes also
+  // invalidate lastLayoutWidth but must not apply a stale field to a new row.
+  if (lastLayoutWidth >= 0 ||
+      layoutEditBluetooth != context.settings.bluetoothAudioTimingActive()) {
+    finishSelectedSettingsEdit(views);
+  }
+  return {};
 }
 
 void SettingsScene::onPresentationOrientationChanged() {

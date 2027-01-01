@@ -11,17 +11,17 @@ from support.fixture_compiler import FixtureCompiler
 class SettingsRotationEditTests(unittest.TestCase):
     def test_rotation_commits_scroll_content_before_switching_orientation(self):
         root = Path(__file__).resolve().parents[1]
-        methods = extract((root / "src/scene/SettingsScene.cpp").read_text(),
-                          "void SettingsScene::onPresentationOrientationWillChange()")
+        scene = (root / "src/scene/SettingsScene.cpp").read_text()
+        methods = extract(scene, "void finishSelectedSettingsEdit(")
+        methods += "\n" + extract(scene, "void SettingsScene::onPresentationOrientationWillChange()")
         methods += "\n" + extract((root / "src/scene/SettingsSceneControls.cpp").read_text(),
                                    "void SettingsScene::closeAppearanceColorPopup()")
         methods += "\n" + extract((root / "src/view/ScrollView.cpp").read_text(),
                                    "void ScrollView::setContentView(View *view)")
-        methods += "\n" + extract((root / "src/scene/SettingsSceneLayout.cpp").read_text(),
-                                   "std::function<void()> SettingsScene::captureLayoutEdit()")
+        methods += "\n" + extract(scene, "std::function<void()> SettingsScene::captureLayoutEdit()")
         text_input = (root / "src/view/TextInputBox.cpp").read_text()
         for signature in ("void TextInputBox::endEditing()",
-                          "void TextInputBox::finishEditing()",
+                          "void TextInputBox::finishEditing(bool submit)",
                           "void TextInputBox::notifyEditingFinished()"):
             methods += "\n" + extract(text_input, signature)
         methods = ("namespace platform {\n" + extract(
@@ -30,6 +30,7 @@ class SettingsRotationEditTests(unittest.TestCase):
         fixture = r'''
 #include "ui/PresentationSchedule.h"
 #include <array>
+#include <cstdlib>
 #include <utility>
 namespace platform {
 inline bool isMainThread() { return true; }
@@ -62,6 +63,7 @@ struct ScrollView : View {
 };
 struct TextInputBox : View {
   bool isSelected = true;
+  bool finishing_ = false;
   std::string draft = "37";
   size_t cursor = 1, anchor = 2;
   struct Draft { std::string text; size_t cursor, anchor; };
@@ -73,12 +75,14 @@ struct TextInputBox : View {
     anchor = value.anchor;
   }
   std::vector<std::function<void(const std::string &)>> onEditingFinishedCallbacks;
+  std::vector<std::function<void(const std::string &)>> onSubmitCallbacks;
   bool getSelected() const { return isSelected; }
   std::string getText() const { return draft; }
+  std::string displayedText() const { return draft; }
   void commitComposition() {}
   void onUnselected() { isSelected = false; }
   void endEditing();
-  void finishEditing();
+  void finishEditing(bool submit = false);
   void notifyEditingFinished();
 };
 struct OverlayPortal {
@@ -107,6 +111,7 @@ struct SettingsScene {
     } settings;
   } context;
   std::string layoutEditProfile = "player";
+  int lastLayoutWidth = 1024;
   bool layoutEditBluetooth = false, layoutEditMilliseconds = false;
   TextInputBox *visibleTimeInput{}, *bgaBrightnessInput{}, *bgaBlurInput{},
       *noteStartPositionInput{}, *prepMetronomeMaxDurationInput{}, *offsetInput{},
@@ -152,6 +157,30 @@ int main() {
     scene.context.settings.visibleTimeUseMilliseconds = false;
     scene.context.profileManager.id = "new player";
     if (scene.captureLayoutEdit()) return 15;
+  }
+  // Dynamically constructed numeric editors lack a stable destination in
+  // a new view tree. Resolve them against the original field before deletion.
+  for (bool newRoute : {false, true}) {
+    SettingsScene scene;
+    ScrollView scroll;
+    scroll.setContentView(new View());
+    scene.views.push_back(&scroll);
+    TextInputBox input;
+    scroll.getContentView()->children.push_back(&input);
+    int commits = 0;
+    input.onSubmitCallbacks.push_back([](const std::string &) { std::abort(); });
+    input.onEditingFinishedCallbacks.push_back([&](const std::string &value) {
+      if (value == "37") ++commits;
+    });
+    scene.lastLayoutWidth = -1; // An unrelated action changed the selection.
+    if (scene.captureLayoutEdit() || commits || !input.getSelected()) return 16;
+    scene.lastLayoutWidth = newRoute ? -1 : 1024;
+    scene.context.settings.bluetooth = newRoute;
+    scene.context.profileManager.id = "other";
+    if (scene.captureLayoutEdit() || commits || !input.getSelected()) return 17;
+    scene.context.profileManager.id = "player";
+    if (scene.captureLayoutEdit() || commits != 1 || input.getSelected()) return 18;
+    if (scene.captureLayoutEdit() || commits != 1 || !scene.appearanceColorPopup) return 19;
   }
   // Cover a plain child, settings scroll content, and nested preview content.
   for (int scrollDepth = 0; scrollDepth <= 2; ++scrollDepth) {

@@ -238,41 +238,6 @@ void SettingsScene::resetViewState() {
 #endif
 }
 
-std::function<void()> SettingsScene::captureLayoutEdit() {
-  if (layoutEditProfile != context.profileManager.activeProfile().id) return {};
-  // Keep the field identity, never a pointer to a view about to be destroyed.
-  // Rotation already commits the old orientation in onPresentationOrientationWillChange.
-  for (auto **field : {&visibleTimeInput, &bgaBrightnessInput, &bgaBlurInput,
-                       &noteStartPositionInput, &prepMetronomeMaxDurationInput,
-                       &offsetInput, &visualOffsetInput, &tableUrlInput,
-                       &profileCreateNameInput, &irServerOriginInput, &irApiKeyInput,
-#if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
-                       &skinSelectSoundSetInput,
-#endif
-                       }) {
-    if (!*field || !(*field)->getSelected()) continue;
-    if (field == &visibleTimeInput &&
-        layoutEditMilliseconds != context.settings.visibleTimeUseMilliseconds) return {};
-    if ((field == &offsetInput || field == &visualOffsetInput) &&
-        layoutEditBluetooth != context.settings.bluetoothAudioTimingActive()) return {};
-    return [field, draft = (*field)->editingDraft()]() {
-      if (*field) (*field)->restoreEditingDraft(draft);
-    };
-  }
-  for (const auto &[input, member] : volumeInputs) {
-    if (!input || !input->getSelected()) continue;
-    return [this, member, draft = input->editingDraft()]() {
-      for (const auto &replacement : volumeInputs) {
-        if (replacement.member == member && replacement.input) {
-          replacement.input->restoreEditingDraft(draft);
-          return;
-        }
-      }
-    };
-  }
-  return {};
-}
-
 void SettingsScene::ensureLayoutUpToDate() {
   const SafeAreaInsets safe = getSafeAreaInsetsUi();
   if (rendering::window_width == lastLayoutWidth &&
