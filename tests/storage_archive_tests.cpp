@@ -2,9 +2,11 @@
 #include "../src/storage/StorageArchive.h"
 #include "../src/storage/StorageArchiveTransaction.h"
 #include "../src/storage/StorageArchiveDb.h"
+#include "../src/storage/StorageArchivePath.h"
 #include "../src/storage/StorageMeasurement.h"
 #include "../src/storage/StorageMeasurementState.h"
 #include "../src/ArchiveSourceIdentity.h"
+#include "../src/FileChecksum.h"
 #include "../src/audio/decoder.h"
 #include "../src/ArchiveRAII.h"
 #include "../src/ArchiveFile.h"
@@ -1215,6 +1217,88 @@ void growingArchiveMultiBatchRecovery() {
         "multi-batch growth resumes with exact replacement and retained contents");
   }
 }
+// Model the on-disk layouts immediately before b6775126 and 33ade0af.
+// The first video was approved for deletion. Its following chart is about
+// to move to offset zero. No relocation fields or v3 sizes existed yet.
+void writeLegacyRedo(const fs::path &path, const fs::path &journal, unsigned version) {
+  fs::create_directories(journal);
+  StorageArchive archive(path, journal / "manifest.sqlite", {});
+  auto &db = *archive.db;
+  db.exec("BEGIN;"
+      "CREATE TABLE control(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER,path TEXT,device INTEGER,file_id INTEGER,"
+      "original_size INTEGER,format INTEGER,comment BLOB,ready INTEGER DEFAULT 0,started INTEGER DEFAULT 0,"
+      "phase INTEGER DEFAULT 0,cursor INTEGER DEFAULT 0,stage_entry INTEGER DEFAULT 0,final_size INTEGER DEFAULT 0);"
+      "CREATE TABLE chunks(id INTEGER PRIMARY KEY,entry_id INTEGER,part INTEGER,source INTEGER,length INTEGER,hash TEXT,"
+      "kind INTEGER,destination INTEGER,done INTEGER,data BLOB,UNIQUE(entry_id,part));"
+      "CREATE INDEX chunks_pending ON chunks(entry_id,done,part);"
+      "ALTER TABLE entries ADD COLUMN action INTEGER DEFAULT 0;"
+      "ALTER TABLE entries ADD COLUMN complete INTEGER DEFAULT 0;"
+      "ALTER TABLE entries ADD COLUMN output_offset INTEGER DEFAULT 0;"
+      "ALTER TABLE entries ADD COLUMN original_bytes INTEGER;"
+      "ALTER TABLE entries ADD COLUMN original_span INTEGER;"
+      "ALTER TABLE entries ADD COLUMN original_name TEXT;"
+      "UPDATE entries SET original_bytes=bytes,original_span=span,original_name=name;"
+      "UPDATE entries SET action=2 WHERE name='movie.avi';");
+  archive_detail::Statement control(db.value, "INSERT INTO control(id,version,path,device,file_id,original_size,format,comment,ready,started)"
+      " VALUES(1,?,?,?,?,?,?,?,1,1)");
+  control.bind(1, version); control.text(2, archive_detail::pathText(path));
+  control.bind(3, archive.identity.device); control.bind(4, archive.identity.fileId);
+  control.bind(5, archive.identity.bytes); control.bind(6, static_cast<unsigned>(archive.Format()));
+  control.bind(7, archive.comment); control.step();
+  const auto chart = archive.Find("chart.bms");
+  require(chart && chart->offset > chart->span, "source fits after the deleted video");
+  const auto before = archive.io.Read(0, chart->span);
+  const auto after = archive.io.Read(chart->offset, chart->span);
+  archive_detail::Statement chunk(db.value, "INSERT INTO chunks VALUES(1,?,0,?,?,?,0,0,0,X'')");
+  chunk.bind(1, chart->id); chunk.bind(2, chart->offset); chunk.bind(3, chart->span);
+  chunk.text(4, file_checksum::sha256(after)); chunk.step();
+  if (version == 1) {
+    db.exec("CREATE TABLE redo(id INTEGER PRIMARY KEY CHECK(id=1),chunk INTEGER,target INTEGER,before BLOB,after BLOB);"
+        "UPDATE entries SET complete=1 WHERE action=2;");
+    archive_detail::Statement redo(db.value, "INSERT INTO redo VALUES(1,1,0,?,?)");
+    redo.bind(1, before); redo.bind(2, after); redo.step();
+  } else {
+    db.exec("ALTER TABLE control ADD COLUMN source_stamp TEXT;"
+        "CREATE TABLE redo(id INTEGER PRIMARY KEY,chunk INTEGER UNIQUE,target INTEGER,before_hash TEXT,scratch_offset INTEGER);");
+    archive_detail::Statement stamp(db.value, "UPDATE control SET source_stamp=?");
+    stamp.text(1, archive.io.ChangeToken()); stamp.step();
+    archive_detail::Statement redo(db.value, "INSERT INTO redo VALUES(1,1,0,?,0)");
+    redo.text(1, file_checksum::sha256(before)); redo.step();
+    std::ofstream(journal / "redo.bin", std::ios::binary) << before << after;
+  }
+  db.exec("COMMIT");
+}
+void legacyArchiveRecovery() {
+  for (unsigned version : {1, 2}) for (bool tar : {false, true}) for (bool replace : {false, true}) {
+    storage_test::TempDirectory temp;
+    const auto path = temp.root / (tar ? "songs.tar" : "songs.zip");
+    writeArchive(path, {{"movie.avi", std::string(5000, 'm')}, {"chart.bms", "#WAV01 original.wav"}}, false, tar);
+    const auto paths = MakeStoragePlatformPaths(temp.root / "private", {temp.root});
+    const auto journal = paths.journalRoot / "archive-12345678-1234-4321-9234-123456789abc";
+    writeLegacyRedo(path, journal, version);
+    if (replace) {
+      fs::rename(path, temp.root / "moved");
+      fs::copy_file(temp.root / "moved", path);
+    }
+    std::string error;
+    const auto before = file_checksum::sha256File(path, error);
+    const auto report = RecoverStorageArchives(paths);
+    if (replace) {
+      require(report.recoveryRequired && fs::exists(journal / "manifest.sqlite") &&
+          before && file_checksum::sha256File(path, error) == before,
+          "legacy journals reject a byte-identical file at the same path with a new identity");
+      continue;
+    }
+    if (report.recoveryRequired && !report.files.empty()) throw std::runtime_error(report.files.front().reason.detail);
+    const auto files = readArchive(path);
+    require(!report.failed && !report.recoveryRequired && report.deleted == 1 && files.size() == 1 &&
+        files.at("chart.bms") == "#WAV01 original.wav" && !fs::exists(journal),
+        "legacy redo preserves the chart and completes only the approved deletion");
+    const auto recovered = file_checksum::sha256File(path, error);
+    require(RecoverStorageArchives(paths).changedRoots.empty() && recovered && file_checksum::sha256File(path, error) == recovered,
+        "legacy archive recovery has no second effect");
+  }
+}
 void interruptedArchiveWritesRecover() {
   const std::vector<std::pair<std::string, unsigned>> faults = {{"archive-entry-ready", 1}, {"archive-redo", 2},
       {"archive-write", 1}, {"archive-source-synced", 1}, {"archive-cursor", 2}, {"archive-before-truncate", 1}, {"archive-truncate", 1},
@@ -1438,6 +1522,10 @@ void sparseZip64AndLegacyNames() {
   require(report.converted == 1 && report.deleted == 1 && !report.recoveryRequired &&
       fs::file_size(path) > prefixBytes && fs::file_size(path) - prefixBytes < 15000 && metrics.sourceBytesRead < 128 * 1024,
       "ZIP64 compaction preserves a huge sparse prefix without reading or staging the hole");
+  std::cout << "ZIP64 sparse prefix=" << prefixBytes << " prepare_bytes=" << metrics.preparationBytesRead
+      << " total_read_bytes=" << metrics.sourceBytesRead << " write_bytes=" << metrics.bytesWritten
+      << " peak_media_scratch=" << metrics.peakScratchBytes << " batches=" << metrics.durableBatches
+      << " total_ms=" << metrics.totalNanoseconds / 1e6 << '\n';
   StorageArchive archive(path, temp.root / "checked.sqlite", {});
   require(archive.comment == "archive-note", "archive comment survives ZIP64 compaction");
   auto first = archive.Next();
@@ -2175,6 +2263,7 @@ void storageArchiveTests(const char *executable) {
       {"queued-recovery", archiveQueuedEncodingStopsForSharedRecovery},
       {"parallel-failure", archiveFailureStopsPeersBeforeJoiningEncoders},
       {"container-relocation", archiveRecoveryAfterContainerRelocation},
+      {"legacy-redo", legacyArchiveRecovery},
       {"measurement-deltas", archiveChangesUpdateCachedInnerMeasurements},
       {"sparse-prefix-recovery", sparsePrefixRecovery}, {"large-batch-recovery", archiveLargeRecordRecovery}, {"delete-batches", archiveConsecutiveDeletesAreBatched},
       {"manifest", manifestsExtractEntries}, {"preflight", selectedArchiveFoldersAreEligible},
