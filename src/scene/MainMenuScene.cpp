@@ -282,34 +282,6 @@ constexpr ClearMarkFilterDefinition kDifficultyClearMarkFilters[] = {
     {"NO PLAY", kNoClearTypeRank},
 };
 
-std::string trimAsciiWhitespace(std::string text) {
-  const auto first = std::find_if_not(
-      text.begin(), text.end(),
-      [](unsigned char ch) { return std::isspace(ch) != 0; });
-  const auto last = std::find_if_not(
-      text.rbegin(), text.rend(),
-      [](unsigned char ch) { return std::isspace(ch) != 0; }).base();
-  if (first >= last) {
-    return "";
-  }
-  return std::string(first, last);
-}
-
-std::optional<double> parseOptionalBpmFilter(const std::string &text) {
-  const std::string trimmed = trimAsciiWhitespace(text);
-  if (trimmed.empty()) {
-    return std::nullopt;
-  }
-
-  char *end = nullptr;
-  const double value = std::strtod(trimmed.c_str(), &end);
-  if (end == trimmed.c_str() || end == nullptr || *end != '\0' ||
-      !std::isfinite(value)) {
-    return std::nullopt;
-  }
-  return std::max(0.0, value);
-}
-
 void normalizeDifficultyFilterRange(
     ChartRecordFilters &filters,
     const std::vector<DifficultyLevelInfo> &levels) {
@@ -3866,19 +3838,17 @@ void MainMenuScene::setChartScoreRankFilter(std::optional<std::string> rank) {
 
 void MainMenuScene::setChartBpmMinFilter(const std::string &text) {
   chartBpmMinText = text;
-  chartRecordFilters.bpmMin = parseOptionalBpmFilter(text);
-  chart_record_filters::normalizeBpmRange(chartRecordFilters, chartBpmMinText,
-                                          chartBpmMaxText);
-  reloadChartList();
+  if (chart_record_filters::updateBpmLimit(chartRecordFilters.bpmMin, text)) {
+    reloadChartList();
+  }
   refreshChartFilterPanel();
 }
 
 void MainMenuScene::setChartBpmMaxFilter(const std::string &text) {
   chartBpmMaxText = text;
-  chartRecordFilters.bpmMax = parseOptionalBpmFilter(text);
-  chart_record_filters::normalizeBpmRange(chartRecordFilters, chartBpmMinText,
-                                          chartBpmMaxText);
-  reloadChartList();
+  if (chart_record_filters::updateBpmLimit(chartRecordFilters.bpmMax, text)) {
+    reloadChartList();
+  }
   refreshChartFilterPanel();
 }
 

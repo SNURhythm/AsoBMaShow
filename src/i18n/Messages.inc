@@ -618,6 +618,7 @@
 {"library.filter.score_rank.all.label", "All", "전체", "すべて", "全部", "全部"},
 {"library.filter_sort.above.label", "or above", "이상", "以上", "及以上", "以上"},
 {"library.filter_sort.below.label", "or below", "이하", "以下", "及以下", "以下"},
+{"library.filter_sort.bpm_invalid.label", "Invalid BPM · Try 150.5", "BPM 형식 오류 · 예시 150.5", "BPM の形式が無効です · 例 150.5", "BPM 格式错误 · 示例 150.5", "BPM 格式錯誤 · 範例 150.5"},
 {"library.filter_sort.bpm_range.label", "BPM Range", "BPM 범위", "BPM 範囲", "BPM 范围", "BPM 範圍"},
 {"library.filter_sort.clear_mark.label", "Clear Mark", "클리어 램프", "クリアランプ", "通关标记", "通關標記"},
 {"library.filter_sort.difficulty_range.label", "Difficulty Range", "난이도 범위", "難易度範囲", "难度范围", "難度範圍"},

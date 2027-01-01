@@ -81,6 +81,7 @@ private:
   TextView *scoreRankOrBelowText = nullptr;
   DropdownView *difficultyMinDropdown = nullptr;
   DropdownView *difficultyMaxDropdown = nullptr;
+  TextView *bpmRangeLabel = nullptr;
   TextInputBox *bpmMinBox = nullptr;
   TextInputBox *bpmMaxBox = nullptr;
   View *difficultyContent = nullptr;

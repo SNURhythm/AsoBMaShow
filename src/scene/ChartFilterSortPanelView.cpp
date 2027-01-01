@@ -376,7 +376,8 @@ void ChartFilterPanelView::buildStaticContent() {
   scoreRankRow->addView(scoreRankOrBelowButton);
   content->addView(scoreRankRow);
 
-  content->addView(makePanelLabel(i18n::message("library.filter_sort.bpm_range.label")));
+  bpmRangeLabel = makePanelLabel(i18n::message("library.filter_sort.bpm_range.label"));
+  content->addView(bpmRangeLabel);
   auto *bpmRow = makePanelOptionRow(48);
   auto makeBpmLabel = [](const i18n::Text &label) {
     auto *text = new TextView(app_theme::font, 18);
@@ -487,6 +488,13 @@ void ChartFilterPanelView::refresh(const State &state, bool open) {
     currentState.difficultyMinDropdownOpen = false;
     currentState.difficultyMaxDropdownOpen = false;
   }
+  const bool validMin = chart_record_filters::parseBpmLimit(state.bpmMinText).valid;
+  const bool validMax = chart_record_filters::parseBpmLimit(state.bpmMaxText).valid;
+  bpmRangeLabel->setLocalizedText(i18n::message(validMin && validMax
+      ? "library.filter_sort.bpm_range.label" : "library.filter_sort.bpm_invalid.label"));
+  bpmRangeLabel->setThemedColor(validMin && validMax ? app_theme::textSecondary : app_theme::coral);
+  bpmMinBox->setThemedBorderColor(validMin ? app_theme::hairlineSubtle : app_theme::coral);
+  bpmMaxBox->setThemedBorderColor(validMax ? app_theme::hairlineSubtle : app_theme::coral);
   if (bpmMinBox != nullptr && bpmMinBox->getText() != state.bpmMinText) {
     bpmMinBox->setEditingText(state.bpmMinText);
   }

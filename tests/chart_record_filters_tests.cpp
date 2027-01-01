@@ -204,16 +204,34 @@ int main() {
   ASSERT_EQ(120.0, *query.bpmMin, "normalized bpm min query value");
   ASSERT_EQ(220.0, *query.bpmMax, "normalized bpm max query value");
 
+  ASSERT_EQ(220.0, *filters.bpmMin, "query ordering does not swap the min draft");
+  ASSERT_EQ(120.0, *filters.bpmMax, "query ordering does not swap the max draft");
+  using chart_record_filters::updateBpmLimit;
   filters = {};
-  filters.bpmMin = 220.0;
-  filters.bpmMax = 120.0;
-  std::string bpmMinText = "220";
-  std::string bpmMaxText = "120";
-  chart_record_filters::normalizeBpmRange(filters, bpmMinText, bpmMaxText);
-  ASSERT_EQ(120.0, *filters.bpmMin, "normalized bpm min value with text");
-  ASSERT_EQ(220.0, *filters.bpmMax, "normalized bpm max value with text");
-  ASSERT_EQ(std::string("120"), bpmMinText, "normalized bpm min text");
-  ASSERT_EQ(std::string("220"), bpmMaxText, "normalized bpm max text");
+  ASSERT_TRUE(updateBpmLimit(filters.bpmMin, "120"), "type minimum");
+  std::string maxDraft;
+  for (char digit : std::string("180")) {
+    maxDraft += digit;
+    ASSERT_TRUE(updateBpmLimit(filters.bpmMax, maxDraft), "each max digit applies");
+    chart_record_filters::applyToQuery(query, filters, false);
+    ASSERT_EQ(120.0, *filters.bpmMin, "typing a maximum keeps the minimum");
+  }
+  ASSERT_EQ(120.0, *query.bpmMin, "typed lower BPM limit");
+  ASSERT_EQ(180.0, *query.bpmMax, "typed upper BPM limit");
+  ASSERT_FALSE(updateBpmLimit(filters.bpmMax, "180"), "submit does not repeat the query");
+  for (auto *limit : {&filters.bpmMin, &filters.bpmMax}) {
+    ASSERT_TRUE(updateBpmLimit(*limit, "１５０"), "full-width digits");
+    ASSERT_EQ(150.0, **limit, "full-width number applies");
+    ASSERT_FALSE(updateBpmLimit(*limit, "150"), "equivalent pasted value");
+    ASSERT_TRUE(updateBpmLimit(*limit, "　１５０．５　"), "full-width decimal");
+    for (auto invalid : {"150,5", "1..5", "0x80", "1e3", "-2", "abc", "."}) {
+      ASSERT_FALSE(chart_record_filters::parseBpmLimit(invalid).valid, "invalid text is flagged");
+      ASSERT_FALSE(updateBpmLimit(*limit, invalid), "invalid text keeps last filter");
+      ASSERT_EQ(150.5, **limit, "last valid value remains active");
+    }
+    ASSERT_TRUE(updateBpmLimit(*limit, "　"), "clearing input removes the limit");
+    ASSERT_FALSE(limit->has_value(), "blank is distinct from invalid");
+  }
 
   const std::vector<DifficultyLevelInfo> difficultyLevels = {
       {.level = "4"}, {.level = "5"}, {.level = "6"}};

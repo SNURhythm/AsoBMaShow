@@ -2,9 +2,14 @@
 
 #include "repositories/ChartRepository.h"
 #include "scene/play/RhythmState.h"
+#include "text/UnicodeWhitespace.h"
 
 #include <algorithm>
+#include <cmath>
+#include <locale>
 #include <optional>
+#include <sstream>
+#include <string_view>
 #include <string>
 #include <utility>
 #include <vector>
@@ -71,6 +76,52 @@ inline bool hasActiveCriteria(const ChartRecordFilters &filters) {
          filters.sort.criterion != ChartRecordSortCriterion::Default;
 }
 
+struct BpmLimit {
+  bool valid = false;
+  std::optional<double> value;
+};
+
+inline BpmLimit parseBpmLimit(std::string_view text) {
+  text = asobmashow::text::trimWhitespace(text);
+  if (text.empty()) return {.valid = true};
+
+  std::string number;
+  number.reserve(text.size());
+  bool decimal = false;
+  while (!text.empty()) {
+    if (text.front() >= '0' && text.front() <= '9') {
+      number += text.front();
+      text.remove_prefix(1);
+    } else if (text.starts_with("\xef\xbc") && text.size() >= 3 &&
+               static_cast<unsigned char>(text[2]) >= 0x90 &&
+               static_cast<unsigned char>(text[2]) <= 0x99) {
+      number += static_cast<char>('0' + static_cast<unsigned char>(text[2]) - 0x90);
+      text.remove_prefix(3);
+    } else if (!decimal && (text.front() == '.' || text.starts_with("．"))) {
+      decimal = true;
+      number += '.';
+      text.remove_prefix(text.front() == '.' ? 1 : 3);
+    } else {
+      return {};
+    }
+  }
+  if (number.back() == '.') return {};
+  std::istringstream input(number);
+  input.imbue(std::locale::classic());
+  double value = 0;
+  if (!(input >> value) || !input.eof() || !std::isfinite(value)) return {};
+  return {.valid = true, .value = value};
+}
+
+// The query gets its own copy so editing the second field never rewrites
+// either draft when a partial number temporarily crosses the other bound.
+inline bool updateBpmLimit(std::optional<double> &current, std::string_view text) {
+  const auto next = parseBpmLimit(text);
+  if (!next.valid || next.value == current) return false;
+  current = next.value;
+  return true;
+}
+
 inline bool normalizeBpmRange(ChartRecordFilters &filters) {
   if (filters.bpmMin.has_value() && filters.bpmMax.has_value() &&
       *filters.bpmMin > *filters.bpmMax) {
@@ -78,16 +129,6 @@ inline bool normalizeBpmRange(ChartRecordFilters &filters) {
     return true;
   }
   return false;
-}
-
-inline bool normalizeBpmRange(ChartRecordFilters &filters,
-                              std::string &bpmMinText,
-                              std::string &bpmMaxText) {
-  const bool swapped = normalizeBpmRange(filters);
-  if (swapped) {
-    std::swap(bpmMinText, bpmMaxText);
-  }
-  return swapped;
 }
 
 inline std::optional<size_t>
