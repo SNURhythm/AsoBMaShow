@@ -1183,15 +1183,7 @@ struct GamePlayScene::RealtimeGameplaySession {
     if (!input.hasReplayControl) {
       return;
     }
-    const auto kind = input.replayControl.kind;
-    const bool systemControl =
-        kind == replay::LogicalControlKind::Start ||
-        kind == replay::LogicalControlKind::Select;
-    const bool gameplayControl =
-        kind == replay::LogicalControlKind::Lane ||
-        kind == replay::LogicalControlKind::ScratchClockwise ||
-        kind == replay::LogicalControlKind::ScratchCounterClockwise;
-    if (!systemControl && (!gameplayControl || input.replayOnly)) {
+    if (!gameplay::tracksStartSelectInput(input.replayControl.kind, input.replayOnly)) {
       return;
     }
     if (!startSelectInputs.tryPush(
@@ -3863,9 +3855,7 @@ void GamePlayScene::init() {
               transition.hasReplayControl, transition.pressed,
               transition.replayOnly, transition.source.timestampMicros);
           if (transition.hasReplayControl &&
-              (!transition.replayOnly ||
-               transition.control.kind == replay::LogicalControlKind::Start ||
-               transition.control.kind == replay::LogicalControlKind::Select)) {
+              gameplay::tracksStartSelectInput(transition.control.kind, transition.replayOnly)) {
             consumeStartSelectInput(
                 {.control = transition.control,
                  .pressed = transition.pressed,
@@ -4992,6 +4982,9 @@ void GamePlayScene::showPlaybackInitializationFailure(
 void GamePlayScene::showPauseMenu(bool pausePlayback) {
   if (practiceMenuActive) practiceMenuStartRequested = false;
   setRealtimeGameplayIngressEnabled(false);
+  if (startSelectControl) startSelectControl->cancelModifiers();
+  startButtonPressed = false;
+  selectButtonPressed = false;
   if (gameplay::shouldSuspendRealtimeGameplayForPause(pausePlayback) &&
       realtimeGameplayAuthorityActive() &&
       !realtimeGameplaySession->worker->suspend()) {
@@ -5084,6 +5077,8 @@ void GamePlayScene::showPauseMenu(bool pausePlayback) {
   if (pauseLayout != nullptr) {
     pauseLayout->setVisible(true);
   }
+  // Flush pre-pause control edges before a second command can resume play.
+  drainRealtimeStartSelectInputs();
   if (pauseButton != nullptr) {
     pauseButton->setVisible(false);
   }
@@ -5187,6 +5182,11 @@ void GamePlayScene::consumeStartSelectInput(
     const gameplay::StartSelectControlInput &input) {
   if (!startSelectControl.has_value() || isReplayPlayback() ||
       options.autoPlay) {
+    return;
+  }
+  if (pauseLayout && pauseLayout->getVisible() &&
+      (input.control.kind == replay::LogicalControlKind::Start ||
+       input.control.kind == replay::LogicalControlKind::Select)) {
     return;
   }
   if (practiceMenuActive && options.practiceSession &&

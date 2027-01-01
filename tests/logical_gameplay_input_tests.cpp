@@ -1728,6 +1728,87 @@ void testRealtimePhysicalInputCancellationRetiresHeldLane() {
           "input cancellation permits a fresh press without pausing gameplay");
 }
 
+void testPauseRetiresModifiersAndSynchronizesScratch() {
+  using Edge = input::RealtimePhysicalInputTransitionType;
+  using Kind = replay::LogicalControlKind;
+  for (const bool disconnect : {false, true}) {
+    gameplay::StartSelectControl controls({.keyMode = 7});
+    std::vector<input::RealtimePhysicalInputTransition> edges;
+    input::RealtimePhysicalInputRouter router(
+        makeDefaultInputProfile(), makeGameplayInputScopes(7),
+        [&](const auto &edge) {
+          if (edge.type != Edge::Command) {
+            edges.push_back(edge);
+            if (gameplay::tracksStartSelectInput(edge.replayControl.kind, edge.replayOnly)) {
+              (void)controls.apply(edge.replayControl, edge.type == Edge::Press,
+                                   edge.steadyTimestampMicros);
+            }
+          }
+          return true;
+        });
+    router.setGameplayEnabled(true, 1);
+    router.consume(keyEvent(SDL_SCANCODE_Q, true), 100'000);
+    router.consume(keyEvent(SDL_SCANCODE_W, true), 110'000);
+    router.setGameplayEnabled(false, 150'000);
+    require(edges.size() == 4 && edges[2].type == Edge::Release &&
+                edges[3].type == Edge::Release && edges[2].replayOnly &&
+                edges[3].replayOnly && edges[2].steadyTimestampMicros == 150'000 &&
+                edges[0].replayControl == edges[2].replayControl &&
+                edges[1].replayControl == edges[3].replayControl,
+            "pausing closes each published Start/Select replay press");
+    controls.cancelModifiers();
+    require(controls.apply({.kind = Kind::Start}, true, 170'000).empty(),
+            "pause also disarms the double Start timer");
+    controls.cancelModifiers();
+    if (disconnect) router.disconnectDevice("keyboard", 200'000);
+    else router.consume(keyEvent(SDL_SCANCODE_Q, false), 200'000);
+    require(controls.tick(1'200'000).empty(), "a paused chord never exits");
+    router.setGameplayEnabled(true, 1'300'000);
+    router.consume(keyEvent(SDL_SCANCODE_W, false), 1'400'000);
+    require(edges.size() == 4, "a late release after pause is not duplicated");
+    router.consume(keyEvent(SDL_SCANCODE_Q, true), 1'500'000);
+    router.consume(keyEvent(SDL_SCANCODE_Q, false), 1'510'000);
+    require(edges.size() == 6, "fresh Start works after resume");
+  }
+
+  for (const auto first : {SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT}) {
+    const auto second = first == SDL_SCANCODE_RSHIFT ? SDL_SCANCODE_LSHIFT : SDL_SCANCODE_RSHIFT;
+    gameplay::StartSelectControl controls({.keyMode = 7});
+    std::vector<input::RealtimePhysicalInputTransition> edges;
+    input::RealtimePhysicalInputRouter router(
+        makeDefaultInputProfile(), makeGameplayInputScopes(7),
+        [&](const auto &edge) {
+          if (edge.type != Edge::Command) {
+            edges.push_back(edge);
+            if (gameplay::tracksStartSelectInput(edge.replayControl.kind, edge.replayOnly)) {
+              (void)controls.apply(edge.replayControl, edge.type == Edge::Press,
+                                   edge.steadyTimestampMicros);
+            }
+          }
+          return true;
+        });
+    router.setGameplayEnabled(true, 1);
+    router.consume(keyEvent(first, true), 100'000);
+    router.setGameplayEnabled(false, 150'000);
+    router.consume(keyEvent(first, false), 200'000);
+    router.consume(keyEvent(second, true), 210'000);
+    router.setGameplayEnabled(true, 250'000);
+    router.setGameplayEnabled(false, 260'000);
+    router.setGameplayEnabled(true, 270'000);
+    require(edges.size() == 3 && edges[1].replayOnly && edges[2].replayOnly &&
+                edges[1].type == Edge::Release && edges[2].type == Edge::Press &&
+                edges[1].replayControl.kind != edges[2].replayControl.kind,
+            "scratch handoff on resume is published once without a new lane hit");
+    router.consume(keyEvent(second, false), 300'000);
+    for (const auto kind : {Kind::Start, Kind::Select}) {
+      (void)controls.apply({.kind = kind}, true, 410'000);
+      require(controls.tick(500'000).empty() && controls.tick(750'000).empty(),
+              "released scratch never repeats after pause");
+      (void)controls.apply({.kind = kind}, false, 790'000);
+    }
+  }
+}
+
 void testRealtimePhysicalInputPauseDefersReleasedLaneUntilResume() {
   InputProfile profile;
   profile.bindings.push_back(
@@ -2012,6 +2093,7 @@ int main() {
   testRealtimeScratchReversalCarriesCanonicalDirections();
   testRealtimeStartProducesCommandAndReplayEdge();
   testRealtimePhysicalInputCancellationRetiresHeldLane();
+  testPauseRetiresModifiersAndSynchronizesScratch();
   testRealtimePhysicalInputPauseDefersReleasedLaneUntilResume();
   testArbitraryPhysicalLaneReleaseWhilePausedReconcilesOnResume();
   testExtremeImportedLaneUsesSparsePauseState();

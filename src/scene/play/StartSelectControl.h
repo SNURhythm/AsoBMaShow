@@ -44,6 +44,15 @@ struct StartSelectControlInput {
   int analogScratchTicks = 0;
 };
 
+// Ownership handoffs change the held scratch direction without striking a
+// note. Only a plain lane handoff should bypass the command processor.
+inline bool tracksStartSelectInput(replay::LogicalControlKind kind,
+                                   bool replayOnly) noexcept {
+  return !replayOnly || kind == replay::LogicalControlKind::Start ||
+         kind == replay::LogicalControlKind::Select ||
+         replay::isDirectionalScratchControl(kind);
+}
+
 class StartSelectControl {
 public:
   struct Configuration {
@@ -126,13 +135,17 @@ public:
     return actions;
   }
 
-  void reset() noexcept {
+  void cancelModifiers() noexcept {
     startHeld_ = false;
     selectHeld_ = false;
     conjunctionHeld_ = false;
     exitIssued_ = false;
     lastStartPressedMicros_ = 0;
     conjunctionHeldSinceMicros_ = 0;
+  }
+
+  void reset() noexcept {
+    cancelModifiers();
     for (auto &scratch : scratch_) {
       scratch = {};
     }

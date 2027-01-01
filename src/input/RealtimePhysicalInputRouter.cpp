@@ -69,11 +69,19 @@ void RealtimePhysicalInputRouter::setGameplayEnabled(
     return;
   }
   currentTimestampMicros_ = steadyTimestampMicros;
-  gameplayEnabled_ = enabled;
   if (!enabled) {
+    // Unlike held note lanes, modifiers end at the pause boundary. Their
+    // physical ups may arrive much later, even after gameplay has resumed.
+    for (const auto &control : publishedModifiers_) {
+      if (control) {
+        (void)emitReplayOnly(RealtimePhysicalInputTransitionType::Release, *control);
+      }
+    }
+    gameplayEnabled_ = false;
     return;
   }
-  for (const auto &[lane, state] : trackedLanes_) {
+  gameplayEnabled_ = true;
+  for (auto &[lane, state] : trackedLanes_) {
     if (state.desiredPressed != state.publishedPressed) {
       const auto &replayControl = state.desiredPressed
                                       ? state.desiredReplayControl
@@ -88,13 +96,15 @@ void RealtimePhysicalInputRouter::setGameplayEnabled(
         state.desiredReplayControl == state.publishedReplayControl) {
       continue;
     }
-    if (state.publishedReplayControl.has_value()) {
-      (void)emitReplayOnly(RealtimePhysicalInputTransitionType::Release,
-                           *state.publishedReplayControl);
+    if (state.publishedReplayControl) {
+      if (!emitReplayOnly(RealtimePhysicalInputTransitionType::Release,
+                          *state.publishedReplayControl)) continue;
+      state.publishedReplayControl.reset();
     }
-    if (state.desiredReplayControl.has_value()) {
-      (void)emitReplayOnly(RealtimePhysicalInputTransitionType::Press,
-                           *state.desiredReplayControl);
+    if (state.desiredReplayControl &&
+        emitReplayOnly(RealtimePhysicalInputTransitionType::Press,
+                       *state.desiredReplayControl)) {
+      state.publishedReplayControl = state.desiredReplayControl;
     }
   }
 }
@@ -133,11 +143,12 @@ void RealtimePhysicalInputRouter::emitApplied(
       pendingTransitions_, applied.physicalLane,
       &RealtimePhysicalInputTransition::lane);
   if (applied.replayOnly || pending == pendingTransitions_.end()) {
+    bool published = false;
     if (applied.hasReplayControl) {
-      (void)emitReplayOnly(applied.pressed
-                               ? RealtimePhysicalInputTransitionType::Press
-                               : RealtimePhysicalInputTransitionType::Release,
-                           applied.control);
+      published = emitReplayOnly(
+          applied.pressed ? RealtimePhysicalInputTransitionType::Press
+                          : RealtimePhysicalInputTransitionType::Release,
+          applied.control);
     }
     if (applied.pressed) {
       const auto tracked = trackedLanes_.find(applied.physicalLane);
@@ -146,6 +157,9 @@ void RealtimePhysicalInputRouter::emitApplied(
           applied.hasReplayControl
               ? std::optional<replay::LogicalControl>(applied.control)
               : std::nullopt;
+        if (gameplayEnabled_ && published) {
+          tracked->second.publishedReplayControl = applied.control;
+        }
       }
     }
     return;
@@ -198,12 +212,26 @@ bool RealtimePhysicalInputRouter::emitReplayOnly(
   if (!gameplayEnabled_ || !sink_) {
     return true;
   }
-  return sink_({.type = type,
-                .lane = -1,
-                .hasReplayControl = true,
-                .replayControl = replayControl,
-                .replayOnly = true,
-                .steadyTimestampMicros = currentTimestampMicros_});
+  std::optional<replay::LogicalControl> *modifier = nullptr;
+  const bool pressed = type == RealtimePhysicalInputTransitionType::Press;
+  if (replayControl.kind == replay::LogicalControlKind::Start ||
+      replayControl.kind == replay::LogicalControlKind::Select) {
+    const auto index = (replayControl.player == 2 ? 2U : 0U) +
+        (replayControl.kind == replay::LogicalControlKind::Select ? 1U : 0U);
+    modifier = &publishedModifiers_[index];
+    if (modifier->has_value() == pressed) return true;
+  }
+  const bool published = sink_({.type = type,
+                                .lane = -1,
+                                .hasReplayControl = true,
+                                .replayControl = replayControl,
+                                .replayOnly = true,
+                                .steadyTimestampMicros = currentTimestampMicros_});
+  if (published && modifier) {
+    if (pressed) *modifier = replayControl;
+    else modifier->reset();
+  }
+  return published;
 }
 
 void RealtimePhysicalInputRouter::emitCommand(

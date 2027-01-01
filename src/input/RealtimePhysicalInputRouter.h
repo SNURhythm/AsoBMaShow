@@ -2,6 +2,7 @@
 
 #include "LogicalGameplayInputAdapter.h"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -73,6 +74,7 @@ private:
   Sink sink_;
   std::int64_t currentTimestampMicros_ = 0;
   bool gameplayEnabled_ = false;
+  std::array<std::optional<replay::LogicalControl>, 4> publishedModifiers_{};
   std::map<int, TrackedLaneState> trackedLanes_;
   std::deque<RealtimePhysicalInputTransition> pendingTransitions_;
   LogicalGameplayInputPipeline pipeline_;
