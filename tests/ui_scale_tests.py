@@ -682,11 +682,11 @@ int main() {
 
     def test_text_overflow_clips_and_shrinks_before_marquee(self):
         root = Path(__file__).resolve().parents[1]
-        method = extract((root / "src/view/TextView.cpp").read_text(),
-                         "void TextView::renderImpl(RenderContext &context)")
+        production = (root / "src/view/TextView.cpp").read_text()
+        method = extract(production, "void TextView::renderImpl(RenderContext &context)")
+        method += "\n" + extract(production, "void TextView::renderTextAtOffset(")
         # Exercise production geometry/overflow decisions before GPU submission.
         method = method[:method.index("  const auto submitText")] + "  lastDraw = drawRect; ++draws; if (!clip) ++unclippedDraws; }"
-        production = (root / "src/view/TextView.cpp").read_text()
         method += "\n" + extract(production, "SDL_Rect TextView::resolvedTextRect() const")
         method += "\n" + extract(production, "float TextView::marqueeOffset(int viewportWidth)")
         source = r"""
@@ -735,6 +735,7 @@ struct TextView {
   std::optional<Bounds> textFitBounds() const { return fit; }
   float marqueeOffset(int);
   void renderImpl(RenderContext &);
+  void renderTextAtOffset(RenderContext &, int);
 };
 PRODUCTION_METHOD
 #include <cassert>
@@ -749,6 +750,11 @@ int main() {
     text.height=0; text.renderImpl(context);
     assert(text.draws==1 && "zero-height clipped labels must not draw across neighbouring rows");
   }
+  TextView editor; editor.width=110; editor.overflow=TextView::TextOverflow::Hidden;
+  editor.renderTextAtOffset(context, -92);
+  assert(editor.lastDraw.x==-92 && editor.unclippedDraws==0 && editor.lastDraw.w==200);
+  editor.renderImpl(context);
+  assert(editor.lastDraw.x==0 && "an editor offset cannot leak to ordinary labels");
   ui::redraw=0;
   TextView title;
   title.minimumFontSize=18; title.rect={0,0,260,26}; title.height=34;
