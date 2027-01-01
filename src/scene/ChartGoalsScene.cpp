@@ -301,14 +301,8 @@ void ChartGoalsScene::init() {
         record->meta, long_note_mode::valueFromId(context.settings.selectedLnMode))));
     initialMode_.reset();
   } else {
-    reload();
     if (initialRecommendations_) overviewTab_ = OverviewTab::Recommendations;
-    if (overviewTab_ == OverviewTab::Recommendations) {
-      if (!recommendations_.empty()) {
-        if (!recommendationRank_ || !recommendations_.contains(*recommendationRank_)) recommendationRank_ = recommendations_.begin()->first;
-        loadRecommendations(*recommendationRank_, recommendations_[*recommendationRank_].offset);
-      }
-    }
+    reload();
   }
   initialRecommendations_ = false;
   build();
@@ -324,7 +318,8 @@ void ChartGoalsScene::switchGoalKind() {
   }, 0, true);
 }
 void ChartGoalsScene::reload() {
-  if (!pickerChart_) {
+  loadFailed_ = false;
+  if (!pickerChart_ && !selected_ && !editing_ && overviewTab_ == OverviewTab::Recommendations) {
     std::map<int, int> previousOffsets;
     for (const auto &[rank, group] : recommendations_) previousOffsets[rank] = group.offset;
     recommendations_.clear();
@@ -346,17 +341,14 @@ void ChartGoalsScene::reload() {
       SDL_Log("Cannot load goal recommendations: %s", failure.what());
       message_ = i18n::tr("goals.ui.storage_error");
     }
-    if (recommendationRank_ && !recommendations_.contains(*recommendationRank_))
+    if (!recommendationRank_ || !recommendations_.contains(*recommendationRank_))
       recommendationRank_ = recommendations_.empty() ? std::optional<int>{} : recommendations_.begin()->first;
-    if (recommendationRank_) {
-      const auto &group = recommendations_.at(*recommendationRank_);
-      const int lastPage = (group.count - 1) / chart_goals::pageSize * chart_goals::pageSize;
-      loadRecommendations(*recommendationRank_, std::clamp(previousOffsets[*recommendationRank_], 0, lastPage));
-    }
+    if (recommendationRank_)
+      loadRecommendations(*recommendationRank_, recommendations_.at(*recommendationRank_).offset);
+    return;
   }
   std::string error;
   page_ = {};
-  loadFailed_ = false;
   // Goal metadata is small; collect pages before partitioning so completed
   // entries never displace unfinished goals onto later pages.
   if (pickerChart_) {
@@ -366,7 +358,7 @@ void ChartGoalsScene::reload() {
     }
     page_.goals = std::move(*loaded);
     orderGoalRows(page_.goals);
-  } else for (int offset = 0;; offset += chart_goals::pageSize) {
+  } else if (!selected_ && !editing_) for (int offset = 0;; offset += chart_goals::pageSize) {
     auto loaded = context.scoreRepository.LoadChartGoals(offset, error);
     if (!loaded) {
       loadFailed_ = true;
@@ -425,10 +417,6 @@ void ChartGoalsScene::changeRecommendationMode(int mode) {
   recommendationMode_ = mode;
   for (auto &[rank, group] : recommendations_) group.offset = 0;
   reload();
-  if (!recommendationRank_ && !recommendations_.empty()) {
-    recommendationRank_ = recommendations_.begin()->first;
-    loadRecommendations(*recommendationRank_, 0);
-  }
 }
 void ChartGoalsScene::changeDraftMode(int mode) {
   draft_.longNoteMode = mode;
@@ -610,11 +598,9 @@ void ChartGoalsScene::build() {
     statusNavigation->setFlexDirection(stacked ? FlexDirection::Row : FlexDirection::Column)->setGap(6)->setFlexShrink(0);
     const auto tab = [this, navigation=statusNavigation, stacked](const std::string &title, OverviewTab value) {
       auto *button = action(navigation, title, [this, value] { later([this, value] {
+        if (overviewTab_ == value) return;
         overviewTab_ = value; achievedRemoval_.clear();
-        if (value == OverviewTab::Recommendations && !recommendationRank_ && !recommendations_.empty()) {
-          recommendationRank_ = recommendations_.begin()->first;
-          loadRecommendations(*recommendationRank_, 0);
-        }
+        reload();
       }); },
           overviewTab_ == value ? app_theme::ActionCategory::Primary : app_theme::ActionCategory::Neutral);
       if (stacked) button->setFlex(1);
@@ -998,10 +984,6 @@ void ChartGoalsScene::back() {
       recommendations_.clear();
       for (const auto &[rank, offset] : navigationState_->chartRecommendationOffsets) recommendations_[rank].offset = offset;
       reload();
-      if (!recommendationRank_ && !recommendations_.empty()) {
-        recommendationRank_ = recommendations_.begin()->first;
-        loadRecommendations(*recommendationRank_, recommendations_[*recommendationRank_].offset);
-      }
     }); return;
   }
   defer([this] { (void)returnToScene(*context.sceneManager, returnTarget_); return false; }, 0, true);

@@ -66,8 +66,8 @@ struct ChartGoalsScene {
   std::map<int, Group> recommendations_;
   int recommendationTable_=0, recommendationMode_=-1; bool recommendationSortTable_=false;
   std::optional<int> recommendationRank_;
-  int loadedRank = -1;
-  void loadRecommendations(int rank, int offset) { assert(offset == 0); loadedRank = rank; }
+  int loadedRank = -1, pageLoads = 0;
+  void loadRecommendations(int rank, int offset) { assert(offset == 0); ++pageLoads; loadedRank = rank; }
   std::map<std::string, float> scrollOffsets_;
   std::string renderedScrollKey_;
   float navigationOffset_ = 0;
@@ -94,6 +94,11 @@ struct ChartGoalsScene {
     }
     if (trackRecommendationScope) recommendations_ = recommendationChart_
         ? std::map<int,Group>{{24,1}} : std::map<int,Group>{{26,2}};
+    if (overviewTab_ == OverviewTab::Recommendations && !recommendations_.empty()) {
+      if (!recommendationRank_ || !recommendations_.contains(*recommendationRank_))
+        recommendationRank_ = recommendations_.begin()->first;
+      loadRecommendations(*recommendationRank_, recommendations_[*recommendationRank_].offset);
+    }
   }
   void back();
   std::function<void()> onBrowse_;
@@ -174,7 +179,9 @@ int main() {
   ChartGoalsScene rememberedOverview;
   rememberedOverview.overviewTab_ = ChartGoalsScene::OverviewTab::Recommendations;
   rememberedOverview.recommendations_[26] = 2;
+  rememberedOverview.recommendationRank_ = 26;
   rememberedOverview.init();
+  assert(rememberedOverview.pageLoads == 1);
   assert(rememberedOverview.loadedRank == 26 && !rememberedOverview.initialRecommendations_);
   ChartGoalsScene existing;
   chart_goals::Goal saved;
