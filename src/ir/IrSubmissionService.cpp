@@ -642,6 +642,17 @@ struct IrSubmissionService::Impl {
     };
 
     const std::int64_t synchronizedAt = safeNow(options);
+    IrRemoteSnapshotMutation mutation{
+        .providerId = command.providerId,
+        .serverOrigin = command.serverOrigin,
+        .synchronizedAtUnixMillis = synchronizedAt,
+        .scores = std::move(fetched.snapshot->scores),
+    };
+    const auto stage = repository.BeginIrReconciliation(mutation);
+    if (!stage) {
+      failReconciliation(command, "Could not prepare IR reconciliation");
+      return;
+    }
     IrReconciliationReadOutcome candidates{
         .status = IrReconciliationReadOutcome::Status::Loaded};
     std::optional<int> beforeResultId;
@@ -670,14 +681,25 @@ struct IrSubmissionService::Impl {
                          : std::move(page.diagnostic));
         return;
       }
-      if (page.candidates.size() >
-          kMaximumIrRemoteScoreSnapshotEntries - candidates.candidates.size()) {
-        failReconciliation(command,
-                           "IR reconciliation candidate history is oversized");
+      auto previous = beforeResultId;
+      for (const auto &candidate : page.candidates) {
+        if (previous && candidate.modernChartResultId >= *previous) {
+          failReconciliation(command, "IR reconciliation results are out of order");
+          return;
+        }
+        previous = candidate.modernChartResultId;
+      }
+      if (page.nextBeforeModernChartResultId &&
+          (*page.nextBeforeModernChartResultId <= 0 ||
+           (previous && *page.nextBeforeModernChartResultId > *previous))) {
+        failReconciliation(command, "IR reconciliation cursor is out of order");
         return;
       }
-      for (auto &candidate : page.candidates) {
-        candidates.candidates.push_back(std::move(candidate));
+      std::string diagnostic;
+      if (!repository.StageIrReconciliationPage(*stage, page.candidates, diagnostic)) {
+        failReconciliation(command, diagnostic.empty() ? "Could not stage IR reconciliation"
+                                                       : std::move(diagnostic));
+        return;
       }
       if (page.omittedRows > std::numeric_limits<std::size_t>::max() - candidates.omittedRows) {
         failReconciliation(command, "Invalid IR omission count");
@@ -699,35 +721,9 @@ struct IrSubmissionService::Impl {
       failReconciliation(command, "IR reconciliation was cancelled");
       return;
     }
-    IrScoreReconciliationPlan plan = planScoreReconciliation(
-        command.providerId, command.serverOrigin, candidates.candidates,
-        fetched.snapshot->scores, synchronizedAt);
-    if (plan.status != IrScoreReconciliationPlan::Status::Planned) {
-      failReconciliation(command,
-                         plan.diagnostic.empty()
-                             ? "Could not plan IR reconciliation"
-                             : std::move(plan.diagnostic));
-      return;
-    }
-    if (reconciliationCancelled()) {
-      failReconciliation(command, "IR reconciliation was cancelled");
-      return;
-    }
-
-    IrRemoteSnapshotMutation mutation{
-        .providerId = command.providerId,
-        .serverOrigin = command.serverOrigin,
-        .synchronizedAtUnixMillis = synchronizedAt,
-        .scores = std::move(fetched.snapshot->scores),
-        .upsertedReceipts = std::move(plan.upsertedReceipts),
-        .deletedReceiptIds = std::move(plan.deletedReceiptIds),
-        .settledOutboxRowIds = std::move(plan.settledOutboxRowIds),
-        .purgedSucceededOutboxRowIds =
-            std::move(plan.purgedSucceededOutboxRowIds),
-    };
     // workerBusy spans this command. Profile changes wait on that barrier
     // while progress readers only take the short-lived service mutex.
-    auto applied = repository.ReplaceIrRemoteScoreMirror(mutation);
+    auto applied = repository.ReplaceIrRemoteScoreMirror(mutation, stage.get());
     if (reconciliationCancelled()) {
       failReconciliation(command, "IR reconciliation was cancelled");
       return;
@@ -766,7 +762,7 @@ struct IrSubmissionService::Impl {
       return;
     }
     const auto finalized = repository.FinalizeIrRemoteSnapshot(
-        mutation, applied.syncGeneration);
+        mutation, applied.syncGeneration, stage.get());
     if (finalized.status != IrRemoteSnapshotApplyOutcome::Status::Applied) {
       failReconciliation(command,
                          finalized.diagnostic.empty()

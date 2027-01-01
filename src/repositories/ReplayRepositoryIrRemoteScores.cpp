@@ -20,6 +20,38 @@
 #include <utility>
 #include <vector>
 
+namespace ir {
+
+struct IrReconciliationStage {
+  explicit IrReconciliationStage(const IrRemoteSnapshotMutation &mutation)
+      : snapshot(&mutation), index(mutation.providerId, mutation.serverOrigin,
+                                   mutation.scores, mutation.synchronizedAtUnixMillis) {}
+
+  const IrRemoteSnapshotMutation *snapshot;
+  IrScoreReconciliationIndex index;
+  SqliteConnectionHandle scratch;
+  sqlite3 *source = nullptr;
+  sqlite3_int64 changes = 0;
+  int dataVersion = 0;
+  bool ready = false;
+  bool replaced = false;
+
+  bool checkVersion(sqlite3 *db, bool capture = false) {
+    SqliteStatementHandle version;
+    if (prepareSqliteStatement(db, "PRAGMA main.data_version", version) != SQLITE_OK ||
+        sqlite3_step(version) != SQLITE_ROW) return false;
+    if (capture) {
+      source = db;
+      changes = sqlite3_total_changes64(db);
+      dataVersion = sqlite3_column_int(version, 0);
+    }
+    return source == db && changes == sqlite3_total_changes64(db) &&
+           dataVersion == sqlite3_column_int(version, 0);
+  }
+};
+
+} // namespace ir
+
 namespace {
 
 using Json = nlohmann::json;
@@ -327,7 +359,7 @@ bool decodeRemoteScoreRow(sqlite3_stmt *stmt, ir::IrRemoteScore &score,
 
 bool validateIdVector(const std::vector<std::int64_t> &values,
                       std::unordered_set<std::int64_t> &unique) {
-  if (values.size() > ir::kMaximumIrRemoteScoreSnapshotEntries) {
+  if (values.size() > std::numeric_limits<int>::max()) {
     return false;
   }
   for (const std::int64_t value : values) {
@@ -378,8 +410,7 @@ validateMutation(const ir::IrRemoteSnapshotMutation &mutation) {
       result.gaugeHistoryJson.push_back(std::move(serialized.json));
     }
 
-    if (mutation.upsertedReceipts.size() >
-        ir::kMaximumIrRemoteScoreSnapshotEntries) {
+    if (mutation.upsertedReceipts.size() > std::numeric_limits<int>::max()) {
       return {.diagnostic = "IR remote receipt mutation is oversized"};
     }
     std::unordered_set<std::string> receiptOwnerIds;
@@ -850,6 +881,54 @@ bool remoteScoreMirrorMatches(
   return true;
 }
 
+bool applyStagedBookkeeping(sqlite3 *db, const ir::IrReconciliationStage &stage,
+                            ir::IrRemoteSnapshotApplyOutcome &outcome) {
+  SqliteStatementHandle read;
+  if (prepareSqliteStatement(stage.scratch.get(),
+      "SELECT * FROM staged WHERE confirmed IS NOT NULL OR erase OR settle OR purge ORDER BY result",
+      read) != SQLITE_OK) return false;
+  ir::IrRemoteSnapshotMutation page{.providerId = stage.snapshot->providerId,
+                                     .serverOrigin = stage.snapshot->serverOrigin};
+  int rc = SQLITE_ROW;
+  while (rc == SQLITE_ROW) {
+    page.upsertedReceipts.clear();
+    page.deletedReceiptIds.clear();
+    page.settledOutboxRowIds.clear();
+    page.purgedSucceededOutboxRowIds.clear();
+    for (std::size_t i = 0; i < ir::kDefaultIrUploadSourcePageRows; ++i) {
+      rc = sqlite3_step(read);
+      if (rc == SQLITE_DONE) break;
+      if (rc != SQLITE_ROW) return false;
+      if (sqlite3_column_int(read, 4)) page.deletedReceiptIds.push_back(sqlite3_column_int64(read, 3));
+      if (sqlite3_column_int(read, 5)) page.settledOutboxRowIds.push_back(sqlite3_column_int64(read, 2));
+      if (sqlite3_column_int(read, 6)) page.purgedSucceededOutboxRowIds.push_back(sqlite3_column_int64(read, 2));
+      if (columnIs(read, 14, SQLITE_NULL)) continue;
+      page.upsertedReceipts.push_back({
+          .id = sqlite3_column_int64(read, 3),
+          .providerId = page.providerId, .serverOrigin = page.serverOrigin,
+          .modernChartResultId = sqlite3_column_int(read, 0),
+          .attemptId = sqliteColumnString(read, 1),
+          .chartMd5 = sqliteColumnString(read, 7), .chartSha256 = sqliteColumnString(read, 8),
+          .remoteUserId = optionalInteger(read, 9), .remoteChartId = sqliteColumnString(read, 10),
+          .remoteScoreId = sqliteColumnString(read, 11),
+          .source = static_cast<ir::IrReceiptConfirmationSource>(sqlite3_column_int(read, 12)),
+          .observedInSnapshot = sqlite3_column_int(read, 13) != 0,
+          .confirmedAtUnixMillis = sqlite3_column_int64(read, 14),
+      });
+    }
+    if (!applyReceiptUpserts(db, page) ||
+        !deleteOutboxIds(db, page, page.purgedSucceededOutboxRowIds, true, outcome.outboxRowsSettled) ||
+        !deleteReceiptIds(db, page, outcome.receiptsDeleted) ||
+        !deleteOutboxIds(db, page, page.settledOutboxRowIds, false, outcome.outboxRowsSettled))
+      return false;
+    outcome.receiptsUpserted += static_cast<int>(page.upsertedReceipts.size());
+  }
+  const auto ambiguous = countAmbiguousReceipts(db, page);
+  if (!ambiguous) return false;
+  outcome.ambiguousReceiptsPreserved = *ambiguous;
+  return true;
+}
+
 bool applyRemoteSnapshotBookkeeping(
     sqlite3 *database, const ir::IrRemoteSnapshotMutation &mutation,
     ir::IrRemoteSnapshotApplyOutcome &outcome) {
@@ -931,8 +1010,89 @@ ir::IrRemoteSnapshotApplyOutcome ReplayRepository::ApplyIrRemoteSnapshot(
   return outcome;
 }
 
+std::shared_ptr<ir::IrReconciliationStage>
+ReplayRepository::BeginIrReconciliation(const ir::IrRemoteSnapshotMutation &mutation) {
+  auto stage = std::make_shared<ir::IrReconciliationStage>(mutation);
+  if (stage->index.planPage({}).status != ir::IrScoreReconciliationPlan::Status::Planned)
+    return {};
+  // An unnamed SQLite DB is private and deleted on close. Keep only this
+  // page and a small page cache in memory even for a long offline history.
+  sqlite3 *raw = nullptr;
+  const int rc = sqlite3_open_v2("", &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
+      SQLITE_OPEN_PRIVATECACHE, nullptr);
+  stage->scratch.reset(raw);
+  if (rc != SQLITE_OK || sqlite3_exec(raw,
+      "PRAGMA cache_size=-2048; BEGIN;"
+      "CREATE TABLE staged(result INTEGER PRIMARY KEY,attempt TEXT UNIQUE,"
+      "outbox INTEGER UNIQUE,receipt INTEGER UNIQUE,erase INTEGER,settle INTEGER,"
+      "purge INTEGER,md5 TEXT,sha TEXT,user INTEGER,chart TEXT,score TEXT,"
+      "source INTEGER,observed INTEGER,confirmed INTEGER)",
+      nullptr, nullptr, nullptr) != SQLITE_OK) return {};
+
+  profile_database_activity::ReadGuard operation;
+  std::lock_guard lock(impl_->sessionMutex);
+  if (!EnsureSessionDatabaseLocked() || !stage->checkVersion(impl_->sessionDatabase, true))
+    return {};
+  return stage;
+}
+
+bool ReplayRepository::StageIrReconciliationPage(
+    ir::IrReconciliationStage &stage, std::span<const ir::IrLocalReceiptCandidate> rows,
+    std::string &diagnostic) {
+  stage.ready = false;
+  if (stage.replaced || rows.size() > ir::kDefaultIrUploadSourcePageRows) return false;
+  const auto plan = stage.index.planPage(rows);
+  if (plan.status != ir::IrScoreReconciliationPlan::Status::Planned) {
+    diagnostic = plan.diagnostic;
+    return false;
+  }
+  SqliteStatementHandle insert;
+  if (prepareSqliteStatement(stage.scratch.get(),
+      "INSERT INTO staged VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", insert) != SQLITE_OK)
+    return false;
+  for (const auto &row : rows) {
+    const auto id = row.currentReceipt ? std::optional(row.currentReceipt->id) : std::nullopt;
+    const auto selected = [](const auto &ids, const auto &value) {
+      return value && std::ranges::binary_search(ids, *value);
+    };
+    if (sqlite3_reset(insert) != SQLITE_OK || sqlite3_clear_bindings(insert) != SQLITE_OK ||
+        sqlite3_bind_int(insert, 1, row.modernChartResultId) != SQLITE_OK ||
+        !bindSqliteText(insert, 2, row.attemptId) ||
+        !bindOptionalInteger(insert, 3, row.outboxRowId) ||
+        !bindOptionalInteger(insert, 4, id) ||
+        sqlite3_bind_int(insert, 5, selected(plan.deletedReceiptIds, id)) != SQLITE_OK ||
+        sqlite3_bind_int(insert, 6, selected(plan.settledOutboxRowIds, row.outboxRowId)) != SQLITE_OK ||
+        sqlite3_bind_int(insert, 7, selected(plan.purgedSucceededOutboxRowIds, row.outboxRowId)) != SQLITE_OK)
+      return false;
+    const auto receipt = std::ranges::lower_bound(plan.upsertedReceipts, row.modernChartResultId,
+                                                  {}, &ir::IrSubmissionReceipt::modernChartResultId);
+    if (receipt != plan.upsertedReceipts.end() && receipt->modernChartResultId == row.modernChartResultId) {
+      auto validated = *receipt;
+      if (!validated.id) validated.id = 1;
+      if (!ir::validateIrSubmissionReceipt(validated, diagnostic) ||
+          !bindSqliteText(insert, 8, receipt->chartMd5) ||
+          !bindSqliteText(insert, 9, receipt->chartSha256) ||
+          !bindOptionalInteger(insert, 10, receipt->remoteUserId) ||
+          !bindSqliteText(insert, 11, receipt->remoteChartId) ||
+          !bindSqliteText(insert, 12, receipt->remoteScoreId) ||
+          sqlite3_bind_int(insert, 13, static_cast<int>(receipt->source)) != SQLITE_OK ||
+          sqlite3_bind_int(insert, 14, receipt->observedInSnapshot) != SQLITE_OK ||
+          sqlite3_bind_int64(insert, 15, receipt->confirmedAtUnixMillis) != SQLITE_OK)
+        return false;
+    }
+    if (sqlite3_step(insert) != SQLITE_DONE) {
+      diagnostic = sqlite3_errcode(stage.scratch.get()) == SQLITE_CONSTRAINT
+          ? "IR reconciliation local identities are duplicated"
+          : "Could not stage IR reconciliation";
+      return false;
+    }
+  }
+  stage.ready = true;
+  return true;
+}
+
 ir::IrRemoteSnapshotApplyOutcome ReplayRepository::ReplaceIrRemoteScoreMirror(
-    const ir::IrRemoteSnapshotMutation &mutation) {
+    const ir::IrRemoteSnapshotMutation &mutation, ir::IrReconciliationStage *stage) {
   const ValidatedMutation validated = validateMutation(mutation);
   if (!validated.valid) {
     return {.status = ir::IrRemoteSnapshotApplyOutcome::Status::Invalid,
@@ -955,20 +1115,26 @@ ir::IrRemoteSnapshotApplyOutcome ReplayRepository::ReplaceIrRemoteScoreMirror(
   }
 
   ir::IrRemoteSnapshotApplyOutcome outcome;
-  if (!replaceRemoteScoreMirror(database, mutation, validated, outcome)) {
+  if (stage && (stage->snapshot != &mutation || !stage->ready || stage->replaced ||
+                !stage->checkVersion(database))) {
+    return {.diagnostic = "Local IR history changed during reconciliation"};
+  }
+  if (!replaceRemoteScoreMirror(database, mutation, validated, outcome) ||
+      (stage && !stage->checkVersion(database, true))) {
     return outcome;
   }
   if (!transaction.commit(transactionError)) {
     return {.status = ir::IrRemoteSnapshotApplyOutcome::Status::StorageFailure,
             .diagnostic = "could not commit the IR remote score mirror"};
   }
+  if (stage) stage->replaced = true;
   outcome.status = ir::IrRemoteSnapshotApplyOutcome::Status::Applied;
   return outcome;
 }
 
 ir::IrRemoteSnapshotApplyOutcome ReplayRepository::FinalizeIrRemoteSnapshot(
     const ir::IrRemoteSnapshotMutation &mutation,
-    std::int64_t expectedSyncGeneration) {
+    std::int64_t expectedSyncGeneration, ir::IrReconciliationStage *stage) {
   const ValidatedMutation validated = validateMutation(mutation);
   if (!validated.valid || expectedSyncGeneration <= 0) {
     return {
@@ -993,7 +1159,9 @@ ir::IrRemoteSnapshotApplyOutcome ReplayRepository::FinalizeIrRemoteSnapshot(
     return {.status = ir::IrRemoteSnapshotApplyOutcome::Status::StorageFailure,
             .diagnostic = "could not start IR snapshot finalization"};
   }
-  if (!remoteScoreMirrorMatches(database, mutation, expectedSyncGeneration)) {
+  if ((stage && (stage->snapshot != &mutation || !stage->ready || !stage->replaced ||
+                 !stage->checkVersion(database))) ||
+      !remoteScoreMirrorMatches(database, mutation, expectedSyncGeneration)) {
     return {.status = ir::IrRemoteSnapshotApplyOutcome::Status::StorageFailure,
             .diagnostic =
                 "IR remote score mirror changed before finalization"};
@@ -1003,7 +1171,12 @@ ir::IrRemoteSnapshotApplyOutcome ReplayRepository::FinalizeIrRemoteSnapshot(
       .remoteScoreCount = static_cast<int>(mutation.scores.size()),
       .syncGeneration = expectedSyncGeneration,
   };
-  if (!applyRemoteSnapshotBookkeeping(database, mutation, outcome)) {
+  if (stage) {
+    // Only validated rows can settle outbox work. A broad sweep would also
+    // remove omitted rows or historical receipts with contradictory proofs.
+    if (!applyStagedBookkeeping(database, *stage, outcome))
+      return {.diagnostic = "Could not finalize staged IR reconciliation"};
+  } else if (!applyRemoteSnapshotBookkeeping(database, mutation, outcome)) {
     return outcome;
   }
   if (!transaction.commit(transactionError)) {

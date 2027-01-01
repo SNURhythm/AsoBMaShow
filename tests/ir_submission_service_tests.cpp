@@ -3145,6 +3145,89 @@ void testReconciliationDoesNotBlockStatusWhileApplying() {
   pause.get();
 }
 
+void testPagedReconciliationKeepsRemoteLimitIndependent() {
+  for (const int count : {50'000, 50'001}) {
+    for (const bool hasRemote : {false, true}) {
+      Harness h({.scoreSubmission = true, .deferredSubmission = true, .scoreReconciliation = true});
+      h.setCredential("offline");
+      const bool matchEveryRow = count == 50'001 && hasRemote;
+      const auto remote = remoteScore();
+      if (matchEveryRow) {
+        // Only owner rows are needed. Candidate evidence comes from the page loader below.
+        expect(executeSql(h.temp.path() / "replays.db",
+          "WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM x WHERE n<50001) "
+          "INSERT INTO modern_chart_results(id,attempt_id,chart_path,chart_md5,chart_sha256,chart_title,"
+          "chart_artist,long_note_mode,score,max_score,max_combo,combo_break,p_great,great,good,bad,poor,"
+          "k_poor,fast,slow,final_gauge,clear_type,key_mode,adopted_gauge_type,gauge_history_json,"
+          "provenance_json,result_fingerprint,played_at_unix_ms) "
+          "SELECT n,printf('00000000-0000-4000-8000-%012x',n),'','" + remote.chartMd5 + "','" +
+          remote.chartSha256 + "','','',1,91,100,50,0,41,9,0,0,0,0,0,0,100,400,7,1,'[]','{}',"
+          "printf('%064x',n),1 FROM x"), "seed local receipt owners");
+      }
+      std::atomic<int> pages{0};
+      h.reconciliationCandidateLoader = [&](auto, auto, std::optional<int> before, std::size_t limit, auto) {
+        ++pages;
+        ir::IrReconciliationReadOutcome page{.status = ir::IrReconciliationReadOutcome::Status::Loaded};
+        int id = before.value_or(count + 1) - 1;
+        while (id > 0 && page.candidates.size() < limit) {
+          char attempt[40];
+          std::snprintf(attempt, sizeof(attempt), "00000000-0000-4000-8000-%012x", unsigned(id));
+          page.candidates.push_back({.modernChartResultId = id, .attemptId = attempt, .keyMode = 7,
+              .chartMd5 = remote.chartMd5, .chartSha256 = remote.chartSha256, .score = remote.score,
+              .lampRank = remote.lampRank, .eligible = matchEveryRow});
+          --id;
+        }
+        if (id) page.nextBeforeModernChartResultId = id + 1;
+        return page;
+      };
+      ir::IrUserScoreSnapshot snapshot;
+      if (hasRemote) snapshot.scores.push_back(remote);
+      h.driver->pushReconciliation({.status = ir::IrUserScoreSnapshotStatus::Succeeded,
+                                    .snapshot = std::move(snapshot)});
+      h.driver->releaseReconciliationStage(2);
+      h.service->start(profile(true, true, "https://example.invalid"));
+      expect(h.service->requestUserScoreReconciliation("fake") ==
+                 ir::IrReconciliationRequestStatus::Accepted, "accept long local history");
+      const auto deadline = std::chrono::steady_clock::now() + 30s;
+      auto status = h.service->reconciliationStatus("fake");
+      while (status.phase != ir::IrReconciliationPhase::Succeeded &&
+             status.phase != ir::IrReconciliationPhase::Failed &&
+             std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+        status = h.service->reconciliationStatus("fake");
+      }
+      expect(status.phase == ir::IrReconciliationPhase::Succeeded && pages == 98 &&
+             status.remoteScores == int(hasRemote) &&
+             status.receiptsUpserted == (matchEveryRow ? count : 0),
+             "local pages and matching receipts may exceed the remote snapshot limit");
+      h.service->stop();
+    }
+  }
+}
+
+void testDuplicateAcrossPagesDiscardsTheWholeReconciliation() {
+  Harness h({.scoreSubmission = true, .deferredSubmission = true, .scoreReconciliation = true});
+  h.setCredential("offline");
+  const auto remote = remoteScore();
+  h.reconciliationCandidateLoader = [&](auto, auto, std::optional<int> before, std::size_t, auto) {
+    return ir::IrReconciliationReadOutcome{
+        .status = ir::IrReconciliationReadOutcome::Status::Loaded,
+        .candidates = {{.modernChartResultId = before ? 1 : 2, .attemptId = attemptId(1), .keyMode = 7,
+            .chartSha256 = remote.chartSha256, .score = remote.score, .lampRank = remote.lampRank,
+            .eligible = true}},
+        .nextBeforeModernChartResultId = before ? std::nullopt : std::optional<int>{2}};
+  };
+  h.driver->pushReconciliation({.status = ir::IrUserScoreSnapshotStatus::Succeeded,
+                                .snapshot = ir::IrUserScoreSnapshot{.scores = {remote}}});
+  h.driver->releaseReconciliationStage(2);
+  h.service->start(profile(true, true, "https://example.invalid"));
+  expect(h.service->requestUserScoreReconciliation("fake") ==
+             ir::IrReconciliationRequestStatus::Accepted &&
+         waitForReconciliationPhase(h, ir::IrReconciliationPhase::Failed) &&
+         h.repository.ListIrRemoteScores("fake", "https://example.invalid").scores.empty(),
+         "a repeated attempt on a later page leaves both mirrors untouched");
+}
+
 void testSuccessfulReconciliationReportsAllOmittedRows() {
   Harness harness({.scoreSubmission = true, .deferredSubmission = true,
                    .scoreReconciliation = true});
@@ -3999,6 +4082,8 @@ int main() {
   testQueuedReconciliationRejectsAChangedCredentialGeneration();
   testPauseCancelsAQueuedReconciliationBeforeAnyApply();
   testReconciliationDoesNotBlockStatusWhileApplying();
+  testPagedReconciliationKeepsRemoteLimitIndependent();
+  testDuplicateAcrossPagesDiscardsTheWholeReconciliation();
   testSuccessfulReconciliationReportsAllOmittedRows();
   testPauseCancelsReconciliationBetweenLocalCandidatePages();
   testReconciliationCoalescesAndSerializesNewOutboxDelivery();

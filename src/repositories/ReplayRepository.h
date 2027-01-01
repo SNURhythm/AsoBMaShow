@@ -31,6 +31,8 @@
 
 namespace ir {
 
+struct IrReconciliationStage;
+
 struct IrRemoteSnapshotMutation {
   std::string providerId;
   std::string serverOrigin;
@@ -687,13 +689,22 @@ public:
                              ir::kDefaultIrUploadSourcePageRows);
   ir::IrRemoteSnapshotApplyOutcome
   ApplyIrRemoteSnapshot(const ir::IrRemoteSnapshotMutation &mutation);
+  // One private, file-backed staging database per reconciliation. The
+  // snapshot and its scores must stay unchanged through finalization.
+  std::shared_ptr<ir::IrReconciliationStage>
+  BeginIrReconciliation(const ir::IrRemoteSnapshotMutation &mutation);
+  bool StageIrReconciliationPage(ir::IrReconciliationStage &stage,
+                                 std::span<const ir::IrLocalReceiptCandidate> rows,
+                                 std::string &diagnostic);
   // Record sync uses these two phases so score projection can complete after
   // the mirror is durable but before receipts and outbox work are settled.
   ir::IrRemoteSnapshotApplyOutcome
-  ReplaceIrRemoteScoreMirror(const ir::IrRemoteSnapshotMutation &mutation);
+  ReplaceIrRemoteScoreMirror(const ir::IrRemoteSnapshotMutation &mutation,
+                             ir::IrReconciliationStage *stage = nullptr);
   ir::IrRemoteSnapshotApplyOutcome
   FinalizeIrRemoteSnapshot(const ir::IrRemoteSnapshotMutation &mutation,
-                           std::int64_t expectedSyncGeneration);
+                           std::int64_t expectedSyncGeneration,
+                           ir::IrReconciliationStage *stage = nullptr);
   ir::IrRemoteScoreReadOutcome
   ListIrRemoteScores(std::string_view providerId,
                      std::string_view serverOrigin);
