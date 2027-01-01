@@ -518,6 +518,8 @@ struct MusicSelectScene {
   void selectedBarMoved() { startPreloadForSelection(); }
   void refreshRepositoryRevisions();
   void startPreloadForSelection();
+  void cancelBrowsingPreload();
+  void onMemoryPressure();
   void stopPreloadWorker();
   std::unique_ptr<bms_parser::Chart> takePreloadedChart(
       const ChartMetaRecord &, play_options::PlayOptionReplayInfo &, int &);
@@ -692,7 +694,43 @@ void testExportStartupFailureRestoresRecords() {
   }
 }
 
+void testRetireBrowsingPreload() {
+  using namespace std::chrono_literals;
+  for (int action : {0, 1, 2, 3, 4}) {
+    MusicSelectScene scene;
+    ChartPreloadWorker worker(5s);
+    scene.preloadWorker_ = &worker;
+    std::atomic_int parses = 0;
+    worker.configure([&](const auto &, auto &) { ++parses; });
+    scene.startPreloadForSelection();
+    const auto path = scene.preloadedPath_;
+    expect(!path.empty() && worker.isRequesting(path), "queued browsing load");
+    scene.preloadedChart_ = std::make_unique<bms_parser::Chart>();
+    scene.preloadedPreviewCache_ = std::make_shared<int>();
+    const std::weak_ptr<int> cache = scene.preloadedPreviewCache_;
+    if (action == 0) scene.onApplicationBackgroundChanged(true);
+    if (action == 1) scene.onMemoryPressure();
+    if (action == 2) scene.bars_.rows.clear();
+    if (action == 3) scene.bars_.rows.front().kind = skin::MusicSelectBarKind::Folder;
+    if (action == 4) scene.bars_.rows.front().chart->unavailable = true;
+    if (action >= 2) scene.startPreloadForSelection();
+    expect(!worker.isRequesting(path) && scene.preloadedPath_.empty() &&
+               !scene.preloadedChart_ && cache.expired() && parses == 0,
+           "leaving a playable song retires browsing and releases its cache");
+    if (action == 0) {
+      scene.onApplicationBackgroundChanged(false);
+      expect(worker.isRequesting(path), "resume requeues the selected song");
+      scene.launching_ = true;
+      scene.onApplicationBackgroundChanged(true);
+      scene.onMemoryPressure();
+      expect(worker.isRequesting(path), "explicit launch survives pressure and suspension");
+    }
+    worker.stop();
+  }
+}
+
 int main() {
+  testRetireBrowsingPreload();
   testExportStartupFailureRestoresRecords();
   for (bool autoplay : {false, true}) {
     for (bool active : {false, true}) {

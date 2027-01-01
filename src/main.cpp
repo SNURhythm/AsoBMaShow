@@ -1512,6 +1512,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
       }
 
       if (event.type == SDL_EVENT_LOW_MEMORY) {
+        if (sceneManager.currentScene) sceneManager.currentScene->onMemoryPressure();
         ImageView::evictDecodedImageCache();
         context.jukebox.handleMemoryPressure();
         SDL_Log("Released evictable resources after a low-memory warning");

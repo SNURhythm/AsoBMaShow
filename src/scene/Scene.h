@@ -51,6 +51,7 @@ public:
     }
   }
   virtual void onApplicationBackgroundChanged(bool) {}
+  virtual void onMemoryPressure() {}
   // Input history was lost; retire held controls without changing playback.
   virtual void onInputQueueOverflow() {
     for (auto *view : views) view->cancelPointerInput();

@@ -501,7 +501,8 @@ void MusicSelectScene::init() {
           return;
         }
         std::lock_guard<std::mutex> lock(preloadMutex_);
-        if (fspath_to_path_t(preloadedPath_) !=
+        if (cancelled.load(std::memory_order_acquire) ||
+            fspath_to_path_t(preloadedPath_) !=
             fspath_to_path_t(request.meta.BmsPath)) {
           return;  // selection moved on
         }
@@ -648,6 +649,7 @@ void MusicSelectScene::onApplicationBackgroundChanged(bool background) {
   if (background) {
     if (archiveUnzipModal_) archiveUnzipModal_->cancelAndWait();
     suspendDirectoryLoad();
+    if (!launching_) cancelBrowsingPreload();
     previewController_.reset();
     if (previewAudio_) previewAudio_->silence();
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
@@ -2166,6 +2168,21 @@ bool MusicSelectScene::playChartPreview(
   return false;
 }
 
+void MusicSelectScene::onMemoryPressure() {
+  if (launching_) return;
+  cancelBrowsingPreload();
+  previewController_.reset();
+  if (previewAudio_) previewAudio_->switchTo(std::nullopt);
+}
+
+void MusicSelectScene::cancelBrowsingPreload() {
+  if (preloadWorker_) preloadWorker_->cancel();
+  std::lock_guard lock(preloadMutex_);
+  preloadedChart_.reset();
+  preloadedPreviewCache_.reset();
+  preloadedPath_.clear();
+}
+
 void MusicSelectScene::startPreloadForSelection() {
   if (context.storageMaintenanceActive) return;
   if (!sceneActive_ || context.appInBackground.load(std::memory_order_acquire) ||
@@ -2173,11 +2190,15 @@ void MusicSelectScene::startPreloadForSelection() {
     return;
   }
   const auto snapshot = bars_.readView();
-  if (snapshot.selectedIndex >= snapshot.rowCount()) return;
+  if (snapshot.selectedIndex >= snapshot.rowCount()) {
+    cancelBrowsingPreload();
+    return;
+  }
   const auto &selected = snapshot.rowAt(snapshot.selectedIndex);
   if (selected.kind != skin::MusicSelectBarKind::Song || !selected.chart ||
       selected.chart->solidArchive || selected.chart->unavailable ||
       selected.chart->meta.BmsPath.empty()) {
+    cancelBrowsingPreload();
     return;
   }
   const auto record = *selected.chart;

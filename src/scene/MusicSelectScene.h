@@ -95,6 +95,7 @@ public:
   void onPresentationOrientationChanged() override;
   bool presentationSkinRefreshPending = false;
   void onApplicationBackgroundChanged(bool background) override;
+  void onMemoryPressure() override;
   EventHandleResult handleEvents(SDL_Event &) override;
   void update(float) override;
   void renderScene() override;
@@ -148,6 +149,7 @@ private:
   void launchCourse(const MusicSelectBar &, bool autoplay);
   void launchSelectedDirectoryAutoplay();
   void startPreloadForSelection();
+  void cancelBrowsingPreload();
   void stopPreloadWorker();
   void suspendForDecide();
   void showDecideOverlay(const ChartMetaRecord &record, bool autoplay,

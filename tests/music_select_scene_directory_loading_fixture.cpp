@@ -292,6 +292,7 @@ struct MusicSelectScene {
   void requestDirectoryLoad(const MusicSelectBar &, bool autoplay = false);
   void openSelected();
   void applyDirectoryLoads();
+  void cancelBrowsingPreload() {}
   void suspendDirectoryLoad();
   void cancelDirectoryLoad();
   void continueDirectoryRestore();

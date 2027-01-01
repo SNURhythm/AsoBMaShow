@@ -14,6 +14,8 @@ def export_preload_fixture(source=None):
         "void MusicSelectScene::stopPreloadWorker()",
         "void MusicSelectScene::resetFailedLaunch(std::uint64_t generation)",
         "void MusicSelectScene::startPreloadForSelection()",
+        "void MusicSelectScene::cancelBrowsingPreload()",
+        "void MusicSelectScene::onMemoryPressure()",
         "std::unique_ptr<bms_parser::Chart> MusicSelectScene::takePreloadedChart(",
         "void MusicSelectScene::refreshRepositoryRevisions()",
         "bool MusicSelectScene::beginRecordsExport(",
