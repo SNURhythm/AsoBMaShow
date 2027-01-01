@@ -413,6 +413,14 @@ void testCommitIsAsyncCasAndTerminalResultIsAcknowledgedExplicitly() {
   expect(coordinator.pollCommit(pending.ticket).status ==
              skin::SkinProfileCommitResult::Status::RetryableFailure,
          "acknowledging a terminal ticket releases it");
+  const auto unchanged = coordinator.beginCommit(
+      *profile, persisted.snapshot->generation, persisted.snapshot->settings);
+  const auto reactivated = waitForCommit(coordinator, unchanged.ticket);
+  expect(reactivated.status == skin::SkinProfileCommitResult::Status::Persisted &&
+             reactivated.snapshot && reactivated.snapshot->settings == persisted.snapshot->settings &&
+             store.candidates.size() == 1,
+         "reactivating an unchanged durable selection needs no additional save");
+  coordinator.acknowledgeCommit(unchanged.ticket);
 }
 
 void testPostAdmissionFailureRollsBackWithoutPublishingOrEnqueueing() {
@@ -585,6 +593,16 @@ void testSnapshotTicketsAndInventoryFenceRejectAba() {
   expect(all && all->complete && all->inventory &&
              all->inventory->profiles.size() == 4,
          "all-profile snapshot includes active and inactive profiles");
+  expect(!coordinator.pollSnapshotAllProfiles(firstTicket),
+         "an abandoned snapshot is released even if it finishes after cancellation");
+  const auto completedTicket = coordinator.beginSnapshotAllProfiles();
+  const auto barrier = coordinator.beginSnapshotAllProfiles();
+  for (int attempt = 0; attempt < 500 && !coordinator.pollSnapshotAllProfiles(barrier); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  coordinator.cancelSnapshotAllProfiles(completedTicket);
+  expect(!coordinator.pollSnapshotAllProfiles(completedTicket),
+         "cancellation also releases a completed but unobserved profile inventory");
   if (all && all->inventory) {
     auto fence = coordinator.tryAcquireInventoryCommitFence(*all->inventory);
     expect(fence.has_value(),

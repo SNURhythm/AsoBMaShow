@@ -138,7 +138,6 @@ struct ProfileSettingsPersistenceCoordinator::Impl {
   std::map<std::string, ProfileState, std::less<>> profiles;
   std::map<std::uint64_t, skin::SkinProfileCommitResult> commits;
   std::map<std::uint64_t, skin::AllSkinProfileSnapshotsResult> snapshots;
-  std::set<std::uint64_t> cancelledSnapshots;
   std::set<std::uint64_t> pendingSnapshots;
   std::string activeProfileId;
   std::uint64_t nextTicket = 1;
@@ -211,6 +210,7 @@ struct ProfileSettingsPersistenceCoordinator::Impl {
 
   void processSkinCommit(Job &job) {
     AppSettings merged;
+    bool alreadyDurable = false;
     {
       std::lock_guard lock(mutex);
       const auto state = profiles.find(job.profileId.opaque);
@@ -218,12 +218,16 @@ struct ProfileSettingsPersistenceCoordinator::Impl {
         return;
       }
       merged = state->second.durableSettings;
+      alreadyDurable = merged.presentation(job.orientation).skin ==
+                           job.settings.presentation(job.orientation).skin &&
+                       merged.skinSafetyLevel == job.settings.skinSafetyLevel;
       merged.presentation(job.orientation).skin = job.settings.presentation(job.orientation).skin;
       merged.skinSafetyLevel = job.settings.skinSafetyLevel;
     }
     merged.sanitize();
     std::string error;
-    const bool saved = dependencies.saveAtomic(job.path, merged, error);
+    // Keep normal generation and ticket ordering for in-flight Lua writers.
+    const bool saved = alreadyDurable || dependencies.saveAtomic(job.path, merged, error);
     std::lock_guard lock(mutex);
     auto &state = profiles[job.profileId.opaque];
     skin::SkinProfileCommitResult result{
@@ -278,7 +282,7 @@ struct ProfileSettingsPersistenceCoordinator::Impl {
 
   bool snapshotWasCancelled(std::uint64_t ticket) {
     std::lock_guard lock(mutex);
-    return cancelledSnapshots.contains(ticket);
+    return stopping || !pendingSnapshots.contains(ticket);
   }
 
   void processSnapshotAll(Job &job) {
@@ -367,9 +371,9 @@ struct ProfileSettingsPersistenceCoordinator::Impl {
       }
     }
     std::lock_guard lock(mutex);
-    pendingSnapshots.erase(job.ticket);
-    cancelledSnapshots.erase(job.ticket);
-    snapshots[job.ticket] = std::move(result);
+    if (pendingSnapshots.erase(job.ticket)) {
+      snapshots[job.ticket] = std::move(result);
+    }
   }
 
   void terminalizeWorkerFailure(Job &job, std::string message) {
@@ -392,11 +396,11 @@ struct ProfileSettingsPersistenceCoordinator::Impl {
     }
     case JobKind::SnapshotAll: {
       std::lock_guard lock(mutex);
-      pendingSnapshots.erase(job.ticket);
-      cancelledSnapshots.erase(job.ticket);
-      snapshots[job.ticket] = {
-          .diagnostics = {failureDiagnostic("skin_snapshot_worker_failure",
-                                            std::move(message))}};
+      if (pendingSnapshots.erase(job.ticket)) {
+        snapshots[job.ticket] = {
+            .diagnostics = {failureDiagnostic("skin_snapshot_worker_failure",
+                                              std::move(message))}};
+      }
       return;
     }
     case JobKind::FullSave:
@@ -456,8 +460,6 @@ struct ProfileSettingsPersistenceCoordinator::Impl {
         return;
       }
       stopping = true;
-      cancelledSnapshots.insert(pendingSnapshots.begin(),
-                                pendingSnapshots.end());
       cv.notify_all();
     }
     if (worker.joinable()) {
@@ -743,9 +745,10 @@ void ProfileSettingsPersistenceCoordinator::cancelSnapshotAllProfiles(
     std::uint64_t ticket) noexcept {
   try {
     std::lock_guard lock(impl_->mutex);
-    if (impl_->pendingSnapshots.contains(ticket)) {
-      impl_->cancelledSnapshots.insert(ticket);
-    }
+    // Explicit cancellation abandons delivery, including a completion
+    // racing the caller. Worker-side inventory invalidation remains pollable.
+    impl_->pendingSnapshots.erase(ticket);
+    impl_->snapshots.erase(ticket);
   } catch (...) {
   }
 }
