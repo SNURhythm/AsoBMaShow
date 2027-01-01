@@ -275,11 +275,7 @@ bool gameplaySkinEntrySelectableForTarget(
       entry.metadata.skinType != skinSourceTypeForTarget(target.skinType)) {
     return false;
   }
-  if (target.kind != SkinTargetKind::MusicSelect) {
-    return true;
-  }
-  return gameplaySkinSourceFormatForPath(entry.entry.packageRelativePath) ==
-         GameplaySkinSourceFormat::Lua;
+  return gameplaySkinSourceSupportsType(entry.entry.packageRelativePath, entry.metadata.skinType);
 }
 
 GameplaySkinSelection gameplaySkinSelectionForTarget(

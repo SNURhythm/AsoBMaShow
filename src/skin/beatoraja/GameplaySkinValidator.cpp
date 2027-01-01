@@ -185,6 +185,12 @@ SkinValidationResult GameplaySkinValidator::validate(
     result.metadata = metadataFor(
         *inspected.header,
         inspected.configuration.value_or(BeatorajaSkinConfiguration{}));
+    if (!gameplaySkinSourceSupportsType(entry.packageRelativePath, result.metadata->skinType)) {
+      result.disposition = SkinValidationDisposition::UnavailableType;
+      result.diagnostics.push_back(validationDiagnostic(
+          musicSelectFormatCode, musicSelectFormatMessage, entry.packageRelativePath));
+      return result;
+    }
     if (!skinTargetTraitForType(result.metadata->skinType)) {
       result.disposition = SkinValidationDisposition::UnavailableType;
       const auto [code, message] = unavailableTypeDiagnostic(*sourceFormat);

@@ -2053,6 +2053,22 @@ void testMusicSelectSelectionDefaultsToBuiltInAndSurvivesSanitize() {
   expect(selected.selectedSkinEntries.contains(5) &&
              selected.selectedSkinEntries.at(5) == *entry,
          "type-5 selection survives profile sanitization");
+
+  Fixture fixture;
+  const auto json = *normalizeEntryPath(*package, "select/main.json").entry;
+  auto legacy = std::make_shared<SkinPackageCatalogSnapshot>();
+  legacy->entries.push_back({.entry = json,
+                             .validation = SkinValidationDisposition::SelectableGameplay,
+                             .metadata = SkinEntryMetadataSnapshot{.skinType = 5}});
+  fixture.catalogOverride = legacy;
+  auto controller = fixture.makeController();
+  const auto &row = controller->snapshot().entries.front();
+  expect(row.validation == SkinValidationDisposition::UnavailableType &&
+             !row.diagnostics.empty() &&
+             row.diagnostics.back().code == "skin.music_select.lua_required" &&
+             !controller->select(json).accepted &&
+             legacy->entries.front().validation == SkinValidationDisposition::SelectableGameplay,
+         "old type-5 JSON catalogs expose a reason before rescanning without rewriting the catalog");
   expect(!selected.selectedGameplayEntries.contains(5),
          "music-select selection does not enter the gameplay-only view");
 }

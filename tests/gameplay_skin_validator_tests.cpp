@@ -628,6 +628,13 @@ return {
              result.reconciledSettings &&
              !hasDiagnostic(result, "skin_lua_type_unavailable"),
          "Beatoraja music-select skins are catalog-valid skin targets");
+  const auto json = validateDocument(
+      "select/main.json", R"json({"type":5,"name":"Select"})json");
+  expect(json.disposition == SkinValidationDisposition::UnavailableType &&
+             json.metadata && json.metadata->skinType == 5 &&
+             !json.reconciledSettings &&
+             hasDiagnostic(json, "skin.music_select.lua_required"),
+         "JSON music-select entries stay installed with a format-specific diagnostic");
 }
 
 void testCatalogAdmitsSupportedTargetHeadersAcrossStaticFormats() {
@@ -663,13 +670,12 @@ void testCatalogAdmitsSupportedTargetHeadersAcrossStaticFormats() {
       "select/select.lr2skin",
       "#INFORMATION,5,Music select,fixture\n#RESOLUTION,0\n");
   expect(nonGameplayLr2.disposition ==
-                 SkinValidationDisposition::SelectableGameplay &&
+                 SkinValidationDisposition::UnavailableType &&
              nonGameplayLr2.metadata &&
              nonGameplayLr2.metadata->skinType == 5 &&
-             nonGameplayLr2.reconciledSettings &&
-             !nonGameplayLr2.configurationDigest.empty(),
-         "a decoded music-select LR2 header remains catalog-valid before the "
-         "Lua-only target projection");
+             !nonGameplayLr2.reconciledSettings &&
+             hasDiagnostic(nonGameplayLr2, "skin.music_select.lua_required"),
+         "LR2 music-select entries remain available for package management");
 }
 
 void testCatalogDefersGameplayBindingFailureToGameplayLoading() {

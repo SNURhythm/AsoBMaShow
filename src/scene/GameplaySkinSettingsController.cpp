@@ -3,6 +3,7 @@
 
 #include "../ArchiveFile.h"
 #include "../skin/SkinTargetTraits.h"
+#include "../skin/beatoraja/GameplaySkinSourceFormat.h"
 #include "../skin/package/SkinPathPolicy.h"
 
 #include <algorithm>
@@ -47,7 +48,9 @@ selectableGameplaySkinType(const SkinCatalogEntrySnapshot *catalogEntry) {
       catalogEntry->validation !=
           SkinValidationDisposition::SelectableGameplay ||
       !catalogEntry->metadata ||
-      !skinTargetTraitForType(catalogEntry->metadata->skinType)) {
+      !skinTargetTraitForType(catalogEntry->metadata->skinType) ||
+      !gameplaySkinSourceSupportsType(catalogEntry->entry.packageRelativePath,
+                                      catalogEntry->metadata->skinType)) {
     return std::nullopt;
   }
   return catalogEntry->metadata->skinType;
@@ -278,6 +281,15 @@ struct GameplaySkinSettingsController::Impl {
           };
           if (source.metadata) {
             row.metadata = *source.metadata;
+          }
+          // Old catalogs admitted JSON and LR2 Music Select headers.
+          if (row.validation == SkinValidationDisposition::SelectableGameplay &&
+              !gameplaySkinSourceSupportsType(row.entry.packageRelativePath,
+                                               row.metadata.skinType)) {
+            row.validation = SkinValidationDisposition::UnavailableType;
+            row.diagnostics.push_back({.code = musicSelectFormatCode,
+                                       .message = musicSelectFormatMessage,
+                                       .virtualPath = row.entry.packageRelativePath});
           }
           const auto &targetEntries = profile.settings.entriesForTarget(
               configurationTarget(row.metadata.skinType));
