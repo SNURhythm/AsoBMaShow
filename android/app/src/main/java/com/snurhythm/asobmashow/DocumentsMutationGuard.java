@@ -6,6 +6,10 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 /** Coordinates open documents, imports, and native storage maintenance. */
 final class DocumentsMutationGuard {
@@ -13,8 +17,24 @@ final class DocumentsMutationGuard {
     // mutation. A reservation stays active while a long-running import releases
     // the monitor, allowing mutations in unrelated document subtrees.
     static final Object LOCK = new Object();
-    private static final ArrayList<Reservation> reservations = new ArrayList<>();
-    private static final ArrayList<Reservation> openDocuments = new ArrayList<>();
+    // Each key ends at a component boundary. Reserved subtrees are disjoint,
+    // so any covering ancestor is the floor key and the first child is the ceiling.
+    private static final TreeMap<String, Reservation> reservations = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    private static final HashSet<Reservation> openDocuments = new HashSet<>();
+
+    private static String key(File file) {
+        String path = file.getPath();
+        return path.endsWith(File.separator) ? path : path + File.separator;
+    }
+
+    private static boolean contains(String ancestor, String candidate) {
+        return candidate != null && candidate.regionMatches(true, 0, ancestor, 0, ancestor.length());
+    }
+
+    private static Reservation covering(String path) {
+        Map.Entry<String, Reservation> floor = reservations.floorEntry(path);
+        return floor != null && contains(floor.getKey(), path) ? floor.getValue() : null;
+    }
 
     static final class Reservation implements AutoCloseable {
         File canonicalOutput;
@@ -29,8 +49,7 @@ final class DocumentsMutationGuard {
             synchronized (LOCK) {
                 // Remove by lease identity: closing an old lease twice must not
                 // release a later reservation for the same destination.
-                reservations.remove(this);
-                openDocuments.remove(this);
+                if (!openDocuments.remove(this)) reservations.remove(key(canonicalOutput), this);
             }
         }
     }
@@ -38,7 +57,7 @@ final class DocumentsMutationGuard {
     static Reservation reserveNewDestination(File output) throws IOException {
         synchronized (LOCK) {
             File canonicalOutput = output.getCanonicalFile();
-            requireUnreservedLocked(canonicalOutput.toPath(), true);
+            requireUnreservedLocked(key(canonicalOutput), true);
             // Check the original path as well: canonicalization can follow a
             // final symlink. NOFOLLOW also rejects dangling symlinks, and
             // notExists fails closed when absence cannot be established.
@@ -47,7 +66,7 @@ final class DocumentsMutationGuard {
                 throw new IOException("Import destination must be new and accessible: " + output);
             }
             Reservation reservation = new Reservation(canonicalOutput, false);
-            reservations.add(reservation);
+            reservations.put(key(canonicalOutput), reservation);
             return reservation;
         }
     }
@@ -55,7 +74,7 @@ final class DocumentsMutationGuard {
     static Reservation reserveWriter(File file) throws IOException {
         synchronized (LOCK) {
             File canonical = file.getCanonicalFile();
-            requireUnreservedLocked(canonical.toPath(), false);
+            requireUnreservedLocked(key(canonical), false);
             Reservation lease = new Reservation(canonical, false);
             openDocuments.add(lease);
             return lease;
@@ -65,13 +84,9 @@ final class DocumentsMutationGuard {
     static Reservation reserveReader(File file) throws IOException {
         synchronized (LOCK) {
             File canonical = file.getCanonicalFile();
-            for (Reservation reservation : reservations) {
-                // Imports permit reads of completed files, but maintenance may
-                // compact archives in place and must exclude every open reader.
-                if (reservation.blocksReaders && isSameOrDescendant(
-                        canonical.toPath(), reservation.canonicalOutput.toPath())) {
-                    throw new IOException("Cannot read documents: storage maintenance in progress");
-                }
+            Reservation reservation = covering(key(canonical));
+            if (reservation != null && reservation.blocksReaders) {
+                throw new IOException("Cannot read documents: storage maintenance in progress");
             }
             Reservation lease = new Reservation(canonical, false);
             openDocuments.add(lease);
@@ -123,6 +138,8 @@ final class DocumentsMutationGuard {
         synchronized (LOCK) {
             ReservationGroup group = new ReservationGroup();
             try {
+                TreeSet<String> opened = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+                for (Reservation document : openDocuments) opened.add(key(document.canonicalOutput));
                 for (String value : paths) {
                     Path path = new File(value).toPath().toAbsolutePath().normalize();
                     for (Path part = path; part != null; part = part.getParent()) {
@@ -132,13 +149,13 @@ final class DocumentsMutationGuard {
                             && !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                         throw new IOException("Storage folder or archive is unavailable");
                     File canonical = path.toFile().getCanonicalFile();
-                    requireUnreservedLocked(canonical.toPath(), true);
-                    for (Reservation document : openDocuments) {
-                        if (isSameOrDescendant(document.canonicalOutput.toPath(), canonical.toPath()))
-                            throw new IOException("Cannot modify documents: import in progress or document open");
+                    String subtree = key(canonical);
+                    requireUnreservedLocked(subtree, true);
+                    if (contains(subtree, opened.ceiling(subtree))) {
+                        throw new IOException("Cannot modify documents: import in progress or document open");
                     }
                     Reservation lease = new Reservation(canonical, true);
-                    reservations.add(lease);
+                    reservations.put(subtree, lease);
                     group.leases.add(lease);
                 }
                 return group;
@@ -151,17 +168,18 @@ final class DocumentsMutationGuard {
 
     static void requireUnreserved(File path, boolean recursive) throws IOException {
         synchronized (LOCK) {
-            requireUnreservedLocked(path.getCanonicalFile().toPath(), recursive);
+            requireUnreservedLocked(key(path.getCanonicalFile()), recursive);
         }
     }
 
-    private static void requireUnreservedLocked(Path path, boolean recursive) throws IOException {
-        for (Reservation reservation : reservations) {
-            Path reserved = reservation.canonicalOutput.toPath();
-            if (isSameOrDescendant(path, reserved)
-                    || (recursive && isSameOrDescendant(reserved, path))) {
-                throw new IOException("Cannot modify documents: import in progress at " + reserved);
-            }
+    private static void requireUnreservedLocked(String path, boolean recursive) throws IOException {
+        Reservation conflict = covering(path);
+        if (conflict == null && recursive) {
+            Map.Entry<String, Reservation> next = reservations.ceilingEntry(path);
+            if (next != null && contains(path, next.getKey())) conflict = next.getValue();
+        }
+        if (conflict != null) {
+            throw new IOException("Cannot modify documents: import in progress at " + conflict.canonicalOutput);
         }
     }
 

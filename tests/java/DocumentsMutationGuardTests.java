@@ -211,6 +211,21 @@ public final class DocumentsMutationGuardTests {
     }
 
     private static void maintenance(Path root) throws Exception {
+        Path parent = Files.createDirectory(root.resolve("siblings"));
+        String[] siblings = new String[2000];
+        for (int i = 0; i < siblings.length; i++) {
+            siblings[i] = Files.createDirectory(parent.resolve("song-" + i)).toString();
+        }
+        String[] conflict = java.util.Arrays.copyOf(siblings, siblings.length + 1);
+        conflict[siblings.length] = parent.toString();
+        rejected(() -> DocumentsMutationGuard.reserveExistingSubtrees(conflict), true);
+        try (AutoCloseable lease = DocumentsMutationGuard.reserveExistingSubtrees(siblings)) {
+            rejected(() -> DocumentsMutationGuard.reserveReader(parent.resolve("SONG-1023/sound").toFile()), false);
+            rejected(() -> DocumentsMutationGuard.requireUnreserved(parent.toFile(), true), true);
+            DocumentsMutationGuard.requireUnreserved(parent.resolve("song-1023-other").toFile(), true);
+        }
+        DocumentsMutationGuard.requireUnreserved(parent.toFile(), true);
+
         Path chart = Files.createDirectory(root.resolve("chart"));
         File media = Files.write(chart.resolve("sound.wav"), new byte[]{1}).toFile();
         try (DocumentsMutationGuard.Reservation writer = DocumentsMutationGuard.reserveWriter(media)) {
