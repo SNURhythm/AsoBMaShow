@@ -9,6 +9,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 REVIEW = HERE.parent
 ROOT = REVIEW.parents[2]
+REVIEWED_SOURCE = "https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/"
 
 
 def rows(path):
@@ -42,6 +43,31 @@ def changes(refs):
     return result
 
 
+def check_evidence(issue, lines):
+    key, row = issue["번호"], issue["문서 행"]
+    if not row.isdecimal() or not 1 <= int(row) <= len(lines):
+        raise ValueError(f"{key} points outside the original report")
+    index = int(row) - 1
+    anchor = next((lines[i] for i in range(index - 1, -1, -1) if lines[i].strip()), "")
+    heading = "## " + " · ".join(issue[name] for name in ("번호", "우선순위", "근거", "현상"))
+    if anchor != f'<a name="{key.lower()}"></a>' or lines[index].replace("`", "") != heading:
+        raise ValueError(f"{key} does not match the heading on line {row}")
+
+    # The next entry may cite the same file at a different line.
+    path, _, number = issue["대표 코드 위치"].rpartition(":")
+    if not path or not number.isdecimal():
+        raise ValueError(f"{key} lacks a source path and line number")
+    relative = "../" * len((REVIEW / issue["검토 문서"]).parent.relative_to(ROOT).parts)
+    targets = (f"]({relative}{path}#L{number})", f"]({REVIEWED_SOURCE}{path}#L{number})")
+    for i in range(index + 1, len(lines)):
+        line = lines[i]
+        if line.startswith('<a name="') or line.startswith("## "):
+            break
+        if any(target in line for target in targets):
+            return
+    raise ValueError(f"{key} lacks the cited source location in its own section")
+
+
 def verify():
     original = rows(REVIEW / "findings.csv")
     matrix = rows(REVIEW / "compatibility/matrix.csv")
@@ -49,17 +75,18 @@ def verify():
     if len(original) != 556 or original.keys() != matrix.keys() or original.keys() != status.keys():
         raise ValueError("The three CSV files must identify the same 556 findings")
     histories = changes({ref for row in status.values() for ref in row["연결된 커밋"].split()})
-    reports = {name: (REVIEW / name).read_text() for name in {r["검토 문서"] for r in original.values()}}
+    reports = {name: (REVIEW / name).read_text().splitlines()
+               for name in {r["검토 문서"] for r in original.values()}}
     tests = set()
     for key, row in status.items():
         issue, risk = original[key], matrix[key]
         report = issue["검토 문서"]
+        check_evidence(issue, reports[report])
         if not (issue["분야"] == row["분야"] == risk["분야"] and
                 issue["우선순위"] == row["우선순위"] == risk["기존 우선순위"] and
                 issue["현상"] == row["원래 현상"] == risk["기존 문제"] and
                 risk["호환 분류"] == row["구버전 자료와의 관계"] and
-                row["원래 분석"] == f"../{report}#{key.lower()}" and
-                f'<a name="{key.lower()}">' in reports[report]):
+                row["원래 분석"] == f"../{report}#{key.lower()}"):
             raise ValueError(f"{key} differs from the finding, compatibility matrix or report")
         refs = row["연결된 커밋"].split()
         if len(refs) != len(set(refs)) or any(key not in histories[ref][0] for ref in refs):
