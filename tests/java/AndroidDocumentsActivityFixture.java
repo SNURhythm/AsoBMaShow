@@ -66,11 +66,18 @@ public final class AndroidDocumentsActivityFixture extends Context {
                             "Native and Files storage must stay fixed until restart");
                     if (initiallyExternal && !connected) {
                         try {
+                            AsoBMaShowDocumentsProvider.documentsDirectory(activity);
+                            throw new AssertionError("Import resolved a disconnected volume");
+                        } catch (java.io.FileNotFoundException expectedFailure) { }
+                        try {
                             AsoBMaShowDocumentsProvider.initializeDocuments(activity);
                             throw new AssertionError("A disconnected volume resolved into a different profile");
                         } catch (java.io.FileNotFoundException expectedFailure) { }
                         continue;
                     }
+                    check(AsoBMaShowDocumentsProvider.documentsDirectory(activity).toPath()
+                                    .equals(expected.resolve("Documents")),
+                            "Directory sync must use the provider's session root");
                     DocumentsPathPolicy active = AsoBMaShowDocumentsProvider.initializeDocuments(activity);
                     for (String file : records) {
                         Path resolved = active.resolve("documents:profiles/same/" + file).toPath();

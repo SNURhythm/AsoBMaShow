@@ -78,7 +78,7 @@ public final class AsoBMaShowDocumentsProvider extends DocumentsProvider {
         }
     }
 
-    private static File documentsDirectory(Context context) throws IOException {
+    static File documentsDirectory(Context context) throws IOException {
         if (!storageAvailable(context)) throw new FileNotFoundException("Documents storage disconnected");
         return new File(filesDirectoryForSession(context), "Documents");
     }
