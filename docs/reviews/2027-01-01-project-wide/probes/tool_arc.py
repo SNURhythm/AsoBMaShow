@@ -10,11 +10,12 @@ commands = json.loads((build / "compile_commands.json").read_text())
 probe = "#if __has_feature(objc_arc)\nARC_ENABLED\n#else\nARC_DISABLED\n#endif\n"
 checked = set()
 for c in commands:
-    if not c["file"].endswith("/LuaSkinFoundationHttpTransport.mm"):
+    if not c["file"].endswith(("/LuaSkinFoundationHttpTransport.mm", "/MacNatives.mm",
+                               "/LuaSkinJavaPatternFoundation.mm")):
         continue
     command = shlex.split(c["command"])
     args = command[:command.index("-o")]
-    target = Path(c["output"]).relative_to(build).parts[1] if Path(c["output"]).is_absolute() else Path(c["output"]).parts[1]
+    target = (build / c["output"]).relative_to(build).parts[1]
     if target in checked:
         continue
     checked.add(target)
@@ -23,5 +24,10 @@ for c in commands:
                                 input=probe, cwd=c["directory"], check=True,
                                 text=True, capture_output=True)
         print(target, label, result.stdout.strip())
-if not checked:
-    raise SystemExit("The two Foundation test targets need the macOS test preset.")
+        if c["file"].endswith(("/MacNatives.mm", "/LuaSkinJavaPatternFoundation.mm")):
+            report = subprocess.run(args + extra + ["--analyze", "-Xanalyzer", "-analyzer-output=text",
+                                    "-Xanalyzer", "-analyzer-config", "-Xanalyzer", "mode=shallow",
+                                    "-w", c["file"]], cwd=build, check=True, capture_output=True, text=True)
+            print("retained-object diagnostics", report.stderr.count("[osx.cocoa.RetainCount]"))
+if len(checked) != 4:
+    raise SystemExit("Use the macOS test preset with main and all three Foundation targets.")

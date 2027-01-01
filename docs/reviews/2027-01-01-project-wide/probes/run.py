@@ -62,6 +62,14 @@ def compile_probe(name, scratch, work):
         return executable
     target = TEST_DRIVERS.get(name, "main")
     compiler, original, entry_object, entry_source = commands(target)
+    if name == "ir_screen":
+        scene = (ROOT / "src/scene/IrUploadsScene.cpp").read_text()
+        methods = []
+        for method in ("refreshUi", "applyCandidateLoad"):
+            start = scene.index(f"void IrUploadsScene::{method}()")
+            methods.append(scene[start:scene.index("\n}", start) + 2].replace("IrUploadsScene::", "Screen::"))
+        (work / "ir_screen.inc").write_text("\n".join(methods))
+        compiler = compiler + [f"-I{work}"]
     if name == "fmt_source":
         lines = (ROOT / "src/scene/ChartViewerScene.cpp").read_text().splitlines(keepends=True)
         drawer = "".join(lines[316:328] + lines[4776:4958]).replace("ChartViewerScene::", "Drawer::")
@@ -73,7 +81,9 @@ def compile_probe(name, scratch, work):
     if target == "main" and not entry.exists():
         subprocess.run(compiler + ["-Dmain=audit_unused_app_main", "-c", entry_source, "-o", entry],
                        cwd=BUILD, check=True)
-    subprocess.run(compiler + ["-c", HERE / f"{name}.cpp", "-o", obj], cwd=BUILD, check=True)
+    # The legacy migration fixtures exercise sqlite3 and child processes in assertions.
+    probe_flags = ["-UNDEBUG"] if name in {"legacy_passes", "legacy_resume"} else []
+    subprocess.run(compiler + probe_flags + ["-c", HERE / f"{name}.cpp", "-o", obj], cwd=BUILD, check=True)
     linker[linker.index("-o") + 1] = executable
     if target == "main":
         linker[linker.index(entry_object)] = entry
