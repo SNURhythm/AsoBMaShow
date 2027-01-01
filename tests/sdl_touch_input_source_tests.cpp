@@ -81,6 +81,37 @@ void testSyntheticPointerFiltering() {
   }
 }
 
+void testMouseButtonsHaveIndependentOwners() {
+  for (bool rightFirst : {false, true}) {
+    SDLTouchInputSource source(true);
+    RecordingHandler handler;
+    source.setHandler(&handler);
+    const auto send = [&](Uint32 type, Uint8 button) {
+      SDL_Event e{};
+      e.type = type;
+      e.button.button = button;
+      e.button.which = 2;
+      SDLTouchInputSource::EventHandler(&source, &e);
+    };
+    send(SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_BUTTON_LEFT);
+    send(SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_BUTTON_RIGHT);
+    SDL_Event move{};
+    move.type = SDL_EVENT_MOUSE_MOTION;
+    move.motion.which = 2;
+    move.motion.state = SDL_BUTTON_LMASK | SDL_BUTTON_RMASK;
+    SDLTouchInputSource::EventHandler(&source, &move);
+    send(SDL_EVENT_MOUSE_BUTTON_UP, rightFirst ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT);
+    send(SDL_EVENT_MOUSE_BUTTON_UP, rightFirst ? SDL_BUTTON_LEFT : SDL_BUTTON_RIGHT);
+    source.pumpPendingEvents();
+    if (handler.phases != std::vector<int>{0, 0, 1, 1, 2, 2} ||
+        handler.fingers[0] == handler.fingers[1] ||
+        handler.fingers[2] != handler.fingers[0] || handler.fingers[3] != handler.fingers[1] ||
+        handler.fingers[4] != handler.fingers[rightFirst ? 1 : 0] ||
+        handler.fingers[5] != handler.fingers[rightFirst ? 0 : 1])
+      throw "mouse drags and releases must retain each button's own contact";
+  }
+}
+
 void testCancelledTouchAndNativeTimestamp() {
   SDLTouchInputSource source(true);
   RecordingHandler handler;
@@ -208,7 +239,7 @@ void run() {
 }
 
 int main() {
-  try { testSyntheticPointerFiltering(); testCancelledTouchAndNativeTimestamp(); run(); }
+  try { testSyntheticPointerFiltering(); testMouseButtonsHaveIndependentOwners(); testCancelledTouchAndNativeTimestamp(); run(); }
   catch (const char *message) {
     std::cerr << "FAIL: " << message << '\n';
     return 1;

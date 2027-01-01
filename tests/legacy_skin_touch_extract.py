@@ -22,6 +22,7 @@ signatures = (
     "void RhythmInputHandler::handleScratchMove(",
     "void RhythmInputHandler::onFingerDown(",
     "void RhythmInputHandler::onFingerUp(",
+    "void RhythmInputHandler::onFingerCancel(",
     "void RhythmInputHandler::onFingerMove(",
     "std::optional<int> RhythmInputHandler::playfieldTouchLane(",
     "int RhythmInputHandler::clampLane(",

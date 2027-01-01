@@ -12,6 +12,7 @@
 
 using SDL_FingerID = long long;
 using Uint32 = unsigned;
+constexpr Uint32 kCancelledTouchGraceMs = 50;
 Uint32 SDL_GetTicks() { return 0; }
 template <class... Args> void SDL_Log(Args...) {}
 struct Vector3 { float x, y, z; };
@@ -102,6 +103,7 @@ public:
   void handleScratchMove(SDL_FingerID, Vector3);
   void onFingerDown(SDL_FingerID, Vector3);
   void onFingerUp(SDL_FingerID, Vector3);
+  void onFingerCancel(SDL_FingerID, Vector3);
   void onFingerMove(SDL_FingerID, Vector3);
   int clampLane(int) const;
   bool isScratchLane(int) const;
@@ -260,6 +262,21 @@ int main() {
            "legacy tap scratch presses immediately and remains held during movement");
     taps.onFingerUp(91, scratch);
     expect(taps.releases == std::vector<int>{7}, "legacy tap scratch releases on lift");
+  }
+  for (const auto next : {firstLane, secondLane}) {
+    RhythmInputHandler reused;
+    reused.setTouchLaneLayout(skinLayout());
+    reused.ingressTimestamp = 100;
+    reused.onFingerDown(23, firstLane);
+    reused.onFingerCancel(23, firstLane);
+    reused.ingressTimestamp = 200;
+    reused.onFingerDown(23, next);
+    reused.ingressTimestamp = 300;
+    reused.onFingerUp(23, next);
+    const std::vector<int> lanes{3, next.x == firstLane.x ? 3 : 1};
+    expect(reused.presses == lanes && reused.releases == lanes &&
+               reused.laneTimestamps == std::vector<std::uint64_t>{100, 200, 200, 300},
+           "reusing a cancelled pointer releases its original lane at the new down time");
   }
   RhythmInputHandler delayed;
   GamePlayScene delayedScene;

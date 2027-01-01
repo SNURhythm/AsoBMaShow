@@ -4,6 +4,14 @@
 #include "../rendering/common.h"
 #include <utility>
 #include <chrono>
+
+namespace {
+SDL_FingerID mouseFinger(SDL_MouseID device, Uint8 button) {
+  return sdl_pointer_event::kMouseFingerId |
+         (static_cast<SDL_FingerID>(device) << 8) | button;
+}
+} // namespace
+
 bool SDLTouchInputSource::EventHandler(void *userdata, SDL_Event *event) {
   if (sdl_pointer_event::isTouchSynthesizedMouse(*event) ||
       sdl_pointer_event::isMouseSynthesizedTouch(*event)) return 0;
@@ -134,8 +142,8 @@ int SDLTouchInputSource::dispatchEvent(SDL_Event *event,
     float uiNormX = 0.0f;
     float uiNormY = 0.0f;
     rendering::screenToUiNormalized(screenX, screenY, uiNormX, uiNormY);
-    InputSource->dispatchFinger(SDL_EVENT_FINGER_DOWN, sdl_pointer_event::kMouseFingerId,
-                                       Vector3(uiNormX, uiNormY, 0.0f), timestampMicros);
+    dispatchFinger(SDL_EVENT_FINGER_DOWN, mouseFinger(event->button.which, event->button.button),
+                   Vector3(uiNormX, uiNormY, 0.0f), timestampMicros);
   } break;
   case SDL_EVENT_MOUSE_BUTTON_UP: {
     float screenX = static_cast<float>(event->button.x) * rendering::widthScale;
@@ -144,8 +152,8 @@ int SDLTouchInputSource::dispatchEvent(SDL_Event *event,
     float uiNormX = 0.0f;
     float uiNormY = 0.0f;
     rendering::screenToUiNormalized(screenX, screenY, uiNormX, uiNormY);
-    InputSource->dispatchFinger(SDL_EVENT_FINGER_UP, sdl_pointer_event::kMouseFingerId,
-                                     Vector3(uiNormX, uiNormY, 0.0f), timestampMicros);
+    dispatchFinger(SDL_EVENT_FINGER_UP, mouseFinger(event->button.which, event->button.button),
+                   Vector3(uiNormX, uiNormY, 0.0f), timestampMicros);
   } break;
   case SDL_EVENT_MOUSE_MOTION: {
     float screenX = static_cast<float>(event->motion.x) * rendering::widthScale;
@@ -154,8 +162,16 @@ int SDLTouchInputSource::dispatchEvent(SDL_Event *event,
     float uiNormX = 0.0f;
     float uiNormY = 0.0f;
     rendering::screenToUiNormalized(screenX, screenY, uiNormX, uiNormY);
-    InputSource->dispatchFinger(SDL_EVENT_FINGER_MOTION, sdl_pointer_event::kMouseFingerId,
-                                       Vector3(uiNormX, uiNormY, 0.0f), timestampMicros);
+    const Vector3 point(uiNormX, uiNormY, 0.0f);
+    if (!deferEvents && !event->motion.state) {
+      dispatchFinger(SDL_EVENT_FINGER_MOTION, sdl_pointer_event::kMouseFingerId, point, timestampMicros);
+    }
+    for (Uint8 button = 1; button <= 32; ++button) {
+      if (event->motion.state & SDL_BUTTON_MASK(button)) {
+        dispatchFinger(SDL_EVENT_FINGER_MOTION, mouseFinger(event->motion.which, button),
+                       point, timestampMicros);
+      }
+    }
   } break;
     // case SDL_EVENT_FINGER_MOTION:
     //   InputSource->handler->onFingerMove(

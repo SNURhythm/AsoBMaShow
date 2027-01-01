@@ -202,7 +202,11 @@ void RhythmInputHandler::handleScratchMove(SDL_FingerID fingerIndex,
 void RhythmInputHandler::onFingerDown(SDL_FingerID fingerIndex,
                                       Vector3 normalizedLocation) {
   if (applicationBackground) return;
+  if (activeTouchPoints.contains(fingerIndex)) return;
   cancelGraceExpiry.erase(fingerIndex);
+  // A fresh Down can reuse an ID before the previous cancellation expires.
+  // Finish that lane at this ingress timestamp before assigning a new owner.
+  if (fingerToLane.contains(fingerIndex)) releaseFingerLane(fingerIndex);
   if (notifyTouchEvent(fingerIndex, ReplayTouchAction::Down,
                        normalizedLocation)) {
     return;
