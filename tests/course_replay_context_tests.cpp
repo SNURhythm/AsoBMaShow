@@ -1,5 +1,6 @@
 #if __has_include("replay/CourseReplayContext.h")
 #include "replay/CourseReplayContext.h"
+#include "replay/CourseReplayAgreement.h"
 #include "replay/BeatorajaReplayPath.h"
 #define ASOBMASHOW_HAS_COURSE_REPLAY_CONTEXT 1
 #else
@@ -284,6 +285,35 @@ struct Harness {
   }
 };
 
+void testDefaultGaugeAcceptsOnlyTheResolvedStageProfile() {
+  for (auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    auto result = savedResult(false, true);
+    result.constraintJson = R"(["no_speed"])";
+    result.gaugeProfile = GaugeProfile::CourseDefault;
+    result.provenance.ruleset = RulesetDescriptor::For(ruleset);
+    const auto resolved = ruleset == GameplayRuleset::LR2
+                              ? GaugeProfile::CourseLR2 : GaugeProfile::Course7Keys;
+    for (auto &stage : result.stages) {
+      stage.score.provenance.ruleset = result.provenance.ruleset;
+      stage.score.provenance.gaugeProfile = resolved;
+    }
+    auto replay = document(result);
+    for (auto &stage : replay.playback.stages) stage.setup.gaugeProfile = resolved;
+    expect(compareCourseReplayToResult(replay, result).agrees(),
+           "resolved gauge agrees with the default course request");
+    result.constraintJson = R"(["gauge_5k"])";
+    expect(!compareCourseReplayToResult(replay, result).agrees(),
+           "explicit gauge constraint cannot be treated as default");
+    result.constraintJson = "[]";
+    replay.playback.stages.back().setup.gaugeProfile = GaugeProfile::Course9Keys;
+    expect(!compareCourseReplayToResult(replay, result).agrees(),
+           "a different gauge is not the resolved default");
+    result.stages.back().score.provenance.gaugeProfile = GaugeProfile::Course9Keys;
+    expect(!compareCourseReplayToResult(replay, result).agrees(),
+           "incorrect resolution remains invalid even if the stage agrees");
+  }
+}
+
 void testOldRulesetIsObsoleteAndPreservesSavedResult() {
   Harness harness;
   harness.result.provenance.ruleset.version = 3;
@@ -529,6 +559,7 @@ void testReferenceDecodePlaybackAndResultAgreementFailClosed() {
 int main() {
 #if ASOBMASHOW_HAS_COURSE_REPLAY_CONTEXT
   testOldRulesetIsObsoleteAndPreservesSavedResult();
+  testDefaultGaugeAcceptsOnlyTheResolvedStageProfile();
   testCompletePartialRepeatedAndMixedSetupsUseStrictLoadOrder();
   testParsedDurationEstimatesDoNotOverrideEmbeddedBounds();
   testForcedCourseModeRetainsEffectiveStageReplayMode();

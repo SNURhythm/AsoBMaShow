@@ -246,6 +246,38 @@ void testAuthoredModeAllowanceRetainsSetupValidation() {
   }
 }
 
+void testDefaultCourseGaugeFollowsTheStageKeyMode() {
+  auto state = initialState();
+  state.constraints.beatorajaConstraintIds = {4};
+  state.gauge.gaugeProfile = GaugeProfile::Course7Keys;
+  auto stage = completion(0, 120, 200, 4, 7, 68.0F, 7, 'a', 0);
+  stage.setup->ruleset = RulesetDescriptor::For(GameplayRuleset::Beatoraja);
+  stage.gauge.gaugeProfile = stage.setup->gaugeProfile = GaugeProfile::Course7Keys;
+  const auto first = replay::advanceCourseContinuation(state, stage);
+  expect(first.ready(), "default course accepts resolved 7-key gauge");
+  if (!first.state) return;
+  for (const auto [keys, profile] : {
+           std::pair{5, GaugeProfile::Course5Keys},
+           std::pair{9, GaugeProfile::Course9Keys},
+           std::pair{24, GaugeProfile::Course24Keys}}) {
+    auto next = completion(1, 130, 200, 5, 8, 60.0F, keys, 'b', 0);
+    next.setup->ruleset = stage.setup->ruleset;
+    next.gauge.gaugeProfile = next.setup->gaugeProfile = profile;
+    const auto result = replay::advanceCourseContinuation(*first.state, next);
+    expect(result.ready() && sameGauge(result.state->gauge, next.gauge) &&
+               result.state->stageSetups.front() == stage.setup &&
+               result.state->stageSetups.back() == next.setup,
+           "mixed-key defaults retain both resolved stage setups");
+    auto fixed = *first.state;
+    fixed.constraints.beatorajaConstraintIds.push_back(9);
+    expect(!replay::advanceCourseContinuation(fixed, next).ready(),
+           "explicit 7-key constraint cannot follow a different default");
+    next.gauge.gaugeProfile = GaugeProfile::Course7Keys;
+    expect(!replay::advanceCourseContinuation(*first.state, next).ready(),
+           "resolved setup must match the completed gauge");
+  }
+}
+
 void testInvalidTransitionsLeaveThePriorStateUntouched() {
   const auto state = initialState();
 
@@ -411,6 +443,7 @@ int main() {
   testResultContinuationAdvancesWithoutReplaySetup();
   testAuthoredLongNoteModePreservesFirstAndLaterLiveCarry();
   testAuthoredModeAllowanceRetainsSetupValidation();
+  testDefaultCourseGaugeFollowsTheStageKeyMode();
   testInvalidTransitionsLeaveThePriorStateUntouched();
   testContinuationTrustsStructurallyValidatedStageSetup();
   testScoreOverflowAndCompletedCourseCannotAdvance();

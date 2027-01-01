@@ -1,11 +1,25 @@
 #include "CourseReplayAgreement.h"
 
 #include "ReplaySetupProvenance.h"
+#include "../CourseConstraintUtils.h"
 
 #include <utility>
 
 namespace replay {
 namespace {
+
+bool resolvedDefault(const ReplaySetup &setup,
+                     const result_persistence::ModernCourseResult &result) {
+  if (result.provenance.ruleset != setup.ruleset ||
+      !isSupportedRulesetDescriptor(setup.ruleset)) {
+    return false;
+  }
+  const auto expected =
+      gameplayRulesetFromId(setup.ruleset.id) == GameplayRuleset::LR2
+          ? GaugeProfile::CourseLR2
+          : gaugeProfileForKeyMode(setup.chart.keyMode, true);
+  return setup.gaugeProfile == expected;
+}
 
 CourseReplayAgreement disagreement(CourseReplayAgreementIssue issue,
                                    std::string diagnostic,
@@ -55,6 +69,11 @@ CourseReplayAgreement compareCourseReplayToResult(
           "course replay completed prefix differs from the saved result");
     }
 
+    // A course stores the request. Its BRD stages store the resolved profile.
+    const bool defaultRequest =
+        result.gaugeProfile == GaugeProfile::CourseDefault &&
+        courseConstraintSettingsFromJson(result.constraintJson).gaugeProfile ==
+            GaugeProfile::CourseDefault;
     for (std::size_t index = 0; index < result.stages.size(); ++index) {
       const auto &setup = replay.playback.stages[index].setup;
       const auto &stage = result.stages[index];
@@ -80,7 +99,8 @@ CourseReplayAgreement compareCourseReplayToResult(
       if (setup.player1.option != result.requestedPlayOption ||
           setup.assistOption != assist_options::normalize(result.assistOption) ||
           setup.initialGaugeType != result.initialGaugeType ||
-          setup.gaugeProfile != result.gaugeProfile ||
+          (setup.gaugeProfile != result.gaugeProfile &&
+           !(defaultRequest && resolvedDefault(setup, result))) ||
           setup.gaugeAutoShift != result.gaugeAutoShift ||
           setup.gaugeAutoShiftLowerBound !=
               result.gaugeAutoShiftLowerBound ||

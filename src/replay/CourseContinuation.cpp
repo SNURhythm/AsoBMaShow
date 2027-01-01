@@ -71,11 +71,32 @@ bool validState(const CourseContinuationState &state,
          validGaugeState(state.gauge, state.adoptedGauge);
 }
 
+// Absent an explicit gauge constraint, Beatoraja resolves the course
+// default separately for each chart. Require both captured stage setups.
+bool adjacentDefaults(const ReplaySetup &setup,
+                      const CourseContinuationState &state,
+                      const GaugeStateSnapshot &completed) {
+  if (state.stageSetups.empty() || !state.stageSetups.back() ||
+      std::ranges::any_of(state.constraints.beatorajaConstraintIds,
+                         [](int id) { return id >= 7 && id <= 11; })) {
+    return false;
+  }
+  const auto &last = *state.stageSetups.back();
+  const auto known = RulesetDescriptor::For(GameplayRuleset::Beatoraja);
+  return setup.ruleset == known && last.ruleset == known &&
+         last.gaugeProfile == state.gauge.gaugeProfile &&
+         last.gaugeProfile == gaugeProfileForKeyMode(last.chart.keyMode, true) &&
+         setup.gaugeProfile == completed.gaugeProfile &&
+         setup.gaugeProfile == gaugeProfileForKeyMode(setup.chart.keyMode, true);
+}
+
 bool setupAgreesWithCourse(const ReplaySetup &setup,
-                           const CourseContinuationState &state) noexcept {
+                           const CourseContinuationState &state,
+                           const GaugeStateSnapshot &completed) {
   return result_contract::isKnownLongNoteMode(setup.longNoteMode) &&
          setup.initialGaugeType == state.gauge.selectedGaugeType &&
-         setup.gaugeProfile == state.gauge.gaugeProfile &&
+         (setup.gaugeProfile == state.gauge.gaugeProfile ||
+          adjacentDefaults(setup, state, completed)) &&
          setup.gaugeAutoShift == state.gauge.gaugeAutoShift &&
          setup.gaugeAutoShiftLowerBound ==
              state.gauge.gaugeAutoShiftLowerBound;
@@ -150,7 +171,8 @@ CourseContinuationOutcome advanceCourseContinuation(
       return invalid(CourseContinuationIssue::Rest);
     }
     if (completion.setup.has_value() &&
-        !setupAgreesWithCourse(*completion.setup, current)) {
+        !setupAgreesWithCourse(*completion.setup, current,
+                               completion.gauge)) {
       return invalid(CourseContinuationIssue::Setup);
     }
     if (addOverflows(current.score, completion.score) ||
