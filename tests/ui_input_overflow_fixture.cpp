@@ -75,6 +75,7 @@ struct InputCaptureController {
   State state_ = State::Listening;
   std::map<input::PhysicalControl, bool> activationStates_;
   std::optional<input::PhysicalInputEvent> monitorSample_;
+  float gyroscopeAxisValue_ = 0.0F;
   InputProfile profile_;
   InputBindingResolver resolver_{profile_, {}, {}};
   static constexpr float kAxisCaptureReleaseThreshold = .1F;
@@ -162,7 +163,9 @@ void testBindingCaptureRearmsWithoutEndingEditing() {
   CHECK(capture.candidates == 1);
   capture.considerControlActivation({}, control, 1.F);
   CHECK(capture.candidates == 1);
+  capture.gyroscopeAxisValue_ = 1.0F;
   capture.resetInputState();
+  CHECK(capture.gyroscopeAxisValue_ == 0.0F);
   CHECK(capture.candidates == 1);
   CHECK(capture.state_ == InputCaptureController::State::Listening);
   capture.considerControlActivation({}, control, 1.F);
