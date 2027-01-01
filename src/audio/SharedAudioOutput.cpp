@@ -124,6 +124,14 @@ struct SharedAudioOutput::State {
       if (entered[index]) state.nodes[index].leave();
   }
 
+  void closeOutput() {
+    backend.reset();
+    pendingTiming = {};
+    lastState.outputAvailable = false;
+    lastState.activeDeviceId.clear();
+    deferStart = false;
+  }
+
   bool open(const StreamRequest &request, std::string &error) {
     backend = factory->open(request, render, this, error);
     if (!backend) return false;
@@ -269,12 +277,13 @@ bool SharedAudioOutput::reopen(const StreamRequest &request, std::string &error)
     }
   }
   if (state_->backend && !state_->backend->stop(error)) return false;
-  state_->backend.reset();
-  state_->pendingTiming = {};
-  state_->lastState.outputAvailable = false;
-  state_->lastState.activeDeviceId.clear();
+  state_->closeOutput();
   state_->deferStart = state_->open(request, error);
   return state_->deferStart;
+}
+void SharedAudioOutput::cancelReconfiguration() {
+  std::lock_guard lock(state_->mutex);
+  state_->closeOutput();
 }
 bool SharedAudioOutput::start(std::string &error) {
   std::lock_guard lock(state_->mutex);

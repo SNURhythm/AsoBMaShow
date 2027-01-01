@@ -19,6 +19,7 @@
 #include <deque>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -3873,6 +3874,14 @@ void testMissingNativeOutputCanBeRetried() {
   std::array<short, 4> pcm{};
   control->renderCallback(pcm.data(), 2, 2, control->renderUserData);
   require(pcm[0] == 3599, "the restored native callback renders retained system PCM");
+  control->authoritativeSampleRate = std::numeric_limits<std::uint32_t>::max();
+  require(!audio.restart({.deviceId = "usb"}, error) && !audio.restore(original, error) &&
+              !audio.runtimeState().outputAvailable && control->liveStreams == 0 &&
+              !system.startDevice().success,
+          "failed PCM conversion cannot leave another submix reporting a deferred start");
+  control->authoritativeSampleRate.reset();
+  require(audio.restart(original.request, error) && audio.runtimeState().outputAvailable &&
+              control->liveStreams == 1, "retry after a failed conversion opens a fresh output");
 }
 
 void testApplicationAudioRecoversInitialDeviceStartFailure() {

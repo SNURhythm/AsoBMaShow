@@ -1,4 +1,5 @@
 #include "ApplicationAudio.h"
+#include "../RAII.h"
 
 namespace audio {
 ApplicationAudio::ApplicationAudio(Stopwatch *clock)
@@ -25,15 +26,17 @@ bool ApplicationAudio::restart(const StreamRequest &request, std::string &error)
     if (!stopped.success) { error = stopped.diagnostic; return false; }
   }
   if (!output_.reopen(request, error)) return false;
-  if (!gameplay_.restartWithLifecycleLocked(request, error) ||
-      !system_.restartWithLifecycleLocked(request, error) ||
-      !output_.start(error)) {
-    // In particular, native start may synchronously invoke callbacks and then
-    // report failure. Close both nodes before reporting a stopped transaction.
+  ScopeExit rollback([&] {
+    // Conversion can fail before native start, or start can run callbacks
+    // before reporting failure. Neither case may leave a deferred stream.
     (void)gameplay_.suspendRenderingWithLifecycleLocked();
     (void)system_.suspendRenderingWithLifecycleLocked();
-    return false;
-  }
+    output_.cancelReconfiguration();
+  });
+  if (!gameplay_.restartWithLifecycleLocked(request, error) ||
+      !system_.restartWithLifecycleLocked(request, error) ||
+      !output_.start(error)) return false;
+  rollback.dismiss();
   return true;
 }
 
