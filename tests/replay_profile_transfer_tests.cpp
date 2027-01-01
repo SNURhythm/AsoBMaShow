@@ -110,6 +110,38 @@ void testCopiesOnlyActiveVerifiedReferences() {
          "omitted and unrelated entries are not promoted or removed");
 }
 
+void testBudgetCountsOnlyDistinctPresentSupportedReplaysBeforeReading() {
+  TemporaryDirectory temporary;
+  const auto source = temporary.path / "source";
+  const auto destination = temporary.path / "destination";
+  std::filesystem::create_directories(source);
+  std::filesystem::create_directories(destination);
+  auto first = install(source, 0, "attempt-first", "first");
+  auto second = install(source, 1, "attempt-second", "second");
+  auto missing = install(source, 2, "attempt-missing", "missing");
+  std::filesystem::remove(source / missing.reference.metadata.relativePath);
+  auto deleted = install(source, 3, "attempt-deleted", "deleted", true);
+  auto future = install(source, 4, "attempt-future", "unsupported");
+  ++future.reference.metadata.codecVersion;
+  int readAttempts = 0;
+  replay::ReplayProfileTransfer transfer(
+      source, destination, {.failAt = [&](std::string_view point) {
+        if (point == "before-copy") ++readAttempts;
+        return false;
+      }});
+  std::vector inventory{first, first, second, missing, deleted, future};
+  const auto tooLarge = transfer.copy(inventory, 10);
+  expect(tooLarge.state == replay::ReplayProfileTransferState::SourceInvalid &&
+             readAttempts == 0 && std::filesystem::is_empty(destination),
+         "an oversized inventory fails before opening replay payloads");
+  const auto exact = transfer.copy(inventory, 11);
+  expect(exact.state == replay::ReplayProfileTransferState::Succeeded &&
+             exact.copiedRelativePaths.size() == 2 && readAttempts == 2 &&
+             exact.omittedMissing == 1 && exact.omittedUserDeleted == 1 &&
+             exact.omittedUnsupportedCodec == 1,
+         "missing, deleted, duplicate and unsupported paths consume no budget");
+}
+
 void testCorruptionAndInjectedFailureLeaveNoCopiedFiles() {
   TemporaryDirectory temporary;
   const auto source = temporary.path / "source";
@@ -199,6 +231,7 @@ void testFutureCodecReplayIsOmittedWithoutFailingResultTransfer() {
 
 int main() {
   testCopiesOnlyActiveVerifiedReferences();
+  testBudgetCountsOnlyDistinctPresentSupportedReplaysBeforeReading();
   testCorruptionAndInjectedFailureLeaveNoCopiedFiles();
   testDestinationValidationRejectsMismatchAndUnreferencedFiles();
   testFutureCodecReplayIsOmittedWithoutFailingResultTransfer();

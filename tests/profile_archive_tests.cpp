@@ -2659,6 +2659,13 @@ void testChecksumsVersionsValidatorsAndLimits() {
 
 void testSizePolicyBoundariesWithoutLargeAllocations() {
   using Policy = ProfileArchiveSizePolicy;
+  expect(Policy::memberSizeAllowed("checksums.sha256", 390 + 7228 * 145) &&
+             Policy::memberSizeAllowed("checksums.sha256", 390 + 7229 * 145) &&
+             Policy::memberSizeAllowed("checksums.sha256", Policy::kMaximumChecksumBytes) &&
+             !Policy::memberSizeAllowed("checksums.sha256", Policy::kMaximumChecksumBytes + 1),
+         "streamed checksums cross the former JSON boundary with their own limit");
+  expect(Policy::kMaximumExistingArchiveBytes >= Policy::kMaximumTotalBytes + 2140492,
+         "handoff permits the ZIP overhead of 7,228 presets at the full body limit");
   expect(Policy::memberSizeAllowed("manifest.json",
                                    Policy::kMaximumMetadataBytes) &&
              !Policy::memberSizeAllowed("manifest.json",
@@ -3063,6 +3070,68 @@ void testExportDetectsExistingDestinationChangesDuringBackup() {
          "concurrent destination change is never replaced by a stale backup");
 }
 
+void testExportReleasesStagingBeforeVerificationAndBackup() {
+  Fixture fixture;
+  const auto destination = fixture.exchange.path() / "copies.asobprofile";
+  writeFile(destination, "previous");
+  ProfileArchiveDependencies dependencies;
+  bool verifying = false;
+  bool replacing = false;
+  const auto workspace = [&] {
+    for (const auto &entry : std::filesystem::directory_iterator(fixture.exchange.path())) {
+      if (entry.path().filename().string().starts_with("copies.asobprofile.work-")) {
+        return entry.path();
+      }
+    }
+    return std::filesystem::path{};
+  };
+  dependencies.validation.declaredSizeAllowed =
+      [&](auto, auto, auto, auto) {
+        if (!verifying) {
+          verifying = true;
+          const auto root = workspace();
+          expect(!root.empty() && !std::filesystem::exists(root / "scores.db") &&
+                     !std::filesystem::exists(root / "payload"),
+                 "verification starts only after the first staging copy is released");
+        }
+        return true;
+      };
+  dependencies.filesystem.durableRename =
+      [&](const auto &from, const auto &to, std::string &error) {
+        replacing = true;
+        const auto root = workspace();
+        expect(root.empty() || std::filesystem::is_empty(root),
+               "verification data is gone before installing the ZIP");
+        return atomic_file::renameDurably(from, to, error);
+      };
+  ProfileArchiveService service(fixture.manager, std::move(dependencies));
+  expect(service.Export(fixture.sourceId, destination).ok() && verifying && replacing,
+         "a verified replacement completes with bounded temporary space");
+}
+
+void testOversizedPhysicalZipCannotReplaceAnExistingBackup() {
+  Fixture fixture;
+  const auto destination = fixture.exchange.path() / "oversized.asobprofile";
+  writeFile(destination, "previous");
+  ProfileArchiveDependencies dependencies;
+  dependencies.beforeExportPhase = [&](auto, auto &) {
+    for (const auto &entry : std::filesystem::directory_iterator(fixture.exchange.path())) {
+      if (entry.path().filename().string().starts_with("oversized.asobprofile.tmp-")) {
+        std::filesystem::resize_file(entry.path(),
+                                     ProfileArchiveSizePolicy::kMaximumExistingArchiveBytes + 1);
+        return true;
+      }
+    }
+    return false;
+  };
+  ProfileArchiveService service(fixture.manager, std::move(dependencies));
+  const auto result = service.Export(fixture.sourceId, destination);
+  expect(result.error == ProfileError::IntegrityFailure &&
+             result.message.find("ZIP size") != std::string::npos &&
+             readFile(destination) == "previous",
+         "physical ZIP over the handoff limit cannot replace a destination");
+}
+
 void testExportTemporaryPathsArePrivateAndCleaned() {
   Fixture fixture;
   const auto destination = fixture.exchange.path() / "private.asobprofile";
@@ -3208,7 +3277,7 @@ void testStaleArchiveWorkspacesAreSweptWithoutTouchingFreshOnes() {
 }
 
 void testExportTransactionsPreserveExistingDestination() {
-  for (const int failurePoint : {0, 1, 2, 3, 4, 5, 6}) {
+  for (const int failurePoint : {0, 1, 2, 3, 4, 5, 6, 7}) {
     Fixture fixture;
     const auto destination =
         fixture.exchange.path() / "transaction.asobprofile";
@@ -3240,7 +3309,11 @@ void testExportTransactionsPreserveExistingDestination() {
         [&](const std::filesystem::path &from, const std::filesystem::path &to,
             std::string &renameError) {
           ++renameCalls;
-          if (failurePoint == 6 && renameCalls == 1) {
+          if (failurePoint == 7 && renameCalls == 2) {
+            renameError = "injected rollback rename failure";
+            return false;
+          }
+          if ((failurePoint == 6 || failurePoint == 7) && renameCalls == 1) {
             if (!atomic_file::renameDurably(from, to, renameError)) {
               return false;
             }
@@ -3290,20 +3363,24 @@ void testExportTransactionsPreserveExistingDestination() {
                                               : ProfileError::IoFailure),
            "injected export transaction failure is reported at point " +
                std::to_string(failurePoint));
-    expect(readFile(destination) == "existing-destination",
+    expect(failurePoint == 7 || readFile(destination) == "existing-destination",
            "export failure preserves existing destination at point " +
                std::to_string(failurePoint));
     std::size_t artifacts = 0;
     for (const auto &entry :
          std::filesystem::directory_iterator(fixture.exchange.path())) {
       const std::string name = entry.path().filename().string();
+      if (failurePoint == 7 && name.starts_with("transaction.asobprofile.backup-")) {
+        expect(readFile(entry.path()) == "existing-destination",
+               "failed rollback retains the original bytes for recovery");
+      }
       if (name.starts_with("transaction.asobprofile.tmp-") ||
           name.starts_with("transaction.asobprofile.work-") ||
           name.starts_with("transaction.asobprofile.backup-")) {
         ++artifacts;
       }
     }
-    expect(artifacts == 0,
+    expect(artifacts == (failurePoint == 7 ? 1 : 0),
            "failed export transaction cleans temporary and backup artifacts");
   }
 }
@@ -3867,6 +3944,8 @@ void runTransactionsShard() {
   testExportBoundsExistingDestinationBackup();
   testExportDetectsExistingDestinationChangesDuringBackup();
   testExportTemporaryPathsArePrivateAndCleaned();
+  testExportReleasesStagingBeforeVerificationAndBackup();
+  testOversizedPhysicalZipCannotReplaceAnExistingBackup();
   testStaleArchiveWorkspacesAreSweptWithoutTouchingFreshOnes();
   testExportTransactionsPreserveExistingDestination();
   testStartupRecoversInterruptedProfileOverwrite();

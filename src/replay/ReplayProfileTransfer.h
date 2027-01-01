@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,7 +39,8 @@ public:
                         ReplayProfileTransferFaults faults = {});
 
   [[nodiscard]] ReplayProfileTransferOutcome
-  copy(const std::vector<ModernReplayFileInventoryEntry> &inventory) const;
+  copy(const std::vector<ModernReplayFileInventoryEntry> &inventory,
+       std::uint64_t maximumBytes = std::numeric_limits<std::uint64_t>::max()) const;
 
   // Missing active files are valid: replay bytes are optional companions to
   // durable result history. When rejectUnreferencedFiles is true, every BRD in

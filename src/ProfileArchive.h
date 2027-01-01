@@ -43,11 +43,16 @@ struct ProfileArchiveResult {
 
 struct ProfileArchiveSizePolicy {
   static constexpr std::uint64_t kMaximumMetadataBytes = 1ULL * 1024 * 1024;
+  // The canonical line list streams independently from the small JSON
+  // members. This covers more than 115,000 individual practice files.
+  static constexpr std::uint64_t kMaximumChecksumBytes = 16ULL * 1024 * 1024;
   static constexpr std::uint64_t kMaximumDatabaseBytes =
       2ULL * 1024 * 1024 * 1024;
   static constexpr std::uint64_t kMaximumTotalBytes = 4ULL * 1024 * 1024 * 1024;
+  // ZIP and ZIP64 headers are outside the uncompressed member budget.
+  // Handoff, import, verification and replacement share the physical limit.
   static constexpr std::uint64_t kMaximumExistingArchiveBytes =
-      kMaximumTotalBytes + kMaximumMetadataBytes;
+      kMaximumTotalBytes + 256ULL * 1024 * 1024;
   static constexpr std::uint64_t kMaximumReplayFileBytes =
       replay::kReplayLimits.maxCompressedBytes;
 

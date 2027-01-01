@@ -4,6 +4,7 @@
 #include "ReplayFileStore.h"
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <system_error>
 
@@ -67,7 +68,8 @@ ReplayProfileTransfer::ReplayProfileTransfer(
       faults_(std::move(faults)) {}
 
 ReplayProfileTransferOutcome ReplayProfileTransfer::copy(
-    const std::vector<ModernReplayFileInventoryEntry> &inventory) const {
+    const std::vector<ModernReplayFileInventoryEntry> &inventory,
+    std::uint64_t maximumBytes) const {
   ReplayFileStore source(sourceProfileRoot_);
   ReplayFileStore destination(destinationProfileRoot_);
   ReplayProfileTransferOutcome outcome{
@@ -81,6 +83,11 @@ ReplayProfileTransferOutcome ReplayProfileTransfer::copy(
     return outcome;
   };
 
+  // Decide whether the entire selection fits using only safe path and size
+  // metadata. Missing optional payloads are omitted from this generation.
+  std::map<std::filesystem::path, const ReplayFileMetadata *> seen;
+  std::vector<const ModernReplayFileInventoryEntry *> selected;
+  auto remaining = maximumBytes;
   for (const auto &entry : inventory) {
     std::string diagnostic;
     if (!validReference(entry, diagnostic)) {
@@ -96,6 +103,34 @@ ReplayProfileTransferOutcome ReplayProfileTransfer::copy(
       ++outcome.omittedUnsupportedCodec;
       continue;
     }
+    const auto &metadata = entry.reference.metadata;
+    const auto [existing, inserted] = seen.emplace(metadata.relativePath, &metadata);
+    if (!inserted) {
+      if (*existing->second != metadata) {
+        return invalidSource("Replay owners disagree on the same file");
+      }
+      continue;
+    }
+    const auto inspection = source.probe(metadata);
+    if (inspection.state == ReplayFileState::Missing) {
+      ++outcome.omittedMissing;
+      continue;
+    }
+    if (inspection.state != ReplayFileState::Available) {
+      return invalidSource(inspection.diagnostic.empty()
+                               ? "Referenced replay is not transferable"
+                               : inspection.diagnostic);
+    }
+    if (metadata.compressedSize > remaining) {
+      return invalidSource("Replay files exceed the profile export size limit");
+    }
+    remaining -= metadata.compressedSize;
+    selected.push_back(&entry);
+  }
+
+  remaining = maximumBytes;
+  for (const auto *candidate : selected) {
+    const auto &entry = *candidate;
     if (fault(faults_, "before-copy")) {
       return fail(ReplayProfileTransferState::DestinationFailure,
                   "Injected replay transfer failure before copy");
@@ -111,6 +146,11 @@ ReplayProfileTransferOutcome ReplayProfileTransfer::copy(
                       ? "Referenced replay file is not transferable"
                       : read.diagnostic);
     }
+    if (read.bytes->size() > remaining) {
+      return fail(ReplayProfileTransferState::SourceInvalid,
+                  "Replay files exceed the profile export size limit");
+    }
+    remaining -= read.bytes->size();
     const auto reservation = destination.reserve(
         entry.reference.identity, *read.bytes, entry.attemptId);
     if (!reservation.reservation ||

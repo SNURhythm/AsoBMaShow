@@ -978,33 +978,6 @@ ManifestParseResult parseManifest(std::string_view contents) {
   }
 }
 
-std::string canonicalChecksums(const std::filesystem::path &directory,
-                               std::span<const std::string> memberNames,
-                               std::string &errorMessage,
-                               bool includeReplayFiles = false) {
-  std::string result;
-  for (const std::string_view name : memberNames) {
-    // ReplayRepository metadata is the single checksum/size authority for BRD
-    // files, and ReplayProfileTransfer validates it after extraction. Keeping
-    // replay paths out of this bounded metadata manifest also makes archive
-    // size scale with replay bytes instead of duplicated inventory text.
-    if (name == "checksums.sha256" ||
-        (!includeReplayFiles && isReplayMember(name))) {
-      continue;
-    }
-    const auto digest =
-        file_checksum::sha256File(directory / std::string(name), errorMessage);
-    if (!digest) {
-      return {};
-    }
-    result += *digest;
-    result += "  ";
-    result += name;
-    result += '\n';
-  }
-  return result;
-}
-
 bool constantTimeEqual(std::string_view left, std::string_view right) {
   std::size_t difference = left.size() ^ right.size();
   const std::size_t shared = std::min(left.size(), right.size());
@@ -1013,6 +986,79 @@ bool constantTimeEqual(std::string_view left, std::string_view right) {
                   static_cast<unsigned char>(right[index]);
   }
   return difference == 0;
+}
+
+enum class ChecksumOperation { Write, Verify };
+
+bool processChecksums(const std::filesystem::path &directory,
+                      std::span<const std::string> memberNames,
+                      ChecksumOperation operation, std::string &errorMessage) {
+  const auto path = directory / "checksums.sha256";
+  std::uint64_t required = 0;
+  std::uint64_t withReplays = 0;
+  for (const auto &name : memberNames) {
+    if (name == "checksums.sha256") continue;
+    const auto bytes = 64 + 2 + name.size() + 1;
+    if (!isReplayMember(name)) required += bytes;
+    withReplays += bytes;
+  }
+  if (required > ProfileArchiveSizePolicy::kMaximumChecksumBytes) {
+    errorMessage = "The practice file list exceeds the 16 MiB checksum limit.";
+    return false;
+  }
+
+  std::ifstream input;
+  std::ofstream output;
+  bool includeReplays = false;
+  if (operation == ChecksumOperation::Write) {
+    output.open(path, std::ios::binary | std::ios::trunc);
+    if (!output) {
+      errorMessage = "unable to open checksum manifest for writing";
+      return false;
+    }
+  } else {
+    // Early format-v3 files also listed BRDs. Their exact byte count
+    // identifies the variant without hashing the databases a second time.
+    std::error_code error;
+    const auto actual = std::filesystem::file_size(path, error);
+    if (error) {
+      errorMessage = "unable to inspect checksum manifest";
+      return false;
+    }
+    includeReplays = actual != required;
+    if (includeReplays && (actual != withReplays ||
+                           actual > ProfileArchiveSizePolicy::kMaximumMetadataBytes)) {
+      return false;
+    }
+    input.open(path, std::ios::binary);
+    if (!input) {
+      errorMessage = "unable to read checksum manifest";
+      return false;
+    }
+  }
+  for (const auto &name : memberNames) {
+    if (name == "checksums.sha256" || (!includeReplays && isReplayMember(name))) continue;
+    const auto digest = file_checksum::sha256File(directory / name, errorMessage);
+    if (!digest) return false;
+    const std::string line = *digest + "  " + name + '\n';
+    if (operation == ChecksumOperation::Write) {
+      output.write(line.data(), static_cast<std::streamsize>(line.size()));
+      if (!output) {
+        errorMessage = "unable to write checksum manifest";
+        return false;
+      }
+    } else {
+      std::string encoded(line.size(), '\0');
+      if (!input.read(encoded.data(), static_cast<std::streamsize>(encoded.size())) ||
+          !constantTimeEqual(encoded, line)) return false;
+    }
+  }
+  if (operation == ChecksumOperation::Verify) {
+    return input.peek() == std::char_traits<char>::eof() && !input.bad();
+  }
+  output.close();
+  if (!output) errorMessage = "unable to close checksum manifest";
+  return static_cast<bool>(output);
 }
 
 bool removePath(const std::filesystem::path &path, std::string &errorMessage) {
@@ -1210,6 +1256,12 @@ validateArchive(const std::filesystem::path &archivePath,
     return {.error = ProfileError::IoFailure,
             .message = "profile archive is missing or is not a regular file"};
   }
+  const auto archiveBytes = std::filesystem::file_size(archivePath, filesystemError);
+  if (filesystemError || archiveBytes > ProfileArchiveSizePolicy::kMaximumExistingArchiveBytes) {
+    return {.error = filesystemError ? ProfileError::IoFailure : ProfileError::IntegrityFailure,
+            .message = filesystemError ? filesystemError.message()
+                                       : "profile ZIP size exceeds the document limit"};
+  }
   std::string directoryError;
   if (!createPrivateDirectory(extractDirectory, directoryError)) {
     return {.error = ProfileError::IoFailure,
@@ -1351,38 +1403,13 @@ validateArchive(const std::filesystem::path &archivePath,
   }
 
   std::string errorMessage;
-  const auto checksums =
-      readMetadataFile(extractDirectory / "checksums.sha256", errorMessage);
-  if (!checksums || !isValidUtf8(*checksums)) {
-    return {.error = ProfileError::IntegrityFailure,
-            .message = errorMessage.empty()
-                           ? "checksum manifest is not valid UTF-8"
-                           : errorMessage};
-  }
-  const auto canonicalMemberNames =
-      archiveMemberNames(extractDirectory, errorMessage);
-  const std::string expected = errorMessage.empty()
-                                   ? canonicalChecksums(extractDirectory,
-                                                        canonicalMemberNames,
-                                                        errorMessage)
-                                   : std::string{};
-  if (!errorMessage.empty()) {
-    return {.error = ProfileError::IoFailure, .message = errorMessage};
-  }
-  bool checksumsMatch = constantTimeEqual(*checksums, expected);
-  if (!checksumsMatch) {
-    // Format-v3 archives created before replay ownership became the sole BRD
-    // checksum authority included replay lines here. They were already
-    // bounded by the old 1 MiB metadata limit, so accept that canonical form
-    // while new exports remain independent of inventory cardinality.
-    const std::string legacyExpected = canonicalChecksums(
-        extractDirectory, canonicalMemberNames, errorMessage, true);
+  const auto canonicalMemberNames = archiveMemberNames(extractDirectory, errorMessage);
+  if (!errorMessage.empty() ||
+      !processChecksums(extractDirectory, canonicalMemberNames,
+                        ChecksumOperation::Verify, errorMessage)) {
     if (!errorMessage.empty()) {
       return {.error = ProfileError::IoFailure, .message = errorMessage};
     }
-    checksumsMatch = constantTimeEqual(*checksums, legacyExpected);
-  }
-  if (!checksumsMatch) {
     return {.error = ProfileError::IntegrityFailure,
             .message = "archive checksum verification failed"};
   }
@@ -1535,6 +1562,9 @@ validateArchive(const std::filesystem::path &archivePath,
 
 bool ProfileArchiveSizePolicy::memberSizeAllowed(std::string_view memberName,
                                                  std::uint64_t bytes) {
+  if (memberName == "checksums.sha256") {
+    return bytes <= kMaximumChecksumBytes;
+  }
   if (memberName == "scores.db" || memberName == "replays.db") {
     return bytes <= kMaximumDatabaseBytes;
   }
@@ -1626,9 +1656,9 @@ ProfileArchiveService::Export(std::string_view profileId,
     return failure(ProfileError::IoFailure, staleCleanupError);
   }
   std::filesystem::path temporaryArchive;
-  std::filesystem::path workspace;
+  std::filesystem::path exportRoot;
   std::string errorMessage;
-  if (!createPrivateSiblingDirectory(destination, ".work-", workspace,
+  if (!createPrivateSiblingDirectory(destination, ".work-", exportRoot,
                                      errorMessage)) {
     return failure(ProfileError::IoFailure,
                    "unable to allocate profile export workspace: " +
@@ -1639,11 +1669,15 @@ ProfileArchiveService::Export(std::string_view profileId,
     if (!temporaryArchive.empty()) {
       std::filesystem::remove(temporaryArchive, ignored);
     }
-    if (!workspace.empty()) {
-      std::filesystem::remove_all(workspace, ignored);
+    if (!exportRoot.empty()) {
+      std::filesystem::remove_all(exportRoot, ignored);
     }
   });
 
+  const auto workspace = exportRoot / "payload";
+  if (!createPrivateDirectory(workspace, errorMessage)) {
+    return failure(ProfileError::IoFailure, errorMessage);
+  }
   const PlayerProfilePaths source = manager_.pathsFor(profileId);
   std::filesystem::create_directory(workspace / "practice", filesystemError);
   if (filesystemError) {
@@ -1688,18 +1722,7 @@ ProfileArchiveService::Export(std::string_view profileId,
                    "unable to load replay ownership for export: " +
                        replayInventory.diagnostic);
   }
-  const replay::ReplayProfileTransfer replayTransfer(source.root, workspace);
-  const auto transferredReplays = replayTransfer.copy(replayInventory.entries);
-  if (transferredReplays.state !=
-      replay::ReplayProfileTransferState::Succeeded) {
-    return failure(
-        transferredReplays.state ==
-                replay::ReplayProfileTransferState::SourceInvalid
-            ? ProfileError::IntegrityFailure
-            : ProfileError::IoFailure,
-        "unable to stage replay files for export: " +
-            transferredReplays.diagnostic);
-  }
+  replayRepository.Shutdown();
   if (std::filesystem::exists(source.practiceDirectory, filesystemError)) {
     std::filesystem::directory_iterator iterator(source.practiceDirectory,
                                                  filesystemError);
@@ -1798,12 +1821,9 @@ ProfileArchiveService::Export(std::string_view profileId,
     return failure(ProfileError::IoFailure, errorMessage);
   }
   const auto stagedMemberNames = archiveMemberNames(workspace, errorMessage);
-  const std::string checksums =
-      errorMessage.empty()
-          ? canonicalChecksums(workspace, stagedMemberNames, errorMessage)
-          : std::string{};
   if (!errorMessage.empty() ||
-      !writeTextFile(workspace / "checksums.sha256", checksums, errorMessage)) {
+      !processChecksums(workspace, stagedMemberNames, ChecksumOperation::Write,
+                        errorMessage)) {
     return failure(ProfileError::IoFailure,
                    "unable to write archive checksums: " + errorMessage);
   }
@@ -1818,6 +1838,21 @@ ProfileArchiveService::Export(std::string_view profileId,
       return failure(ProfileError::IntegrityFailure,
                      "profile export exceeds the size limit");
     }
+  }
+  // BRDs use the inventory in replays.db for their checksums. The other
+  // members are now final, including the exact checksum manifest size.
+  const replay::ReplayProfileTransfer replayTransfer(source.root, workspace);
+  const auto transferredReplays = replayTransfer.copy(
+      replayInventory.entries, ProfileArchiveSizePolicy::kMaximumTotalBytes - total);
+  if (transferredReplays.state !=
+      replay::ReplayProfileTransferState::Succeeded) {
+    return failure(
+        transferredReplays.state ==
+                replay::ReplayProfileTransferState::SourceInvalid
+            ? ProfileError::IntegrityFailure
+            : ProfileError::IoFailure,
+        "unable to stage replay files for export: " +
+            transferredReplays.diagnostic);
   }
   ExclusiveFileDescriptor temporaryDescriptor;
   if (!createExclusiveSiblingFile(destination, ".tmp-", temporaryArchive,
@@ -1835,7 +1870,12 @@ ProfileArchiveService::Export(std::string_view profileId,
     return failure(ProfileError::IoFailure, errorMessage);
   }
 
-  const auto verificationDirectory = workspace / "verification";
+  std::filesystem::remove_all(workspace, filesystemError);
+  if (filesystemError) {
+    return failure(ProfileError::IoFailure,
+                   "unable to release staged profile: " + filesystemError.message());
+  }
+  const auto verificationDirectory = exportRoot / "verification";
   const ArchiveValidationResult verified = validateArchive(
       temporaryArchive, verificationDirectory, dependencies_.validation);
   if (!verified.ok() || !verified.manifest ||
@@ -1844,6 +1884,11 @@ ProfileArchiveService::Export(std::string_view profileId,
                                  : verified.error,
                    verified.ok() ? "exported archive verification mismatch"
                                  : verified.message);
+  }
+  std::filesystem::remove_all(verificationDirectory, filesystemError);
+  if (filesystemError) {
+    return failure(ProfileError::IoFailure,
+                   "unable to release verification copy: " + filesystemError.message());
   }
   const auto destinationStatus =
       std::filesystem::symlink_status(destination, filesystemError);
@@ -1963,7 +2008,7 @@ ProfileArchiveService::Export(std::string_view profileId,
     cleanupBackup.dismiss();
   }
   std::error_code workspaceCleanupError;
-  std::filesystem::remove_all(workspace, workspaceCleanupError);
+  std::filesystem::remove_all(exportRoot, workspaceCleanupError);
   cleanup.dismiss();
   if (workspaceCleanupError) {
     if (!cleanupWarning.empty()) {
