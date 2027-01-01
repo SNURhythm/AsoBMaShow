@@ -155,10 +155,11 @@ void QueuedMidiInputBackend::publishPacketImmediately(
     return;
   }
   const std::lock_guard lock(queueMutex_);
-  if (!accepting_) {
+  const std::string id(stableId);
+  if (!accepting_ || (immediateDelivery_ && !connectedDevices_.contains(id))) {
     return;
   }
-  auto events = immediateParsers_[std::string(stableId)].consume(
+  auto events = immediateParsers_[id].consume(
       stableId, bytes, timestampMicros);
   for (auto &event : events) {
     publishInput(std::move(event));

@@ -146,7 +146,7 @@ std::vector<WinMidiDeviceDescriptor> enumerateDevices() {
 class WinMidiInputBackend final : public QueuedMidiInputBackend {
 public:
   explicit WinMidiInputBackend(input::InputBackendSink sink)
-      : QueuedMidiInputBackend(std::move(sink)) {}
+      : QueuedMidiInputBackend(std::move(sink), /*immediateDelivery=*/true) {}
 
   ~WinMidiInputBackend() override { stop(); }
 

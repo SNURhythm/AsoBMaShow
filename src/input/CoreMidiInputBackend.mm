@@ -213,7 +213,7 @@ std::uint64_t midiTimestampMicros(
 class CoreMidiInputBackend final : public QueuedMidiInputBackend {
 public:
   explicit CoreMidiInputBackend(input::InputBackendSink sink)
-      : QueuedMidiInputBackend(std::move(sink)) {}
+      : QueuedMidiInputBackend(std::move(sink), /*immediateDelivery=*/true) {}
 
   ~CoreMidiInputBackend() override { stop(); }
 

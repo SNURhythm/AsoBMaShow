@@ -368,6 +368,34 @@ void testBackendCanPublishNativePacketsImmediately() {
           "stopped MIDI backend rejects delayed immediate callbacks");
 }
 
+void testNativeMidiReconnectBeforeTheNextPump() {
+  std::vector<std::string> order;
+  TestMidiBackend backend({
+      .enqueueInput = [&](const auto &event) {
+        order.push_back(event.normalizedValue > 0 ? "press" : "release");
+      },
+      .enqueueDevice = [&](const auto &device) {
+        order.push_back(device.connected ? "connect" : "disconnect");
+      }}, true);
+  std::string error;
+  require(backend.start(error), "native backend starts");
+  constexpr std::array<std::uint8_t, 3> press{0x90, 60, 127};
+  constexpr std::array<std::uint8_t, 3> release{0x80, 60, 0};
+  backend.connect("native", "Native");
+  backend.pump();
+  order.clear();
+  backend.disconnect("native", "Native");
+  backend.immediatePacket("native", press, 1);
+  backend.connect("native", "Native");
+  backend.immediatePacket("native", press, 2);
+  backend.pump();
+  require(order == std::vector<std::string>{"disconnect", "connect", "press"},
+          "late packets cannot cross a disconnect or overtake a reconnect");
+  backend.immediatePacket("native", release, 3);
+  require(order.back() == "release", "the new note holds until its own Note Off");
+  backend.stop();
+}
+
 void testImmediateBackendOrdersDevicesAndPacketsWithoutPump() {
   std::vector<std::string> publications;
   TestMidiBackend backend({
@@ -745,6 +773,7 @@ int main() {
   testMalformedBytesRecoverAtNextValidStatus();
   testBackendQueuesNativePacketsUntilMainThreadPump();
   testBackendCanPublishNativePacketsImmediately();
+  testNativeMidiReconnectBeforeTheNextPump();
   testImmediateBackendOrdersDevicesAndPacketsWithoutPump();
   testBackendIsolatesParsersAndDropsPacketsAfterDisconnect();
   testBackendCloseRevokesQueuedNativeWork();
