@@ -27,6 +27,7 @@ struct Runtime {
   platform::IOSApplicationLifecycle lifecycle;
   std::atomic_bool ingressPaused{false};
   std::atomic_uint64_t completedPumpLifecycleGeneration{0};
+  std::chrono::steady_clock::time_point nextViewportPoll; // Main thread only.
   std::mutex viewportMutex;
   IOSWindowSnapshot viewport;
   IOSNormalizedSafeAreaInsets safeArea;
@@ -69,6 +70,9 @@ void updateViewport(Runtime &state, SDL_Window *window, bool refreshSafeArea = t
   // Sample UIKit outside the lock and before publishing the event.
   const auto insets = refreshSafeArea ? GetIOSSafeAreaInsetsNormalized()
                                       : IOSNormalizedSafeAreaInsets{};
+  // Event-driven refresh is immediate. The periodic read only repairs missed
+  // native notifications, including changes with no SDL window event.
+  state.nextViewportPoll = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
   const std::lock_guard lock(state.viewportMutex);
   if (refreshSafeArea) state.safeArea = insets;
   next.generation = state.viewport.generation + 1;
@@ -144,13 +148,11 @@ int RunIOSApplication(SDL_Window *window, std::function<int()> application) {
             event.type == SDL_EVENT_QUIT) {
           state->ingressPaused.store(true, std::memory_order_release);
           SetIOSGameplayTouchInputEnabled(false);
-        } else if (input::isForegroundLifecycleEvent(event)) {
-          updateViewport(*state, window);
-          // The application acknowledges viewport restoration before ingress
-          // reopens. Main never waits for that acknowledgement.
         }
-        // Publish geometry before the application can consume its resize event.
-        if ((event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) ||
+        // Publish geometry and safe area once before forwarding each event,
+        // including window events that also resume foreground input.
+        if (input::isForegroundLifecycleEvent(event) ||
+            (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) ||
             (event.type >= SDL_EVENT_DISPLAY_FIRST && event.type <= SDL_EVENT_DISPLAY_LAST))
           updateViewport(*state, window);
         if (!state->events.push(event, state->inputSuppressed, state->discardEvent)) {
@@ -159,7 +161,8 @@ int RunIOSApplication(SDL_Window *window, std::function<int()> application) {
         }
         state->wake.notify_one();
       }
-      updateViewport(*state, window, false);
+      if (std::chrono::steady_clock::now() >= state->nextViewportPoll)
+        updateViewport(*state, window, false);
       state->events.endProducerBatch();
       if (state->finishInputSuppression) {
         state->inputSuppressed = false;

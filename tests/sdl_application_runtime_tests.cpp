@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 
+std::atomic_int viewportReads{0};
 std::atomic_bool interceptViewportRead{false}, viewportReadEntered{false}, releaseViewportRead{false};
 std::atomic_bool interceptExportTail{false}, releaseExportTail{false};
 bool runtimeTestPollEvent(SDL_Event *event) {
@@ -29,6 +30,7 @@ bool runtimeTestPollEvent(SDL_Event *event) {
 }
 constexpr int orderedViewportWidth = 853;
 bool runtimeTestGetWindowSize(SDL_Window *window, int *width, int *height) {
+  ++viewportReads;
   const bool result = SDL_GetWindowSize(window, width, height);
   if (result && *width == orderedViewportWidth && interceptViewportRead.exchange(false)) {
     viewportReadEntered = true;
@@ -86,7 +88,12 @@ void testRuntimeKeepsMainAliveAndOwnsPayloads(SDL_Window *window) {
     require(SDL_RunOnMainThread([](void *value) {
       static_cast<std::atomic_bool *>(value)->store(true);
     }, &mainDuringStall, false), "could not post stall callback");
+    const auto reads = viewportReads.load();
+    const auto start = std::chrono::steady_clock::now();
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    require(viewportReads.load() - reads <= 2 + elapsed / std::chrono::milliseconds(250),
+            "idle pumps repeatedly read the viewport");
     require(mainDuringStall.load(), "render stall stopped main servicing");
     platform::onMain([] {
       SDL_Event background{}; background.type = SDL_EVENT_DID_ENTER_BACKGROUND;

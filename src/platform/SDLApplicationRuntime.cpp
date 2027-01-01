@@ -34,6 +34,7 @@ struct Runtime {
   unsigned ownerIterations = 0;
   bool stallProbeRan = false;
 #endif
+  std::chrono::steady_clock::time_point nextViewportPoll; // Main thread only.
   std::mutex viewportMutex;
   WindowSnapshot viewport;
   std::mutex wakeMutex;
@@ -60,6 +61,9 @@ void updateViewport(Runtime &state, SDL_Window *window) {
   SDL_GetWindowSizeInPixels(window, &next.pixelWidth, &next.pixelHeight);
   if (const auto *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)))
     next.refreshRate = mode->refresh_rate;
+  // Event-driven refresh is immediate. The periodic read only repairs missed
+  // native notifications, including changes with no SDL window event.
+  state.nextViewportPoll = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
   const std::lock_guard lock(state.viewportMutex);
   next.generation = state.viewport.generation + 1;
   state.viewport = next;
@@ -127,13 +131,15 @@ int runSDLApplication(SDL_Window *window, std::function<int()> application) {
         SDL_Log("SDL keyboard event %u", event.type);
 #endif
       // A resize consumer must never observe the preceding viewport.
-      if ((event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) ||
+      if (input::isForegroundLifecycleEvent(event) ||
+          (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) ||
           (event.type >= SDL_EVENT_DISPLAY_FIRST && event.type <= SDL_EVENT_DISPLAY_LAST))
         updateViewport(*state, window);
       state->events.push(event, state->inputSuppressed, state->discardEvent);
       state->wake.notify_one();
     }
-    updateViewport(*state, window);
+    if (std::chrono::steady_clock::now() >= state->nextViewportPoll)
+      updateViewport(*state, window);
     state->events.endProducerBatch();
     if (state->finishInputSuppression) {
       state->inputSuppressed = false;
