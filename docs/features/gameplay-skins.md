@@ -46,6 +46,21 @@ Press Escape or hold Start and Select together to return to the selector.
 Both actions honor the skin's fadeout. If a skin fails to load or render,
 the app records a diagnostic and continues without changing the selection.
 
+## LR2 keyboard lane numbering
+
+For type 16 and 17 skins, place the AsoBMaShow extension
+`#ASOBMASHOW_LANES,26` before any note sources or destinations to use
+one-based numbers for all 26 lanes per player. Use the same lane numbers for
+`#SRC_NOTE`, long notes, mines and `#DST_NOTE`.
+
+| Player | Keys | Wheel directions |
+| --- | --- | --- |
+| 1 | 1–24 | 25, 26 |
+| 2 (type 17) | 27–50 | 51, 52 |
+
+Without that line, the existing decimal slots still apply, including slot 11
+for the second player's first key. The extension affects skin presentation only.
+
 ## Code map
 
 - `src/skin/` owns feature gating, selection, lifecycle, settings, package

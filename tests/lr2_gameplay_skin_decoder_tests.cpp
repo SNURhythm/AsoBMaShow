@@ -753,6 +753,53 @@ void testStableDestinationOrderingIncludesNestedJudgeFrames() {
          "nested frame order is chronological and stable across equal times");
 }
 
+void testKeyboardLaneNumbering() {
+  auto check = [](int type, int count, bool extended, const std::map<int, int> &lanes) {
+    const BeatorajaSkinHeader header{.type = type, .width = 1280, .height = 720};
+    std::vector<Lr2SkinCommand> commands{{.name = "IMAGE", .fields = {"notes.png"}}};
+    if (extended) commands.push_back({.name = "ASOBMASHOW_LANES", .fields = {"26"}});
+    for (const auto &[number, index] : lanes) {
+      commands.push_back({.name = "SRC_NOTE",
+                          .fields = {std::to_string(number), "0", std::to_string(100 + index),
+                                     "0", "10", "10", "1", "1", "0", "0"}});
+    }
+    for (const auto &[number, index] : lanes) {
+      commands.push_back({.name = "DST_NOTE",
+                          .fields = {std::to_string(number), "0", std::to_string(200 + index),
+                                     "10", "16", "20"}});
+    }
+    const auto decoded = Lr2GameplaySkinDecoder{}.decode(
+        header, commands, nullptr, gameplaySkinBuiltinCatalog());
+    if (!decoded.model) {
+      expect(false, "lane numbering fixture decodes");
+      return;
+    }
+    const auto notes = objectsWith<SkinNoteObject>(*decoded.model);
+    if (notes.size() != 1) {
+      expect(false, "one note definition covers all lanes");
+      return;
+    }
+    const auto &note = std::get<SkinNoteObject>(notes.front()->payload);
+    expect(note.lanes.size() == count, "keyboard mode has its full lane count");
+    for (const auto &[number, index] : lanes) {
+      const auto &lane = note.lanes.at(index);
+      const auto *sprite = std::get_if<SkinSpriteFrames>(
+          &lane.visuals.at(SkinNoteVisualKind::Normal));
+      expect(lane.laneDestination.x == 200 + index && lane.laneDestination.width == 16 &&
+                 sprite && !sprite->frames.empty() && sprite->frames[0].x == 100 + index,
+             "LR2 source and destination agree for lane " + std::to_string(number));
+    }
+  };
+  for (int count : {26, 52}) {
+    std::map<int, int> all;
+    for (int i = 0; i < count; ++i) all.emplace(i + 1, i);
+    check(count == 26 ? 16 : 17, count, true, all);
+  }
+  check(0, 8, false, {{0, 7}, {1, 0}, {7, 6}});
+  check(2, 16, false, {{0, 7}, {10, 15}, {11, 8}});
+  check(17, 52, false, {{0, 24}, {10, 25}, {11, 26}, {20, 50}, {30, 51}});
+}
+
 void testCancellationStopsMidLr2ModelFold() {
   const BeatorajaSkinHeader header{.type = 0, .width = 640, .height = 480};
   std::vector<Lr2SkinCommand> commands;
@@ -780,6 +827,7 @@ int main(int argc, char **argv) {
   testBuiltinReferenceBarGraphsRetainTheirPinnedSource();
   testLegacyGaugeWithoutResultTimingKeepsRenderableDefaults();
   testStableDestinationOrderingIncludesNestedJudgeFrames();
+  testKeyboardLaneNumbering();
   testCancellationStopsMidLr2ModelFold();
   testAllCommandsDecodeToTypedCanonicalModel();
   return gameplay_skin_ledger_evidence::finish(

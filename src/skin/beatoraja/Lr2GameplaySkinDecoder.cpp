@@ -1291,6 +1291,12 @@ private:
 
   int laneIndex(int authored) const {
     if (!mode_ || mode_->players <= 0) return -1;
+    if (keyboardLaneNumbers_) {
+      return authored >= 1 && authored <= mode_->lanes ? authored - 1 : -1;
+    }
+    // Legacy positions stop at the fourth wheel. Do not multiply
+    // out-of-range author values when computing player offsets.
+    if (authored < 0 || authored > 30) return -1;
     int lane = authored;
     if (lane % 10 == 0) {
       const int scratch = lane / 10;
@@ -1311,6 +1317,7 @@ private:
   void addNoteSource(const Lr2SkinCommand &command,
                      std::vector<std::optional<SkinSpriteFrames>> &slots,
                      bool animated) {
+    laneNumbersStarted_ = true;
     const auto values = commandValues(command);
     const int lane = laneIndex(values[1]);
     if (lane < 0 || static_cast<std::size_t>(lane) >= slots.size() ||
@@ -1408,6 +1415,7 @@ private:
 
   void destinationNote(const Lr2SkinCommand &command) {
     if (!mode_) return;
+    laneNumbersStarted_ = true;
     createNoteObject(command);
     const auto values = commandValues(command);
     const int lane = laneIndex(values[1]);
@@ -1923,6 +1931,15 @@ private:
   void processCommand(const Lr2SkinCommand &command) {
     // The parser has already inserted the included command stream in place.
     if (command.name == "INCLUDE") return;
+    // AsoBMaShow extension. Unmarked LR2 files keep the legacy decimal
+    // player slots, including 11 as player two's first key.
+    if (command.name == "ASOBMASHOW_LANES") {
+      if (!laneNumbersStarted_ && mode_ && mode_->lanes == 26 * mode_->players &&
+          !command.fields.empty() && command.fields.front() == "26") {
+        keyboardLaneNumbers_ = true;
+      }
+      return;
+    }
     if (command.name == "IMAGE") return addImageResource(command);
     if (command.name == "LR2FONT") return addFontResource(command);
     if (command.name == "SRC_IMAGE") return sourceImage(command);
@@ -2284,6 +2301,8 @@ private:
   std::size_t workItem_ = 0;
   BeatorajaSkinModel model_;
   std::optional<ModeInfo> mode_;
+  bool keyboardLaneNumbers_ = false;
+  bool laneNumbersStarted_ = false;
   Lr2SkinParseOptions options_;
   bool skip_ = false;
   bool ifs_ = false;
