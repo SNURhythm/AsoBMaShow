@@ -406,14 +406,7 @@ static int runApplication(const bgfx::Init &bgfxInit) {
           bgfxInit.resolution.height);
   std::vector<bgfx::RendererType::Enum> rendererCandidates;
 #if TARGET_OS_ANDROID
-  const bool androidEmulator = isAndroidEmulator();
-  const int androidSdkVersion = getAndroidSdkVersion();
-  const bool skipAndroidEmulatorVulkan =
-      androidEmulator && androidSdkVersion >= 33;
-  if (skipAndroidEmulatorVulkan) {
-    SDL_Log("Android emulator API %d detected; skipping Vulkan stub renderer",
-            androidSdkVersion);
-  } else {
+  if (bgfxInit.type == bgfx::RendererType::Vulkan) {
     rendererCandidates.push_back(bgfx::RendererType::Vulkan);
   }
   rendererCandidates.push_back(bgfx::RendererType::OpenGLES);
@@ -608,11 +601,24 @@ int main(int argv, char **args) {
   }
   if (TARGET_PLATFORM == iOS || TARGET_PLATFORM == MacOS) {
     windowFlags |= SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-  } else if (TARGET_PLATFORM == Android) {
-    windowFlags |= SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
   }
+#if TARGET_OS_ANDROID
+  windowFlags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+  if (!isAndroidEmulator() || getAndroidSdkVersion() < 33) {
+    windowFlags |= SDL_WINDOW_VULKAN;
+  }
+#endif
   SDL_Window *win = SDL_CreateWindow("AsoBMaShow", windowCreateWidth,
                                      windowCreateHeight, windowFlags);
+#if TARGET_OS_ANDROID
+  if (!win && (windowFlags & SDL_WINDOW_VULKAN)) {
+    SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Vulkan window unavailable, using OpenGL ES: %s", SDL_GetError());
+    // bgfx owns EGL. Let SDL provide just the native window.
+    windowFlags &= ~SDL_WINDOW_VULKAN;
+    win = SDL_CreateWindow("AsoBMaShow", windowCreateWidth,
+                           windowCreateHeight, windowFlags);
+  }
+#endif
   if (win == nullptr) {
     cerr << "SDL_CreateWindow Error: " << SDL_GetError() << endl;
     TextInputBox::releaseCachedCursors();
@@ -695,7 +701,13 @@ int main(int argv, char **args) {
 #endif
 
   bgfx::Init bgfx_init;
+#if TARGET_OS_ANDROID
+  bgfx_init.type = (windowFlags & SDL_WINDOW_VULKAN)
+                       ? bgfx::RendererType::Vulkan
+                       : bgfx::RendererType::OpenGLES;
+#else
   bgfx_init.type = bgfx::RendererType::Count;
+#endif
   bgfx_init.resolution.width = rendering::render_width;
   bgfx_init.resolution.height = rendering::render_height;
   bgfx_init.resolution.reset = s_bgfxResetFlags;

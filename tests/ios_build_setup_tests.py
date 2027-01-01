@@ -909,6 +909,13 @@ enum TargetPlatform { Windows, MacOS, Linux, iOS, Android };
 constexpr TargetPlatform TARGET_PLATFORM = TEST_PLATFORM;
 struct SDL_Window { SDL_WindowFlags flags; } testWindow;
 bool portrait = false;
+bool skipVulkan = false;
+bool failVulkan = false;
+int vulkanAttempts = 0;
+int nativeAttempts = 0;
+bool isAndroidEmulator() { return skipVulkan; }
+int getAndroidSdkVersion() { return 33; }
+#define SDL_LogWarn(...) ((void)0)
 bool hiddenAtCreation = false;
 int exclusiveRequests = 0;
 SDL_Window *s_window = nullptr;
@@ -927,6 +934,12 @@ void getWindowDrawableSize(SDL_Window *, int width, int height, int &rw, int &rh
   rh = height * 2;
 }
 SDL_Window *SDL_CreateWindow(const char *, int, int, SDL_WindowFlags flags) {
+  if (flags & SDL_WINDOW_VULKAN) {
+    ++vulkanAttempts;
+    if (failVulkan) return nullptr;
+  } else {
+    ++nativeAttempts;
+  }
   testWindow.flags = flags;
   hiddenAtCreation = (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS)) != 0;
   return &testWindow;
@@ -945,7 +958,12 @@ TRANSITION
     assert((win->flags & SDL_WINDOW_FULLSCREEN) == SDL_WINDOW_FULLSCREEN);
     assert(exclusiveRequests == 0);
   } else if (TARGET_PLATFORM == Android) {
-    assert(win->flags & SDL_WINDOW_FULLSCREEN);
+    assert(win && (win->flags & SDL_WINDOW_FULLSCREEN));
+    assert(win->flags & SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    assert(vulkanAttempts == (skipVulkan ? 0 : 1));
+    assert(nativeAttempts == (skipVulkan || failVulkan ? 1 : 0));
+    assert(!(win->flags & SDL_WINDOW_OPENGL));
+    assert(bool(win->flags & SDL_WINDOW_VULKAN) == (!skipVulkan && !failVulkan));
   } else {
     assert(!(win->flags & SDL_WINDOW_FULLSCREEN));
   }
@@ -953,8 +971,12 @@ TRANSITION
 int main() {
   for (bool orientation : {false, true}) {
     portrait = orientation;
-    exclusiveRequests = 0;
-    startup();
+    for (int mode = 0; mode < 3; ++mode) {
+      skipVulkan = mode == 1;
+      failVulkan = mode == 2;
+      nativeAttempts = vulkanAttempts = exclusiveRequests = 0;
+      startup();
+    }
   }
   return 0;
 }
