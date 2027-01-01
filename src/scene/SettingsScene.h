@@ -350,7 +350,6 @@ private:
   bool inputKeyModeDropdownOpen = false;
   bool inputDeviceDropdownOpen = false;
   std::optional<input::LogicalAction> inputCaptureAction;
-  float inputGyroscopeAxisValue = 0.0F;
   std::string inputGyroscopeSettingsError;
   std::string inputVirtualControllerSettingsError;
   std::string inputPlayfieldTouchSettingsError;

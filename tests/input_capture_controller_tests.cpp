@@ -204,6 +204,35 @@ void testCaptureOwnsGyroscopeDemand() {
           "non-gyro bindings do not activate sampling");
 }
 
+void testGyroscopeMonitorRetainsItsOwnLatestSample() {
+  RegistryHarness harness;
+  InputProfile profile;
+  InputCaptureController controller(harness.registry, profile, {});
+  auto axis = axisControl(std::string(input::kGyroscopeTurntableStableId),
+                          input::kGyroscopeTurntableAxis);
+  axis.deviceClass = input::DeviceClass::Gyroscope;
+  harness.input(event(axis, 1.0F));
+  require(controller.gyroscopeAxisValue() == 1.0F,
+          "the gyro monitor reads the active turntable direction");
+  harness.backend->sendInput(event(axis, 0.0F));
+  harness.input(event(keyControl(22), 1.0F));
+  require(controller.gyroscopeAxisValue() == 0.0F &&
+              controller.monitorSample()->control == keyControl(22),
+          "a later key cannot hide a same-frame gyro release");
+  harness.input(event(axis, -1.0F));
+  harness.device({.stableId = axis.deviceId,
+                  .deviceClass = axis.deviceClass,
+                  .connected = true,
+                  .status = input::InputDeviceStatus::Calibrating});
+  require(controller.gyroscopeAxisValue() == 0.0F,
+          "calibrating clears the last direction");
+  harness.input(event(axis, 1.0F));
+  controller.resetInputState();
+  require(controller.gyroscopeAxisValue() == 0.0F &&
+              !controller.monitorSample(),
+          "lost input history resets both monitors");
+}
+
 void testGyroscopeConfigUpdateIsSanitizedAndTransactional() {
   RegistryHarness harness;
   InputProfile profile;
@@ -1091,6 +1120,7 @@ void testReplacementNotifierIsReentrantAndResetIsALifetimeBarrier() {
 int main() {
   try {
     testCaptureOwnsGyroscopeDemand();
+    testGyroscopeMonitorRetainsItsOwnLatestSample();
     testMonitoringNoiseActivationRepeatsAndDuplicateIgnore();
     testGyroscopeConfigUpdateIsSanitizedAndTransactional();
     testVirtualControllerConfigUpdateIsSanitizedAndTransactional();

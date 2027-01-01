@@ -98,6 +98,7 @@ void InputCaptureController::begin(input::InputScope scope,
 void InputCaptureController::resetInputState() {
   activationStates_.clear();
   monitorSample_.reset();
+  gyroscopeAxisValue_ = 0.0F;
   resolver_.reset();
 }
 
@@ -300,6 +301,10 @@ std::string_view InputCaptureController::lastError() const {
 
 void InputCaptureController::observeDevice(
     const input::InputDeviceSnapshot &device) {
+  if (device.stableId == input::kGyroscopeTurntableStableId &&
+      (!device.connected || device.status != input::InputDeviceStatus::Ready)) {
+    gyroscopeAxisValue_ = 0.0F;
+  }
   if (device.connected) {
     return;
   }
@@ -311,6 +316,13 @@ void InputCaptureController::observeDevice(
 void InputCaptureController::observeSample(
     const input::PhysicalInputEvent &event) {
   monitorSample_ = event;
+  if (event.control.deviceId == input::kGyroscopeTurntableStableId &&
+      event.control.deviceClass == input::DeviceClass::Gyroscope &&
+      event.control.kind == input::ControlKind::Axis &&
+      event.control.index == input::kGyroscopeTurntableAxis &&
+      std::isfinite(event.normalizedValue)) {
+    gyroscopeAxisValue_ = event.normalizedValue;
+  }
 }
 
 void InputCaptureController::considerCandidate(

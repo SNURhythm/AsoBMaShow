@@ -180,14 +180,13 @@ void SettingsScene::init() {
     }
     return std::nullopt;
   };
-  ensureInputCaptureController();
   inputProfileReplacementRegistration =
       context.inputProfileReplacementNotifier.subscribe([this]() {
         if (inputCaptureController != nullptr) {
           inputCaptureController->cancel();
+          inputCaptureController->resetInputState();
         }
         inputCaptureAction.reset();
-        inputGyroscopeAxisValue = 0.0F;
         inputGyroscopeSettingsError.clear();
         inputViewRebuildGate.prepareForProfileReplacement();
       });
@@ -416,7 +415,6 @@ void SettingsScene::cleanupScene() {
   inputProfileReplacementRegistration.reset();
   inputCaptureController.reset();
   inputCaptureAction.reset();
-  inputGyroscopeAxisValue = 0.0F;
   inputGyroscopeSettingsError.clear();
   inputViewRebuildGate.reset();
   inputLastViewSignature.clear();

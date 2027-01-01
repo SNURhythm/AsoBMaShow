@@ -347,14 +347,17 @@ std::string SettingsScene::inputViewSignature() const {
 }
 
 void SettingsScene::updateInputSettingsState() {
+  if (activeTab != SettingsTab::Input || settingsSearchOpen) {
+    // The tab owns the monitor subscription. Configured bindings request
+    // sensor sampling independently through the registry.
+    inputCaptureController.reset();
+    return;
+  }
   ensureInputCaptureController();
   if (inputCaptureController->state() == InputCaptureController::State::Idle) {
     inputCaptureAction.reset();
   }
   refreshInputMonitorText();
-  if (activeTab != SettingsTab::Input) {
-    return;
-  }
   const std::string signature = inputViewSignature();
   if (!inputLastViewSignature.empty() && signature != inputLastViewSignature) {
     inputViewRebuildGate.noticeStateChange();
@@ -370,27 +373,11 @@ void SettingsScene::refreshInputMonitorText() {
     return;
   }
   const auto sample = inputCaptureController->monitorSample();
-  if (sample.has_value() &&
-      sample->control.deviceId == input::kGyroscopeTurntableStableId &&
-      sample->control.deviceClass == input::DeviceClass::Gyroscope &&
-      sample->control.kind == input::ControlKind::Axis &&
-      sample->control.index == input::kGyroscopeTurntableAxis &&
-      std::isfinite(sample->normalizedValue)) {
-    inputGyroscopeAxisValue = sample->normalizedValue;
-  }
-  for (const auto &device : context.inputDeviceRegistry.snapshot()) {
-    if (device.stableId == input::kGyroscopeTurntableStableId &&
-        (!device.connected ||
-         device.status != input::InputDeviceStatus::Ready)) {
-      inputGyroscopeAxisValue = 0.0F;
-      break;
-    }
-  }
   if (inputMonitorText != nullptr) {
     if (shouldShowGyroscopeSettingsCard(inputSelectedDeviceId)) {
       std::ostringstream text;
       text << i18n::tr("settings.input.turntable.prefix") << std::fixed << std::setprecision(3)
-           << inputGyroscopeAxisValue;
+           << inputCaptureController->gyroscopeAxisValue();
       inputMonitorText->setText(text.str());
     } else if (!sample.has_value()) {
       inputMonitorText->setLocalizedText(i18n::message("settings.input.waiting_input.progress"));

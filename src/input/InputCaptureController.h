@@ -47,6 +47,7 @@ public:
 
   [[nodiscard]] State state() const;
   [[nodiscard]] std::optional<input::PhysicalInputEvent> monitorSample() const;
+  [[nodiscard]] float gyroscopeAxisValue() const { return gyroscopeAxisValue_; }
   [[nodiscard]] std::span<const input::InputBinding> pendingConflicts() const;
   [[nodiscard]] bool isBindingDeviceMissing(std::string_view bindingId) const;
   [[nodiscard]] std::string_view lastError() const;
@@ -77,6 +78,7 @@ private:
   input::InputScope targetScope_;
   input::LogicalAction targetAction_;
   std::optional<input::PhysicalInputEvent> monitorSample_;
+  float gyroscopeAxisValue_ = 0.0F;
   std::optional<input::InputBinding> pendingBinding_;
   std::vector<input::InputBinding> pendingConflicts_;
   std::map<input::PhysicalControl, bool> activationStates_;
