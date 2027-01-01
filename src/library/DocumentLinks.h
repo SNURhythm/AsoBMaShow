@@ -21,6 +21,7 @@ inline bool startsWith(std::string_view text, std::string_view prefix) {
 inline bool delimiter(std::string_view text) {
   const auto c = static_cast<unsigned char>(text.front());
   if (c <= 0x20 || c == 0x7f || std::string_view("<>\"'\\").find(c) != std::string_view::npos) return true;
+  if (c >= 0x80 && asobmashow::text::whitespaceBytes(text)) return true;
   for (const auto end : {"。", "、", "「", "」", "『", "』", "（", "）", "，", "！", "？"})
     if (text.starts_with(end)) return true;
   return false;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "text/UnicodeWhitespace.h"
+
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -26,7 +28,9 @@ struct RevealAnchor {
   }
   const auto authority = url.substr(schemeEnd + 3);
   if (authority.empty() || authority.find_first_of("/?#") == 0) return false;
-  for (const unsigned char value : url) {
+  for (std::size_t i = 0; i < url.size(); ++i) {
+    const auto value = static_cast<unsigned char>(url[i]);
+    if (value >= 0x80 && asobmashow::text::whitespaceBytes(url.substr(i))) return false;
     if (value <= 0x20 || value == 0x7f || value == '\\') return false;
   }
   return true;

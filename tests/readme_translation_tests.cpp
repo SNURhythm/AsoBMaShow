@@ -12,6 +12,17 @@ int main() {
       "한글（WWW.example.org/음악）。 [https://[::1]/a_(b)] https://a.test/{c[d]}]}");
   CHECK_FIXTURE(valid.size() == 3 && valid[0].url == "https://WWW.example.org/음악" &&
                 valid[1].url == "https://[::1]/a_(b)" && valid[2].url == "https://a.test/{c[d]}");
+  for (const std::string space : {" ", "\u00a0", "\u2002", "\u202f", "\u3000"}) {
+    const std::string first = "https://example.invalid/日本語";
+    const std::string second = "https://example.invalid/음악";
+    const auto source = first + space + second + space + "次の説明";
+    const auto links = document_links::find(source);
+    CHECK_FIXTURE(links.size() == 2 && links[0].url == first && links[1].url == second);
+    CHECK_FIXTURE(!platform_open::isWebUrl(source) && platform_open::isWebUrl(first));
+    const auto split = standardParts(source);
+    CHECK_FIXTURE(split.size() == 2 && !split[0].translate && split[1].translate &&
+                  split[1].text == "次の説明" && split[0].text + split[1].text == source);
+  }
   const auto longTail = document_links::find("https://example.org/" + std::string(65536, ')'));
   CHECK_FIXTURE(longTail.size() == 1 && longTail[0].url == "https://example.org/");
   const std::string linked = "Read this: https://example.com/a?q=1&x=2\n다음 www.example.org/path.\n";

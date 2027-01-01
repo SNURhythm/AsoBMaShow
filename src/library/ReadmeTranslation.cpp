@@ -13,14 +13,14 @@ void visitLinkedParts(std::string_view text, Visit visit) {
     if (!value.empty()) visit(value, false);
   };
   const auto prose = [&](std::string_view value) {
-    if (value.find_first_not_of(" \t\r\n.,;:!?()[]{}<>\"'") == std::string_view::npos) {
+    const auto trimmed = asobmashow::text::trimWhitespace(value);
+    if (trimmed.find_first_not_of(" \t\r\n.,;:!?()[]{}<>\"'") == std::string_view::npos) {
       literal(value); return;
     }
-    const auto first = value.find_first_not_of(" \t\r\n");
-    const auto last = value.find_last_not_of(" \t\r\n") + 1;
+    const auto first = static_cast<std::size_t>(trimmed.data() - value.data());
     literal(value.substr(0, first));
-    visit(value.substr(first, last - first), true);
-    literal(value.substr(last));
+    visit(trimmed, true);
+    literal(value.substr(first + trimmed.size()));
   };
   std::size_t position = 0;
   for (const auto &link : links) {
