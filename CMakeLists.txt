@@ -2770,6 +2770,10 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_features(ir_submission_eligibility_test_support PRIVATE
         cxx_std_23
     )
+    add_test(NAME application_startup_gate_audit
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_startup_wiring.py application)
+    add_test(NAME profile_validation_policy_audit
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_startup_wiring.py profile)
     add_test(NAME find_bms_archive_flow_audit
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_SOURCE_DIR}/scripts/check_find_bms_archive_flow.py

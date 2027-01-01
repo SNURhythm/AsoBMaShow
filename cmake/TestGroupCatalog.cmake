@@ -19,6 +19,7 @@ asobmashow_label_tests(area_app
     application_event_queue_tests
     application_result_recovery_tests
     application_startup_tests
+    application_startup_gate_audit
     application_ui_state_store_tests
     background_gameplay_dispatch_tests
     intro_scene_lifecycle_tests
@@ -355,6 +356,7 @@ asobmashow_label_tests(area_downloads
 )
 
 asobmashow_label_tests(area_profiles
+    profile_validation_policy_audit
     chart_goal_tests
     folder_goal_tests
     durable_payload_contract_tests
