@@ -3,6 +3,7 @@
 #include "../../audio/PlaybackRate.h"
 #include "Judgement.h"
 #include "PlayfieldPresentation.h"
+#include "ReplayTouchTimeline.h"
 
 #include <cstdint>
 #include <map>
@@ -49,14 +50,12 @@ struct BuiltInPlayfieldPresentationCreateInfo {
   int visibleTimeDurationMilliseconds = 667;
   bool renderHud = true;
   audio::PlaybackRate playbackRate;
-  // Borrowed for construction only. The concrete presentation preprocesses
-  // replay ghosts/touches before the factory returns and retains no ReplayData
-  // pointer.
+  // Borrowed for construction only. The renderer never retains this pointer.
   const ReplayData *replayData = nullptr;
-  // Ghosts and miss markers are optional replay overlays.  Touch samples are
-  // still copied when this is false so touch visualization remains independent
-  // from the ghost option.
   bool replayGhostsEnabled = true;
+  // Standalone callers may omit this to freeze the borrowed touch samples.
+  // An explicitly empty timeline disables touches without affecting ghosts.
+  std::optional<ReplayTouchTimeline> replayTouches;
 };
 
 [[nodiscard]] std::unique_ptr<BuiltInPlayfieldPresentation>

@@ -30,9 +30,8 @@ struct ReplayPlayfieldPresentationCreateInfo {
   // this immutable replay input. Touches remain state-owned below so selected
   // skins and built-in projection share the same timeline.
   const ReplayData *replayData = nullptr;
-  // Replay input is copied into the visual store before the initial state is
-  // captured, so both selected skins and built-in projection observe one
-  // authoritative touch timeline.
+  // Optional standalone input. When empty, use the borrowed replay samples.
+  // Both presentations share one timeline when touches are visible.
   std::vector<ReplayTouchSample> replayTouchSamples;
   std::function<void(const PresentationFailure &)> recordFailure;
 };

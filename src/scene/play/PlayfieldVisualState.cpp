@@ -176,7 +176,7 @@ void PlayfieldVisualStateStore::resetModel(
       model.skinGameplayGraph.judgementDistributionSeconds, {}, 0);
   skinGameplayDynamicGraph_ =
       std::make_shared<SkinGameplayDynamicGraphState>(initialGraph.state());
-  replayTouchSamples_.clear();
+  replayTouchSamples_.reset();
   replayTouchCursor_ = 0;
   lastReplayTouchTimeMicros_ = -1;
   replayTouches_ = {};
@@ -280,13 +280,13 @@ void PlayfieldVisualStateStore::setPlayStartMicros(long long value) noexcept {
 }
 
 void PlayfieldVisualStateStore::setReplayTouchSamples(
-    const std::vector<ReplayTouchSample> &samples) {
-  replayTouchSamples_ = samples;
-  std::stable_sort(
-      replayTouchSamples_.begin(), replayTouchSamples_.end(),
-      [](const ReplayTouchSample &left, const ReplayTouchSample &right) {
-        return left.songTimeMicros < right.songTimeMicros;
-      });
+    std::vector<ReplayTouchSample> samples) {
+  setReplayTouchTimeline(makeReplayTouchTimeline(std::move(samples)));
+}
+
+void PlayfieldVisualStateStore::setReplayTouchTimeline(
+    ReplayTouchTimeline samples) {
+  replayTouchSamples_ = std::move(samples);
   replayTouchCursor_ = 0;
   lastReplayTouchTimeMicros_ = -1;
   replayTouches_ = {};
@@ -348,10 +348,10 @@ void PlayfieldVisualStateStore::advanceReplayTouches(
   }
   lastReplayTouchTimeMicros_ = replayTouchTimeMicros;
 
-  while (replayTouchCursor_ < replayTouchSamples_.size() &&
-         replayTouchSamples_[replayTouchCursor_].songTimeMicros <=
+  while (replayTouchSamples_ && replayTouchCursor_ < replayTouchSamples_->size() &&
+         (*replayTouchSamples_)[replayTouchCursor_].songTimeMicros <=
              replayTouchTimeMicros) {
-    applyTouchSample(replayTouches_, replayTouchSamples_[replayTouchCursor_]);
+    applyTouchSample(replayTouches_, (*replayTouchSamples_)[replayTouchCursor_]);
     ++replayTouchCursor_;
   }
 }
@@ -405,7 +405,14 @@ void PlayfieldVisualStateStore::clearLiveTouchPoints() {
 PlayfieldVisualState
 PlayfieldVisualStateStore::capture(PlayfieldFrameClock clock,
                                    bool includeNotes) const {
-  captureTouches(clock.replayTouchTimeMicros);
+  if (configuration_.touchVisualizationEnabled) {
+    captureTouches(clock.replayTouchTimeMicros);
+  } else {
+    touches_.clear();
+    // Live releases still expire while hidden. Replay input catches up
+    // from the last visible cursor on demand, including after a rewind.
+    pruneReleasedTouches(liveTouches_, clock.replayTouchTimeMicros);
+  }
   auto completion = authoritativeCompletionCelebration_.value_or(completionTracker_.state());
   if (authority_.failureAnimationActive ||
       (!authority_.completionCelebrationEligible && !authority_.completionFinishEligible)) {

@@ -11,6 +11,7 @@
 #include "GameplaySkinIrTarget.h"
 #include "Pacemaker.h"
 #include "PlayfieldChartVisualModel.h"
+#include "ReplayTouchTimeline.h"
 #include "PlayfieldPresentationEvents.h"
 #include "PlayfieldPresentationMetadata.h"
 #include "JudgementIndicatorColorizationSnapshot.h"
@@ -627,7 +628,8 @@ public:
   void setNoteStates(std::vector<NotePresentationState> states);
   void setSceneStartMicros(long long value) noexcept;
   void setPlayStartMicros(long long value) noexcept;
-  void setReplayTouchSamples(const std::vector<ReplayTouchSample> &samples);
+  void setReplayTouchSamples(std::vector<ReplayTouchSample> samples);
+  void setReplayTouchTimeline(ReplayTouchTimeline samples);
   void setLiveTouchPoint(long long fingerId, ReplayTouchAction action, float x,
                          float y, long long songTimeMicros);
   void clearLiveTouchPoints();
@@ -693,7 +695,7 @@ private:
   std::shared_ptr<const SkinGameplayChartGraphState> skinGameplayChartGraph_;
   std::shared_ptr<const SkinGameplayDynamicGraphState>
       skinGameplayDynamicGraph_;
-  std::vector<ReplayTouchSample> replayTouchSamples_;
+  ReplayTouchTimeline replayTouchSamples_;
   mutable std::size_t replayTouchCursor_ = 0;
   mutable long long lastReplayTouchTimeMicros_ = -1;
   mutable TouchLifecycle replayTouches_;

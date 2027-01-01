@@ -2163,6 +2163,18 @@ void testBuiltInReplayPresentationPreprocessesGhostsAndMisses() {
              disabled.presentation->builtInRenderer()
                      .replayTouchSampleCountForTesting() == 1,
          "disabled replay ghosts skip ghost and miss-marker preprocessing but retain touches");
+
+  PlayfieldPresentationConfig hidden;
+  hidden.touchVisualizationEnabled = false;
+  auto hiddenInfo = createInfo(chart, settings, hidden, bga);
+  hiddenInfo.replayData = &replay;
+  const auto hiddenResult = ReplayPlayfieldPresentation::create(std::move(hiddenInfo));
+  expect(hiddenResult.presentation &&
+             hiddenResult.presentation->builtInRenderer()
+                     .replayTouchSampleCountForTesting() == 0 &&
+             hiddenResult.presentation->builtInRenderer()
+                     .replayGhostEventCountForTesting() == 1,
+         "hidden export touches skip the timeline without suppressing ghosts");
 }
 
 void testAppliedJudgeCarriesTheProvidedBgaClockIntoSnapshot() {

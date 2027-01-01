@@ -12,6 +12,7 @@ createBuiltInPlayfieldPresentation(
       &creation.chart, creation.timingWindows,
       creation.visibleTimeDurationMilliseconds, creation.renderHud,
       creation.playbackRate);
-  presentation->setReplayData(creation.replayData, creation.replayGhostsEnabled);
+  presentation->setReplayData(creation.replayData, creation.replayGhostsEnabled,
+                              std::move(creation.replayTouches));
   return presentation;
 }

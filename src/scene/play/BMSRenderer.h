@@ -267,7 +267,7 @@ private:
   std::vector<std::vector<bms_parser::Note *>> groupedTimelineNotes;
   std::vector<ReplayGhostEvent> replayGhostEvents;
   std::vector<ReplayMissMarker> replayMissMarkers;
-  std::vector<ReplayTouchSample> replayTouchSamples;
+  ReplayTouchTimeline replayTouchSamples;
   struct TouchPointVisual {
     float x = 0.0f;
     float y = 0.0f;
@@ -648,7 +648,8 @@ public:
   void setPacemakerStatus(const pacemaker::Snapshot &snapshot);
   void setPlayOptionStatus(const std::string &label);
   void setReplayData(const ReplayData *replayData,
-                     bool preprocessGhosts = true);
+                     bool preprocessGhosts = true,
+                     std::optional<ReplayTouchTimeline> touches = std::nullopt);
 #if defined(ASOBMASHOW_REPLAY_PLAYFIELD_PRESENTATION_TESTING)
   [[nodiscard]] std::size_t replayGhostEventCountForTesting() const noexcept {
     return replayGhostEvents.size();
@@ -657,7 +658,7 @@ public:
     return replayMissMarkers.size();
   }
   [[nodiscard]] std::size_t replayTouchSampleCountForTesting() const noexcept {
-    return replayTouchSamples.size();
+    return replayTouchSamples ? replayTouchSamples->size() : 0;
   }
 #endif
   void setAutoPlayMarkVisible(bool visible);

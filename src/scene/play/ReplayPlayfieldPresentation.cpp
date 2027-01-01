@@ -191,7 +191,15 @@ ReplayPlayfieldPresentationCreateResult ReplayPlayfieldPresentation::create(
       creation.replayData != nullptr ? creation.replayData->events.size() : 0,
       static_cast<std::size_t>(lastGraphTime / 500'000) + 2});
   state->setConfiguration(creation.configuration);
-  state->setReplayTouchSamples(creation.replayTouchSamples);
+  ReplayTouchTimeline touches;
+  if (creation.configuration.touchVisualizationEnabled) {
+    if (creation.replayTouchSamples.empty() && creation.replayData) {
+      touches = makeReplayTouchTimeline(creation.replayData->touchSamples);
+    } else {
+      touches = makeReplayTouchTimeline(std::move(creation.replayTouchSamples));
+    }
+  }
+  state->setReplayTouchTimeline(touches);
   if (creation.skinInput.initialState != nullptr) {
     state->setSceneStartMicros(creation.skinInput.initialState->sceneStartMicros);
     state->setPlayStartMicros(creation.skinInput.initialState->playStartMicros);
@@ -207,6 +215,7 @@ ReplayPlayfieldPresentationCreateResult ReplayPlayfieldPresentation::create(
       .playbackRate = creation.playback,
       .replayData = creation.replayData,
       .replayGhostsEnabled = creation.configuration.replayGhostRenderingEnabled,
+      .replayTouches = std::move(touches),
   });
   auto *renderer = dynamic_cast<BMSRenderer *>(builtIn.get());
   if (renderer == nullptr) {

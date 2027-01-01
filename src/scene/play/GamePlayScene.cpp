@@ -3672,6 +3672,7 @@ void GamePlayScene::init() {
       .replayData = options.replayData.get(),
       .replayGhostsEnabled =
           options.replayGhostRenderingEnabled.value_or(true),
+      .replayTouches = verifiedReplayTouches(options.replayData),
   });
   builtInPresentation = builtIn.get();
 #if ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS
@@ -4317,8 +4318,8 @@ bool GamePlayScene::reset() {
   if (playfieldVisualStateStore != nullptr) {
     playfieldVisualStateStore->resetModel(playfieldChartVisualModel);
     if (options.replayData != nullptr) {
-      playfieldVisualStateStore->setReplayTouchSamples(
-          options.replayData->touchSamples);
+      playfieldVisualStateStore->setReplayTouchTimeline(
+          verifiedReplayTouches(options.replayData));
     }
     playfieldVisualStateStore->setSceneStartMicros(
         getVisualTimeMicros(getGameplayTimeMicros(

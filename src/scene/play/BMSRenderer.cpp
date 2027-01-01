@@ -2586,12 +2586,12 @@ void BMSRenderer::advanceReplayTouches(long long replayTouchTimeMicros) {
   }
   lastReplayTouchTimeMicros = replayTouchTimeMicros;
 
-  while (replayTouchCursor < replayTouchSamples.size() &&
-         replayTouchSamples[replayTouchCursor].songTimeMicros <=
+  while (replayTouchSamples && replayTouchCursor < replayTouchSamples->size() &&
+         (*replayTouchSamples)[replayTouchCursor].songTimeMicros <=
              replayTouchTimeMicros) {
     applyTouchSample(replayActiveTouchSamples, replayReleasedTouchSamples,
                      replayCancelledTouchIds,
-                     replayTouchSamples[replayTouchCursor]);
+                     (*replayTouchSamples)[replayTouchCursor]);
     ++replayTouchCursor;
   }
 }
@@ -5105,10 +5105,11 @@ void BMSRenderer::setPlayOptionStatus(const std::string &label) {
 }
 
 void BMSRenderer::setReplayData(const ReplayData *replayData,
-                                bool preprocessGhosts) {
+                                bool preprocessGhosts,
+                                std::optional<ReplayTouchTimeline> touches) {
   replayGhostEvents.clear();
   replayMissMarkers.clear();
-  replayTouchSamples.clear();
+  replayTouchSamples = touches ? std::move(*touches) : nullptr;
   replayActiveTouchSamples.clear();
   replayReleasedTouchSamples.clear();
   replayCancelledTouchIds.clear();
@@ -5135,11 +5136,9 @@ void BMSRenderer::setReplayData(const ReplayData *replayData,
           return scrollPositionAtTime(timeMicros);
         });
   }
-  replayTouchSamples = replayData->touchSamples;
-  std::stable_sort(replayTouchSamples.begin(), replayTouchSamples.end(),
-                   [](const ReplayTouchSample &a, const ReplayTouchSample &b) {
-                     return a.songTimeMicros < b.songTimeMicros;
-                   });
+  if (!touches) {
+    replayTouchSamples = makeReplayTouchTimeline(replayData->touchSamples);
+  }
 }
 
 void BMSRenderer::setAutoPlayMarkVisible(bool visible) {

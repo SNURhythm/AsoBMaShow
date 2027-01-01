@@ -1049,6 +1049,41 @@ void testLiveReleasedTouchesLingerThenPrune() {
           "live released touches prune immediately after the 180ms linger period");
 }
 
+void testHiddenReplayTouchesResumeAndRewind() {
+  ChartFixture fixture;
+  PlayfieldVisualStateStore store(buildPlayfieldChartVisualModel(fixture.chart, 0));
+  const std::vector<ReplayTouchSample> samples{
+      {.action = ReplayTouchAction::Down, .fingerId = 1,
+       .songTimeMicros = 100, .x = 0.1F},
+      {.action = ReplayTouchAction::Move, .fingerId = 1,
+       .songTimeMicros = 200, .x = 0.3F},
+      {.action = ReplayTouchAction::Move, .fingerId = 1,
+       .songTimeMicros = 200, .x = 0.5F},
+      {.action = ReplayTouchAction::Up, .fingerId = 1,
+       .songTimeMicros = 300, .x = 0.8F}};
+  auto replay = std::make_shared<ReplayData>(
+      ReplayData{.touchSamples = samples, .provenance = {}});
+  auto shared = verifiedReplayTouches(replay);
+  require(shared && shared->data() == replay->touchSamples.data(),
+          "verified touches are shared without a second allocation");
+  store.setReplayTouchTimeline(std::move(shared));
+  replay.reset();
+  store.setConfiguration({.touchVisualizationEnabled = false});
+  require(store.capture({.replayTouchTimeMicros = 150}).touches.empty(),
+          "hidden touches do not populate frame snapshots");
+  store.setConfiguration({.touchVisualizationEnabled = true});
+  const auto resumed = store.capture({.replayTouchTimeMicros = 200});
+  require(resumed.touches.size() == 1 && resumed.touches[0].normalizedX == 0.5F,
+          "enabling touches catches up in stable order at the current time");
+  store.setConfiguration({.touchVisualizationEnabled = false});
+  require(store.capture({.replayTouchTimeMicros = 400}).touches.empty(),
+          "hiding touches drops the previous visible snapshot");
+  store.setConfiguration({.touchVisualizationEnabled = true});
+  const auto rewound = store.capture({.replayTouchTimeMicros = 120});
+  require(rewound.touches.size() == 1 && rewound.touches[0].normalizedX == 0.1F,
+          "rewinding while hidden restarts the replay cursor when shown");
+}
+
 void testReplayTouchesUseCopiedStableSortedLifecycleValues() {
   ChartFixture fixture;
   PlayfieldVisualStateStore store(
@@ -1631,6 +1666,7 @@ int main() {
   testEventClockUsesSourceTimeAndIndependentOffsets();
   testChatterLeavesNoLiveOrReplayTouchTrail();
   testLiveReleasedTouchesLingerThenPrune();
+  testHiddenReplayTouchesResumeAndRewind();
   testReplayTouchesUseCopiedStableSortedLifecycleValues();
   testReplayTouchRewindRebuildsLifecycleState();
   testReleasedTouchesStayBoundedAcrossChangingFingerIds();

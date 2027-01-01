@@ -530,7 +530,6 @@ preflightReplayGameplayPresentationWithReservedRenderer(
                                   *pinnedRuntimeSelection)
                             : std::nullopt},
       .replayData = &replay,
-      .replayTouchSamples = replay.touchSamples,
       .recordFailure = {},
   });
   if (created.presentation != nullptr) {
