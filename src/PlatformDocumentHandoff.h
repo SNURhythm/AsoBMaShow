@@ -167,6 +167,13 @@ CreatePrivateImportDirectoryUnder(const std::filesystem::path &temporaryRoot,
                                   std::string &errorMessage);
 bool SecurePrivateDocumentPath(const std::filesystem::path &path,
                                bool directory, std::string &errorMessage);
+struct DesktopExportDialog {
+  const char *title;
+  std::string suggestedName;
+  std::vector<const char *> filters;
+  const char *description;
+};
+DesktopExportDialog DesktopExportDialogFor(const PlatformDocumentExportRequest &request);
 std::string PreferredProfileExportName(const std::string &suggestedName);
 std::filesystem::path PathFromUtf8(std::string_view value);
 std::string PathToUtf8(const std::filesystem::path &path);

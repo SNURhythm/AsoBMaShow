@@ -1377,6 +1377,34 @@ void testPrivateImportRootRejectsPreplantedLinks() {
   std::filesystem::remove_all(outsideRoot, error);
 }
 
+void testDesktopExportDialog() {
+  using platform_document_handoff::detail::DesktopExportDialogFor;
+  const auto replay = DesktopExportDialogFor(
+      {.mimeType = "application/gzip", .suggestedName = "リプレイ.brd"});
+  expect(std::string(replay.title) == "Export BRD replay" &&
+             replay.suggestedName == "リプレイ.brd" &&
+             replay.filters.size() == 1 &&
+             std::string(replay.filters[0]) == "*.brd" &&
+             std::string(replay.description) == "BRD replay",
+         "BRD export preserves the original filename and uses replay filters");
+  const auto profile = DesktopExportDialogFor(
+      {.mimeType = "application/zip", .suggestedName = "player"});
+  expect(std::string(profile.title) == "Export player profile" &&
+             profile.suggestedName == "player.asobprofile" &&
+             profile.filters.size() == 2 &&
+             std::string(profile.filters[0]) == "*.asobprofile" &&
+             std::string(profile.filters[1]) == "*.zip",
+         "profile export retains both supported archive filters");
+  const auto log = DesktopExportDialogFor(
+      {.mimeType = "text/plain", .suggestedName = "performance.log"});
+  expect(std::string(log.title) == "Export performance log" &&
+             log.suggestedName == "performance.log" &&
+             log.filters.size() == 2 &&
+             std::string(log.filters[0]) == "*.txt" &&
+             std::string(log.filters[1]) == "*.log",
+         "log export retains its text filters");
+}
+
 void testPreferredProfileExportNameUsesProfileExtension() {
   expect(platform_document_handoff::detail::PreferredProfileExportName(
              "player-profile") == "player-profile.asobprofile",
@@ -1515,6 +1543,7 @@ int main() {
   testTemporaryOwnershipRequiresExactPrivateShapeAndModes();
   testPrivateImportRootRejectsPreplantedLinks();
   testPreferredProfileExportNameUsesProfileExtension();
+  testDesktopExportDialog();
   testTextDocumentExportStagesExactOwnedFile();
   testTextDocumentExportRejectsUnsafeOrOversizedRequests();
   testUnicodeDesktopPathsRoundTripAsUtf8();

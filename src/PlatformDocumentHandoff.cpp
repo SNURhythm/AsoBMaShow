@@ -1482,16 +1482,11 @@ exportDocument(std::uint64_t operationToken,
       request.suggestedName, request.maxBytes, &cancellationRequested,
       [commitGate] { return commitGate && commitGate([] { return true; }); });
 #else
-  const bool textDocument = request.mimeType == "text/plain";
-  const char *profileFilters[] = {"*.asobprofile", "*.zip"};
-  const char *textFilters[] = {"*.txt", "*.log"};
-  const std::string suggestedName =
-      textDocument ? request.suggestedName
-                   : detail::PreferredProfileExportName(request.suggestedName);
+  const auto dialog = detail::DesktopExportDialogFor(request);
   const char *selected = tinyfd_saveFileDialog(
-      textDocument ? "Export performance log" : "Export player profile",
-      suggestedName.c_str(), 2, textDocument ? textFilters : profileFilters,
-      textDocument ? "Text document" : "Player profile archive");
+      dialog.title, dialog.suggestedName.c_str(),
+      static_cast<int>(dialog.filters.size()), dialog.filters.data(),
+      dialog.description);
   if (selected == nullptr) {
     bridgeResult = std::string(kCancelled);
   } else if (cancellationRequested.load(std::memory_order_acquire)) {
@@ -1583,6 +1578,16 @@ PrepareTextDocumentExportUnder(const PlatformTextDocumentExportRequest &request,
       .sourceLifetime = std::move(ownership),
   };
   return prepared;
+}
+
+DesktopExportDialog DesktopExportDialogFor(const PlatformDocumentExportRequest &request) {
+  if (request.mimeType == "application/gzip")
+    return {"Export BRD replay", request.suggestedName, {"*.brd"}, "BRD replay"};
+  if (request.mimeType == "text/plain")
+    return {"Export performance log", request.suggestedName, {"*.txt", "*.log"},
+            "Text document"};
+  return {"Export player profile", PreferredProfileExportName(request.suggestedName),
+          {"*.asobprofile", "*.zip"}, "Player profile archive"};
 }
 
 std::string PreferredProfileExportName(const std::string &suggestedName) {
