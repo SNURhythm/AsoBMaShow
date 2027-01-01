@@ -45,6 +45,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -1164,7 +1165,8 @@ Java_com_snurhythm_asobmashow_AndroidMusicStream_read(
   const jsize size = env->GetArrayLength(samples);
   if (size < 2 || size > 8192 || size % music_stream::kChannels != 0) return -3;
   try {
-    std::vector<short> buffer(static_cast<std::size_t>(size));
+    thread_local std::array<short, 8192> scratch;
+    auto buffer = std::span(scratch).first(static_cast<std::size_t>(size));
     const auto result = source->ReadFrames(static_cast<std::uint64_t>(firstFrame), buffer);
     switch (result.status) {
     case music_stream::ReadStatus::Data:

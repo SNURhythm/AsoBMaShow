@@ -13,6 +13,7 @@
 #include "audio/SoundFileIO.h"
 #include "audio/VorbisDurationBound.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -181,6 +182,23 @@ void testEquivalence(const std::filesystem::path &root) {
     require(seek.status == music_stream::ReadStatus::Data && seek.frames == 100 &&
                 std::equal(backward.begin(), backward.end(), actual.begin() + 4090 * 2),
             "backward seek must preserve previously rendered audio");
+    const auto readAt = [&](std::size_t start) {
+      std::array<short, 8192> buffer{};
+      for (std::size_t i = 0; i < 100; ++i) {
+        const auto first = (start + i * 4096) % (actual.size() / 2 - 4096);
+        const auto read = stream->ReadFrames(first, buffer);
+        require(read.status == music_stream::ReadStatus::Data && read.frames == 4096 &&
+                    std::equal(buffer.begin(), buffer.end(), actual.begin() + 2 * first),
+                "concurrent spool reads must keep independent offsets");
+      }
+    };
+    auto other = std::async(std::launch::async, readAt, 1240);
+    readAt(0);
+    other.get();
+    require(stream->GetStatistics().readerOpens == 1, "one reader per source");
+    stream->Cancel();
+    stream->Cancel();
+    require(stream->GetStatistics().readerCloses == 1, "cancellation closes the reader once");
   }
 }
 void testCompressedSourceDecoderLifetime(const std::filesystem::path &root) {

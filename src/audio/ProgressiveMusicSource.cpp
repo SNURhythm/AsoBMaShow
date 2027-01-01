@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <exception>
 #include <fstream>
 #include <limits>
@@ -312,6 +313,9 @@ struct Source::Impl {
   std::filesystem::path stagingParent;
   std::filesystem::path stagingDirectory;
   std::filesystem::path readPath;
+  std::mutex readerMutex;
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> reader{nullptr, &std::fclose};
+  std::atomic<std::uint64_t> readerOpens{0}, readerCloses{0};
   StagingLease stagingLease;
   bool clubMode = false;
   mutable std::mutex mutex;
@@ -939,17 +943,41 @@ ReadResult Source::ReadFrames(std::uint64_t firstFrame, std::span<short> interle
     return {.status = atEnd() ? ReadStatus::End : ReadStatus::Pending};
   const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(
       interleaved.size() / kChannels, availableEnd - firstFrame));
-  const auto path = impl->readPath;
+  // The pathname is immutable once a range has been published. Keep file
+  // operations off the producer/seek mutex and bound each read to that range.
   lock.unlock();
-  std::ifstream input(path, std::ios::binary);
-  input.seekg(static_cast<std::streamoff>(44 + firstFrame * 4));
+  std::lock_guard readerLock(impl->readerMutex);
+  if (impl->cancelled.load()) return {.status = ReadStatus::Cancelled};
+  if (impl->requestRevision.load() != revision) return {.status = ReadStatus::Pending};
+  auto &reader = impl->reader;
+  if (!reader) {
+#if defined(_WIN32)
+    reader.reset(_wfopen(impl->readPath.c_str(), L"rb"));
+#else
+    reader.reset(std::fopen(impl->readPath.c_str(), "rb"));
+#endif
+    // Read-ahead could cache an unpublished sparse hole before it is filled.
+    if (!reader || std::setvbuf(reader.get(), nullptr, _IONBF, 0) != 0) {
+      reader.reset();
+      return {.status = ReadStatus::Error, .error = "Could not open prepared music audio"};
+    }
+    ++impl->readerOpens;
+  }
+#if defined(_WIN32)
+  const auto seek = _fseeki64(reader.get(), static_cast<__int64>(44 + firstFrame * 4), SEEK_SET);
+#else
+  const auto seek = ::fseeko(reader.get(), static_cast<off_t>(44 + firstFrame * 4), SEEK_SET);
+#endif
+  if (seek != 0) return {.status = ReadStatus::Error, .error = "Could not seek prepared music audio"};
   // Native targets are little-endian, but keep the spool's PCM portable.
   std::array<unsigned char, kBlockFrames * kChannels * sizeof(short)> bytes{};
   std::size_t offset = 0;
   while (offset < frames * kChannels) {
     const auto count = std::min(kBlockFrames * kChannels, frames * kChannels - offset);
-    input.read(reinterpret_cast<char *>(bytes.data()), count * sizeof(short));
-    if (!input) return {.status = ReadStatus::Error, .error = "Could not read prepared music audio"};
+    if (impl->cancelled.load()) return {.status = ReadStatus::Cancelled};
+    if (impl->requestRevision.load() != revision) return {.status = ReadStatus::Pending};
+    if (std::fread(bytes.data(), sizeof(short), count, reader.get()) != count)
+      return {.status = ReadStatus::Error, .error = "Could not read prepared music audio"};
     for (std::size_t i = 0; i < count; ++i)
       interleaved[offset + i] = static_cast<short>(
           static_cast<std::uint16_t>(bytes[i * 2]) |
@@ -957,6 +985,7 @@ ReadResult Source::ReadFrames(std::uint64_t firstFrame, std::span<short> interle
     offset += count;
   }
   if (impl->cancelled.load()) return {.status = ReadStatus::Cancelled};
+  if (impl->requestRevision.load() != revision) return {.status = ReadStatus::Pending};
   return {.status = ReadStatus::Data, .frames = frames};
 }
 State Source::GetState() const {
@@ -965,7 +994,9 @@ State Source::GetState() const {
 }
 Statistics Source::GetStatistics() const {
   return {.decoderOpens = impl->decoderOpens.load(),
-          .archiveReads = impl->archiveReads.load()};
+          .archiveReads = impl->archiveReads.load(),
+          .readerOpens = impl->readerOpens.load(),
+          .readerCloses = impl->readerCloses.load()};
 }
 void Source::RequestSeek(std::uint64_t firstFrame) {
   {
@@ -988,6 +1019,11 @@ void Source::Cancel() {
   }
   impl->worker.request_stop();
   impl->changed.notify_all();
+  std::lock_guard readerLock(impl->readerMutex);
+  if (impl->reader) {
+    impl->reader.reset();
+    ++impl->readerCloses;
+  }
 }
 
 } // namespace music_stream
