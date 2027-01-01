@@ -44,12 +44,12 @@ public:
 
   bool EnsureReady();
   void Shutdown();
-  int EnsurePlaylist(const std::string &name);
+  int EnsurePlaylist(const std::string &name, bool *alreadyExists = nullptr);
   int EnsurePlaylistWithTracks(
       const std::string &name,
       const std::vector<bms_parser::ChartMeta> &tracks,
-      bool preserveOccurrences = false);
-  bool RenamePlaylist(int playlistId, const std::string &name);
+      bool preserveOccurrences = false, bool *nameTaken = nullptr);
+  bool RenamePlaylist(int playlistId, const std::string &name, bool *nameTaken = nullptr);
   std::vector<MusicPlaylistInfo> SelectPlaylists();
   bool InsertTrack(int playlistId,
                    const bms_parser::ChartMeta &chartMeta,

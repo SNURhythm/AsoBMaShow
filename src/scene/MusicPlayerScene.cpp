@@ -279,6 +279,21 @@ uint32_t repeatModeStateIcon(music_playlist::QueueRepeatMode mode) {
   }
 }
 
+std::string playlistWriteMessage(music_player::PlaylistWriteError error) {
+  switch (error) {
+  case music_player::PlaylistWriteError::None: return {};
+  case music_player::PlaylistWriteError::NameTaken:
+    return i18n::tr("music_player.playlist.name_taken.message");
+  case music_player::PlaylistWriteError::EmptyQueue:
+    return i18n::tr("music_player.playlist.now_playing_empty.message");
+  case music_player::PlaylistWriteError::NoSelection:
+    return i18n::tr("music_player.playlist.select_playlist.message");
+  case music_player::PlaylistWriteError::SaveFailed:
+    return i18n::tr("music_player.playlist.save_failed.message");
+  }
+  return {};
+}
+
 std::string playlistDisplayName(int id, const std::string &name) {
   if (!asobmashow::text::trimWhitespace(name).empty()) return name;
   if (id <= 0) return music_playlist::kNowPlayingDisplayName;
@@ -3087,8 +3102,8 @@ void MusicPlayerScene::createPlaylist() {
   if (name.empty()) {
     name = nextPlaylistName();
   }
-  std::string errorMessage;
-  const int playlistId = context.musicPlayer.CreatePlaylist(name, errorMessage);
+  music_player::PlaylistWriteError error;
+  const int playlistId = context.musicPlayer.CreatePlaylist(name, error);
   if (playlistId > 0) {
     pendingClearPlaylistId = 0;
     playlists = context.musicPlayer.PlaylistsSnapshot();
@@ -3103,7 +3118,7 @@ void MusicPlayerScene::createPlaylist() {
     setStatus("");
     refreshUi();
   } else {
-    setStatus(errorMessage);
+    setStatus(playlistWriteMessage(error));
   }
 }
 
@@ -3121,11 +3136,11 @@ void MusicPlayerScene::saveNowPlayingAsPlaylist() {
   name = uniquePlaylistName(
       name.empty() ? music_playlist::kNowPlayingDisplayName : name);
 
-  std::string errorMessage;
+  music_player::PlaylistWriteError error;
   const int playlistId = context.musicPlayer.CreatePlaylistFromTracks(
-      name, snapshot.tracks, errorMessage);
+      name, snapshot.tracks, error);
   if (playlistId <= 0) {
-    setStatus(errorMessage);
+    setStatus(playlistWriteMessage(error));
     return;
   }
 
@@ -3158,8 +3173,8 @@ void MusicPlayerScene::renameSelectedPlaylist() {
     return;
   }
 
-  std::string errorMessage;
-  if (context.musicPlayer.RenameSelectedPlaylist(name, errorMessage)) {
+  music_player::PlaylistWriteError error;
+  if (context.musicPlayer.RenameSelectedPlaylist(name, error)) {
     playlists = context.musicPlayer.PlaylistsSnapshot();
     selectedPlaylistId = context.musicPlayer.SelectedPlaylistId();
     playlistTracks = context.musicPlayer.SelectedPlaylistTracksSnapshot();
@@ -3168,7 +3183,7 @@ void MusicPlayerScene::renameSelectedPlaylist() {
     refreshPlaylistList(selectedPlaylistIndex);
     setStatus("");
   } else {
-    setStatus(errorMessage);
+    setStatus(playlistWriteMessage(error));
   }
 }
 

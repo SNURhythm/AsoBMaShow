@@ -429,39 +429,44 @@ MusicPlayerStateRecord MusicPlayerService::PlayerStateSnapshot() const {
 }
 
 int MusicPlayerService::CreatePlaylist(const std::string &name,
-                                       std::string &errorMessage) {
+                                       PlaylistWriteError &error) {
   std::lock_guard<std::mutex> lock(stateMutex);
-  errorMessage.clear();
+  error = PlaylistWriteError::SaveFailed;
+  std::string detail;
+  bool nameTaken = false;
 
-  if (!EnsureRepositoryReadyLocked(errorMessage)) {
+  if (!EnsureRepositoryReadyLocked(detail)) {
     return 0;
   }
 
-  const int playlistId = repository.EnsurePlaylist(name);
-  if (playlistId <= 0) {
-    errorMessage = "Could not create music playlist.";
+  const int playlistId = repository.EnsurePlaylist(name, &nameTaken);
+  if (playlistId <= 0 || nameTaken) {
+    if (nameTaken) error = PlaylistWriteError::NameTaken;
     return 0;
   }
   RefreshPlaylistCachesLocked(playlistId);
   persistedState.selectedPlaylistId = selectedPlaylistId;
   persistedState.playlistCursorIndex = -1;
   PersistPlayerStateLocked();
+  error = PlaylistWriteError::None;
   return playlistId;
 }
 
 int MusicPlayerService::CreatePlaylistFromTracks(
     const std::string &name,
     const std::vector<music_playlist::MusicTrack> &tracks,
-    std::string &errorMessage) {
+    PlaylistWriteError &error) {
   std::lock_guard<std::mutex> lock(stateMutex);
-  errorMessage.clear();
+  error = PlaylistWriteError::SaveFailed;
+  std::string detail;
+  bool nameTaken = false;
 
   if (tracks.empty()) {
-    errorMessage = "Now Playing is empty.";
+    error = PlaylistWriteError::EmptyQueue;
     return 0;
   }
 
-  if (!EnsureRepositoryReadyLocked(errorMessage)) {
+  if (!EnsureRepositoryReadyLocked(detail)) {
     return 0;
   }
 
@@ -471,9 +476,9 @@ int MusicPlayerService::CreatePlaylistFromTracks(
     chartMetas.push_back(track.representativeChart);
   }
   const int playlistId =
-      repository.EnsurePlaylistWithTracks(name, chartMetas, true);
+      repository.EnsurePlaylistWithTracks(name, chartMetas, true, &nameTaken);
   if (playlistId <= 0) {
-    errorMessage = "Could not save every Now Playing track.";
+    if (nameTaken) error = PlaylistWriteError::NameTaken;
     return 0;
   }
 
@@ -481,28 +486,31 @@ int MusicPlayerService::CreatePlaylistFromTracks(
   persistedState.selectedPlaylistId = selectedPlaylistId;
   persistedState.playlistCursorIndex = -1;
   PersistPlayerStateLocked();
+  error = PlaylistWriteError::None;
   return playlistId;
 }
 
 bool MusicPlayerService::RenameSelectedPlaylist(const std::string &name,
-                                                std::string &errorMessage) {
+                                                PlaylistWriteError &error) {
   std::lock_guard<std::mutex> lock(stateMutex);
-  errorMessage.clear();
+  error = PlaylistWriteError::SaveFailed;
+  std::string detail;
+  bool nameTaken = false;
 
   if (selectedPlaylistId <= 0) {
-    errorMessage = "Select a playlist first.";
+    error = PlaylistWriteError::NoSelection;
     return false;
   }
 
-  if (!EnsureRepositoryReadyLocked(errorMessage)) {
+  if (!EnsureRepositoryReadyLocked(detail)) {
     return false;
   }
 
   const int playlistId = selectedPlaylistId;
-  const bool renamed = repository.RenamePlaylist(playlistId, name);
+  const bool renamed = repository.RenamePlaylist(playlistId, name, &nameTaken);
   RefreshPlaylistCachesLocked(playlistId);
   if (!renamed) {
-    errorMessage = "Could not rename playlist. The name may already exist.";
+    if (nameTaken) error = PlaylistWriteError::NameTaken;
     return false;
   }
   if (persistedState.queueSourcePlaylistId == playlistId) {
@@ -511,6 +519,7 @@ bool MusicPlayerService::RenameSelectedPlaylist(const std::string &name,
       PersistQueueCursorLocked();
     }
   }
+  error = PlaylistWriteError::None;
   return true;
 }
 

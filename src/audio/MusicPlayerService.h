@@ -20,6 +20,8 @@
 
 namespace music_player {
 
+enum class PlaylistWriteError { None, SaveFailed, NameTaken, EmptyQueue, NoSelection };
+
 class MusicPlayerService {
 public:
   MusicPlayerService(MusicPlaylistRepository &repository,
@@ -50,13 +52,13 @@ public:
   [[nodiscard]] std::vector<music_playlist::MusicTrack>
   SelectedPlaylistTracksSnapshot() const;
   [[nodiscard]] MusicPlayerStateRecord PlayerStateSnapshot() const;
-  int CreatePlaylist(const std::string &name, std::string &errorMessage);
+  int CreatePlaylist(const std::string &name, PlaylistWriteError &error);
   int CreatePlaylistFromTracks(
       const std::string &name,
       const std::vector<music_playlist::MusicTrack> &tracks,
-      std::string &errorMessage);
+      PlaylistWriteError &error);
   bool RenameSelectedPlaylist(const std::string &name,
-                              std::string &errorMessage);
+                              PlaylistWriteError &error);
   bool SelectPlaylist(int playlistId, std::string &errorMessage);
   bool AddChartToPlaylist(int playlistId,
                           const bms_parser::ChartMeta &chartMeta,

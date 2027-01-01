@@ -916,8 +916,8 @@ struct MusicPlaylistRepository::Impl {
   sqlite3 *Connect();
   void Close(sqlite3 *db);
   bool CreateTables(sqlite3 *db);
-  int EnsurePlaylist(sqlite3 *db, const std::string &name);
-  bool RenamePlaylist(sqlite3 *db, int playlistId, const std::string &name);
+  int EnsurePlaylist(sqlite3 *db, const std::string &name, bool *alreadyExists = nullptr);
+  bool RenamePlaylist(sqlite3 *db, int playlistId, const std::string &name, bool *nameTaken);
   std::vector<MusicPlaylistInfo> SelectPlaylists(sqlite3 *db);
   bool InsertTrack(sqlite3 *db, int playlistId,
                    const bms_parser::ChartMeta &chartMeta,
@@ -1172,7 +1172,8 @@ bool MusicPlaylistRepository::Impl::CreateTables(sqlite3 *db) {
   return true;
 }
 
-int MusicPlaylistRepository::Impl::EnsurePlaylist(sqlite3 *db, const std::string &name) {
+int MusicPlaylistRepository::Impl::EnsurePlaylist(
+    sqlite3 *db, const std::string &name, bool *alreadyExists) {
   if (!CreateTables(db)) {
     return 0;
   }
@@ -1198,6 +1199,7 @@ int MusicPlaylistRepository::Impl::EnsurePlaylist(sqlite3 *db, const std::string
     return 0;
   }
 
+  const bool existed = sqlite3_changes(db) == 0;
   const char *selectQuery = "SELECT id FROM music_playlists WHERE name = @name";
   SqliteStatementHandle selectStmt;
   if (!prepareSqliteStatementLogged(db, selectQuery, selectStmt,
@@ -1207,13 +1209,14 @@ int MusicPlaylistRepository::Impl::EnsurePlaylist(sqlite3 *db, const std::string
   }
   bindSqliteText(selectStmt, 1, playlistName);
   if (sqlite3_step(selectStmt) == SQLITE_ROW) {
+    if (alreadyExists) *alreadyExists = existed;
     return sqlite3_column_int(selectStmt, 0);
   }
   return 0;
 }
 
-bool MusicPlaylistRepository::Impl::RenamePlaylist(sqlite3 *db, int playlistId,
-                                     const std::string &name) {
+bool MusicPlaylistRepository::Impl::RenamePlaylist(
+    sqlite3 *db, int playlistId, const std::string &name, bool *nameTaken) {
   if (playlistId <= 0 || !CreateTables(db)) {
     return false;
   }
@@ -1251,6 +1254,7 @@ bool MusicPlaylistRepository::Impl::RenamePlaylist(sqlite3 *db, int playlistId,
   sqlite3_bind_int(updateStmt, 2, playlistId);
   int rc = sqlite3_step(updateStmt);
   if (rc != SQLITE_DONE) {
+    if (nameTaken) *nameTaken = sqlite3_extended_errcode(db) == SQLITE_CONSTRAINT_UNIQUE;
     logSqlError("renaming music playlist", db);
     return false;
   }
@@ -1916,16 +1920,18 @@ void MusicPlaylistRepository::Shutdown() {
   impl_->Shutdown();
 }
 
-int MusicPlaylistRepository::EnsurePlaylist(const std::string &name) {
+int MusicPlaylistRepository::EnsurePlaylist(const std::string &name, bool *alreadyExists) {
+  if (alreadyExists) *alreadyExists = false;
   std::lock_guard lock(impl_->mutex);
   return impl_->EnsureDatabase()
-             ? impl_->EnsurePlaylist(impl_->database, name)
+             ? impl_->EnsurePlaylist(impl_->database, name, alreadyExists)
              : 0;
 }
 
 int MusicPlaylistRepository::EnsurePlaylistWithTracks(
     const std::string &name,
-    const std::vector<bms_parser::ChartMeta> &tracks, bool preserveOccurrences) {
+    const std::vector<bms_parser::ChartMeta> &tracks, bool preserveOccurrences, bool *nameTaken) {
+  if (nameTaken) *nameTaken = false;
   std::lock_guard lock(impl_->mutex);
   if (!impl_->EnsureDatabase()) {
     return 0;
@@ -1949,6 +1955,7 @@ int MusicPlaylistRepository::EnsurePlaylistWithTracks(
     }
     bindSqliteText(insert, 1, trimmed);
     if (sqlite3_step(insert) != SQLITE_DONE) {
+      if (nameTaken) *nameTaken = sqlite3_extended_errcode(impl_->database) == SQLITE_CONSTRAINT_UNIQUE;
       return 0;
     }
     playlistId = static_cast<int>(sqlite3_last_insert_rowid(impl_->database));
@@ -1967,10 +1974,11 @@ int MusicPlaylistRepository::EnsurePlaylistWithTracks(
 }
 
 bool MusicPlaylistRepository::RenamePlaylist(int playlistId,
-                                             const std::string &name) {
+                                             const std::string &name, bool *nameTaken) {
+  if (nameTaken) *nameTaken = false;
   std::lock_guard lock(impl_->mutex);
   return impl_->EnsureDatabase() &&
-         impl_->RenamePlaylist(impl_->database, playlistId, name);
+         impl_->RenamePlaylist(impl_->database, playlistId, name, nameTaken);
 }
 
 std::vector<MusicPlaylistInfo> MusicPlaylistRepository::SelectPlaylists() {
