@@ -186,7 +186,7 @@ previousBestForReplayChart(ScoreRepository &scores,
   }
   if (!beforeCreatedAt && !replay.resultAttemptId) return std::nullopt;
   if (const auto best = scores.LoadBestScore(
-          meta, beforeCreatedAt, std::nullopt, 0, replay.resultAttemptId);
+          meta, beforeCreatedAt, std::nullopt, 0, replay.resultAttemptId, /*includeImported=*/false);
       best.has_value()) {
     return previousBestDataFromSnapshot(*best);
   }

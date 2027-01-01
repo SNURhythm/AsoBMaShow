@@ -1300,7 +1300,7 @@ void ResultScene::loadPreviousBest() {
                               beforeAttemptId)
                         : context.scoreRepository.LoadBestScore(
                               local->meta, beforeCreatedAt, std::nullopt, 0,
-                              beforeAttemptId);
+                              beforeAttemptId, /*includeImported=*/false);
   if (best.has_value()) {
     local->previousBest =
         result_presentation::previousBestDataFromSnapshot(*best);

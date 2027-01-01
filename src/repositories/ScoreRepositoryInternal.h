@@ -99,7 +99,8 @@ std::optional<ScoreBestSnapshot> LoadBestScoreOnConnection(
     const std::optional<std::string> &excludeAttemptId,
     int selectedLongNoteMode = 0,
     const RulesetDescriptor *requiredRuleset = nullptr,
-    const std::optional<std::string> &beforeAttemptId = std::nullopt);
+    const std::optional<std::string> &beforeAttemptId = std::nullopt,
+    bool includeImported = true);
 std::optional<ChartScoreHistorySnapshot> LoadChartScoreHistoryOnConnection(
     sqlite3 *database, const bms_parser::ChartMeta &chartMeta,
     int selectedLongNoteMode = 0);

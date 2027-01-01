@@ -1561,7 +1561,7 @@ std::optional<ScoreBestSnapshot> ScoreRepository::LoadBestScore(
     const std::optional<std::string> &beforeCreatedAt,
     const std::optional<std::string> &excludeAttemptId,
     int selectedLongNoteMode,
-    const std::optional<std::string> &beforeAttemptId) {
+    const std::optional<std::string> &beforeAttemptId, bool includeImported) {
   profile_database_activity::ReadGuard operation;
   std::lock_guard lock(impl_->sessionMutex);
   if (!EnsureSessionDatabaseLocked()) {
@@ -1569,7 +1569,7 @@ std::optional<ScoreBestSnapshot> ScoreRepository::LoadBestScore(
   }
   return score_repository_detail::LoadBestScoreOnConnection(
       impl_->sessionDatabase, chartMeta, beforeCreatedAt, excludeAttemptId,
-      selectedLongNoteMode, nullptr, beforeAttemptId);
+      selectedLongNoteMode, nullptr, beforeAttemptId, includeImported);
 }
 
 std::optional<ChartScoreHistorySnapshot>
@@ -1710,7 +1710,7 @@ score_repository_detail::LoadBestScoreOnConnection(
     const std::optional<std::string> &beforeCreatedAt,
     const std::optional<std::string> &excludeAttemptId,
     int selectedLongNoteMode, const RulesetDescriptor *requiredRuleset,
-    const std::optional<std::string> &beforeAttemptId) {
+    const std::optional<std::string> &beforeAttemptId, bool includeImported) {
   const auto match = scoreChartMatchFor(chartMeta);
   const std::string cutoff = beforeCreatedAt.value_or("");
   const int longNoteMode =
@@ -1731,6 +1731,9 @@ score_repository_detail::LoadBestScoreOnConnection(
   query += " AND " +
            score_cache_queries::detail::scoreParticipatesInBestExpr("s") +
            " AND (ln_mode = ? OR ln_mode = -1 OR (? != 0 AND ln_mode = 0)) ";
+  if (!includeImported || requiredRuleset != nullptr)
+    query += "AND s.score_source = " +
+        std::to_string(static_cast<int>(ScoreStorageSource::LocalGameplay)) + " ";
   query += beforeAttemptId
       ? "AND (s.created_at, s.id) < ("
         "COALESCE((SELECT created_at FROM scores WHERE attempt_id = ?), ?), "

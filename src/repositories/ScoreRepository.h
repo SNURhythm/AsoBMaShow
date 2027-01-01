@@ -152,7 +152,8 @@ public:
       const std::optional<std::string> &beforeCreatedAt = std::nullopt,
       const std::optional<std::string> &excludeAttemptId = std::nullopt,
       int selectedLongNoteMode = 0,
-      const std::optional<std::string> &beforeAttemptId = std::nullopt);
+      const std::optional<std::string> &beforeAttemptId = std::nullopt,
+      bool includeImported = true);
   std::optional<ChartScoreHistorySnapshot> LoadChartScoreHistory(
       const bms_parser::ChartMeta &chartMeta,
       int selectedLongNoteMode = 0);

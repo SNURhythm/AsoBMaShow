@@ -7,6 +7,7 @@
 #include "kombo/KomboStore.h"
 #include "goals/ChartGoal.h"
 #include "ScoreHistoryTime.h"
+#include "ResultPresentationUtils.h"
 #include "Utils.h"
 #include <ctime>
 
@@ -115,6 +116,33 @@ void testImportedSnapshotUsesNormalScoreSummaries() {
                   "SELECT COUNT(*) FROM score_sha256_clear_rank_cache WHERE "
                   "chart_sha256='" +
                       sha + "'") == 4);
+}
+
+void testImportedScoreCannotHidePreviousLocalReplayBest() {
+  ScoreRepository scores(testRoot("previous-local") / "score.db");
+  assert(scores.EnsureSchema());
+  result_persistence::PendingChartScoreWrite pending;
+  pending.attemptId = "123e4567-e89b-42d3-a456-426614174040";
+  pending.replayId = 1; pending.createdAt = "2026-07-19 12:00:00.000";
+  pending.score.chartSha256 = std::string(64, 'a');
+  pending.score.chartMd5 = std::string(32, 'a');
+  pending.score.score = 150; pending.score.maxScore = 200;
+  pending.score.comboBreak = 1; pending.score.clearType = 300;
+  pending.score.provenance = ScoreProvenance::Legacy();
+  assert(scores.SaveProjectedScore(pending).status == result_persistence::ProjectionStatus::Inserted);
+  bms_parser::ChartMeta chart;
+  chart.SHA256 = pending.score.chartSha256; chart.MD5 = pending.score.chartMd5;
+  chart.TotalNotes = 100;
+  ReplayData replay;
+  replay.createdAt = "2026-07-20 12:00:00.000";
+  const std::vector remote{remoteScore("imported-high", 'a', 180, 400)};
+  assert(scores.ReplaceImportedIrScores(kProvider, kOrigin, 1, remote).status ==
+         ImportedIrScoreProjectionStatus::Applied);
+  assert(scores.LoadBestScore(chart)->score == 180);
+  const auto previous = result_presentation::previousBestForReplayChart(scores, chart, replay);
+  assert(previous && previous->score == 150);
+  replay.resultAttemptId = pending.attemptId;
+  assert(!result_presentation::previousBestForReplayChart(scores, chart, replay));
 }
 
 void testRemoteLampIsAuthoritative() {
@@ -1362,6 +1390,7 @@ int main() {
   testKomboProjectionIsAtomicAndUsesEffectiveLamp();
   testImportedSnapshotUsesNormalScoreSummaries();
   testRemoteLampIsAuthoritative();
+  testImportedScoreCannotHidePreviousLocalReplayBest();
   testReplacementIsScopedIdempotentAndDeletesStaleRows();
   testInvalidSnapshotLeavesExistingProjectionUntouched();
   testProviderClearRemovesOnlyMatchingImportedScores();
