@@ -35,7 +35,7 @@
 
 1. **원본 확인**. 활성 프로필 UUID, 현재 저장 루트, 점수·리플레이 DB의 버전과 실제 구조, 첨부 소유 관계, 진행 중인 이관·삭제·점수 반영 여부를 기록한다. 새로 만드는 DB와 버전 표기만 빠진 기존 DB를 구별한다. 이 시점에는 이관을 실행할 수 있는 `EnsureSchema`를 먼저 부르지 않는다.
 2. **변경 중지**. 해당 프로필의 쓰기, 파일 정리, 전송과 전환을 같은 구간에서 멈춘다. SQLite 백업 한 번으로 다른 DB나 외부 BRD의 시점까지 맞춰지지는 않는다. 진행 중인 작업이 끝나지 않았다면 원래 상태를 알 수 있는 지점에서 멈춘다.
-3. **보존본 생성**. [DB 백업 경로](../../../../src/ProfileDatabaseTools.cpp#L220)로 커밋된 WAL을 반영한 각 DB 사본을 만든다. 이전 ZIP이 있으면 원본을 남긴다. BRD와 관련 파일은 원래 트리를 유지하거나 검증한 독립 사본을 둔다. 앱 내보내기만으로는 [미지원 첨부가 빠질 수 있다](../../../../src/replay/ReplayProfileTransfer.cpp#L94). Android 복구본과 작업 파일은 공개 Documents 밖에 둔다.
+3. **보존본 생성**. [DB 백업 경로](../../../../src/ProfileDatabaseTools.cpp#L220)로 커밋된 WAL을 반영한 각 DB 사본을 만든다. 이전 ZIP이 있으면 원본을 남긴다. BRD와 관련 파일은 원래 트리를 유지하거나 검증한 독립 사본을 둔다. 앱 내보내기만으로는 [미지원 첨부가 빠질 수 있다](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/ReplayProfileTransfer.cpp#L94). Android 복구본과 작업 파일은 공개 Documents 밖에 둔다.
 4. **공간과 원본 확인**. 복구용 보존본과 작업용 사본의 추가 공간을 사전에 확인한다. 부족하면 기존 자료로 돌아가고 정리가 가능한 항목을 사용자에게 안내한다. 보존 단계가 끝난 DB만 다음 시작에서 재사용한다. 크기·수정 시각이나 같은 이름만으로 동일성을 판단하지 않는다. 채보가 들어 있는 수십 GB의 아카이브는 기존 색인과 필요한 항목만 사용한다.
 5. **후보 이관**. 보존본에서 별도 사본을 만든 뒤 지원되는 이관을 순서대로 적용한다. [v14 미만 리플레이 DB](evidence.md#legacy)는 이관 전 상세 테이블과 옛 ID의 대응을 반드시 남긴다. [점수 DB의 플레이 시간 보충](profiles.md)이 미완료인 경우 해당 상태와 완료된 필수 이관을 구별한다. 이관 완료를 가장해 버전 값만 올리지 않는다.
 6. **대조와 전환**. 무결성·외래 키, 원본과 대상의 ID 집합, 파일과 참조, 프로필 소유자, 규칙별 최고 EX·램프, 목표·영수증을 대조한다. 옛 원시 행은 원시 테이블별 보존 수와 요약별 대응을 따로 검사한다. [구형 자료](evidence.md#tracks)는 원본 세대·테이블·원래 ID별로 대조한다. 활성 프로필과 두 DB, 해당 세대의 첨부가 함께 준비된 뒤 전환을 확정한다. 두 DB를 하나씩 바꾸다 중단된 상태로 저장이나 제출을 재개하지 않는다.
@@ -60,10 +60,10 @@
 
 | 판단 기준 | 현행 근거 | 새 형식 도입 원칙 |
 | --- | --- | --- |
-| 프로필·ZIP·DB | [프로필과 활성 포인터 1](../../../../src/PlayerProfile.h#L6), [ZIP 3](../../../../src/ProfileArchive.h#L14), [점수 15](../../../../src/repositories/ScoreRepository.h#L55), [리플레이 21](../../../../src/repositories/ReplayRepository.h#L523) | 버전별 지원 경로를 따로 관리한다. 미래 버전과 일시적인 잠금을 손상으로 오인하지 않는다. |
-| 파일 참조와 BRD 본문 | [참조 코덱 3](../../../../src/replay/BeatorajaReplayCodec.h#L53), [본문 확장 3·4](../../../../src/replay/BeatorajaReplayCodec.cpp#L1151) | 3의 중단 정보 없음과 4의 명시 `false`를 구분한다. 옛 정상 표기는 계속 읽고, 새로 기록할 필드가 없을 때의 해석도 검사한다. |
+| 프로필·ZIP·DB | [프로필과 활성 포인터 1](../../../../src/PlayerProfile.h#L6), [ZIP 3](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ProfileArchive.h#L14), [점수 15](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/repositories/ScoreRepository.h#L55), [리플레이 21](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/repositories/ReplayRepository.h#L523) | 버전별 지원 경로를 따로 관리한다. 미래 버전과 일시적인 잠금을 손상으로 오인하지 않는다. |
+| 파일 참조와 BRD 본문 | [참조 코덱 3](../../../../src/replay/BeatorajaReplayCodec.h#L53), [본문 확장 3·4](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/BeatorajaReplayCodec.cpp#L1151) | 3의 중단 정보 없음과 4의 명시 `false`를 구분한다. 옛 정상 표기는 계속 읽고, 새로 기록할 필드가 없을 때의 해석도 검사한다. |
 | 규칙과 집계 | [재판정](../../../../src/replay/ReplaySetup.cpp#L74), [최고 기록 예외](../../../../src/ScoreRulesetCompatibility.h#L9), [제출 조건](../../../../src/ir/tachi/TachiEligibility.cpp#L105) | 각 경로의 허용 목록을 분리한다. 규칙 ID·버전·채점·판정·게이지 모델을 함께 비교한다. |
-| 파서와 배치 | [스테이지에 남는 정보](../../../../src/ScoreProvenance.h#L63), [입력 설정](../../../../src/replay/ReplaySetup.h#L35) | 새 캡처부터 파서·배치 구현 세대와 원본 경로로 읽었는지 버퍼로 읽었는지를 명시할 수 있다. 정보가 없는 과거 시도에는 미확인 상태를 둔다. |
+| 파서와 배치 | [스테이지에 남는 정보](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ScoreProvenance.h#L63), [입력 설정](../../../../src/replay/ReplaySetup.h#L35) | 새 캡처부터 파서·배치 구현 세대와 원본 경로로 읽었는지 버퍼로 읽었는지를 명시할 수 있다. 정보가 없는 과거 시도에는 미확인 상태를 둔다. |
 
 **새 정보가 필요한 경우**에는 기존 파일을 그대로 남기고 확인된 시도와 원래 BRD를 참조하는 선택적 부가 자료를 검토한다. 갱신 시각·입력 묶음·활성화 경계가 그 예다. 원본과 같은 프로필에 속하는지, 원래 시도·파일·스테이지에 대응하는지 확인한다. 새 자료가 없거나 내보내기에서 생략된 경우에도 원래 기능을 유지한다. 부가 자료 없이는 아예 다른 판정이 되는 새 규칙을 옛 버전으로 표시해 저장하지 않는다. 해당 규칙으로 새로 기록하는 시도에 버전을 명시한다. 옛 시도는 당시 해석을 유지하고 새 필드가 없다는 이유로 거부하지 않는다.
 

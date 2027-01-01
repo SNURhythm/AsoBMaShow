@@ -25,9 +25,9 @@ python3 "$review/run.py" arch_storage arch_journal arch_totals
 ### 개별 조건
 
 - `--all`에는 [start_capacity.cpp](start_capacity.cpp)와 [start_export.cpp](start_export.cpp)도 들어 있다. 각각 임시 공간 1GiB와 512MiB 이상을 확인한 뒤 실행한다. 전자는 SQLite가 약 513MiB를 할당하고 후자는 연습 설정 파일을 7,229개까지 생성한다. 전체 실행에는 컴파일·링크 공간도 더 필요하다. 용량이 부족하면 목록에서 필요한 이름만 골라 실행한다.
-- [fmt_source.cpp](fmt_source.cpp)는 기준 버전 [ChartViewerScene.cpp](../../../../src/scene/ChartViewerScene.cpp#L317)의 범위를 추출한다. [life_scenes.cpp](life_scenes.cpp)는 [장면 대역 생성기](../../../../tests/scene_language_lifecycle_extract.py)를 거쳐 별도 링크한다. [pb_watch.cpp](pb_watch.cpp)와 [pb_modes.cpp](pb_modes.cpp)는 기존 테스트 빌드가 만든 `gameplay_terminal_scene_fixture.cpp`를 사용한다. 제품이나 테스트 파일이 바뀌면 추출 구간을 먼저 확인한다.
+- [fmt_source.cpp](fmt_source.cpp)는 기준 버전 [ChartViewerScene.cpp](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/scene/ChartViewerScene.cpp#L317)의 범위를 추출한다. [life_scenes.cpp](life_scenes.cpp)는 [장면 대역 생성기](../../../../tests/scene_language_lifecycle_extract.py)를 거쳐 별도 링크한다. [pb_watch.cpp](pb_watch.cpp)와 [pb_modes.cpp](pb_modes.cpp)는 기존 테스트 빌드가 만든 `gameplay_terminal_scene_fixture.cpp`를 사용한다. 제품이나 테스트 파일이 바뀌면 추출 구간을 먼저 확인한다.
 - [native_readme.cpp](native_readme.cpp)는 플랫폼 번역 함수를 대체한 별도 빌드를 사용한다. `res_render`는 셰이더를, `res_analysis`와 `res_records`는 글꼴을 임시 경로에 연결한다. `av_preview`와 `av_video`는 전용 테스트 타깃의 링크 구성을 사용한다.
-- [ir_screen.cpp](ir_screen.cpp)는 [업로드 장면](../../../../src/scene/IrUploadsScene.cpp#L588)의 두 함수를 임시 코드로 추출해 목록과 버튼 상태를 확인한다. 인증·통신 또는 실제 업로드 작업을 시작하지 않는다. [legacy_resume.cpp](legacy_resume.cpp)는 합성 DB를 이관하는 자식 프로세스를 중간에 종료한 뒤 재시작한다. 두 이관 실험은 기존 픽스처의 `assert` 안에서 DB 작업을 수행하므로 실험 파일을 컴파일할 때 `-UNDEBUG`를 지정한다.
+- [ir_screen.cpp](ir_screen.cpp)는 [업로드 장면](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/scene/IrUploadsScene.cpp#L588)의 두 함수를 임시 코드로 추출해 목록과 버튼 상태를 확인한다. 인증·통신 또는 실제 업로드 작업을 시작하지 않는다. [legacy_resume.cpp](legacy_resume.cpp)는 합성 DB를 이관하는 자식 프로세스를 중간에 종료한 뒤 재시작한다. 두 이관 실험은 기존 픽스처의 `assert` 안에서 DB 작업을 수행하므로 실험 파일을 컴파일할 때 `-UNDEBUG`를 지정한다.
 - 전체 목록은 [검토 색인](../INDEX.md)에 연결된 문서에서 확인한다. [CSV](../findings.csv)의 실험 열은 각 항목 본문에 직접 연결한 자료만 담았다. 여러 항목이 같은 프로그램의 다른 출력을 쓰기도 한다.
 
 ## Python·Java·Objective-C++ 실험

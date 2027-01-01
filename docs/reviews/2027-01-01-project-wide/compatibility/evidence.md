@@ -28,9 +28,9 @@
 
 [현행 실험](probes/historical.cpp)은 사례마다 별도 임시 프로필을 만들었다. 보관된 시도 ID가 서로 같기 때문이다. 매니페스트와 파일을 확인한 뒤 기존 BRD를 그대로 설치하고 저장 당시의 결과를 `StageModernChartResult`로 등록했다. 같은 결과를 세 경로에 넘겼다.
 
-1. [기록 요약](../../../../src/ResultRecordSummary.cpp#L397)에서 저장 EX와 최대 EX를 확인했다. 이 실험은 결과 한 건을 목록 표시용 자료로 만드는 단계까지 확인한다. 정렬·페이지 조회나 선곡 최고점 표시는 별개다.
-2. [상세 결과 준비](../../../../src/scene/ChartRecordActions.cpp#L24)에서 현재 채보와 당시 설정을 대조하고 불러온 결과의 지문을 검사했다.
-3. [런타임 관전 준비](../../../../src/replay/ChartReplayConsumer.cpp#L89)에서 채보를 준비하고 BRD를 재판정했다. 실제 화면 재생과 녹화는 실행하지 않았다.
+1. [기록 요약](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ResultRecordSummary.cpp#L397)에서 저장 EX와 최대 EX를 확인했다. 이 실험은 결과 한 건을 목록 표시용 자료로 만드는 단계까지 확인한다. 정렬·페이지 조회나 선곡 최고점 표시는 별개다.
+2. [상세 결과 준비](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/scene/ChartRecordActions.cpp#L24)에서 현재 채보와 당시 설정을 대조하고 불러온 결과의 지문을 검사했다.
+3. [런타임 관전 준비](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/ChartReplayConsumer.cpp#L89)에서 채보를 준비하고 BRD를 재판정했다. 실제 화면 재생과 녹화는 실행하지 않았다.
 
 | 자료 | 저장 EX / 최대 | 현행 재판정 EX | 관전 준비 | 상세 결과 | 주된 차이 |
 | --- | ---: | ---: | --- | --- | --- |
@@ -46,7 +46,7 @@
 | `detached_head` | 2/2 | 2 | 차이 표시 | 차단 | 노트 1→2, 최대 EX 2→4 |
 | `detached_tail` | 2/4 | 4 | 차이 표시 | 2 | 원래 EX 2를 유지 |
 
-¹ `pms_buffered`의 4는 하위 [재판정기](../../../../src/replay/ReplayPlaybackMaterializer.cpp#L177)에 직접 전달했을 때의 진단값이다. 실제 관전 준비는 키 수가 바뀐 시점에 거부했다. **파일의 SHA-256이나 최종 EX 중 하나가 같다고 해서 같은 플레이로 간주할 수 없다.**
+¹ `pms_buffered`의 4는 하위 [재판정기](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/ReplayPlaybackMaterializer.cpp#L177)에 직접 전달했을 때의 진단값이다. 실제 관전 준비는 키 수가 바뀐 시점에 거부했다. **파일의 SHA-256이나 최종 EX 중 하나가 같다고 해서 같은 플레이로 간주할 수 없다.**
 
 이후 임시 프로필에 설치한 BRD만 옮겨 같은 절차를 반복하고 원위치에 돌려놓았다. 11건 모두 파일 없음 상태가 됐고 상세 결과에서 같은 패턴 재시도 자료가 생기지 않았다. 최종 DB 레코드의 동일성, 저장 지문, 원래 BRD와 다시 읽은 바이트가 일치했다. 사용자 삭제 표시는 이 실험에 포함하지 않았다.
 
@@ -54,15 +54,15 @@
 
 [기존 자료의 해설](../../../../tests/fixtures/historical_replays/README.md#L106)은 결과가 다르면 거부한다고 적고, [시험의 `savedPlaybackReady`](../../../../tests/historical_replay_compatibility.cpp#L341)는 `matched()`를 요구한다. 이 값은 원래 결과까지 일치하는지 볼 때 유용하다. 앱의 실제 관전 가능 여부를 알려면 아래 판단도 거쳐야 한다.
 
-- [`playable()`](../../../../src/replay/ReplayPlaybackMaterializer.h#L54)은 재생 데이터가 있는 `Matched`와 `ResultMismatch`를 모두 허용한다. [단곡 소비기](../../../../src/replay/ChartReplayConsumer.cpp#L99)는 노트를 식별할 수 있어야 한다. 차이가 있는 경우 `staleResult`를 전달하고 [결과 화면](../../../../src/scene/ResultScene.cpp#L654)에 표시한다. [코스도 비슷한 정책](../../../../src/replay/CourseReplayConsumer.cpp#L456)을 쓰며 [스테이지의 내부 게이지 불일치](../../../../src/replay/CourseReplayConsumer.cpp#L385)는 거부한다.
-- [분리된 끝점에 대한 이벤트](../../../../src/replay/ReplayPlaybackMaterializer.cpp#L549)는 레인과 시각만으로 가리킬 수 없는 경우가 있다. 이번 `detached_*` 두 파일은 모두 `consumerIdentityCompatible=1`이었다. 모든 분리된 노트가 허용된다는 뜻은 아니다.
-- [상세 결과의 조건](../../../../src/ModernResultRecallBuilder.cpp#L87)은 난수·총 노트 수·LN 등을 검사한다. [별도의 신원 검사](../../../../src/ModernResultRecallBuilder.cpp#L258)는 저장 키 수와 해시를 대조한다. 이 때문에 관전할 수 있는 `detached_head`의 상세 결과는 열리지 않았다. 상세 재구성이 불가능하면 저장 정보만 읽는 화면을 추가할 수 있다.
+- [`playable()`](../../../../src/replay/ReplayPlaybackMaterializer.h#L54)은 재생 데이터가 있는 `Matched`와 `ResultMismatch`를 모두 허용한다. [단곡 소비기](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/ChartReplayConsumer.cpp#L99)는 노트를 식별할 수 있어야 한다. 차이가 있는 경우 `staleResult`를 전달하고 [결과 화면](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/scene/ResultScene.cpp#L654)에 표시한다. [코스도 비슷한 정책](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/CourseReplayConsumer.cpp#L456)을 쓰며 [스테이지의 내부 게이지 불일치](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/CourseReplayConsumer.cpp#L385)는 거부한다.
+- [분리된 끝점에 대한 이벤트](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/ReplayPlaybackMaterializer.cpp#L549)는 레인과 시각만으로 가리킬 수 없는 경우가 있다. 이번 `detached_*` 두 파일은 모두 `consumerIdentityCompatible=1`이었다. 모든 분리된 노트가 허용된다는 뜻은 아니다.
+- [상세 결과의 조건](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ModernResultRecallBuilder.cpp#L87)은 난수·총 노트 수·LN 등을 검사한다. [별도의 신원 검사](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ModernResultRecallBuilder.cpp#L258)는 저장 키 수와 해시를 대조한다. 이 때문에 관전할 수 있는 `detached_head`의 상세 결과는 열리지 않았다. 상세 재구성이 불가능하면 저장 정보만 읽는 화면을 추가할 수 있다.
 
 <a name="pms"></a>
 
 ### 현행 파서만으로 막힌 PMS 한 건을 여는 방법
 
-같은 `mapping.pms`를 과거에 경로로 읽어 9키로 저장한 시도와, 파일명 없이 바이트로 읽어 10키로 저장한 시도가 있다. 현행 [파서의 두 입력 방식](../../../../src/bms_parser.cpp#L3883)은 여전히 남아 있다. [시험용 판독기](probes/historical.cpp#L18)에서는 LR2 4의 이 두 사례를 대상으로 같은 채보 바이트와 같은 난수 설정을 썼다. 먼저 파일명을 포함해 읽었다. 저장한 키 수가 10이고 지금 9로 읽힌 경우에만 파일명을 넘기지 않고 다시 읽었다. 원래 경로는 그 뒤에 붙였다. EX가 맞는 쪽을 고르지 않았다.
+같은 `mapping.pms`를 과거에 경로로 읽어 9키로 저장한 시도와, 파일명 없이 바이트로 읽어 10키로 저장한 시도가 있다. 현행 [파서의 두 입력 방식](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/bms_parser.cpp#L3883)은 여전히 남아 있다. [시험용 판독기](probes/historical.cpp#L18)에서는 LR2 4의 이 두 사례를 대상으로 같은 채보 바이트와 같은 난수 설정을 썼다. 먼저 파일명을 포함해 읽었다. 저장한 키 수가 10이고 지금 9로 읽힌 경우에만 파일명을 넘기지 않고 다시 읽었다. 원래 경로는 그 뒤에 붙였다. EX가 맞는 쪽을 고르지 않았다.
 
 | 보관 자료 | 현행 관전 준비 | 시험용 관전 준비 | 시험용 상세 결과, BRD 있음 / 없음 |
 | --- | --- | --- | --- |
@@ -79,7 +79,7 @@
 
 ### 채보와 BRD를 모두 열 수 없을 때
 
-[검사 코드](probes/historical.cpp#L217)에서 임시 프로필의 BRD를 치운 상태로 DB 연결을 닫고 다시 열었다. 상세 조회에는 존재하지 않는 채보 경로를 넘겼다. 원본 채보를 지우지 않았다. 같은 DB에 두 번째 쓰기 연결을 여는 방식은 [저장소의 동시 쓰기 제한](../../../../src/repositories/ReplayRepository.cpp#L278)에 걸리므로 [기존 세션을 종료](../../../../src/repositories/ReplayRepository.cpp#L243)하고 정상적으로 다시 열었다.
+[검사 코드](probes/historical.cpp#L217)에서 임시 프로필의 BRD를 치운 상태로 DB 연결을 닫고 다시 열었다. 상세 조회에는 존재하지 않는 채보 경로를 넘겼다. 원본 채보를 지우지 않았다. 같은 DB에 두 번째 쓰기 연결을 여는 방식은 [저장소의 동시 쓰기 제한](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/repositories/ReplayRepository.cpp#L278)에 걸리므로 [기존 세션을 종료](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/repositories/ReplayRepository.cpp#L243)하고 정상적으로 다시 열었다.
 
 | 같은 단곡 11건을 여는 조건 | 저장된 결과 필드 대조 | 채보를 사용하는 상세 조회 | 관전 준비 |
 | --- | ---: | ---: | ---: |
@@ -88,7 +88,7 @@
 | 현행과 PMS 시험 경로, BRD만 없음 | 요약 11건 | 10건 | 0건 |
 | BRD가 없고 선택한 채보 경로도 없음 | DB에서 11건 확인 | 0건 | 0건 |
 
-채보가 없어도 [목록 자료의 `modern` 필드](../../../../src/ResultRecordSummary.cpp#L424)에서 DB에 저장된 결과를 읽을 수 있다. 11건 모두 시도 ID·시각, 채보 식별자와 제목, 키 수·LN 모드, EX·최대 EX·콤보·판정 수·램프, 빠름·느림, 종료 게이지·종류·이력과 결과 지문을 [보관된 값과 대조](probes/historical.cpp#L236)해 일치를 확인했다. 게이지 표본은 총 27개였다. `orphan`은 원래부터 빈 배열이었다. 관전, 같은 배치 재시도, 고스트 대결, 연습 고스트와 영상 내보내기는 모두 비활성 상태였다.
+채보가 없어도 [목록 자료의 `modern` 필드](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ResultRecordSummary.cpp#L424)에서 DB에 저장된 결과를 읽을 수 있다. 11건 모두 시도 ID·시각, 채보 식별자와 제목, 키 수·LN 모드, EX·최대 EX·콤보·판정 수·램프, 빠름·느림, 종료 게이지·종류·이력과 결과 지문을 [보관된 값과 대조](probes/historical.cpp#L236)해 일치를 확인했다. 게이지 표본은 총 27개였다. `orphan`은 원래부터 빈 배열이었다. 관전, 같은 배치 재시도, 고스트 대결, 연습 고스트와 영상 내보내기는 모두 비활성 상태였다.
 
 **제안**은 채보를 사용하는 상세 조회가 막힐 때 ‘저장 당시 결과 보기’를 제공하는 것이다. 예를 들어 `detached_head`는 현재 채보의 최대 EX가 4로 바뀌었다. 저장한 결과에서는 당시의 **EX 2/2**와 판정 수를 그대로 보여 줄 수 있다. 항목이 없으면 값이 없다고 표시한다. 노트 위치, 입력, 게이지 표본을 채워 넣지 않는다. 위 검사는 UI에 넘길 수 있는 데이터까지 확인했다. 이 11건은 상세 결과가 남아 있는 현대식 단곡 기록이다. [요약만 남은 더 오래된 DB](#legacy)에는 그 요약에 실제로 남은 필드만 적용한다.
 
@@ -117,7 +117,7 @@
 
 - [최고 기록의 예외는 4↔5와 3↔4로 고정](../../../../src/ScoreRulesetCompatibility.h#L9)돼 있다. 이 쌍을 새 버전으로 한 칸씩 밀어도 가장 오래된 기록이 다시 빠진다. SQL에서 제외된 행 자체는 DB에 남는다. 이 실험은 후보 포함 여부를 봤고, 전체 캐시 재구축이나 모든 화면을 실행하지는 않았다.
 - 확인한 정상 연주 조건에서 `Verified`는 최고 EX와 램프 후보였다. `Modified`의 Light Assist Easy는 EX에서 제외되고 램프에는 참여했다. 옛 150과 50은 같았다. 규칙 세대와 난도 보조의 의미를 함께 유지해야 한다.
-- Tachi의 버전 조건만 통과했다고 제출할 수 있는 것은 아니다. [제출 자격 검사](../../../../src/ir/tachi/TachiEligibility.cpp#L105)와 [기록 화면의 구세대 표시 예외](../../../../src/ResultRecordSummary.cpp#L404)도 별개다. 실험에서 계정, 제출 스냅샷, 서버는 사용하지 않았다.
+- Tachi의 버전 조건만 통과했다고 제출할 수 있는 것은 아니다. [제출 자격 검사](../../../../src/ir/tachi/TachiEligibility.cpp#L105)와 [기록 화면의 구세대 표시 예외](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ResultRecordSummary.cpp#L404)도 별개다. 실험에서 계정, 제출 스냅샷, 서버는 사용하지 않았다.
 
 **실제로 대조한 대안**은 기존에 읽던 모델 조합을 그대로 등록하고, 이전 최고 기록 보기와 새 규칙 보기를 나누는 것이다. 실험의 `separate` 행에서 모든 기존 재판정 대상이 읽기 대상으로 남았고, 이전 보기의 EX·램프 포함 여부가 실험 전 값과 일치했다. 이 부분은 선택 정책의 모형이다. 새 판정기 구현이나 서로 다른 규칙 간 실력 비교가 검증된 것은 아니다. 판정 의미가 바뀌지 않는 표시 오류는 규칙 세대를 그대로 둔다.
 
@@ -138,7 +138,7 @@
 
 ¹ 단곡·코스 원시 테이블, 이벤트, 터치, 레인 커버, 코스 단계 연결을 셌다. v13 시험에는 상세 행이 비어 있었다. v13에서 실제 입력이 복구됐다고 해석하면 안 된다.
 
-두 후보에서 첫 이관과 재개방 결과가 같았다. WAL에 커밋된 제목과 단곡 EX가 남았고 무결성·외래 키 검사도 통과했다. 원본과 보존본의 버전과 구형 테이블은 그대로였다. [현행 v14 미만 이관](../../../../src/repositories/ReplayRepositoryLegacyMigration.cpp#L587)은 요약과 영수증을 옮긴 뒤 [원시 테이블을 제거](../../../../src/repositories/ReplayRepositoryLegacyMigration.cpp#L521)한다. 이 동작은 이미 구현돼 있다. [리플레이 DB의 현재 버전은 21](../../../../src/repositories/ReplayRepository.h#L523), [점수 DB는 15](../../../../src/repositories/ScoreRepository.h#L55)다.
+두 후보에서 첫 이관과 재개방 결과가 같았다. WAL에 커밋된 제목과 단곡 EX가 남았고 무결성·외래 키 검사도 통과했다. 원본과 보존본의 버전과 구형 테이블은 그대로였다. [현행 v14 미만 이관](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/repositories/ReplayRepositoryLegacyMigration.cpp#L587)은 요약과 영수증을 옮긴 뒤 [원시 테이블을 제거](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/repositories/ReplayRepositoryLegacyMigration.cpp#L521)한다. 이 동작은 이미 구현돼 있다. [리플레이 DB의 현재 버전은 21](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/repositories/ReplayRepository.h#L523), [점수 DB는 15](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/repositories/ScoreRepository.h#L55)다.
 
 [구형 요약의 기능](../../../../src/replay/ReplayCapabilities.cpp#L50)은 목록과 프로필 보존이다. 시험에서도 구형 단곡 요약은 목록 1, 상세 0, 관전 0, IR 0이었다. **보존본은 훗날 원시 자료를 읽을 선택지를 남긴다.** 실제로 원시 이벤트가 현대 BRD와 같은 입력 정보를 갖는지는 추가 대조가 필요하다. 이미 요약만 남았고 과거 사본도 없으면 이 방법으로 당시 입력을 되살릴 수 없다. 두 DB와 첨부 전체의 일관된 전환, 공간 부족과 중단 복구는 [도입 검증안](rollout.md)에서 별도로 다룬다.
 
@@ -146,12 +146,12 @@
 
 ## 4. 코스의 공통 게이지와 곡별 게이지를 나눠 읽은 결과
 
-[Q12](../playback.md#q12)와 [Q13](../playback.md#q13)은 새로 끝낸 시도의 BRD가 붙지 않는 경우다. [이번 시험](probes/course_profiles.cc)은 [기존 코스 실험](../probes/pb_modes.cpp)을 확장했다. 2노트씩 들어 있는 BMS·PMS 두 곡을 실제 파서로 읽고, 시뮬레이션 입력과 시험 장면의 [스테이지 완료 처리](../../../../src/scene/play/GamePlayScene.cpp#L6442)를 거쳤다. 수정 전 실행 파일로 프로필 11개를 만든 뒤 **수정 후보로 같은 자료를 두 번 연달아 열었다.** 후보에서 새로 종료한 시도는 별도 디렉터리에 저장해 비교했다.
+[Q12](../playback.md#q12)와 [Q13](../playback.md#q13)은 새로 끝낸 시도의 BRD가 붙지 않는 경우다. [이번 시험](probes/course_profiles.cc)은 [기존 코스 실험](../probes/pb_modes.cpp)을 확장했다. 2노트씩 들어 있는 BMS·PMS 두 곡을 실제 파서로 읽고, 시뮬레이션 입력과 시험 장면의 [스테이지 완료 처리](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/scene/play/GamePlayScene.cpp#L6442)를 거쳤다. 수정 전 실행 파일로 프로필 11개를 만든 뒤 **수정 후보로 같은 자료를 두 번 연달아 열었다.** 후보에서 새로 종료한 시도는 별도 디렉터리에 저장해 비교했다.
 
 [시험용 빌드](probes/course_profiles.py)는 두 가지다. 현행판은 기존 앱 오브젝트를 사용했다. 후보판은 아래 두 함수의 비교만 바꾼 임시 소스 사본을 다시 컴파일해 링크했다. 저장한 결과 문서, 코덱, 규칙 번호, DB 스키마는 동일하게 유지했다. 배포 코드 변경은 없다.
 
-- [스테이지 사이의 판정](../../../../src/replay/CourseContinuation.cpp#L74)에서 직전 게이지와 다음 게이지가 다른 경우를 다뤘다. 명시 게이지 제약이 없는 현행 Beatoraja에서만 직전·현재 두 스테이지의 키 모드별 기본 게이지와 실제 상태가 각각 일치할 때 전환을 허용했다.
-- [코스와 스테이지의 비교](../../../../src/replay/CourseReplayAgreement.cpp#L80)에서 기존에 수용하던 동일 표기를 유지했다. 코스가 `CourseDefault`이고 제약과 저장 규칙이 일치하면 [규칙과 키 수에서 정해지는 값](../../../../src/scene/play/GameplayGaugeRules.cpp#L193)도 허용했다. 스테이지 설정과 [저장한 출처 정보 대조](../../../../src/replay/ReplaySetupProvenance.cpp#L101)는 유지했다. 다른 게이지와 명시 제약을 넣은 대조군은 거부됐다.
+- [스테이지 사이의 판정](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/CourseContinuation.cpp#L74)에서 직전 게이지와 다음 게이지가 다른 경우를 다뤘다. 명시 게이지 제약이 없는 현행 Beatoraja에서만 직전·현재 두 스테이지의 키 모드별 기본 게이지와 실제 상태가 각각 일치할 때 전환을 허용했다.
+- [코스와 스테이지의 비교](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/CourseReplayAgreement.cpp#L80)에서 기존에 수용하던 동일 표기를 유지했다. 코스가 `CourseDefault`이고 제약과 저장 규칙이 일치하면 [규칙과 키 수에서 정해지는 값](../../../../src/scene/play/GameplayGaugeRules.cpp#L193)도 허용했다. 스테이지 설정과 [저장한 출처 정보 대조](../../../../src/replay/ReplaySetupProvenance.cpp#L101)는 유지했다. 다른 게이지와 명시 제약을 넣은 대조군은 거부됐다.
 
 | 작성 → 읽기 | 점수 EX 8 유지 | BRD 연결 | 첨부 중 관전 준비 성공 | 미첨부 상태 |
 | --- | ---: | ---: | ---: | --- |
@@ -162,7 +162,7 @@
 
 11건은 Beatoraja 기본 7→7, 7→5, 7→9, 5→7, 9→7과 LN 제약 7→7, 명시 `gauge_7k`의 7→9·7→7, LR2 기본 7→7·7→9와 명시 `gauge_lr2`의 7→7이다. 수정 전부터 첨부가 있던 3건은 게이지 제약이 명시된 조합이다. 모든 조합에서 결과 지문과 결과 행, 첨부 참조, 점수 행 수를 검사했다. 관전이 준비된 경우 EX 8과 콤보 4, 휴식 1초·0초, 재판정 결과 일치와 관전·같은 패턴 재시도의 스테이지별 시작 옵션을 확인했다.
 
-**관전 준비가 성공한 뒤에도 한 가지 추가 수정이 필요했다.** [현재 코스 어댑터](../../../../src/replay/CourseReplayConsumer.cpp#L477)는 마지막 곡의 게이지 설정을 코스 공통값에 넣는다. [각 곡의 시작 옵션](../../../../src/scene/play/GamePlayStartOptions.h#L418)은 곡별 값으로 다시 결정해 동작했다. 그러나 [내보내기](../../../../src/ReplayVideoExporter.cpp#L4600)와 같은 인자로 [초기 게이지](../../../../src/ReplayResultStateBuilder.cpp#L226)를 계산하자 Beatoraja 기본 혼합 키 4조합에서 첫 곡의 게이지 종류가 모두 달라졌다. 곡별로 재현한 `initialGaugeState.gaugeProfile`을 넘긴 대조군은 전부 일치했다. 실패 시각 계산에도 동일한 곡별 값을 넘겨야 한다. 실제 MP4, 실패 시각과 중도 종료 코스는 별도 검사가 필요하다.
+**관전 준비가 성공한 뒤에도 한 가지 추가 수정이 필요했다.** [현재 코스 어댑터](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/CourseReplayConsumer.cpp#L477)는 마지막 곡의 게이지 설정을 코스 공통값에 넣는다. [각 곡의 시작 옵션](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/scene/play/GamePlayStartOptions.h#L418)은 곡별 값으로 다시 결정해 동작했다. 그러나 [내보내기](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ReplayVideoExporter.cpp#L4600)와 같은 인자로 [초기 게이지](../../../../src/ReplayResultStateBuilder.cpp#L226)를 계산하자 Beatoraja 기본 혼합 키 4조합에서 첫 곡의 게이지 종류가 모두 달라졌다. 곡별로 재현한 `initialGaugeState.gaugeProfile`을 넘긴 대조군은 전부 일치했다. 실패 시각 계산에도 동일한 곡별 값을 넘겨야 한다. 실제 MP4, 실패 시각과 중도 종료 코스는 별도 검사가 필요하다.
 
 **보존을 확인한 범위**는 [검사 스크립트](probes/course_profiles.py#L65)의 `course_scores`, `modern_course_results`, `modern_course_stages`, `modern_course_entries`, `modern_replay_files`다. 수정 전 자료를 기준으로 매번 다섯 테이블의 모든 열과 행을 읽기 전용 연결에서 비교했다. 두 번 모두 코스 11건과 스테이지 22개를 포함한 값이 일치했고 원래 BRD 3개의 상대 경로와 전체 바이트도 같았다. DB 파일의 물리적 배치나 다른 테이블까지 비교한 실험은 아니다. 처음부터 첨부가 없는 8건에는 점수와 스테이지를 남겼고 BRD를 만들지 않았다.
 
@@ -170,7 +170,7 @@
 
 ## 5. BRD가 없는 DP 기록에서 다시 연주한 다음
 
-[V25](../replay.md#v25)의 [기존 실험](../probes/rpl_recall.cpp)은 저장한 14키 FLIP 결과를 다시 열 때 첫 노트가 원래 레인 0인 것까지 확인했다. [확장 실험](probes/flip_roundtrip.cpp)에서는 결과를 임시 DB에 넣어 상세를 불러온 후 [일반 재시도가 FLIP을 복사하는 부분](../../../../src/scene/ResultScene.cpp#L3700)과 [패턴 재사용 조건](../../../../src/scene/ResultScene.cpp#L3741)을 모형화했다. 버튼 조작은 하지 않았다. 다음 단계부터는 실제 시뮬레이션으로 그 차트의 5노트를 모두 맞히고 새 시도를 만들어 DB와 BRD에 저장했다. [런타임 준비 경로](../../../../src/PlayOptionUtils.h#L452)로 다시 연 뒤 입력 10개와 FLIP 옵션이 그대로인지, 두 시도의 DB 기록이 유지되는지 확인했다.
+[V25](../replay.md#v25)의 [기존 실험](../probes/rpl_recall.cpp)은 저장한 14키 FLIP 결과를 다시 열 때 첫 노트가 원래 레인 0인 것까지 확인했다. [확장 실험](probes/flip_roundtrip.cpp)에서는 결과를 임시 DB에 넣어 상세를 불러온 후 [일반 재시도가 FLIP을 복사하는 부분](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/scene/ResultScene.cpp#L3700)과 [패턴 재사용 조건](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/scene/ResultScene.cpp#L3741)을 모형화했다. 버튼 조작은 하지 않았다. 다음 단계부터는 실제 시뮬레이션으로 그 차트의 5노트를 모두 맞히고 새 시도를 만들어 DB와 BRD에 저장했다. [런타임 준비 경로](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/PlayOptionUtils.h#L452)로 다시 연 뒤 입력 10개와 FLIP 옵션이 그대로인지, 두 시도의 DB 기록이 유지되는지 확인했다.
 
 | 저장한 FLIP | 새 연주 전 교환 횟수 | 첫 레인, 새 연주 → BRD | EX, 새 연주 → 재판정 | 관전 준비 |
 | --- | ---: | --- | --- | --- |
@@ -198,7 +198,7 @@
 | [J13](../judgement.md#j13) 안내 중 누름과 해제 | 2 / 90 / 800 | 0 / 14 / 0 | 2 / 90 / 300 |
 
 - 지뢰와 미스는 1,501,000µs에 한 번, HCN은 1초 이후 201,000µs마다 네 번 추가 갱신했다. 안내 입력은 −10,000µs와 −5,000µs였다. 경계를 둔 쪽은 0µs부터 판정했다. 시험용 일정이며 실제 워커가 항상 이 간격으로 실행된다는 가정은 없다.
-- 5쌍 모두 [BRD에 기록하는 자료](../../../../src/replay/BeatorajaReplayCodec.cpp#L1009)와 인코딩된 바이트가 같았지만 결과 지문이 달랐다. BRD를 해독한 뒤 **시험에서 별도로 보존한 경계**와 함께 같은 시뮬레이션을 하자 10회 모두 해당 결과·판정 이벤트를 그대로 재현했다. 확인한 경계는 단일 레인의 예다. 실제 입력 묶음·지연 보정·스크래치까지 처리할 형식은 별도 검증이 필요하다.
+- 5쌍 모두 [BRD에 기록하는 자료](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/BeatorajaReplayCodec.cpp#L1009)와 인코딩된 바이트가 같았지만 결과 지문이 달랐다. BRD를 해독한 뒤 **시험에서 별도로 보존한 경계**와 함께 같은 시뮬레이션을 하자 10회 모두 해당 결과·판정 이벤트를 그대로 재현했다. 확인한 경계는 단일 레인의 예다. 실제 입력 묶음·지연 보정·스크래치까지 처리할 형식은 별도 검증이 필요하다.
 - 당시 판정기를 사용해도 기록되지 않은 갱신 시각은 알아낼 수 없다. BRD에 없는 정보를 저장 EX나 종료 게이지에서 역산해 과거의 사실로 기입하지 않는다. [새 녹화의 시각과 묶음 설계](judgement.md)를 적용하기 전까지는 현행 재생과 차이 표시를 유지한다.
 
 <a name="hcn"></a>
@@ -207,7 +207,7 @@
 
 [J08](../judgement.md#j08)은 **최소 수정의 호환 위험이 낮아도 과거 재생을 되살리는 효과가 큰** 예다. [이력 산정 실험](probes/hcn_budget.py)에서 [기존 합성 연주](../probes/judge_replay.cpp)의 7레인 Beatoraja HCN을 BRD로 인코딩하고 다시 읽어 같은 문서를 두 판정기에 전달했다. 노트 14개와 전환 14개를 유지하면서 HCN 길이만 바꿨다.
 
-[현행 계산](../../../../src/replay/ReplayPlaybackMaterializer.cpp#L209)은 이 사례에 4,096칸을 할당한다. 시험용 사본에서는 유효한 HCN 머리마다 양수 길이를 200,000µs로 나눈 몫에 1을 더해 여유를 잡았다. 매번 남은 전체 작업 한도 안에서만 늘렸다. [게이지 시간 적분](../../../../src/scene/play/GameplaySimulation.cpp#L931), 판정과 검증 코드는 그대로다.
+[현행 계산](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/ReplayPlaybackMaterializer.cpp#L209)은 이 사례에 4,096칸을 할당한다. 시험용 사본에서는 유효한 HCN 머리마다 양수 길이를 200,000µs로 나눈 몫에 1을 더해 여유를 잡았다. 매번 남은 전체 작업 한도 안에서만 늘렸다. [게이지 시간 적분](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/scene/play/GameplaySimulation.cpp#L931), 판정과 검증 코드는 그대로다.
 
 | 길이 | 원래 게이지 이력 수 | 현행 준비 | 길이 반영 | 길이 반영, 총한도 4,096 |
 | ---: | ---: | --- | --- | --- |
@@ -234,13 +234,13 @@
 | 실제 변속, 보조 끔 | 300 → 300 | Verified 유지 |
 | 실제 변속, DRAG와 가이드 | 50 → 50 | Modified 유지 |
 
-EX는 여섯 경우 모두 8이었다. 정속·가이드 단독에 한해 [재판정기의 보조 판정](../../../../src/replay/ReplayPlaybackMaterializer.cpp#L215)이 달라졌다. 당시 범위로 다시 읽으면 모두 원래 결과와 일치했다. 오른쪽 열은 [신규 시도의 출처 정보 생성](../../../../src/ScoreProvenance.cpp#L1161)과 [자격 계산](../../../../src/ScoreProvenance.cpp#L815)의 결과다. 저장해 둔 시도의 자격을 상향하거나 외부 점수를 변경한 것이 아니다. 배속 표시만 고치려면 표시용 BPM을 따로 계산한다. 규칙을 고친다면 이후 연주에 적용하고 기존 파일은 저장 시점의 해석을 유지한다.
+EX는 여섯 경우 모두 8이었다. 정속·가이드 단독에 한해 [재판정기의 보조 판정](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/replay/ReplayPlaybackMaterializer.cpp#L215)이 달라졌다. 당시 범위로 다시 읽으면 모두 원래 결과와 일치했다. 오른쪽 열은 [신규 시도의 출처 정보 생성](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ScoreProvenance.cpp#L1161)과 [자격 계산](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/ScoreProvenance.cpp#L815)의 결과다. 저장해 둔 시도의 자격을 상향하거나 외부 점수를 변경한 것이 아니다. 배속 표시만 고치려면 표시용 BPM을 따로 계산한다. 규칙을 고친다면 이후 연주에 적용하고 기존 파일은 저장 시점의 해석을 유지한다.
 
 <a name="tracks"></a>
 
 ## 9. 옛 이벤트가 있으면 요약보다 더 보여 줄 수 있다
 
-[이벤트 판독 실험](probes/legacy_tracks.py)은 [보관된 SQLite 시험 자료](../../../../tests/fixtures/historical_replays/README.md#L58)를 읽기 전용으로 열었다. 이 파일은 **버전 표시는 13이고 이벤트 저장 구조는 2인 특수한 시험 자료**다. 앞에서 이관한 v2·v13 시험 DB와 다르다. [현행 이관에 요구되는 열](../../../../src/repositories/ReplayRepositoryLegacyMigration.cpp#L125)을 모두 갖춘 배포본으로 보거나 버전 숫자만 바꿔 이관하지 않았다.
+[이벤트 판독 실험](probes/legacy_tracks.py)은 [보관된 SQLite 시험 자료](../../../../tests/fixtures/historical_replays/README.md#L58)를 읽기 전용으로 열었다. 이 파일은 **버전 표시는 13이고 이벤트 저장 구조는 2인 특수한 시험 자료**다. 앞에서 이관한 v2·v13 시험 DB와 다르다. [현행 이관에 요구되는 열](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/src/repositories/ReplayRepositoryLegacyMigration.cpp#L125)을 모두 갖춘 배포본으로 보거나 버전 숫자만 바꿔 이관하지 않았다.
 
 1. 원래 ID와 이벤트 순번으로 읽어 단곡 11건과 코스 스테이지 2건의 이벤트 79개를 추출했다. 코스는 ID 12·13을 그 순서로 참조했고 휴식은 1초·0초였다. [기존 시험과 같은 수치 형식](../../../../tests/historical_replay_compatibility.cpp#L208)으로 대조하자 13건 모두 당시 판정 이벤트 열과 일치했다. 파일 해시는 변하지 않았다.
 2. 채보 SHA-256·난수 선택·EX·저장 시각으로 중복을 제거하는 대조에서는 13건이 **10건으로 줄었다**. 단곡과 같은 채보를 쓴 코스 스테이지가 있고, ID 7과 8은 ID 이외의 헤더 열이 전부 같았다. 그런데 ID 7은 레인 0·1·5·8을, ID 8은 0·1·9·12를 사용했다. 이 둘은 따로 보존해야 한다.
@@ -254,8 +254,8 @@ EX는 여섯 경우 모두 8이었다. 정속·가이드 단독에 한해 [재�
 
 [TestFlight 166의 시험용 정의](../../../../tests/fixtures/testflight166/README.md#L3)는 점수 DB 14와 리플레이 DB 19의 실제 테이블·트리거 구조를 담는다. 사용자 데이터가 없는 정의에 합성 행을 넣는 [기존 시험 도구](../../../../tests/support/TestFlight166Fixture.h#L31)를 사용한 검사다.
 
-- [점수 이관](../../../../tests/score_provenance_db_tests.cpp#L4221)은 이관 중 실패한 뒤 스키마와 행이 원상태인지, 재시도 후 램프와 목표·최고 기록이 남는지, 다시 열어도 같은지 확인한다.
-- [단곡 이관](../../../../tests/replay_repository_modern_chart_tests.cpp#L161)은 원격 점수 사본의 램프가 50으로 정규화되는 동안 저장 결과의 원래 150과 결과 지문, 제출 자료·대기 행과 파일 참조를 대조한다. 읽을 때 50과 150의 의미가 같은지도 검사한다.
+- [점수 이관](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/tests/score_provenance_db_tests.cpp#L4221)은 이관 중 실패한 뒤 스키마와 행이 원상태인지, 재시도 후 램프와 목표·최고 기록이 남는지, 다시 열어도 같은지 확인한다.
+- [단곡 이관](https://github.com/SNURhythm/AsoBMaShow/blob/42fcd7d5a2153332db3530b5795855257c5d7133/tests/replay_repository_modern_chart_tests.cpp#L161)은 원격 점수 사본의 램프가 50으로 정규화되는 동안 저장 결과의 원래 150과 결과 지문, 제출 자료·대기 행과 파일 참조를 대조한다. 읽을 때 50과 150의 의미가 같은지도 검사한다.
 - [코스 이관](../../../../tests/replay_repository_modern_course_tests.cpp#L177)은 구형 요약과 현대식 코스 결과·첨부 참조·미반영 점수 한 건을 함께 두고 이관 전후 자료와 재개방 결과를 확인한다.
 
 세 시험 실행 파일과 구형 이관·과거 재생 시험을 다시 실행해 5/5 통과했다. 이 검사는 DB 행과 파일 참조의 보존을 다룬다. 과거 기기에서 실제 파일을 복구하거나 앱을 배포하는 절차는 포함하지 않는다.
