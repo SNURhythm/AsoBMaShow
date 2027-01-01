@@ -3,39 +3,39 @@ A01,P2,낮음,보관 파일과 저장 공간,일반 폴더에서 동영상을 �
 A02,P1,낮음,보관 파일과 저장 공간,폴더와 같은 이름의 별도 동영상까지 ZIP·TAR에서 삭제된다,74b48f81,tests/storage_archive_tests.cpp,archive.md#a02
 A03,P1,낮음,보관 파일과 저장 공간,검토 후 수정한 동영상도 크기와 수정 시각이 같으면 바로 삭제된다,2acd769b,tests/storage_optimizer_tests.cpp,archive.md#a03
 A04,P2,낮음,보관 파일과 저장 공간,보관 파일 최상위의 곡은 저장 공간 화면에서 일반 폴더로 잘못 분류된다,07c3a4bc,tests/grouped_chart_list_tests.cpp,archive.md#a04
-A05,P2,낮음,보관 파일과 저장 공간,누락된 표지 한 장 때문에 전체 보관 파일의 이름을 다시 훑는다,,,archive.md#a05
-A06,P3,설정,보관 파일과 저장 공간,ZIP에 이미지가 없으면 같은 이름의 오디오를 이미지로 읽는다,,,archive.md#a06
-A07,P2,낮음,보관 파일과 저장 공간,디스크 인덱스를 복원하는 동안 스캔 일시 정지와 취소를 확인하지 않는다,,,archive.md#a07
-A08,P3,낮음,보관 파일과 저장 공간,여러 작업이 같은 디스크 인덱스를 동시에 전부 복원한다,,,archive.md#a08
-A09,P2,낮음,보관 파일과 저장 공간,BGA를 준비할 때마다 보관 파일 전체의 이름 조회표 두 개를 다시 만든다,,,archive.md#a09
-A10,P2,낮음,보관 파일과 저장 공간,재생 표지의 임시 파일이 남아 있어도 원본을 매번 다시 푼다,,,archive.md#a10
+A05,P2,낮음,보관 파일과 저장 공간,누락된 표지 한 장 때문에 전체 보관 파일의 이름을 다시 훑는다,8fde0e35,tests/archive_file_concurrency_tests.cpp,archive.md#a05
+A06,P3,설정,보관 파일과 저장 공간,ZIP에 이미지가 없으면 같은 이름의 오디오를 이미지로 읽는다,8fde0e35,tests/archive_file_concurrency_tests.cpp,archive.md#a06
+A07,P2,낮음,보관 파일과 저장 공간,디스크 인덱스를 복원하는 동안 스캔 일시 정지와 취소를 확인하지 않는다,6d4dc096,tests/archive_file_concurrency_tests.cpp tests/archive_index_build_coordinator_tests.cpp,archive.md#a07
+A08,P3,낮음,보관 파일과 저장 공간,여러 작업이 같은 디스크 인덱스를 동시에 전부 복원한다,6d4dc096,tests/archive_file_concurrency_tests.cpp tests/archive_index_build_coordinator_tests.cpp,archive.md#a08
+A09,P2,낮음,보관 파일과 저장 공간,BGA를 준비할 때마다 보관 파일 전체의 이름 조회표 두 개를 다시 만든다,02abb452,tests/archive_file_concurrency_tests.cpp,archive.md#a09
+A10,P2,낮음,보관 파일과 저장 공간,재생 표지의 임시 파일이 남아 있어도 원본을 매번 다시 푼다,59db27ef,tests/archive_file_concurrency_tests.cpp,archive.md#a10
 A11,P2,낮음,보관 파일과 저장 공간,이미 취소한 검토에서도 곡마다 전체 등록 폴더 인덱스를 두 번씩 다시 만든다,f13775f9,tests/storage_archive_tests.cpp,archive.md#a11
 A12,P2,낮음,보관 파일과 저장 공간,ZIP에서 사라진 곡 폴더가 검토에서는 0바이트 정상 폴더가 된다,74b48f81,tests/storage_archive_tests.cpp,archive.md#a12
 A13,P2,낮음,보관 파일과 저장 공간,"일반 폴더에서 100개 파일 삭제에 디렉터리 항목 15,350개를 확인한다",f4fcf494,tests/storage_optimizer_tests.cpp,archive.md#a13
-A14,P3,낮음,보관 파일과 저장 공간,USTAR 변환에서 사용하지 않는 CRC를 위해 인코딩 결과를 한 번 더 읽는다,,,archive.md#a14
+A14,P3,낮음,보관 파일과 저장 공간,USTAR 변환에서 사용하지 않는 CRC를 위해 인코딩 결과를 한 번 더 읽는다,4adade3a,tests/storage_archive_tests.cpp,archive.md#a14
 A15,P3,낮음,보관 파일과 저장 공간,용량 측정 완료 시 이미 화면에 전달한 모든 행을 다시 보낸다,6a94c72d,tests/settings_event_lifetime_extract.py tests/settings_event_lifetime_fixture.cpp tests/storage_inventory_task_tests.cpp,archive.md#a15
-A16,P3,낮음,보관 파일과 저장 공간,플레이 스킨의 보관 파일 일괄 읽기가 실행되지 않고 누락 파일은 두 번 찾는다,,,archive.md#a16
-A17,P3,낮음,보관 파일과 저장 공간,이미 디코딩한 표지도 플레이 스킨 준비 중 원본을 다시 추출하고 해시한다,,,archive.md#a17
-A18,P2,낮음,보관 파일과 저장 공간,일반 폴더와 그 안의 ZIP·TAR를 함께 정리하면 부모 폴더 용량이 크게 남는다,,,archive.md#a18
-A19,P3,낮음,보관 파일과 저장 공간,보관 파일 앞부분을 건드리지 않아도 모든 항목마다 진행 알림과 잠금이 발생한다,,,archive.md#a19
-A20,P2,낮음,보관 파일과 저장 공간,첫 색인 작업만 취소해도 같은 ZIP을 기다리던 다른 요청까지 실패한다,,,archive.md#a20
-A21,P3,낮음,보관 파일과 저장 공간,보관된 곡의 설명서를 처음 열 때 같은 디스크 인덱스를 연속으로 두 번 읽는다,,,archive.md#a21
-A22,P2,낮음,보관 파일과 저장 공간,보관 파일을 정리할 때 복구용 DB 초기화만으로 13번 커밋한다,,,archive.md#a22
+A16,P3,낮음,보관 파일과 저장 공간,플레이 스킨의 보관 파일 일괄 읽기가 실행되지 않고 누락 파일은 두 번 찾는다,0ad73eac 8ef0d20a d7385f63,tests/archive_file_concurrency_tests.cpp tests/skin_resource_catalog_tests.cpp,archive.md#a16
+A17,P3,낮음,보관 파일과 저장 공간,이미 디코딩한 표지도 플레이 스킨 준비 중 원본을 다시 추출하고 해시한다,d7385f63,tests/skin_resource_catalog_tests.cpp,archive.md#a17
+A18,P2,낮음,보관 파일과 저장 공간,일반 폴더와 그 안의 ZIP·TAR를 함께 정리하면 부모 폴더 용량이 크게 남는다,d92c5a86,tests/storage_archive_tests.cpp,archive.md#a18
+A19,P3,낮음,보관 파일과 저장 공간,보관 파일 앞부분을 건드리지 않아도 모든 항목마다 진행 알림과 잠금이 발생한다,4adade3a,tests/storage_archive_tests.cpp,archive.md#a19
+A20,P2,낮음,보관 파일과 저장 공간,첫 색인 작업만 취소해도 같은 ZIP을 기다리던 다른 요청까지 실패한다,6d4dc096,tests/archive_file_concurrency_tests.cpp tests/archive_index_build_coordinator_tests.cpp,archive.md#a20
+A21,P3,낮음,보관 파일과 저장 공간,보관된 곡의 설명서를 처음 열 때 같은 디스크 인덱스를 연속으로 두 번 읽는다,741a626e,tests/chart_readme_tests.cpp,archive.md#a21
+A22,P2,낮음,보관 파일과 저장 공간,보관 파일을 정리할 때 복구용 DB 초기화만으로 13번 커밋한다,4adade3a,tests/storage_archive_tests.cpp,archive.md#a22
 A23,P3,낮음,보관 파일과 저장 공간,캐시 정리가 시작돼도 결과를 버릴 이전 용량 측정을 계속한다,5f16a310,tests/settings_cache_maintenance_tests.cpp,archive.md#a23
-B01,P2,설정,입력 장치와 키 설정,단일 플레이 모드에서 2P로 등록한 키가 플레이 중 동작하지 않는다,,,devices.md#b01
-B02,P2,설정,입력 장치와 키 설정,축 반전 뒤 충돌 경고가 실제 입력 방향과 반대로 뜬다,,,devices.md#b02
-B03,P2,낮음,입력 장치와 키 설정,MIDI 타건 감도를 높이면 오히려 약한 입력이 사라진다,,,devices.md#b03
+B01,P2,설정,입력 장치와 키 설정,단일 플레이 모드에서 2P로 등록한 키가 플레이 중 동작하지 않는다,102fbfc2,tests/input_capture_controller_tests.cpp tests/view_layout_tests.cpp,devices.md#b01
+B02,P2,설정,입력 장치와 키 설정,축 반전 뒤 충돌 경고가 실제 입력 방향과 반대로 뜬다,650c5264,tests/input_capture_controller_tests.cpp,devices.md#b02
+B03,P2,낮음,입력 장치와 키 설정,MIDI 타건 감도를 높이면 오히려 약한 입력이 사라진다,373318ff 102fbfc2,tests/input_capture_controller_tests.cpp tests/view_layout_tests.cpp,devices.md#b03
 B04,P1,낮음,입력 장치와 키 설정,일시 정지 중 START·SELECT를 놓아도 긴 동시 누름으로 판정해 플레이를 중단할 수 있다,b7f33454,tests/logical_gameplay_input_tests.cpp,devices.md#b04
 B05,P2,낮음,입력 장치와 키 설정,일시 정지 중 스크래치를 반대로 바꾸면 손을 뗀 뒤에도 레인 커버가 움직인다,b7f33454,tests/logical_gameplay_input_tests.cpp,devices.md#b05
 B06,P2,낮음,입력 장치와 키 설정,드래그로 이미 눌린 레인에 진입하면 다른 손가락까지 모두 해제된다,cc56ada6,tests/realtime_touch_input_router_tests.cpp,devices.md#b06
 B07,P2,낮음,입력 장치와 키 설정,드래그 모드에서 반시계 방향으로 한 번 긁으면 스크래치가 여러 번 눌린다,cc56ada6,tests/realtime_touch_input_router_tests.cpp,devices.md#b07
 B08,P2,낮음,입력 장치와 키 설정,가상 턴테이블을 4° 돌리면 시작 위치에 따라 회전량이 0단계 또는 2단계가 된다,cc56ada6,tests/realtime_touch_input_router_tests.cpp,devices.md#b08
 B09,P3,낮음,입력 장치와 키 설정,가상 START·SELECT에서 빈 곳을 거쳐 같은 버튼으로 돌아오면 다시 눌리지 않는다,cc56ada6,tests/realtime_touch_input_router_tests.cpp,devices.md#b09
-B10,P3,낮음,입력 장치와 키 설정,바인딩 교체 경고에 목록과 다른 레인 번호가 뜬다,,,devices.md#b10
-B11,P3,낮음,입력 장치와 키 설정,자이로 바인딩이 없어도 프로필·IR 설정을 열면 센서 측정을 요청한다,,,devices.md#b11
-B12,P2,설정,입력 장치와 키 설정,게임패드 동쪽 버튼에 일시 정지를 등록하면 그 버튼의 메뉴 뒤로 가기 기능이 사라진다,,,devices.md#b12
-B13,P2,설정,입력 장치와 키 설정,같은 축의 한 방향에 스크래치를 등록하면 반대 방향의 START가 메뉴에서 사라진다,,,devices.md#b13
-B14,P2,낮음,입력 장치와 키 설정,설정에서 바꾼 메뉴 버튼이 장면을 나갔다 돌아와야 적용된다,,,devices.md#b14
+B10,P3,낮음,입력 장치와 키 설정,바인딩 교체 경고에 목록과 다른 레인 번호가 뜬다,102fbfc2,tests/input_capture_controller_tests.cpp tests/view_layout_tests.cpp,devices.md#b10
+B11,P3,낮음,입력 장치와 키 설정,자이로 바인딩이 없어도 프로필·IR 설정을 열면 센서 측정을 요청한다,2cf78a18,tests/input_capture_controller_tests.cpp,devices.md#b11
+B12,P2,설정,입력 장치와 키 설정,게임패드 동쪽 버튼에 일시 정지를 등록하면 그 버튼의 메뉴 뒤로 가기 기능이 사라진다,b9f62ae0,tests/navigation_input_tests.cpp,devices.md#b12
+B13,P2,설정,입력 장치와 키 설정,같은 축의 한 방향에 스크래치를 등록하면 반대 방향의 START가 메뉴에서 사라진다,b9f62ae0,tests/navigation_input_tests.cpp,devices.md#b13
+B14,P2,낮음,입력 장치와 키 설정,설정에서 바꾼 메뉴 버튼이 장면을 나갔다 돌아와야 적용된다,c304cffc,tests/intro_scene_lifecycle_extract.py tests/intro_scene_lifecycle_fixture.cpp tests/intro_scene_navigation_tests.cpp,devices.md#b14
 C01,P2,기록,선곡·스캔·난이도표,곡을 옮긴 뒤 옛 경로의 다른 곡에서 즐겨찾기를 해제하면 원래 곡의 별표도 사라진다,,,catalog.md#c01
 C02,P2,낮음,선곡·스캔·난이도표,스킨에서 중복 설치한 곡의 비대표 폴더를 열면 곡 전체 즐겨찾기 대상에서 선택한 채보가 빠진다,,,catalog.md#c02
 C03,P2,기록,선곡·스캔·난이도표,난이도표의 두 해시가 서로 다른 채보를 가리키면 경로와 SHA-256이 섞인다,,,catalog.md#c03
@@ -43,11 +43,11 @@ C04,P2,기록,선곡·스캔·난이도표,일반 새로고침에서 같은 경�
 C05,P2,기록,선곡·스캔·난이도표,폴더를 다시 읽어도 노트가 사라진 파일이 이전 채보로 남는다,,,catalog.md#c05
 C06,P2,낮음,선곡·스캔·난이도표,폴더 하나를 추가할 때 연결이 끊긴 다른 폴더의 캐시까지 지워진다,,,catalog.md#c06
 C07,P2,낮음,선곡·스캔·난이도표,재구축 시 등록 폴더 한 곳이 없으면 정상 폴더의 곡 목록까지 사라진다,,,catalog.md#c07
-C08,P2,설정,선곡·스캔·난이도표,난이도표 갱신이 오류 응답이나 빈 본문으로 기존 곡을 덮어쓴다,,,catalog.md#c08
+C08,P2,설정,선곡·스캔·난이도표,난이도표 갱신이 오류 응답이나 빈 본문으로 기존 곡을 덮어쓴다,d3849812,tests/difficulty_table_importer_tests.cpp,catalog.md#c08
 C09,P2,낮음,선곡·스캔·난이도표,COURSE의 미분류 그룹에 다른 그룹의 스테이지까지 나타난다,,,catalog.md#c09
 C10,P2,낮음,선곡·스캔·난이도표,레벨 이름이 빈 난이도표 행의 램프와 건수가 잘못된 키에 모인다,,,catalog.md#c10
-C11,P3,낮음,선곡·스캔·난이도표,난이도표 목록에서 새 항목을 전부 실패해도 건너뛴 항목이 있으면 성공한다,,,catalog.md#c11
-C12,P2,낮음,선곡·스캔·난이도표,설정에서 난이도표 작업을 중단해도 다운로드와 저장이 계속되고 종료가 기다린다,,,catalog.md#c12
+C11,P3,낮음,선곡·스캔·난이도표,난이도표 목록에서 새 항목을 전부 실패해도 건너뛴 항목이 있으면 성공한다,d3849812,tests/difficulty_table_importer_tests.cpp,catalog.md#c11
+C12,P2,낮음,선곡·스캔·난이도표,설정에서 난이도표 작업을 중단해도 다운로드와 저장이 계속되고 종료가 기다린다,d3849812,tests/difficulty_table_importer_tests.cpp,catalog.md#c12
 C13,P2,낮음,선곡·스캔·난이도표,스킨의 페이지식 선곡에서 Assist Easy와 Light Assist Easy 순서가 뒤집힌다,,,catalog.md#c13
 C14,P3,낮음,선곡·스캔·난이도표,전체 곡 폴더의 개수에 숨겨진 복사본도 포함된다,,,catalog.md#c14
 C15,P2,낮음,선곡·스캔·난이도표,상위 폴더 등록을 해제하면 별도로 등록한 하위 폴더의 채보도 사라진다,,,catalog.md#c15
@@ -61,11 +61,11 @@ C22,P2,낮음,선곡·스캔·난이도표,캐시 초기화가 도중에 실패�
 C23,P2,낮음,선곡·스캔·난이도표,폴더 해제의 새 변경 번호로 다른 세션이 삭제 전 목록을 읽을 수 있다,,,catalog.md#c23
 C24,P3,낮음,선곡·스캔·난이도표,폴더 해제 결과의 삭제된 채보 수에 아카이브 캐시 행도 더한다,,,catalog.md#c24
 C25,P2,낮음,선곡·스캔·난이도표,일반 스캔 때마다 변경 없는 로컬 난이도표를 통째로 다시 저장한다,,,catalog.md#c25
-C26,P3,낮음,선곡·스캔·난이도표,난이도표를 한 번 저장할 때도 같은 INSERT를 채보 수만큼 다시 준비한다,,,catalog.md#c26
+C26,P3,낮음,선곡·스캔·난이도표,난이도표를 한 번 저장할 때도 같은 INSERT를 채보 수만큼 다시 준비한다,3f2fde5c,tests/difficulty_table_importer_tests.cpp,catalog.md#c26
 C27,P2,낮음,선곡·스캔·난이도표,스킨에서 난이도표 하나를 열면 모든 표의 곡 수와 각 코스의 전 스테이지를 동기 조회한다,,,catalog.md#c27
 C28,P2,낮음,선곡·스캔·난이도표,로컬 난이도표의 갱신 버튼과 단축키가 항상 실패한다,,,catalog.md#c28
 C29,P3,설정,선곡·스캔·난이도표,설정에서 삭제한 로컬 난이도표가 다음 스캔 때 다시 나타난다,,,catalog.md#c29
-C30,P3,낮음,선곡·스캔·난이도표,난이도표 목록의 상대 링크가 문자열로 오면 빠지고 객체로 오면 처리된다,,,catalog.md#c30
+C30,P3,낮음,선곡·스캔·난이도표,난이도표 목록의 상대 링크가 문자열로 오면 빠지고 객체로 오면 처리된다,d3849812,tests/difficulty_table_importer_tests.cpp,catalog.md#c30
 C31,P3,낮음,선곡·스캔·난이도표,등록 해제한 폴더 트리의 경로와 날짜가 다음 전체 스캔 후에도 남는다,,,catalog.md#c31
 C32,P2,낮음,선곡·스캔·난이도표,스킨 선곡은 점수만 바뀌어도 전체 폴더 정보를 두 경로로 다시 수집한다,,,catalog.md#c32
 C33,P2,기록,선곡·스캔·난이도표,해시가 누락된 코스 스테이지를 생략한 채 짧아진 코스를 플레이 가능으로 표시한다,,,catalog.md#c33
@@ -114,32 +114,32 @@ D40,P3,낮음,음악·영상 재생과 변환,네이티브 음악을 연속 재�
 D41,P3,낮음,음악·영상 재생과 변환,정지 화면의 마지막 영상 프레임이 확정된 뒤에도 연속 렌더링을 요청한다,,,audiovisual.md#d41
 E01,P2,낮음,앱 수명 주기와 화면 전환,알림으로 연 Kombo를 닫으면 스킨 선곡에서 계속 다시 열린다,ea677f8b,tests/music_select_error_flow_contract_tests.py,lifecycle.md#e01
 E02,P2,낮음,앱 수명 주기와 화면 전환,데스크톱에서 화면 설정을 열지 않아도 매 프레임 SDL 메인 스레드를 기다린다,,,lifecycle.md#e02
-E03,P3,낮음,앱 수명 주기와 화면 전환,백그라운드 이벤트 대기 시간을 1초로 설정해도 상한이 16ms로 잘린다,,,lifecycle.md#e03
-E04,P2,낮음,앱 수명 주기와 화면 전환,이벤트 큐를 복구해도 포커스 회복이 빠지면 메뉴 탐색이 계속 꺼져 있다,,,lifecycle.md#e04
-E05,P2,낮음,앱 수명 주기와 화면 전환,SDL 창 표시 이벤트가 앱 중단이나 종료 뒤에도 화면 제출을 다시 허용한다,,,lifecycle.md#e05
-E06,P3,낮음,앱 수명 주기와 화면 전환,데스크톱·Android에서 한 프레임에 처리할 이벤트 수에 상한이 없다,,,lifecycle.md#e06
+E03,P3,낮음,앱 수명 주기와 화면 전환,백그라운드 이벤트 대기 시간을 1초로 설정해도 상한이 16ms로 잘린다,a2c8b5b4,tests/application_event_queue_tests.cpp tests/sdl_application_runtime_tests.cpp,lifecycle.md#e03
+E04,P2,낮음,앱 수명 주기와 화면 전환,이벤트 큐를 복구해도 포커스 회복이 빠지면 메뉴 탐색이 계속 꺼져 있다,a2c8b5b4,tests/application_event_queue_tests.cpp tests/sdl_application_runtime_tests.cpp,lifecycle.md#e04
+E05,P2,낮음,앱 수명 주기와 화면 전환,SDL 창 표시 이벤트가 앱 중단이나 종료 뒤에도 화면 제출을 다시 허용한다,f46c6413,tests/ios_application_lifecycle_tests.cpp tests/sdl_application_runtime_tests.cpp,lifecycle.md#e05
+E06,P3,낮음,앱 수명 주기와 화면 전환,데스크톱·Android에서 한 프레임에 처리할 이벤트 수에 상한이 없다,6ac73c51,tests/application_event_queue_tests.cpp tests/background_gameplay_dispatch_tests.py tests/sdl_application_runtime_tests.cpp,lifecycle.md#e06
 E07,P2,낮음,앱 수명 주기와 화면 전환,최대화 상태에서 VSync나 안티앨리어싱만 바꿔도 창이 작아지고 이동한다,,,lifecycle.md#e07
 E08,P2,낮음,앱 수명 주기와 화면 전환,실행 중 연결한 모니터가 선택기에 없고 분리한 모니터는 계속 남는다,,,lifecycle.md#e08
-E09,P2,낮음,앱 수명 주기와 화면 전환,창의 픽셀 크기가 유지되면 디스플레이 배율 변경이 메뉴와 마우스에 반영되지 않는다,,,lifecycle.md#e09
+E09,P2,낮음,앱 수명 주기와 화면 전환,창의 픽셀 크기가 유지되면 디스플레이 배율 변경이 메뉴와 마우스에 반영되지 않는다,9487e4ef,tests/ui_scale_tests.py,lifecycle.md#e09
 E10,P2,낮음,앱 수명 주기와 화면 전환,스킨 선곡에서 같은 경로의 채보를 교체해도 이전에 준비한 채보와 음원을 쓸 수 있다,,,lifecycle.md#e10
 E11,P3,낮음,앱 수명 주기와 화면 전환,스킨에서 곡을 고르자마자 시작해도 스크롤 중복 방지 대기 시간이 그대로 남는다,,,lifecycle.md#e11
 E12,P3,낮음,앱 수명 주기와 화면 전환,곡에서 폴더로 이동해도 떠난 곡의 사전 로드와 캐시 보관이 계속된다,,,lifecycle.md#e12
-E13,P2,낮음,앱 수명 주기와 화면 전환,iOS에서 앱이 활성화되기 전에 선곡과 연주 장면에 복귀를 알린다,,,lifecycle.md#e13
-E14,P2,낮음,앱 수명 주기와 화면 전환,iOS에서 시작 복구 중 화면을 돌리면 이전 방향과 출력 크기로 첫 장면이 시작될 수 있다,,,lifecycle.md#e14
-E15,P3,낮음,앱 수명 주기와 화면 전환,저장 작업이 중단됐는지 검사하기도 전에 복구 화면을 요청한다,,,lifecycle.md#e15
-E16,P2,낮음,앱 수명 주기와 화면 전환,iPad의 확대 모드에서 안티앨리어싱을 바꾸면 패널 해상도 보정이 풀린다,,,lifecycle.md#e16
+E13,P2,낮음,앱 수명 주기와 화면 전환,iOS에서 앱이 활성화되기 전에 선곡과 연주 장면에 복귀를 알린다,f46c6413,tests/ios_application_lifecycle_tests.cpp tests/sdl_application_runtime_tests.cpp,lifecycle.md#e13
+E14,P2,낮음,앱 수명 주기와 화면 전환,iOS에서 시작 복구 중 화면을 돌리면 이전 방향과 출력 크기로 첫 장면이 시작될 수 있다,9df67a79,tests/ios_foreground_ingress_tests.py,lifecycle.md#e14
+E15,P3,낮음,앱 수명 주기와 화면 전환,저장 작업이 중단됐는지 검사하기도 전에 복구 화면을 요청한다,6b609511,tests/storage_task_tests.cpp,lifecycle.md#e15
+E16,P2,낮음,앱 수명 주기와 화면 전환,iPad의 확대 모드에서 안티앨리어싱을 바꾸면 패널 해상도 보정이 풀린다,9df67a79,tests/ios_foreground_ingress_tests.py,lifecycle.md#e16
 E17,P2,낮음,앱 수명 주기와 화면 전환,연습을 빠르게 두 번 시작하면 닫을 수 없는 연주 장면이 남아 저장 공간 관리를 막는다,,,lifecycle.md#e17
-E18,P2,낮음,앱 수명 주기와 화면 전환,PC에서 프레임 대기 중 창을 닫아도 예약한 연습 로드와 장면 전환을 실행한다,,,lifecycle.md#e18
+E18,P2,낮음,앱 수명 주기와 화면 전환,PC에서 프레임 대기 중 창을 닫아도 예약한 연습 로드와 장면 전환을 실행한다,6ac73c51,tests/application_event_queue_tests.cpp tests/background_gameplay_dispatch_tests.py tests/sdl_application_runtime_tests.cpp,lifecycle.md#e18
 E19,P2,낮음,앱 수명 주기와 화면 전환,사전 로드가 두 검사 사이에 끝나면 준비된 곡을 놓친다,,,lifecycle.md#e19
 E20,P3,낮음,앱 수명 주기와 화면 전환,시작 대기 중 매 프레임 선택한 곡의 메타데이터를 다시 복사한다,,,lifecycle.md#e20
 E21,P2,낮음,앱 수명 주기와 화면 전환,시작 대기 중 라이브러리가 갱신되면 로드 실패 후 곡 대신 폴더를 다시 시작하려 한다,,,lifecycle.md#e21
-E22,P2,낮음,앱 수명 주기와 화면 전환,예외로 앱 루프를 빠져나가면 bgfx 종료 뒤 정적 소멸자가 그래픽 자원을 해제한다,,,lifecycle.md#e22
+E22,P2,낮음,앱 수명 주기와 화면 전환,예외로 앱 루프를 빠져나가면 bgfx 종료 뒤 정적 소멸자가 그래픽 자원을 해제한다,3e5e335f,tests/rendering_transient_boundary_tests.py,lifecycle.md#e22
 E23,P1,낮음,앱 수명 주기와 화면 전환,Android에서 Vulkan 창을 만들 수 없으면 OpenGL ES 대체 경로까지 가지 못한다,56065065,tests/ios_build_setup_tests.py,lifecycle.md#e23
-E24,P2,낮음,앱 수명 주기와 화면 전환,Windows에서 설치 경로를 시스템 코드 페이지로 표현할 수 없으면 셰이더를 못 찾을 수 있다,,,lifecycle.md#e24
-E25,P2,낮음,앱 수명 주기와 화면 전환,Android에서 1 FPS를 선택하면 화면을 닫는 요청도 약 1초까지 미뤄질 수 있다,,,lifecycle.md#e25
+E24,P2,낮음,앱 수명 주기와 화면 전환,Windows에서 설치 경로를 시스템 코드 페이지로 표현할 수 없으면 셰이더를 못 찾을 수 있다,84af06e8,tests/cross_platform_release_contract_tests.py,lifecycle.md#e24
+E25,P2,낮음,앱 수명 주기와 화면 전환,Android에서 1 FPS를 선택하면 화면을 닫는 요청도 약 1초까지 미뤄질 수 있다,fa35ee1b,tests/sdl_application_runtime_tests.cpp,lifecycle.md#e25
 E26,P2,낮음,앱 수명 주기와 화면 전환,스킨 선곡에서 시작한 코스의 재시작이 실패하면 기본 선곡으로 이동하고 원래 장면이 남는다,,,lifecycle.md#e26
 E27,P1,낮음,앱 수명 주기와 화면 전환,첫 선곡 진입 때 채보 DB가 잠시 잠기면 잠금이 풀려도 빈 화면에서 진행할 수 없다,a0786733,tests/music_select_error_flow_contract_tests.py,lifecycle.md#e27
-E28,P2,낮음,앱 수명 주기와 화면 전환,선곡 폴더 위치를 복원하던 중 앱이 배경으로 가면 복귀해도 상위 폴더에 남는다,,,lifecycle.md#e28
+E28,P2,낮음,앱 수명 주기와 화면 전환,선곡 폴더 위치를 복원하던 중 앱이 배경으로 가면 복귀해도 상위 폴더에 남는다,01b0a9c1,tests/music_select_error_flow_contract_tests.py tests/music_select_scene_background_fixture.cpp tests/music_select_scene_directory_loading_fixture.cpp tests/music_select_scene_export_preload_fixture.cpp tests/music_select_scene_replay_audio_fixture.cpp,lifecycle.md#e28
 E29,P3,낮음,앱 수명 주기와 화면 전환,선곡 직후 앱이 배경으로 가도 대기하던 채보와 음원 로드를 취소하지 않는다,,,lifecycle.md#e29
 F01,P2,낮음,렌더링·글꼴·스킨 자원,OpenGL ES에서 전체 화면 BGA의 위아래가 바뀐다,,,graphics.md#f01
 F02,P2,낮음,렌더링·글꼴·스킨 자원,비트맵 폰트 여러 페이지를 읽다가 취소하면 이전 페이지의 픽셀이 남는다,,,graphics.md#f02
@@ -205,10 +205,10 @@ H27,P3,낮음,언어·텍스트 입력·번역,재생 목록 이름이 겹치면
 H28,P3,낮음,언어·텍스트 입력·번역,번역 추가 지침대로 작성하면 두 중국어 열이 빠진다,,,localization.md#h28
 H29,P3,낮음,언어·텍스트 입력·번역,iOS 검색 입력란에 번역된 용도 설명을 전달하지 않는다,,,localization.md#h29
 H30,P2,낮음,언어·텍스트 입력·번역,안내를 다시 열고 바로 건너뛰면 시스템 언어 설정이 고정 언어로 바뀐다,,,localization.md#h30
-I01,P3,낮음,온라인 랭킹·동기화·알림,알림을 꺼도 기록 변경 때마다 Kombo를 다시 읽고 빈 알림 계획을 교체한다,,,ranking.md#i01
+I01,P3,낮음,온라인 랭킹·동기화·알림,알림을 꺼도 기록 변경 때마다 Kombo를 다시 읽고 빈 알림 계획을 교체한다,b9f8e5db,tests/reminder_plan_tests.cpp,ranking.md#i01
 I02,P2,낮음,온라인 랭킹·동기화·알림,같은 채보·점수·램프의 반복 기록을 대조할 때 후보 수의 곱만큼 작업한다,,,ranking.md#i02
 I03,P2,기록,온라인 랭킹·동기화·알림,"로컬 시도 50,001개부터 원격 기록이 한 건이어도 동기화가 실패한다",,,ranking.md#i03
-I04,P3,낮음,온라인 랭킹·동기화·알림,동기화에서 건너뛴 로컬 결과가 있어도 완료 화면에 경고가 없다,,,ranking.md#i04
+I04,P3,낮음,온라인 랭킹·동기화·알림,동기화에서 건너뛴 로컬 결과가 있어도 완료 화면에 경고가 없다,a1997966 0e6a587a,tests/ir_settings_presentation_tests.cpp tests/ir_submission_service_tests.cpp tests/replay_repository_modern_chart_tests.cpp,ranking.md#i04
 I05,P2,낮음,온라인 랭킹·동기화·알림,동기화 중 진행 상태 조회가 SQLite 대량 쓰기 완료까지 기다린다,,,ranking.md#i05
 I06,P1,기록,온라인 랭킹·동기화·알림,지연 제출에서 재시도와 새 기록의 원격 영수증이 서로 바뀐다,f9cfdfc0,tests/ir_submission_service_tests.cpp tests/tachi_driver_tests.cpp,ranking.md#i06
 I07,P2,낮음,온라인 랭킹·동기화·알림,삭제 확인 사이에 업로드가 시작되면 같이 보낸 다른 기록도 전송 중에 멈춘다,f9cfdfc0,tests/ir_submission_service_tests.cpp tests/tachi_driver_tests.cpp,ranking.md#i07
@@ -216,11 +216,11 @@ I08,P2,기록,온라인 랭킹·동기화·알림,원격 작업의 일부만 대
 I09,P2,이관,온라인 랭킹·동기화·알림,저장된 랭킹 차트 ID를 재사용하면 노트 수 불일치가 통과한다,,,ranking.md#i09
 I10,P3,낮음,온라인 랭킹·동기화·알림,랭킹을 새로 받아도 조회 시각이 대시로 표시된다,,,ranking.md#i10
 I11,P3,낮음,온라인 랭킹·동기화·알림,순위표 다음 페이지마다 기존 전체의 ID 집합을 다시 만들고 행을 복사한다,,,ranking.md#i11
-I12,P2,낮음,온라인 랭킹·동기화·알림,스킨 선곡 화면은 가져온 원격 최고점을 랭킹의 로컬 기록으로 표시한다,,,ranking.md#i12
+I12,P2,낮음,온라인 랭킹·동기화·알림,스킨 선곡 화면은 가져온 원격 최고점을 랭킹의 로컬 기록으로 표시한다,3801a0a1 ab63053c,tests/ir_score_import_projection_tests.cpp,ranking.md#i12
 I13,P2,기록,온라인 랭킹·동기화·알림,읽을 수 없는 대기열 한 행이 다른 행의 전송과 설정 목록을 막는다,,,ranking.md#i13
 I14,P3,낮음,온라인 랭킹·동기화·알림,상태 캐시가 가득 차면 오래된 기록보다 방금 등록한 기록이 먼저 사라질 수 있다,,,ranking.md#i14
 I15,P3,낮음,온라인 랭킹·동기화·알림,설정 화면을 연 채로 제출이 실패하면 실패 수만 갱신되고 재시도는 비활성 상태로 남는다,,,ranking.md#i15
-I16,P3,낮음,온라인 랭킹·동기화·알림,"64건을 한 번 보내기 위해 점수 객체를 4,160번 직렬화한다",,,ranking.md#i16
+I16,P3,낮음,온라인 랭킹·동기화·알림,"64건을 한 번 보내기 위해 점수 객체를 4,160번 직렬화한다",41f709b4,tests/tachi_batch_manual_tests.cpp,ranking.md#i16
 I17,P2,낮음,온라인 랭킹·동기화·알림,API 키가 없고 대기열을 갱신할 수 없으면 쉬지 않고 같은 작업을 반복한다,,,ranking.md#i17
 I18,P2,낮음,온라인 랭킹·동기화·알림,전송 직전 일시적인 DB 쓰기 실패 후 다음 작업 예약이 사라진다,,,ranking.md#i18
 I19,P2,낮음,온라인 랭킹·동기화·알림,원격 점수가 그대로여도 동기화 때마다 가져온 점수를 전부 교체하고 요약을 재구축한다,,,ranking.md#i19
@@ -232,19 +232,19 @@ J01,P2,낮음,판정·게이지·자동 연주,LR2 자동 연주에서 연습 �
 J02,P2,낮음,판정·게이지·자동 연주,LR2 자동 연주에서 CN·HCN 끝점이 워커 지연으로 BAD가 된다,4eb1bd56,tests/gameplay_simulation_tests.cpp,judgement.md#j02
 J03,P2,낮음,판정·게이지·자동 연주,LR2 실시간 플레이의 스킨 게이지 그래프가 초기값에서 멈춘다,a8140d67,tests/gameplay_simulation_tests.cpp,judgement.md#j03
 J04,P3,낮음,판정·게이지·자동 연주,Beatoraja 구간 연주에서 첫 판정으로 시작 전 게이지가 바뀐다,a8140d67,tests/gameplay_simulation_tests.cpp,judgement.md#j04
-J05,P2,재생,판정·게이지·자동 연주,LR2 리플레이가 다음 키 상태를 이전 지뢰에 적용해 성공과 실패를 뒤집는다,,,judgement.md#j05
-J06,P2,재생,판정·게이지·자동 연주,LR2 리플레이에서 HCN을 끝까지 눌러도 중간 회복이 사라진다,,,judgement.md#j06
-J07,P2,재생,판정·게이지·자동 연주,LR2 리플레이에서 끝난 POOR 판정이 다음 노트의 PGREAT 뒤로 밀린다,,,judgement.md#j07
+J05,P2,재생,판정·게이지·자동 연주,LR2 리플레이가 다음 키 상태를 이전 지뢰에 적용해 성공과 실패를 뒤집는다,78f9fc67 8efc9b29 99ee2c92,tests/beatoraja_replay_codec_tests.cpp tests/realtime_gameplay_worker_tests.cpp tests/replay_playback_driver_tests.cpp,judgement.md#j05
+J06,P2,재생,판정·게이지·자동 연주,LR2 리플레이에서 HCN을 끝까지 눌러도 중간 회복이 사라진다,78f9fc67 8efc9b29 99ee2c92,tests/beatoraja_replay_codec_tests.cpp tests/realtime_gameplay_worker_tests.cpp tests/replay_playback_driver_tests.cpp,judgement.md#j06
+J07,P2,재생,판정·게이지·자동 연주,LR2 리플레이에서 끝난 POOR 판정이 다음 노트의 PGREAT 뒤로 밀린다,78f9fc67 8efc9b29 99ee2c92,tests/beatoraja_replay_codec_tests.cpp tests/realtime_gameplay_worker_tests.cpp tests/replay_playback_driver_tests.cpp,judgement.md#j07
 J08,P2,낮음,판정·게이지·자동 연주,긴 HCN을 여러 레인에서 유지하면 기록한 Beatoraja 리플레이를 열 수 없다,37e193a9,tests/replay_playback_driver_tests.cpp,judgement.md#j08
 J09,P2,재생,판정·게이지·자동 연주,Beatoraja의 긴 판정창에서 마지막 노트를 놓쳐도 HAZARD가 풀콤보로 끝난다,fb4c8fca,tests/realtime_gameplay_authority_policy_tests.cpp,judgement.md#j09
 J10,P3,낮음,판정·게이지·자동 연주,곡 종료 후 마지막 판정 통계 때문에 워커가 같은 상태를 계속 발행한다,a8140d67,tests/gameplay_simulation_tests.cpp,judgement.md#j10
 J11,P3,낮음,판정·게이지·자동 연주,Beatoraja 게이지 표본을 발행할 때마다 워커의 벡터가 재할당된다,439eaac2,tests/realtime_gameplay_worker_tests.cpp,judgement.md#j11
 J12,P2,낮음,판정·게이지·자동 연주,LR2 자동 연주에서 같은 레인의 다음 LN이 앞선 판정을 지운다,4eb1bd56,tests/gameplay_simulation_tests.cpp,judgement.md#j12
-J13,P2,재생,판정·게이지·자동 연주,시작 안내 중 눌렀다 뗀 키가 리플레이에서는 첫 노트로 채점된다,,,judgement.md#j13
-J14,P2,낮음,판정·게이지·자동 연주,선곡 화면의 기록 창에서 자동 연주와 영상 내보내기가 2P 배치와 FLIP을 무시한다,,,judgement.md#j14
-J15,P3,낮음,판정·게이지·자동 연주,FLIP을 적용한 자동 연주 영상도 결과 스킨에는 반전 꺼짐을 전달한다,,,judgement.md#j15
-J16,P2,낮음,판정·게이지·자동 연주,자동 연주 영상용 리플레이에서 HCN 유지 회복이 빠진다,,,judgement.md#j16
-J17,P3,낮음,판정·게이지·자동 연주,자동 연주 요약은 게이지가 클리어 기준 미만이어도 MAX 필터에 걸린다,,,judgement.md#j17
+J13,P2,재생,판정·게이지·자동 연주,시작 안내 중 눌렀다 뗀 키가 리플레이에서는 첫 노트로 채점된다,78f9fc67 8efc9b29 99ee2c92,tests/beatoraja_replay_codec_tests.cpp tests/realtime_gameplay_worker_tests.cpp tests/replay_playback_driver_tests.cpp,judgement.md#j13
+J14,P2,낮음,판정·게이지·자동 연주,선곡 화면의 기록 창에서 자동 연주와 영상 내보내기가 2P 배치와 FLIP을 무시한다,e53715a9 0f68817d,tests/music_select_replay_slot_tests.cpp tests/music_select_scene_replay_audio_fixture.cpp tests/replay_records_modal_tests.cpp,judgement.md#j14
+J15,P3,낮음,판정·게이지·자동 연주,FLIP을 적용한 자동 연주 영상도 결과 스킨에는 반전 꺼짐을 전달한다,e53715a9 0f68817d,tests/music_select_replay_slot_tests.cpp tests/music_select_scene_replay_audio_fixture.cpp tests/replay_records_modal_tests.cpp,judgement.md#j15
+J16,P2,낮음,판정·게이지·자동 연주,자동 연주 영상용 리플레이에서 HCN 유지 회복이 빠진다,cb4d4f66,tests/replay_records_modal_tests.cpp tests/replay_summary_list_tests.cpp,judgement.md#j16
+J17,P3,낮음,판정·게이지·자동 연주,자동 연주 요약은 게이지가 클리어 기준 미만이어도 MAX 필터에 걸린다,cb4d4f66,tests/replay_records_modal_tests.cpp tests/replay_summary_list_tests.cpp,judgement.md#j17
 J18,P2,낮음,판정·게이지·자동 연주,연습 구간을 지난 다른 키 입력으로 HCN 회복이 한 번 더 발생한다,f134a019,tests/realtime_gameplay_worker_tests.cpp,judgement.md#j18
 J19,P3,낮음,판정·게이지·자동 연주,구간 이동 뒤 첫 입력과 LR2 첫 갱신이 건너뛴 노트를 다시 훑는다,4d91a285,tests/gameplay_simulation_tests.cpp,judgement.md#j19
 J20,P3,낮음,판정·게이지·자동 연주,LR2가 쓰지 않는 전역 POOR 시한 목록을 매 시도마다 정렬한다,4d91a285,tests/gameplay_simulation_tests.cpp,judgement.md#j20
@@ -255,37 +255,37 @@ J24,P3,낮음,판정·게이지·자동 연주,키음을 자동으로 재생할 
 J25,P3,낮음,판정·게이지·자동 연주,스크래치 레인 목록을 노트마다 새로 만든다,746c491f,tests/gameplay_simulation_tests.cpp,judgement.md#j25
 K01,P2,낮음,스킨 설치·복구·설정,정상 스킨만 든 패키지는 설정 화면에서 삭제할 수 없다,,,skin.md#k01
 K02,P2,낮음,스킨 설치·복구·설정,사용 불가 스킨의 재검사 버튼이 아무 검사도 시작하지 않는다,,,skin.md#k02
-K03,P2,낮음,스킨 설치·복구·설정,같은 이름의 패키지를 골랐다가 교체를 포기하면 스킨 설정이 잠긴다,,,skin.md#k03
+K03,P2,낮음,스킨 설치·복구·설정,같은 이름의 패키지를 골랐다가 교체를 포기하면 스킨 설정이 잠긴다,a81953ee,tests/gameplay_skin_settings_tests.cpp,skin.md#k03
 K04,P2,설정,스킨 설치·복구·설정,선택 중인 패키지를 정상 교체해도 다음 곡에서 사용할 수 없다,,,skin.md#k04
-K05,P2,설정,스킨 설치·복구·설정,잘못 편집한 스킨을 다시 읽어도 이전 검증본이 유지됐다고 잘못 보고한다,,,skin.md#k05
-K06,P2,낮음,스킨 설치·복구·설정,같은 오류를 다시 읽을 때마다 진단 수가 두 배 이상으로 늘어 전체 재탐색을 막는다,,,skin.md#k06
-K07,P2,낮음,스킨 설치·복구·설정,새로 가져온 잘못된 스킨의 오류 사유가 사라진다,,,skin.md#k07
-K08,P2,이관,스킨 설치·복구·설정,재탐색 진단 하나가 이후 정상적인 스킨 진단 이력의 저장까지 막는다,,,skin.md#k08
-K09,P3,낮음,스킨 설치·복구·설정,패키지 저장 과정에서 스킨 제작자가 정한 설정 순서가 바뀐다,,,skin.md#k09
-K10,P3,낮음,스킨 설치·복구·설정,화면을 돌렸다가 돌아오면 바뀌지 않은 스킨 설정을 다시 저장한다,,,skin.md#k10
+K05,P2,설정,스킨 설치·복구·설정,잘못 편집한 스킨을 다시 읽어도 이전 검증본이 유지됐다고 잘못 보고한다,55b4cc08,tests/skin_package_store_tests.cpp,skin.md#k05
+K06,P2,낮음,스킨 설치·복구·설정,같은 오류를 다시 읽을 때마다 진단 수가 두 배 이상으로 늘어 전체 재탐색을 막는다,55b4cc08,tests/skin_package_store_tests.cpp,skin.md#k06
+K07,P2,낮음,스킨 설치·복구·설정,새로 가져온 잘못된 스킨의 오류 사유가 사라진다,6876936b,tests/gameplay_skin_settings_tests.cpp,skin.md#k07
+K08,P2,이관,스킨 설치·복구·설정,재탐색 진단 하나가 이후 정상적인 스킨 진단 이력의 저장까지 막는다,93655107,tests/skin_diagnostic_history_tests.cpp,skin.md#k08
+K09,P3,낮음,스킨 설치·복구·설정,패키지 저장 과정에서 스킨 제작자가 정한 설정 순서가 바뀐다,88f00b3a,tests/skin_package_store_tests.cpp,skin.md#k09
+K10,P3,낮음,스킨 설치·복구·설정,화면을 돌렸다가 돌아오면 바뀌지 않은 스킨 설정을 다시 저장한다,2429bec3 928703fb,tests/gameplay_skin_lifecycle_tests.cpp tests/profile_settings_persistence_tests.cpp,skin.md#k10
 K11,P1,이관,스킨 설치·복구·설정,패키지 하나를 삭제하다 중단하면 다른 패키지까지 다음 시작에서 열 수 없다,98efb9fe,tests/skin_package_store_tests.cpp,skin.md#k11
-K12,P1,이관,스킨 설치·복구·설정,같은 스킨의 257번째 설정 조합부터 프로필 저장과 재검사가 반복되어 시작이 대기 상태에 머문다,,,skin.md#k12
-K13,P2,낮음,스킨 설치·복구·설정,스킨 오프셋을 편집하다 기기를 돌리면 입력이 사라진다,,,skin.md#k13
-K14,P2,낮음,스킨 설치·복구·설정,설정 저장에 실패하면 실제 값만 복구되고 설정 화면은 시도했던 값을 유지한다,,,skin.md#k14
-K15,P3,낮음,스킨 설치·복구·설정,패키지를 교체·삭제한 뒤에도 다음 앱 시작까지 기존 파일이 남는다,,,skin.md#k15
-K16,P2,낮음,스킨 설치·복구·설정,다른 설정 탭을 열어도 매 프레임 스킨 목록 전체를 문자열로 만든다,,,skin.md#k16
-K17,P3,낮음,스킨 설치·복구·설정,카테고리마다 설정 하나를 찾기 위해 전체 선언을 반복해서 읽는다,,,skin.md#k17
-K18,P1,낮음,스킨 설치·복구·설정,패키지 삭제 중 블루투스 출력 전환을 감지하면 설정 화면이 멈출 수 있다,,,skin.md#k18
-K19,P3,낮음,스킨 설치·복구·설정,취소한 스킨 작업의 전체 프로필 사본을 계속 보관한다,,,skin.md#k19
+K12,P1,이관,스킨 설치·복구·설정,같은 스킨의 257번째 설정 조합부터 프로필 저장과 재검사가 반복되어 시작이 대기 상태에 머문다,c0921cc5,tests/skin_package_store_tests.cpp,skin.md#k12
+K13,P2,낮음,스킨 설치·복구·설정,스킨 오프셋을 편집하다 기기를 돌리면 입력이 사라진다,23536bbd,tests/gameplay_skin_settings_tests.cpp,skin.md#k13
+K14,P2,낮음,스킨 설치·복구·설정,설정 저장에 실패하면 실제 값만 복구되고 설정 화면은 시도했던 값을 유지한다,23536bbd,tests/gameplay_skin_settings_tests.cpp,skin.md#k14
+K15,P3,낮음,스킨 설치·복구·설정,패키지를 교체·삭제한 뒤에도 다음 앱 시작까지 기존 파일이 남는다,40e47140,tests/skin_archive_importer_tests.cpp tests/skin_package_store_tests.cpp,skin.md#k15
+K16,P2,낮음,스킨 설치·복구·설정,다른 설정 탭을 열어도 매 프레임 스킨 목록 전체를 문자열로 만든다,6618581a,tests/gameplay_skin_settings_presentation_tests.cpp tests/gameplay_skin_settings_tests.cpp,skin.md#k16
+K17,P3,낮음,스킨 설치·복구·설정,카테고리마다 설정 하나를 찾기 위해 전체 선언을 반복해서 읽는다,6618581a,tests/gameplay_skin_settings_presentation_tests.cpp tests/gameplay_skin_settings_tests.cpp,skin.md#k17
+K18,P1,낮음,스킨 설치·복구·설정,패키지 삭제 중 블루투스 출력 전환을 감지하면 설정 화면이 멈출 수 있다,6766f3b5,tests/gameplay_skin_settings_tests.cpp tests/skin_package_operation_service_tests.cpp,skin.md#k18
+K19,P3,낮음,스킨 설치·복구·설정,취소한 스킨 작업의 전체 프로필 사본을 계속 보관한다,2429bec3,tests/profile_settings_persistence_tests.cpp,skin.md#k19
 K20,P2,낮음,스킨 설치·복구·설정,JSON 선곡 스킨은 검사에 통과하고도 선택과 관리 목록 양쪽에서 사라진다,,,skin.md#k20
-K21,P3,낮음,스킨 설치·복구·설정,설정 한 건을 반영하는 데 전체 스킨 목록을 복제하고 같은 JSON을 두 번 만든다,,,skin.md#k21
-K22,P2,낮음,스킨 설치·복구·설정,선택한 사운드 폴더 경로를 수정하지 않고 입력을 끝내도 다시 열 때 쓸 정보가 지워진다,,,skin.md#k22
-K23,P2,이관,스킨 설치·복구·설정,설치를 확정하기 전에 앱이 종료되면 임시 폴더가 새 스킨으로 등록된다,,,skin.md#k23
+K21,P3,낮음,스킨 설치·복구·설정,설정 한 건을 반영하는 데 전체 스킨 목록을 복제하고 같은 JSON을 두 번 만든다,c0921cc5,tests/skin_package_store_tests.cpp,skin.md#k21
+K22,P2,낮음,스킨 설치·복구·설정,선택한 사운드 폴더 경로를 수정하지 않고 입력을 끝내도 다시 열 때 쓸 정보가 지워진다,0cea1ac2,tests/settings_sound_set_lifecycle_fixture.cpp tests/settings_sound_set_lifecycle_tests.py,skin.md#k22
+K23,P2,이관,스킨 설치·복구·설정,설치를 확정하기 전에 앱이 종료되면 임시 폴더가 새 스킨으로 등록된다,40e47140,tests/skin_archive_importer_tests.cpp tests/skin_package_store_tests.cpp,skin.md#k23
 K24,P3,낮음,스킨 설치·복구·설정,압축 파일 검사가 첫 파일부터 100%이고 폴더 복사는 시작하기 전에 마지막 진행률이 나온다,f85a06ee,tests/skin_archive_importer_tests.cpp,skin.md#k24
-K25,P3,낮음,스킨 설치·복구·설정,설치할 폴더명과 임시 폴더명이 우연히 같으면 자기 자신을 기존 패키지로 오인한다,,,skin.md#k25
+K25,P3,낮음,스킨 설치·복구·설정,설치할 폴더명과 임시 폴더명이 우연히 같으면 자기 자신을 기존 패키지로 오인한다,40e47140,tests/skin_archive_importer_tests.cpp tests/skin_package_store_tests.cpp,skin.md#k25
 K26,P3,낮음,스킨 설치·복구·설정,압축 파일 복사를 끝낸 뒤 같은 바이트를 처음부터 다시 읽어 비교 기준을 만든다,f85a06ee,tests/skin_archive_importer_tests.cpp,skin.md#k26
 K27,P3,낮음,스킨 설치·복구·설정,폴더 가져오기는 설치를 준비하는 동안 원본과 사본을 각각 두 번씩 읽는다,f85a06ee,tests/skin_archive_importer_tests.cpp,skin.md#k27
-K28,P3,낮음,스킨 설치·복구·설정,진행률을 보내지 않는 작업도 매번 진행률 저장소를 할당한다,,,skin.md#k28
+K28,P3,낮음,스킨 설치·복구·설정,진행률을 보내지 않는 작업도 매번 진행률 저장소를 할당한다,6766f3b5,tests/gameplay_skin_settings_tests.cpp tests/skin_package_operation_service_tests.cpp,skin.md#k28
 L01,P2,낮음,선곡 대기열·용량 표시,스킨 선택기의 폴더 상태 큐가 매 항목마다 남은 객체를 모두 옮긴다,,,library.md#l01
 L02,P2,낮음,선곡 대기열·용량 표시,크기 측정 중 검토를 열면 나머지 곡의 크기가 계속 미확인으로 남는다,6a94c72d,tests/settings_event_lifetime_extract.py tests/settings_event_lifetime_fixture.cpp tests/storage_inventory_task_tests.cpp,library.md#l02
 L03,P3,낮음,선곡 대기열·용량 표시,검토 예외가 이미 측정한 크기를 오류로 덮어쓴다,6a94c72d,tests/settings_event_lifetime_extract.py tests/settings_event_lifetime_fixture.cpp tests/storage_inventory_task_tests.cpp,library.md#l03
 L04,P2,낮음,선곡 대기열·용량 표시,접힌 보관 파일 한 줄의 체크 표시도 전체 곡 목록을 복제한다,4dcafc9d,tests/grouped_chart_list_tests.cpp,library.md#l04
-L05,P3,낮음,선곡 대기열·용량 표시,보관 파일 안의 곡 수에 비례해 같은 파일 여부를 UI 스레드에서 반복 확인한다,,,library.md#l05
+L05,P3,낮음,선곡 대기열·용량 표시,보관 파일 안의 곡 수에 비례해 같은 파일 여부를 UI 스레드에서 반복 확인한다,6d7600cb,tests/storage_measurement_tests.cpp,library.md#l05
 M01,P2,낮음,목록과 버튼의 포인터 입력,목록이 우클릭과 휠 버튼 해제로 행을 실행한다,,,media.md#m01
 M02,P2,낮음,목록과 버튼의 포인터 입력,누른 동안 데이터가 교체되면 다른 항목이 실행된다,,,media.md#m02
 M03,P2,낮음,목록과 버튼의 포인터 입력,두 번째 손가락이 첫 손가락의 스크롤을 가로채고 행을 연다,,,media.md#m03
@@ -293,39 +293,39 @@ M04,P2,낮음,목록과 버튼의 포인터 입력,행 안의 버튼에서 드�
 M05,P2,낮음,목록과 버튼의 포인터 입력,목록을 벗어난 영역에서 화면에 없는 다음 행의 버튼이 작동한다,,,media.md#m05
 M06,P2,낮음,목록과 버튼의 포인터 입력,버튼을 누른 동안 탭이 숨겨지면 다시 돌아와도 새 터치가 먹지 않는다,,,media.md#m06
 N01,P2,낮음,네이티브 플랫폼·문서 연동,Android에서 네이티브 라이브러리 로드 실패 후에도 JNI를 호출한다,fc37149f,tests/android_folder_picker_lifecycle_tests.py tests/java/AndroidFolderPickerActivityFixture.java tests/java/AndroidWindowPresentationFixture.java,native.md#n01
-N02,P3,낮음,네이티브 플랫폼·문서 연동,Android에서 알림을 꺼도 앱 복귀마다 슬롯 56개를 모두 취소한다,,,native.md#n02
-N03,P3,낮음,네이티브 플랫폼·문서 연동,Android에서 게임 중 매초 같은 알림 채널을 다시 등록한다,,,native.md#n03
+N02,P3,낮음,네이티브 플랫폼·문서 연동,Android에서 알림을 꺼도 앱 복귀마다 슬롯 56개를 모두 취소한다,3ad462fc,tests/android_folder_picker_lifecycle_tests.py tests/java/AndroidKomboNotificationFixture.java,native.md#n02
+N03,P3,낮음,네이티브 플랫폼·문서 연동,Android에서 게임 중 매초 같은 알림 채널을 다시 등록한다,3ad462fc,tests/android_folder_picker_lifecycle_tests.py tests/java/AndroidKomboNotificationFixture.java,native.md#n03
 N04,P1,낮음,네이티브 플랫폼·문서 연동,Android 폴더 이동 중 마지막 목록에 없던 원본도 사라질 수 있다,f3e7e198,tests/java/ChartFolderImportTests.java tests/java/DocumentsMutabilityTests.java,native.md#n04
-N05,P2,낮음,네이티브 플랫폼·문서 연동,Windows에서 처음 선택한 비ASCII 폴더 경로만 깨질 수 있다,,,native.md#n05
-N06,P2,낮음,네이티브 플랫폼·문서 연동,Windows에서 문서의 유니코드 링크를 잘못된 주소로 전달한다,,,native.md#n06
-N07,P2,낮음,네이티브 플랫폼·문서 연동,데스크톱 첫 폴더 선택을 취소하면 터미널 입력 대기로 앱 종료까지 막힌다,,,native.md#n07
-N08,P3,낮음,네이티브 플랫폼·문서 연동,폴더를 한 번 추가해도 등록 트랜잭션과 스캔 체크포인트 삭제가 두 번 실행된다,,,native.md#n08
+N05,P2,낮음,네이티브 플랫폼·문서 연동,Windows에서 처음 선택한 비ASCII 폴더 경로만 깨질 수 있다,1ec06626,tests/chart_library_operations_tests.cpp,native.md#n05
+N06,P2,낮음,네이티브 플랫폼·문서 연동,Windows에서 문서의 유니코드 링크를 잘못된 주소로 전달한다,dd91fbd3,tests/cross_platform_release_contract_tests.py,native.md#n06
+N07,P2,낮음,네이티브 플랫폼·문서 연동,데스크톱 첫 폴더 선택을 취소하면 터미널 입력 대기로 앱 종료까지 막힌다,1ec06626,tests/chart_library_operations_tests.cpp,native.md#n07
+N08,P3,낮음,네이티브 플랫폼·문서 연동,폴더를 한 번 추가해도 등록 트랜잭션과 스캔 체크포인트 삭제가 두 번 실행된다,e04a57e8,tests/chart_library_operations_tests.cpp,native.md#n08
 N09,P2,낮음,네이티브 플랫폼·문서 연동,Android 저장 공간 정리에서 폴더 수에 비례해 경로 비교 대상도 늘어난다,1cd1adc9,tests/java/DocumentsMutationGuardTests.java,native.md#n09
 N10,P2,낮음,네이티브 플랫폼·문서 연동,Android Files에서 같은 폴더의 각 파일마다 모든 상위 경로를 반복 확인한다,62549f48,tests/java/DocumentsProviderTests.java,native.md#n10
-N11,P2,낮음,네이티브 플랫폼·문서 연동,Android에서 직접 경로로 등록하는 폴더에도 영구 접근 권한이 남는다,,,native.md#n11
-N12,P2,낮음,네이티브 플랫폼·문서 연동,Android SAF의 로딩 중 목록을 확정해 나중에 도착한 파일을 찾지 못한다,,,native.md#n12
-N13,P2,낮음,네이티브 플랫폼·문서 연동,Android SAF의 디렉터리 캐시 상한을 넘은 항목도 별도 맵에 모두 남는다,,,native.md#n13
-N14,P2,낮음,네이티브 플랫폼·문서 연동,Android SAF 대형 폴더에서 영문 대소문자만 다른 리소스마다 목록 전체를 다시 읽는다,,,native.md#n14
+N11,P2,낮음,네이티브 플랫폼·문서 연동,Android에서 직접 경로로 등록하는 폴더에도 영구 접근 권한이 남는다,57b056ed,tests/android_folder_picker_lifecycle_tests.py tests/java/AndroidFolderPickerActivityFixture.java,native.md#n11
+N12,P2,낮음,네이티브 플랫폼·문서 연동,Android SAF의 로딩 중 목록을 확정해 나중에 도착한 파일을 찾지 못한다,bd33ef5c,tests/android_documents_activity_tests.py tests/android_folder_picker_lifecycle_tests.py tests/android_resource_path_tests.py tests/java/AndroidFolderPickerActivityFixture.java tests/java/AndroidReadmeListingFixture.java tests/java/AndroidResourcePathFixture.java,native.md#n12
+N13,P2,낮음,네이티브 플랫폼·문서 연동,Android SAF의 디렉터리 캐시 상한을 넘은 항목도 별도 맵에 모두 남는다,bd33ef5c,tests/android_documents_activity_tests.py tests/android_folder_picker_lifecycle_tests.py tests/android_resource_path_tests.py tests/java/AndroidFolderPickerActivityFixture.java tests/java/AndroidReadmeListingFixture.java tests/java/AndroidResourcePathFixture.java,native.md#n13
+N14,P2,낮음,네이티브 플랫폼·문서 연동,Android SAF 대형 폴더에서 영문 대소문자만 다른 리소스마다 목록 전체를 다시 읽는다,bd33ef5c,tests/android_documents_activity_tests.py tests/android_folder_picker_lifecycle_tests.py tests/android_resource_path_tests.py tests/java/AndroidFolderPickerActivityFixture.java tests/java/AndroidReadmeListingFixture.java tests/java/AndroidResourcePathFixture.java,native.md#n14
 N15,P2,이관,네이티브 플랫폼·문서 연동,실행 중 Android 외부 저장소가 사라지면 앱과 Files의 Documents 경로가 달라진다,7264fbe1,tests/android_documents_activity_tests.py tests/android_native_storage_paths_tests.py tests/android_temporary_storage_tests.py tests/java/AndroidDocumentsActivityFixture.java tests/java/AndroidTemporaryStorageFixture.java,native.md#n15
-N16,P3,낮음,네이티브 플랫폼·문서 연동,데스크톱에서 BRD 리플레이 공유를 선택하면 프로필 저장 창이 열린다,,,native.md#n16
+N16,P3,낮음,네이티브 플랫폼·문서 연동,데스크톱에서 BRD 리플레이 공유를 선택하면 프로필 저장 창이 열린다,3f9dbfd9,tests/platform_document_handoff_tests.cpp,native.md#n16
 N17,P2,설정,네이티브 플랫폼·문서 연동,Android에서 서로 다른 스킨 압축 파일이 모두 같은 패키지 이름으로 충돌한다,8115d8a8,tests/android_documents_activity_tests.py tests/android_native_storage_paths_tests.py tests/java/AndroidDocumentHandoffFixture.java,native.md#n17
 N18,P3,낮음,네이티브 플랫폼·문서 연동,iOS와 데스크톱 스킨 폴더 가져오기는 초기 복사 진행량을 전달하지 않는다,4c81e3ef,tests/ios_build_setup_tests.py tests/platform_document_handoff_tests.cpp,native.md#n18
-N19,P2,낮음,네이티브 플랫폼·문서 연동,모바일에서 폴더 선택 서비스의 중지 요청이 열린 선택기를 깨우지 못한다,,,native.md#n19
-N20,P2,낮음,네이티브 플랫폼·문서 연동,Android 공유·열기 요청이 문서 공급자 응답을 UI 스레드에서 기다린다,,,native.md#n20
-N21,P2,이관,네이티브 플랫폼·문서 연동,Android에서 이번 실행에만 허용된 폴더를 재시작 후에도 열 수 있는 것처럼 저장한다,,,native.md#n21
-N22,P2,낮음,네이티브 플랫폼·문서 연동,iOS Files 메뉴 표시 실패 로그에서 이미 수명이 끝난 경로를 참조할 수 있다,,,native.md#n22
+N19,P2,낮음,네이티브 플랫폼·문서 연동,모바일에서 폴더 선택 서비스의 중지 요청이 열린 선택기를 깨우지 못한다,e3d11304,tests/android_folder_picker_lifecycle_tests.py tests/android_release_workflow_tests.py tests/ios_build_setup_tests.py tests/java/AndroidArchiveMetadataFixture.java tests/java/AndroidFolderPickerActivityFixture.java tests/library_picker_lifecycle_fixture.cpp,native.md#n19
+N20,P2,낮음,네이티브 플랫폼·문서 연동,Android 공유·열기 요청이 문서 공급자 응답을 UI 스레드에서 기다린다,e3d11304,tests/android_folder_picker_lifecycle_tests.py tests/android_release_workflow_tests.py tests/ios_build_setup_tests.py tests/java/AndroidArchiveMetadataFixture.java tests/java/AndroidFolderPickerActivityFixture.java tests/library_picker_lifecycle_fixture.cpp,native.md#n20
+N21,P2,이관,네이티브 플랫폼·문서 연동,Android에서 이번 실행에만 허용된 폴더를 재시작 후에도 열 수 있는 것처럼 저장한다,57b056ed,tests/android_folder_picker_lifecycle_tests.py tests/java/AndroidFolderPickerActivityFixture.java,native.md#n21
+N22,P2,낮음,네이티브 플랫폼·문서 연동,iOS Files 메뉴 표시 실패 로그에서 이미 수명이 끝난 경로를 참조할 수 있다,d298b9e1,tests/ios_build_setup_tests.py,native.md#n22
 N23,P1,낮음,네이티브 플랫폼·문서 연동,Android 내보내기가 빈 파일 확인 뒤 다른 앱이 쓴 내용을 지운다,9ce9e2a1,android/app/src/test/java/com/snurhythm/asobmashow/DocumentHandoffExportPolicyTest.java tests/android_documents_activity_tests.py tests/android_native_storage_paths_tests.py tests/ios_build_setup_tests.py tests/java/AndroidDocumentHandoffFixture.java,native.md#n23
 N24,P2,낮음,네이티브 플랫폼·문서 연동,Android 문서 공급자의 닫기 오류에도 내보내기 성공을 확정한다,9ce9e2a1,android/app/src/test/java/com/snurhythm/asobmashow/DocumentHandoffExportPolicyTest.java tests/android_documents_activity_tests.py tests/android_native_storage_paths_tests.py tests/ios_build_setup_tests.py tests/java/AndroidDocumentHandoffFixture.java,native.md#n24
 N25,P3,낮음,네이티브 플랫폼·문서 연동,Android 내보내기 대상 열기 실패를 사용자가 취소한 것으로 처리한다,9ce9e2a1,android/app/src/test/java/com/snurhythm/asobmashow/DocumentHandoffExportPolicyTest.java tests/android_documents_activity_tests.py tests/android_native_storage_paths_tests.py tests/ios_build_setup_tests.py tests/java/AndroidDocumentHandoffFixture.java,native.md#n25
 N26,P2,낮음,네이티브 플랫폼·문서 연동,모바일 문서 가져오기가 알려진 크기보다 짧은 복사본도 성공으로 넘긴다,9ce9e2a1,android/app/src/test/java/com/snurhythm/asobmashow/DocumentHandoffExportPolicyTest.java tests/android_documents_activity_tests.py tests/android_native_storage_paths_tests.py tests/ios_build_setup_tests.py tests/java/AndroidDocumentHandoffFixture.java,native.md#n26
 N27,P2,낮음,네이티브 플랫폼·문서 연동,Android 번역 완료·취소 후에도 Activity가 원문과 문장 목록을 보관한다,,,native.md#n27
-N28,P3,낮음,네이티브 플랫폼·문서 연동,창 크기가 그대로여도 이벤트 루프마다 크기와 디스플레이를 다시 조회한다,,,native.md#n28
+N28,P3,낮음,네이티브 플랫폼·문서 연동,창 크기가 그대로여도 이벤트 루프마다 크기와 디스플레이를 다시 조회한다,1499d6d3,tests/sdl_application_runtime_tests.cpp,native.md#n28
 N29,P2,낮음,네이티브 플랫폼·문서 연동,표준 번역이 원문을 두 번 넣고 링크 조각마다 JSON 객체를 만든다,,,native.md#n29
 N30,P2,낮음,네이티브 플랫폼·문서 연동,URL 뒤의 닫는 괄호를 하나 뺄 때마다 앞부분 전체를 다시 센다,,,native.md#n30
 N31,P3,낮음,네이티브 플랫폼·문서 연동,도메인이 없는 www.와 다른 프로토콜 안의 문자열도 웹 링크가 된다,,,native.md#n31
 N32,P2,설정,네이티브 플랫폼·문서 연동,Android SAF 폴더를 제거해도 채보 색인과 읽기 권한이 남는다,,,native.md#n32
 N33,P2,낮음,네이티브 플랫폼·문서 연동,Android에서 파일 선택이 끝나도 가져오기·내보내기 전체가 끝날 때까지 렌더링을 멈춘다,8115d8a8,tests/android_documents_activity_tests.py tests/android_native_storage_paths_tests.py tests/java/AndroidDocumentHandoffFixture.java,native.md#n33
-N34,P3,낮음,네이티브 플랫폼·문서 연동,macOS에서 Finder·기본 앱·브라우저를 열 때 만든 문자열의 소유권이 남는다,,,native.md#n34
+N34,P3,낮음,네이티브 플랫폼·문서 연동,macOS에서 Finder·기본 앱·브라우저를 열 때 만든 문자열의 소유권이 남는다,c95a5e68,,native.md#n34
 O01,P2,낮음,출력 장치·오디오 캐시,출력 전환과 복원이 모두 실패하면 같은 장치를 다시 골라도 소리 없이 성공을 보고한다,,,audio-devices.md#o01
 O02,P2,낮음,출력 장치·오디오 캐시,데스크톱에서 실행 중 연결한 출력 장치와 변경한 기본 장치를 다시 찾지 않는다,,,audio-devices.md#o02
 O03,P2,이관,출력 장치·오디오 캐시,이름이 같은 출력 장치의 순서가 바뀌면 저장한 장치 ID가 다른 출력을 가리킨다,,,audio-devices.md#o03
@@ -333,7 +333,7 @@ O04,P2,낮음,출력 장치·오디오 캐시,저장한 장치를 찾지 못해 
 O05,P2,낮음,출력 장치·오디오 캐시,스킨 음량만 바꿔도 시작할 때 열지 못한 장치로 전환을 다시 시도한다,,,audio-devices.md#o05
 O06,P3,낮음,출력 장치·오디오 캐시,장치 설정을 고친 뒤에도 설정 화면을 다시 열면 시작 당시의 오류를 표시한다,,,audio-devices.md#o06
 O07,P2,설정,출력 장치·오디오 캐시,데스크톱 출력 설정을 가져오면 iOS에서 지원하는 버퍼 크기도 적용할 수 없다,,,audio-devices.md#o07
-O08,P3,낮음,출력 장치·오디오 캐시,스킨 선곡을 스크롤할 때 이미 로드한 효과음도 매번 파일을 다시 찾는다,,,audio-devices.md#o08
+O08,P3,낮음,출력 장치·오디오 캐시,스킨 선곡을 스크롤할 때 이미 로드한 효과음도 매번 파일을 다시 찾는다,60ee94d5,tests/music_select_scene_sound_settings_fixture.cpp tests/music_select_system_sound_tests.cpp,audio-devices.md#o08
 O09,P3,낮음,출력 장치·오디오 캐시,Club Beat를 켜고 재시도할 때마다 이미 보관한 킥과 박수를 다시 합성한다,,,audio-devices.md#o09
 O10,P2,낮음,출력 장치·오디오 캐시,실제 출력을 열지 못해도 데스크톱과 iOS에서 무음 백엔드가 성공으로 처리될 수 있다,,,audio-devices.md#o10
 O11,P2,낮음,출력 장치·오디오 캐시,Android 문서 제공자가 파이프로 준 정상 키음을 캐시가 거부한다,,,audio-devices.md#o11
@@ -371,43 +371,43 @@ P25,P3,낮음,채보 형식·시간·뷰어,MIRROR 한 번에 타임라인 목�
 P26,P3,낮음,채보 형식·시간·뷰어,3초부터 선택한 구간에 정확히 3초인 쉼표가 빠진다,,,formats.md#p26
 P27,P3,낮음,채보 형식·시간·뷰어,bmson을 열 때도 파일 전체에서 BMS의 RANDOM 지시문을 찾는다,,,formats.md#p27
 Q01,P2,이관,리플레이 재생,옮긴 코스 채보가 첫 재생에는 열리지만 처음부터 다시 볼 때는 열리지 않는다,aa7d5cad,tests/course_replay_consumer_tests.cpp,playback.md#q01
-Q02,P2,재생,리플레이 재생,LR2 동시 입력 도중 HAZARD가 꺼지면 재생 결과에서 뒤 레인의 점수가 사라진다,,,playback.md#q02
-Q03,P2,재생,리플레이 재생,Watch에서 지뢰 피해가 다른 게이지에 빠지고 직전 판정의 수치가 덮인다,,,playback.md#q03
-Q04,P2,재생,리플레이 재생,PMS에서 다시 칠 수 있는 BAD를 Watch가 노트 소진으로 처리하고 LN 시작점의 BAD는 세지 않는다,,,playback.md#q04
-Q05,P2,재생,리플레이 재생,PMS CN 끝점을 BAD로 처리한 뒤 Watch의 통과 노트 수가 하나 적다,,,playback.md#q05
-Q06,P3,낮음,리플레이 재생,롱노트나 스크래치의 판정이 끝나면 누르고 있는 레인까지 꺼진다,,,playback.md#q06
-Q07,P3,낮음,리플레이 재생,첫 판정이 일반 롱노트이면 Watch의 게이지 그래프 앞에 초기값이 한 번 더 들어간다,,,playback.md#q07
+Q02,P2,재생,리플레이 재생,LR2 동시 입력 도중 HAZARD가 꺼지면 재생 결과에서 뒤 레인의 점수가 사라진다,786b342a,tests/gameplay_terminal_scene_fixture.cpp tests/replay_playfield_presentation_tests.cpp,playback.md#q02
+Q03,P2,재생,리플레이 재생,Watch에서 지뢰 피해가 다른 게이지에 빠지고 직전 판정의 수치가 덮인다,786b342a,tests/gameplay_terminal_scene_fixture.cpp tests/replay_playfield_presentation_tests.cpp,playback.md#q03
+Q04,P2,재생,리플레이 재생,PMS에서 다시 칠 수 있는 BAD를 Watch가 노트 소진으로 처리하고 LN 시작점의 BAD는 세지 않는다,786b342a,tests/gameplay_terminal_scene_fixture.cpp tests/replay_playfield_presentation_tests.cpp,playback.md#q04
+Q05,P2,재생,리플레이 재생,PMS CN 끝점을 BAD로 처리한 뒤 Watch의 통과 노트 수가 하나 적다,786b342a,tests/gameplay_terminal_scene_fixture.cpp tests/replay_playfield_presentation_tests.cpp,playback.md#q05
+Q06,P3,낮음,리플레이 재생,롱노트나 스크래치의 판정이 끝나면 누르고 있는 레인까지 꺼진다,786b342a f6365ac8,tests/gameplay_terminal_scene_fixture.cpp tests/replay_playfield_presentation_tests.cpp,playback.md#q06
+Q07,P3,낮음,리플레이 재생,첫 판정이 일반 롱노트이면 Watch의 게이지 그래프 앞에 초기값이 한 번 더 들어간다,786b342a,tests/gameplay_terminal_scene_fixture.cpp tests/replay_playfield_presentation_tests.cpp,playback.md#q07
 Q08,P3,낮음,리플레이 재생,음량 변화가 없는 단타에서도 재판정기가 입력 수의 두 배 이상인 빈 오디오 이벤트를 보관한다,37e193a9,tests/replay_playback_driver_tests.cpp,playback.md#q08
 Q09,P3,낮음,리플레이 재생,코스 Retry Same이 이전 연주의 입력과 터치 기록을 계속 보관하고 곡 시작마다 복사한다,43ad51b3,tests/course_replay_consumer_tests.cpp,playback.md#q09
-Q10,P3,낮음,리플레이 재생,터치 표시를 꺼도 같은 리플레이의 좌표를 두 곳에서 복사·정렬하고 매 프레임 갱신한다,,,playback.md#q10
-Q11,P3,낮음,리플레이 재생,같은 리플레이를 결과 화면에서 다시 보면 키음·터치·고스트 설정이 달라진다,,,playback.md#q11
+Q10,P3,낮음,리플레이 재생,터치 표시를 꺼도 같은 리플레이의 좌표를 두 곳에서 복사·정렬하고 매 프레임 갱신한다,3c0e2665,tests/playfield_visual_state_tests.cpp tests/replay_playfield_presentation_tests.cpp,playback.md#q10
+Q11,P3,낮음,리플레이 재생,같은 리플레이를 결과 화면에서 다시 보면 키음·터치·고스트 설정이 달라진다,1dd9d1e2,tests/gameplay_playback_startup_tests.cpp,playback.md#q11
 Q12,P2,재생,리플레이 재생,Beatoraja 기본 게이지로 7키 다음에 5키나 9키를 연주하면 코스 전체를 다시 볼 수 없다,261b723a f3bdf8bc 8d67521d,tests/course_continuation_tests.cpp tests/course_replay_consumer_tests.cpp tests/course_replay_context_tests.cpp,playback.md#q12
 Q13,P2,재생,리플레이 재생,기본 게이지 코스는 같은 7키로 완주해도 저장 단계에서 리플레이 첨부가 빠진다,261b723a f3bdf8bc 8d67521d,tests/course_continuation_tests.cpp tests/course_replay_consumer_tests.cpp tests/course_replay_context_tests.cpp,playback.md#q13
-R01,P2,낮음,점수·프로필·목표·Kombo,폴더 한 곳의 한 곡을 저장할 때 프로필 전체를 두 번 읽는다,,,records.md#r01
+R01,P2,낮음,점수·프로필·목표·Kombo,폴더 한 곳의 한 곡을 저장할 때 프로필 전체를 두 번 읽는다,f4ea0a21,tests/folder_goal_tests.cpp,records.md#r01
 R02,P1,기록,점수·프로필·목표·Kombo,같은 경로에서 채보를 교체하면 다른 곡의 최고 기록이 따라온다,8eba7dbb,tests/ir_score_import_projection_tests.cpp,records.md#r02
-R03,P2,기록,점수·프로필·목표·Kombo,같은 CN 채보의 램프가 선곡·폴더 목표와 차트 목표에서 다르다,,,records.md#r03
-R04,P2,낮음,점수·프로필·목표·Kombo,목표 표시를 새로 읽을 때 목표당 최고 기록 쿼리 두 개가 실행된다,,,records.md#r04
-R05,P2,낮음,점수·프로필·목표·Kombo,IR의 더 높은 점수가 리플레이의 이전 로컬 최고점을 가린다,,,records.md#r05
-R06,P2,낮음,점수·프로필·목표·Kombo,최근 램프 갱신 목록에서 감속 플레이가 누락된다,,,records.md#r06
+R03,P2,기록,점수·프로필·목표·Kombo,같은 CN 채보의 램프가 선곡·폴더 목표와 차트 목표에서 다르다,2904cf96,tests/chart_details_view_tests.cpp tests/ir_score_import_projection_tests.cpp tests/main_menu_chart_reload_fixture.cpp,records.md#r03
+R04,P2,낮음,점수·프로필·목표·Kombo,목표 표시를 새로 읽을 때 목표당 최고 기록 쿼리 두 개가 실행된다,8a5bc012,tests/ir_score_import_projection_tests.cpp,records.md#r04
+R05,P2,낮음,점수·프로필·목표·Kombo,IR의 더 높은 점수가 리플레이의 이전 로컬 최고점을 가린다,ab63053c,tests/ir_score_import_projection_tests.cpp,records.md#r05
+R06,P2,낮음,점수·프로필·목표·Kombo,최근 램프 갱신 목록에서 감속 플레이가 누락된다,3c3642c9 e69b02c9,tests/ir_score_import_projection_tests.cpp tests/score_provenance_db_tests.cpp,records.md#r06
 R07,P3,낮음,점수·프로필·목표·Kombo,분수 초가 있는 과거 기록에서 60분 미만인 두 플레이가 서로 다른 세션이 된다,1b77353e,tests/PlayRecapTests.cpp,records.md#r07
 R08,P2,낮음,점수·프로필·목표·Kombo,Kombo 미접속 기간을 채우면서 지난 날짜 전체를 매일 다시 집계한다,a3676872,tests/kombo_model_tests.cpp,records.md#r08
 R09,P2,이관,점수·프로필·목표·Kombo,루틴이 있으면 한 곡을 저장할 때마다 Kombo 전 기간 JSON을 왕복한다,c1c01e66,tests/kombo_store_tests.cpp,records.md#r09
 R10,P3,이관,점수·프로필·목표·Kombo,Kombo 저장 형식 번호의 소수와 범위를 벗어난 정수가 현행 버전으로 읽힌다,ff785379,tests/kombo_store_tests.cpp,records.md#r10
-R11,P2,낮음,점수·프로필·목표·Kombo,요약의 같은 램프 안에서 최종 표시 제목 순서가 뒤집힌다,,,records.md#r11
-R12,P2,낮음,점수·프로필·목표·Kombo,요약에 표시할 난이도를 차트 수만큼 개별 조회한다,,,records.md#r12
+R11,P2,낮음,점수·프로필·목표·Kombo,요약의 같은 램프 안에서 최종 표시 제목 순서가 뒤집힌다,c13580b2,tests/PlayRecapTests.cpp,records.md#r11
+R12,P2,낮음,점수·프로필·목표·Kombo,요약에 표시할 난이도를 차트 수만큼 개별 조회한다,faf49413,tests/chart_repository_tests.cpp,records.md#r12
 R13,P1,이관,점수·프로필·목표·Kombo,일시적인 점수 DB 잠금이 활성 플레이어를 영구 변경한다,99002f0f,tests/player_profile_manager_tests.cpp,records.md#r13
 R14,P1,이관,점수·프로필·목표·Kombo,읽을 수 있는 설정 백업이 있어도 기존 플레이어가 목록에서 사라진다,99002f0f,tests/player_profile_manager_tests.cpp,records.md#r14
 R15,P2,이관,점수·프로필·목표·Kombo,활성 프로필 파일 복구가 유일한 정상 백업을 손상본으로 교체한다,99002f0f,tests/player_profile_manager_tests.cpp,records.md#r15
-R16,P2,기록,점수·프로필·목표·Kombo,Kombo가 Light Assist Easy 기록을 NO PLAY로 보고 다른 과제에 보상을 준다,,,records.md#r16
-R17,P2,낮음,점수·프로필·목표·Kombo,Kombo를 설정하지 않아도 매 저장마다 전곡 이력에서 직전 기록을 계산한다,,,records.md#r17
+R16,P2,기록,점수·프로필·목표·Kombo,Kombo가 Light Assist Easy 기록을 NO PLAY로 보고 다른 과제에 보상을 준다,f445e8e8,tests/ir_score_import_projection_tests.cpp,records.md#r16
+R17,P2,낮음,점수·프로필·목표·Kombo,Kombo를 설정하지 않아도 매 저장마다 전곡 이력에서 직전 기록을 계산한다,f445e8e8,tests/ir_score_import_projection_tests.cpp,records.md#r17
 R18,P2,낮음,점수·프로필·목표·Kombo,한 곡의 최고점과 램프를 요청해도 곡 수에 비례해 점수 테이블을 훑는다,8eba7dbb,tests/ir_score_import_projection_tests.cpp,records.md#r18
 R19,P2,낮음,점수·프로필·목표·Kombo,플레이 진입 시 단일 채보 이력의 해시 조회가 선형으로 증가한다,8eba7dbb,tests/ir_score_import_projection_tests.cpp,records.md#r19
-R20,P2,낮음,점수·프로필·목표·Kombo,플레이어 누계 조회가 매번 일반·코스 이력을 전부 합산한다,,,records.md#r20
+R20,P2,낮음,점수·프로필·목표·Kombo,플레이어 누계 조회가 매번 일반·코스 이력을 전부 합산한다,3c3642c9,tests/ir_score_import_projection_tests.cpp tests/score_provenance_db_tests.cpp,records.md#r20
 R21,P2,낮음,점수·프로필·목표·Kombo,하루 요약을 위해 해당 기간에 플레이하지 않은 채보까지 처리한다,1b77353e,tests/PlayRecapTests.cpp,records.md#r21
-R22,P2,낮음,점수·프로필·목표·Kombo,최근 갱신 목록이 전 기간의 창 함수를 서로 다른 캐시에서 재계산한다,,,records.md#r22
-R23,P3,낮음,점수·프로필·목표·Kombo,같은 연결에서 점수 한 건을 읽을 때마다 스키마 검사가 반복된다,,,records.md#r23
-R24,P2,이관,점수·프로필·목표·Kombo,이전 버전 설정이나 키 매핑을 가진 비활성 프로필은 내보낼 수 없다,,,records.md#r24
-R25,P1,낮음,점수·프로필·목표·Kombo,프로필 전환과 복원이 연속 실패하면 표시 사용자와 점수·리플레이 저장 대상이 달라진다,,,records.md#r25
+R22,P2,낮음,점수·프로필·목표·Kombo,최근 갱신 목록이 전 기간의 창 함수를 서로 다른 캐시에서 재계산한다,3c3642c9,tests/ir_score_import_projection_tests.cpp tests/score_provenance_db_tests.cpp,records.md#r22
+R23,P3,낮음,점수·프로필·목표·Kombo,같은 연결에서 점수 한 건을 읽을 때마다 스키마 검사가 반복된다,498d6f42,tests/ir_score_import_projection_tests.cpp,records.md#r23
+R24,P2,이관,점수·프로필·목표·Kombo,이전 버전 설정이나 키 매핑을 가진 비활성 프로필은 내보낼 수 없다,d7919f06,tests/profile_archive_tests.cpp,records.md#r24
+R25,P1,낮음,점수·프로필·목표·Kombo,프로필 전환과 복원이 연속 실패하면 표시 사용자와 점수·리플레이 저장 대상이 달라진다,7cafd55c,tests/profile_switch_tests.cpp,records.md#r25
 R26,P2,기록,점수·프로필·목표·Kombo,날짜가 뒤로 바뀌면 Kombo가 다음 날의 진행 상황을 표시하고 오늘 과제의 변경을 거부한다,a3676872,tests/kombo_model_tests.cpp,records.md#r26
 R27,P2,낮음,점수·프로필·목표·Kombo,한 곡의 추천 목표만 열어도 프로필 전체의 점수 등급을 두 번 계산한다,066c5e9c,tests/chart_goal_tests.cpp,records.md#r27
 R28,P2,낮음,점수·프로필·목표·Kombo,진행 중인 목표를 열어도 추천 집계를 실행하고 추천 탭으로 돌아오면 같은 페이지를 두 번 읽는다,b830c3b1,tests/chart_goals_scene_fixture.cpp,records.md#r28
@@ -442,13 +442,13 @@ T08,P2,낮음,빌드·배포·테스트 도구,Android 재전송 시 지정한 �
 T09,P3,낮음,빌드·배포·테스트 도구,내용이 0바이트인 필수 네이티브 라이브러리도 Android 배포 전 검사를 통과한다,1dcf0c6e,tests/android_native_libraries_tests.py tests/android_play_workflow_tests.py,tooling.md#t09
 T10,P2,낮음,빌드·배포·테스트 도구,셰이더가 참조하는 정의만 고치면 로컬 컴파일이 생략된다,9d1c8b32,tests/windows_skin_shader_artifact_tests.py,tooling.md#t10
 T11,P1,낮음,빌드·배포·테스트 도구,Release 전처리가 미리듣기 테스트의 시작 호출을 지우고 콜백 실행은 남긴다,a82deca5,tests/archive_source_access_tests.cpp tests/cross_platform_release_contract_tests.py tests/ios_music_stream_timeline_tests.cpp tests/presentation_orientation_state_tests.cpp tests/preview_stream_player_tests.cpp tests/readme_translation_tests.cpp tests/support/FixtureCheck.h,tooling.md#t11
-T12,P3,낮음,빌드·배포·테스트 도구,시작 절차와 프로필 검증 스크립트가 현재 구현에서 항상 실패한다,,,tooling.md#t12
+T12,P3,낮음,빌드·배포·테스트 도구,시작 절차와 프로필 검증 스크립트가 현재 구현에서 항상 실패한다,afea4a8c,,tooling.md#t12
 T13,P3,낮음,빌드·배포·테스트 도구,Android 앱 빌드가 실행하지 않을 테스트 수천 개의 컴파일 명령까지 생성한다,a49fbb9f,tests/android_release_workflow_tests.py,tooling.md#t13
-T14,P2,낮음,빌드·배포·테스트 도구,iOS 스킨 검증용 기기 설치 경로가 Pods 빌드 대상을 열지 않는다,,,tooling.md#t14
-T15,P2,낮음,빌드·배포·테스트 도구,iOS utf8proc 교체 실패 시 기존 프레임워크가 사라지거나 헤더와 버전이 갈린다,,,tooling.md#t15
-T16,P2,낮음,빌드·배포·테스트 도구,Apple 패키지 의존성 도구가 실패해도 검사를 통과한다,,,tooling.md#t16
-T17,P3,낮음,빌드·배포·테스트 도구,iOS 배포 전 검사에서 빌드 번호가 누락돼도 성공한다,,,tooling.md#t17
-T18,P3,낮음,빌드·배포·테스트 도구,새 스킨 셰이더가 없어도 생성·패키지 검사가 통과한다,,,tooling.md#t18
+T14,P2,낮음,빌드·배포·테스트 도구,iOS 스킨 검증용 기기 설치 경로가 Pods 빌드 대상을 열지 않는다,270eda36,tests/ios_build_setup_tests.py,tooling.md#t14
+T15,P2,낮음,빌드·배포·테스트 도구,iOS utf8proc 교체 실패 시 기존 프레임워크가 사라지거나 헤더와 버전이 갈린다,e309a6c7,tests/ios_build_setup_tests.py,tooling.md#t15
+T16,P2,낮음,빌드·배포·테스트 도구,Apple 패키지 의존성 도구가 실패해도 검사를 통과한다,117e3dd9,tests/apple_artifact_dependency_fixture.py tests/ios_artifact_audit_tests.py tests/ios_distribution_signing_fixture.rb tests/macos_artifact_audit_tests.py,tooling.md#t16
+T17,P3,낮음,빌드·배포·테스트 도구,iOS 배포 전 검사에서 빌드 번호가 누락돼도 성공한다,117e3dd9,tests/apple_artifact_dependency_fixture.py tests/ios_artifact_audit_tests.py tests/ios_distribution_signing_fixture.rb tests/macos_artifact_audit_tests.py,tooling.md#t17
+T18,P3,낮음,빌드·배포·테스트 도구,새 스킨 셰이더가 없어도 생성·패키지 검사가 통과한다,07ee8a2f,tests/fixtures/beatoraja_skin/shaders/skin_shader_manifest.json tests/ios_artifact_audit_tests.py tests/macos_artifact_audit_tests.py tests/windows_skin_shader_artifact_tests.py,tooling.md#t18
 T19,P3,낮음,빌드·배포·테스트 도구,macOS의 Foundation 테스트 세 대상이 앱과 다른 메모리 관리 방식으로 컴파일된다,a82deca5,tests/archive_source_access_tests.cpp tests/cross_platform_release_contract_tests.py tests/ios_music_stream_timeline_tests.cpp tests/presentation_orientation_state_tests.cpp tests/preview_stream_player_tests.cpp tests/readme_translation_tests.cpp tests/support/FixtureCheck.h,tooling.md#t19
 U01,P2,낮음,결과 화면·기록 창·이미지,OpenGL ES에서 결과 사진과 공유 이미지의 상하가 뒤집힌다,,,results.md#u01
 U02,P2,낮음,결과 화면·기록 창·이미지,마지막 PNG 쓰기가 실패해도 결과 화면에 저장 성공을 표시한다,,,results.md#u02
@@ -468,45 +468,45 @@ U15,P3,낮음,결과 화면·기록 창·이미지,빈 구간 뒤의 마지막 �
 U16,P2,낮음,결과 화면·기록 창·이미지,연습에서 한 회차를 골라도 사진에는 첫 그룹 합산 통계가 들어간다,,,results.md#u16
 U17,P2,낮음,결과 화면·기록 창·이미지,긴 게이지 그래프의 그리기 요청이 누락돼도 사진 저장을 계속한다,,,results.md#u17
 U18,P3,낮음,결과 화면·기록 창·이미지,게이지 이력을 선분과 연속 구간 배열에 중복 보관한다,,,results.md#u18
-V01,P2,이관,기록 저장·코스·연습·영상 내보내기,시작 시 복구가 같은 실패를 두 번 세고 저장 가능한 다른 점수를 건너뛴다,,,replay.md#v01
+V01,P2,이관,기록 저장·코스·연습·영상 내보내기,시작 시 복구가 같은 실패를 두 번 세고 저장 가능한 다른 점수를 건너뛴다,36fee125,tests/chart_replay_persistence_tests.cpp,replay.md#v01
 V02,P2,낮음,기록 저장·코스·연습·영상 내보내기,시작과 프로필 전환 때 삭제가 끝난 리플레이마다 빈 폴더를 만들었다 지운다,,,replay.md#v02
-V03,P1,이관,기록 저장·코스·연습·영상 내보내기,삭제한 일반 코스의 13번째 리플레이가 LN 고정 코스의 첫 결과 저장을 막는다,,,replay.md#v03
-V04,P2,낮음,기록 저장·코스·연습·영상 내보내기,이미 저장된 코스 결과의 점수 충돌을 미저장으로 알려 준다,,,replay.md#v04
-V05,P2,낮음,기록 저장·코스·연습·영상 내보내기,리플레이를 저장하지 못했는데도 점수 대기 화면이 파일 보관을 보장한다,,,replay.md#v05
+V03,P1,이관,기록 저장·코스·연습·영상 내보내기,삭제한 일반 코스의 13번째 리플레이가 LN 고정 코스의 첫 결과 저장을 막는다,592e7773,tests/course_replay_persistence_tests.cpp,replay.md#v03
+V04,P2,낮음,기록 저장·코스·연습·영상 내보내기,이미 저장된 코스 결과의 점수 충돌을 미저장으로 알려 준다,7d813dd1 370eb6e6,tests/chart_replay_persistence_tests.cpp tests/course_replay_persistence_tests.cpp tests/result_presentation_model_tests.cpp,replay.md#v04
+V05,P2,낮음,기록 저장·코스·연습·영상 내보내기,리플레이를 저장하지 못했는데도 점수 대기 화면이 파일 보관을 보장한다,7d813dd1 370eb6e6,tests/chart_replay_persistence_tests.cpp tests/course_replay_persistence_tests.cpp tests/result_presentation_model_tests.cpp,replay.md#v05
 V06,P1,이관,기록 저장·코스·연습·영상 내보내기,연습 구간을 다른 이름으로 저장하면 더 뒤쪽의 기존 프리셋이 잘린다,57b0c86d,tests/practice_preset_store_tests.cpp,replay.md#v06
 V07,P3,낮음,기록 저장·코스·연습·영상 내보내기,한글 43자 프리셋 이름을 거부하면서 128자까지 된다고 안내한다,57b0c86d,tests/practice_preset_store_tests.cpp,replay.md#v07
 V08,P2,낮음,기록 저장·코스·연습·영상 내보내기,짧은 구간을 반복해도 결과 분석 때 매 반복마다 전체 채보를 다시 색인한다,d37d749a,tests/practice_result_model_tests.cpp,replay.md#v08
 V09,P2,이관,기록 저장·코스·연습·영상 내보내기,코스가 CN을 강제해도 재생 단축키는 개인 LN 설정으로 파일을 찾는다,f67314b5,tests/music_select_replay_slot_tests.cpp,replay.md#v09
-V10,P2,낮음,기록 저장·코스·연습·영상 내보내기,리플레이 슬롯 하나를 열 때 프로필의 모든 리플레이 참조를 읽는다,,,replay.md#v10
-V11,P2,낮음,기록 저장·코스·연습·영상 내보내기,코스 재생·영상 준비가 모든 채보를 두 번 읽고 두 사본을 유지한다,,,replay.md#v11
+V10,P2,낮음,기록 저장·코스·연습·영상 내보내기,리플레이 슬롯 하나를 열 때 프로필의 모든 리플레이 참조를 읽는다,8515983c 0f68817d,tests/music_select_replay_slot_tests.cpp tests/music_select_scene_replay_audio_fixture.cpp tests/replay_repository_modern_chart_tests.cpp,replay.md#v10
+V11,P2,낮음,기록 저장·코스·연습·영상 내보내기,코스 재생·영상 준비가 모든 채보를 두 번 읽고 두 사본을 유지한다,5372298b,tests/course_replay_consumer_tests.cpp,replay.md#v11
 V12,P2,이관,기록 저장·코스·연습·영상 내보내기,손상 리플레이 삭제가 격리 직후 중단되면 재시작에서 파일을 못 찾고 성공 처리한다,,,replay.md#v12
 V13,P3,낮음,기록 저장·코스·연습·영상 내보내기,크기 상한을 넘은 BRD는 삭제 표시 후에도 정리가 반복 실패한다,,,replay.md#v13
-V14,P2,낮음,기록 저장·코스·연습·영상 내보내기,코스 영상의 마지막 곡에서 남은 오디오 길이만큼 무음이 붙는다,,,replay.md#v14
-V15,P2,낮음,기록 저장·코스·연습·영상 내보내기,코스 영상에서 각 구간을 올림한 시간이 누적돼 다음 곡의 영상이 오디오보다 늦어진다,,,replay.md#v15
-V16,P2,낮음,기록 저장·코스·연습·영상 내보내기,같은 내보내기 이름의 기존 작업 폴더를 재사용한 뒤 안의 다른 파일까지 지운다,,,replay.md#v16
+V14,P2,낮음,기록 저장·코스·연습·영상 내보내기,코스 영상의 마지막 곡에서 남은 오디오 길이만큼 무음이 붙는다,6382c1bf,tests/replay_export_cancellation_tests.py,replay.md#v14
+V15,P2,낮음,기록 저장·코스·연습·영상 내보내기,코스 영상에서 각 구간을 올림한 시간이 누적돼 다음 곡의 영상이 오디오보다 늦어진다,6382c1bf,tests/replay_export_cancellation_tests.py,replay.md#v15
+V16,P2,낮음,기록 저장·코스·연습·영상 내보내기,같은 내보내기 이름의 기존 작업 폴더를 재사용한 뒤 안의 다른 파일까지 지운다,6382c1bf,tests/replay_export_cancellation_tests.py,replay.md#v16
 V17,P3,재생,기록 저장·코스·연습·영상 내보내기,리플레이의 잘못된 버전과 소수 레인 번호를 정수로 잘라 정상 값으로 읽는다,95fdce28,tests/beatoraja_replay_codec_tests.cpp,replay.md#v17
-V18,P2,낮음,기록 저장·코스·연습·영상 내보내기,영상 인코딩이 끝날 때까지 곡별 WAV와 코스 합본 WAV가 모두 문서 폴더에 남는다,,,replay.md#v18
+V18,P2,낮음,기록 저장·코스·연습·영상 내보내기,영상 인코딩이 끝날 때까지 곡별 WAV와 코스 합본 WAV가 모두 문서 폴더에 남는다,6382c1bf,tests/replay_export_cancellation_tests.py,replay.md#v18
 V19,P2,낮음,기록 저장·코스·연습·영상 내보내기,저장 결과를 열고 같은 패턴으로 재시도하면 그 곡의 음원을 준비하지 않는다,,,replay.md#v19
 V20,P2,낮음,기록 저장·코스·연습·영상 내보내기,재시도·코스 진행·연습에서 오디오 로드가 실패해도 다음 플레이로 넘어간다,,,replay.md#v20
 V21,P2,낮음,기록 저장·코스·연습·영상 내보내기,차트 뷰어가 듣기 실패를 재생 중으로 표시하고 다음 시도에도 로드를 건너뛴다,,,replay.md#v21
 V22,P3,낮음,기록 저장·코스·연습·영상 내보내기,커서부터 듣기 위해 처음부터 재생한 직후 다시 정지하고 탐색한다,,,replay.md#v22
-V23,P2,낮음,기록 저장·코스·연습·영상 내보내기,새 패턴 재시도가 같은 경로로 교체된 다른 채보를 원래 결과의 설정으로 연다,,,replay.md#v23
+V23,P2,낮음,기록 저장·코스·연습·영상 내보내기,새 패턴 재시도가 같은 경로로 교체된 다른 채보를 원래 결과의 설정으로 연다,d6b78157,tests/chart_preparation_scene_fixture.h tests/chart_record_actions_tests.cpp,replay.md#v23
 V24,P3,낮음,기록 저장·코스·연습·영상 내보내기,결과에서 재시도할 때 채보가 사라지면 소리만 멎고 실패 안내가 없다,,,replay.md#v24
 V25,P2,재생,기록 저장·코스·연습·영상 내보내기,BRD 없는 DP 기록에서 재시도하면 원본 레인으로 플레이하고 FLIP으로 기록한다,,,replay.md#v25
-V26,P3,낮음,기록 저장·코스·연습·영상 내보내기,선곡 화면의 자동 플레이 영상이 방금 미리 들은 곡과 다른 RANDOM 분기를 쓸 수 있다,,,replay.md#v26
-V27,P2,이관,기록 저장·코스·연습·영상 내보내기,구버전 이관을 강제 종료하면 원본 크기의 사본이 남고 다음 시작에 다시 복사한다,378f03fc ad197681,tests/replay_legacy_migration_tests.cpp,replay.md#v27
-V28,P3,이관,기록 저장·코스·연습·영상 내보내기,버전 2 이관에서 곧 지울 원시 테이블 두 개를 인덱스 생성 때문에 더 읽는다,6663cd3f ad197681,tests/replay_legacy_migration_tests.cpp,replay.md#v28
-W01,P2,설정,스킨 형식과 상태 전달,연습에서 Lua 타이머의 경과 시간이 멈추거나 실제보다 길어진다,,,skin-formats.md#w01
-W02,P3,낮음,스킨 형식과 상태 전달,게이지가 정확히 30%와 60%일 때 직전 구간의 스킨 조건이 켜진다,,,skin-formats.md#w02
-W03,P3,낮음,스킨 형식과 상태 전달,롱노트가 없는 채보에서 스킨이 존재 여부를 물을 때마다 모든 노트를 훑는다,,,skin-formats.md#w03
+V26,P3,낮음,기록 저장·코스·연습·영상 내보내기,선곡 화면의 자동 플레이 영상이 방금 미리 들은 곡과 다른 RANDOM 분기를 쓸 수 있다,9a635272,tests/music_select_error_flow_contract_tests.py tests/music_select_scene_export_preload_fixture.cpp tests/music_select_scene_export_preload_tests.py tests/music_select_scene_replay_audio_fixture.cpp,replay.md#v26
+V27,P2,이관,기록 저장·코스·연습·영상 내보내기,구버전 이관을 강제 종료하면 원본 크기의 사본이 남고 다음 시작에 다시 복사한다,378f03fc ad197681 6795080e,tests/profile_archive_tests.cpp tests/replay_legacy_migration_tests.cpp,replay.md#v27
+V28,P3,이관,기록 저장·코스·연습·영상 내보내기,버전 2 이관에서 곧 지울 원시 테이블 두 개를 인덱스 생성 때문에 더 읽는다,6663cd3f ad197681 6795080e,tests/profile_archive_tests.cpp tests/replay_legacy_migration_tests.cpp,replay.md#v28
+W01,P2,설정,스킨 형식과 상태 전달,연습에서 Lua 타이머의 경과 시간이 멈추거나 실제보다 길어진다,a536aab2,tests/play_skin_state_bridge_tests.cpp,skin-formats.md#w01
+W02,P3,낮음,스킨 형식과 상태 전달,게이지가 정확히 30%와 60%일 때 직전 구간의 스킨 조건이 켜진다,a536aab2,tests/play_skin_state_bridge_tests.cpp,skin-formats.md#w02
+W03,P3,낮음,스킨 형식과 상태 전달,롱노트가 없는 채보에서 스킨이 존재 여부를 물을 때마다 모든 노트를 훑는다,a536aab2,tests/play_skin_state_bridge_tests.cpp,skin-formats.md#w03
 W04,P2,설정,스킨 형식과 상태 전달,LR2와 JSON에서 옵션을 Random으로 골라도 항상 첫 항목만 적용한다,,,skin-formats.md#w04
 W05,P2,설정,스킨 형식과 상태 전달,JSON 스킨이 선언한 배경 파일 선택기가 설정에서 사라진다,,,skin-formats.md#w05
 W06,P2,설정,스킨 형식과 상태 전달,Lua 스킨에서 파일명 앞부분이 있는 와일드카드는 같은 앞부분을 두 번 붙인다,,,skin-formats.md#w06
-W07,P2,설정,스킨 형식과 상태 전달,자동 연주를 시작해도 플레이 스킨에는 자동 연주가 꺼졌다고 전달한다,,,skin-formats.md#w07
+W07,P2,설정,스킨 형식과 상태 전달,자동 연주를 시작해도 플레이 스킨에는 자동 연주가 꺼졌다고 전달한다,a536aab2,tests/play_skin_state_bridge_tests.cpp,skin-formats.md#w07
 W08,P3,낮음,스킨 형식과 상태 전달,LR2 애니메이션의 키프레임을 하나 추가할 때마다 지금까지의 전체 목록을 정렬한다,,,skin-formats.md#w08
 W09,P3,낮음,스킨 형식과 상태 전달,Lua 스킨이 이미지마다 전체 표시 목록에서 ID를 다시 찾는다,,,skin-formats.md#w09
-W10,P3,설정,스킨 형식과 상태 전달,PERFECT·GREAT·MISS가 나와도 플레이 스킨의 발생 조건이 꺼져 있다,,,skin-formats.md#w10
-W11,P3,설정,스킨 형식과 상태 전달,난이도표에서 고른 곡도 플레이 스킨의 table_song이 거짓이다,,,skin-formats.md#w11
+W10,P3,설정,스킨 형식과 상태 전달,PERFECT·GREAT·MISS가 나와도 플레이 스킨의 발생 조건이 꺼져 있다,a536aab2,tests/play_skin_state_bridge_tests.cpp,skin-formats.md#w10
+W11,P3,설정,스킨 형식과 상태 전달,난이도표에서 고른 곡도 플레이 스킨의 table_song이 거짓이다,a536aab2,tests/play_skin_state_bridge_tests.cpp,skin-formats.md#w11
 W12,P2,설정,스킨 형식과 상태 전달,LR2의 24키·48키 스킨에서는 각 플레이어의 10~24번째 건반에 노트 위치를 지정할 수 없다,,,skin-formats.md#w12
 X01,P3,낮음,장치 전환·OS 입력 처리,"Windows에서 패드를 연결하지 않아도 수동 플레이 중 네 슬롯을 초당 1,000회씩 조회한다",1f3add61,tests/input_device_registry_tests.cpp,hardware.md#x01
 X02,P2,낮음,장치 전환·OS 입력 처리,같은 패드를 다시 연결한 뒤 이전 연결이 사라지면 새 연결에서 누른 레인이 풀린다,1f3add61,tests/input_device_registry_tests.cpp,hardware.md#x02
@@ -514,44 +514,44 @@ X03,P2,낮음,장치 전환·OS 입력 처리,Windows에서 재연결된 패드�
 X04,P2,낮음,장치 전환·OS 입력 처리,조이스틱 방향을 한 번 바꾸면 전환 순서에 따라 추가 타건이 생기거나 스크래치 해제 방식이 달라진다,ff71c8bd,tests/input_binding_resolver_tests.cpp tests/input_device_registry_tests.cpp,hardware.md#x04
 X05,P2,설정,장치 전환·OS 입력 처리,Windows의 일부 언어 키와 미디어 키는 설정과 플레이에서 다른 키로 인식된다,e85d98a7,tests/input_profile_tests.cpp tests/windows_realtime_input_mapping_tests.cpp,hardware.md#x05
 X06,P2,설정,장치 전환·OS 입력 처리,Windows 패드의 위쪽 스틱은 활성화 값 1.00에 도달하지 못한다,e85d98a7,tests/input_profile_tests.cpp tests/windows_realtime_input_mapping_tests.cpp,hardware.md#x06
-X07,P2,낮음,장치 전환·OS 입력 처리,CoreMIDI·WinMM 재연결 직후 첫 타건이 이전 연결의 분리 알림으로 해제된다,,,hardware.md#x07
+X07,P2,낮음,장치 전환·OS 입력 처리,CoreMIDI·WinMM 재연결 직후 첫 타건이 이전 연결의 분리 알림으로 해제된다,34bac7af,tests/midi_input_tests.cpp,hardware.md#x07
 X08,P2,낮음,장치 전환·OS 입력 처리,자이로를 같은 방향으로 두 번 돌리면 화면 갱신 시점에 따라 두 번째 누름이 사라진다,f0ac39e2,tests/gyroscope_input_backend_core_tests.cpp,hardware.md#x08
-X09,P3,낮음,장치 전환·OS 입력 처리,자이로 바인딩에는 바꿔도 무시되는 감도 항목이 세 개 있다,,,hardware.md#x09
+X09,P3,낮음,장치 전환·OS 입력 처리,자이로 바인딩에는 바꿔도 무시되는 감도 항목이 세 개 있다,bfb9b153,tests/view_layout_tests.cpp,hardware.md#x09
 X10,P3,낮음,장치 전환·OS 입력 처리,손가락 하나의 취소로 같은 프레임의 물리 키 누름까지 사라진다,10d36479,tests/lua_skin_legacy_input_tests.cpp,hardware.md#x10
-X11,P3,낮음,장치 전환·OS 입력 처리,자이로 상태 표시가 다른 장치 입력 때문에 이전 회전 방향에 머무른다,,,hardware.md#x11
+X11,P3,낮음,장치 전환·OS 입력 처리,자이로 상태 표시가 다른 장치 입력 때문에 이전 회전 방향에 머무른다,2cf78a18 b8985b94 3ee94623,tests/input_capture_controller_tests.cpp tests/native_keyboard_input_tests.cpp tests/ui_input_overflow_fixture.cpp,hardware.md#x11
 X12,P2,낮음,장치 전환·OS 입력 처리,Windows에서 조이스틱을 연결하자마자 누른 버튼을 놓아도 레인이 풀리지 않는다,e76d5243,tests/desktop_realtime_ingress_tests.cpp,hardware.md#x12
 X13,P2,낮음,장치 전환·OS 입력 처리,데스크톱에서 마우스 버튼을 겹쳐 누르면 한 레인이 계속 눌려 다음 타건까지 빠진다,8e489efe,tests/legacy_skin_touch_extract.py tests/legacy_skin_touch_fixture.cpp tests/sdl_touch_input_source_tests.cpp,hardware.md#x13
-X14,P2,설정,장치 전환·OS 입력 처리,Windows MIDI 장치를 한 대 더 연결하면 기존 장치의 바인딩이 끊긴다,,,hardware.md#x14
-X15,P3,낮음,장치 전환·OS 입력 처리,Linux에서 키보드 입력이 없어도 모든 장치를 읽고 X11 포커스를 반복 조회한다,,,hardware.md#x15
-X16,P2,낮음,장치 전환·OS 입력 처리,Android MIDI 장치의 여러 포트 중 일부만 열리면 실패한 포트는 재시도하지 않는다,,,hardware.md#x16
-X17,P2,낮음,장치 전환·OS 입력 처리,Linux에서 키보드 두 대로 같은 키를 번갈아 누르면 두 타건이 하나로 합쳐진다,,,hardware.md#x17
+X14,P2,설정,장치 전환·OS 입력 처리,Windows MIDI 장치를 한 대 더 연결하면 기존 장치의 바인딩이 끊긴다,5433d1cf,tests/midi_input_tests.cpp,hardware.md#x14
+X15,P3,낮음,장치 전환·OS 입력 처리,Linux에서 키보드 입력이 없어도 모든 장치를 읽고 X11 포커스를 반복 조회한다,3ee94623,tests/native_keyboard_input_tests.cpp,hardware.md#x15
+X16,P2,낮음,장치 전환·OS 입력 처리,Android MIDI 장치의 여러 포트 중 일부만 열리면 실패한 포트는 재시도하지 않는다,4bc34d36,android/app/src/test/java/com/snurhythm/asobmashow/MidiOpenRetryPolicyTest.java,hardware.md#x16
+X17,P2,낮음,장치 전환·OS 입력 처리,Linux에서 키보드 두 대로 같은 키를 번갈아 누르면 두 타건이 하나로 합쳐진다,3ee94623,tests/native_keyboard_input_tests.cpp,hardware.md#x17
 X18,P3,낮음,장치 전환·OS 입력 처리,자이로 상태가 변하지 않아도 표본마다 같은 장치 문자열을 할당한다,f0ac39e2,tests/gyroscope_input_backend_core_tests.cpp,hardware.md#x18
 X19,P3,낮음,장치 전환·OS 입력 처리,실시간 플레이를 시작할 때도 일반 입력 판정기가 차트 전체 크기만큼 후보 공간을 예약한다,,,hardware.md#x19
 X20,P3,낮음,장치 전환·OS 입력 처리,구간을 지정하지 않은 연습에서 일반 키를 놓을 때마다 차트 전체를 훑는다,,,hardware.md#x20
-X21,P3,낮음,장치 전환·OS 입력 처리,입력 설정에 변경이 없어도 매 프레임 SDL 메인 스레드에 포인터 조회를 요청한다,,,hardware.md#x21
-X22,P3,낮음,장치 전환·OS 입력 처리,축 감도 입력란에 들어갔다가 다른 곳을 누르기만 해도 저장값이 바뀐다,,,hardware.md#x22
-Y01,P2,이관,앱 시작·프로필 이관과 복구,채보 재구축을 기다리는 구형 점수 DB 때문에 프로필 가져오기와 전환이 실패한다,426ebd2f,tests/score_provenance_db_tests.cpp,startup.md#y01
-Y02,P2,이관,앱 시작·프로필 이관과 복구,구형 프로필 복제에 실패했다고 표시해도 같은 이름의 복제본이 계속 생긴다,,,startup.md#y02
+X21,P3,낮음,장치 전환·OS 입력 처리,입력 설정에 변경이 없어도 매 프레임 SDL 메인 스레드에 포인터 조회를 요청한다,bfb9b153,tests/view_layout_tests.cpp,hardware.md#x21
+X22,P3,낮음,장치 전환·OS 입력 처리,축 감도 입력란에 들어갔다가 다른 곳을 누르기만 해도 저장값이 바뀐다,373318ff,tests/input_capture_controller_tests.cpp tests/view_layout_tests.cpp,hardware.md#x22
+Y01,P2,이관,앱 시작·프로필 이관과 복구,채보 재구축을 기다리는 구형 점수 DB 때문에 프로필 가져오기와 전환이 실패한다,426ebd2f 38ab7908 d7919f06,tests/player_profile_manager_tests.cpp tests/profile_archive_tests.cpp tests/score_provenance_db_tests.cpp,startup.md#y01
+Y02,P2,이관,앱 시작·프로필 이관과 복구,구형 프로필 복제에 실패했다고 표시해도 같은 이름의 복제본이 계속 생긴다,38ab7908,tests/player_profile_manager_tests.cpp,startup.md#y02
 Y03,P1,이관,앱 시작·프로필 이관과 복구,한 곡의 연습 프리셋이 커지면 다음 시작에서 플레이어가 목록에서 사라진다,57b0c86d 4300d9a2,tests/player_profile_manager_tests.cpp tests/practice_preset_store_tests.cpp,startup.md#y03
-Y04,P2,이관,앱 시작·프로필 이관과 복구,"7,229곡의 연습 설정이 있으면 작은 프로필도 내보낼 수 없다",,,startup.md#y04
+Y04,P2,이관,앱 시작·프로필 이관과 복구,"7,229곡의 연습 설정이 있으면 작은 프로필도 내보낼 수 없다",edc42875,tests/profile_archive_tests.cpp tests/replay_profile_transfer_tests.cpp,startup.md#y04
 Y05,P2,낮음,앱 시작·프로필 이관과 복구,이관을 마친 뒤에도 채보 DB에 쓰는 동안 무관한 점수 저장이 실패한다,426ebd2f,tests/score_provenance_db_tests.cpp,startup.md#y05
 Y06,P2,이관,앱 시작·프로필 이관과 복구,플레이 시간 이관 대기 중에는 단순 조회마다 점수 DB 전체를 다시 복사한다,426ebd2f,tests/score_provenance_db_tests.cpp,startup.md#y06
-Y07,P2,낮음,앱 시작·프로필 이관과 복구,프로필 복제 한 번에 점수 테이블의 행 수와 두 DB의 무결성을 각각 네 번 검사한다,,,startup.md#y07
-Y08,P2,낮음,앱 시작·프로필 이관과 복구,프로필 하나를 지울 때 다른 플레이어 전원의 점수와 리플레이 DB를 끝까지 검사한다,,,startup.md#y08
-Y09,P1,이관,앱 시작·프로필 이관과 복구,실행 중 커진 필수 DB가 다음 시작부터 용량 제한으로 열리지 않는다,,,startup.md#y09
-Y10,P2,설정,앱 시작·프로필 이관과 복구,선곡 도구 모음 좌표 하나가 잘못되면 언어·알림·튜토리얼·난이도 표 설치 이력도 초기화된다,,,startup.md#y10
+Y07,P2,낮음,앱 시작·프로필 이관과 복구,프로필 복제 한 번에 점수 테이블의 행 수와 두 DB의 무결성을 각각 네 번 검사한다,38ab7908,tests/player_profile_manager_tests.cpp,startup.md#y07
+Y08,P2,낮음,앱 시작·프로필 이관과 복구,프로필 하나를 지울 때 다른 플레이어 전원의 점수와 리플레이 DB를 끝까지 검사한다,38ab7908,tests/player_profile_manager_tests.cpp,startup.md#y08
+Y09,P1,이관,앱 시작·프로필 이관과 복구,실행 중 커진 필수 DB가 다음 시작부터 용량 제한으로 열리지 않는다,25d2ab8e,tests/score_provenance_db_tests.cpp,startup.md#y09
+Y10,P2,설정,앱 시작·프로필 이관과 복구,선곡 도구 모음 좌표 하나가 잘못되면 언어·알림·튜토리얼·난이도 표 설치 이력도 초기화된다,d80d08f2,tests/application_ui_state_store_tests.cpp,startup.md#y10
 Y11,P2,낮음,앱 시작·프로필 이관과 복구,앱 시작 때 연습 파일마다 같은 상위 폴더 두 곳의 실제 경로를 다시 구한다,4300d9a2,tests/player_profile_manager_tests.cpp,startup.md#y11
-Y12,P3,낮음,앱 시작·프로필 이관과 복구,중단된 프로필 내보내기 정리가 끝날 때까지 설정 화면의 첫 표시를 기다린다,,,startup.md#y12
-Y13,P2,낮음,앱 시작·프로필 이관과 복구,내보내기 한도를 넘은 리플레이도 모두 복사한 뒤에야 용량 초과를 알린다,,,startup.md#y13
-Y14,P2,낮음,앱 시작·프로필 이관과 복구,프로필 ZIP을 검증할 때 원본 외에 같은 내용의 사본 세 벌을 보관한다,,,startup.md#y14
-Y15,P2,낮음,앱 시작·프로필 이관과 복구,최신 버전 DB도 앱 시작 전 검사에서 파일 크기의 최소 다섯 배를 읽는다,,,startup.md#y15
-Y16,P3,이관,앱 시작·프로필 이관과 복구,프로필 내보내기에서 허용한 ZIP이 문서 저장 단계의 크기 제한에 걸릴 수 있다,,,startup.md#y16
-Z01,P2,낮음,압축 풀기와 중단 복구,일괄 압축 풀기의 마지막 색인에서 복구 기록을 폴더 수만큼 전부 다시 읽는다,,,unzip.md#z01
-Z02,P3,낮음,압축 풀기와 중단 복구,단일 압축 풀기 진행률이 100%에서 98%로 내려간다,,,unzip.md#z02
-Z03,P3,낮음,압축 풀기와 중단 복구,종료된 단일 작업에도 ‘압축 파일 처리 중’이 남는다,,,unzip.md#z03
-Z04,P2,이관,압축 풀기와 중단 복구,취소 직후 재시도하면 복구가 끝난 뒤 같은 압축 파일이 두 폴더에 풀린다,,,unzip.md#z04
-Z05,P2,낮음,압축 풀기와 중단 복구,기존에 풀어 둔 폴더에서 옮긴 채보를 압축 풀기 결과가 계속 가리킨다,,,unzip.md#z05
-Z06,P3,낮음,압축 풀기와 중단 복구,스킨 선곡에서 압축 풀기 창을 닫아도 매번 상위 뷰까지 다시 배치한다,,,unzip.md#z06
-Z07,P3,낮음,압축 풀기와 중단 복구,창 너비가 바뀌면 진행 막대가 테두리보다 길어진다,,,unzip.md#z07
-Z08,P3,낮음,압축 풀기와 중단 복구,바뀌지 않은 완료 폴더를 재사용해도 채보를 전부 다시 쓰고 라이브러리 버전을 올린다,,,unzip.md#z08
-Z09,P2,이관,압축 풀기와 중단 복구,미완료 폴더를 복구할 때 한 폴더 전체를 지울 때까지 일시 정지 요청을 확인하지 않는다,,,unzip.md#z09
+Y12,P3,낮음,앱 시작·프로필 이관과 복구,중단된 프로필 내보내기 정리가 끝날 때까지 설정 화면의 첫 표시를 기다린다,6dfbeda5,tests/profile_export_staging_tests.cpp,startup.md#y12
+Y13,P2,낮음,앱 시작·프로필 이관과 복구,내보내기 한도를 넘은 리플레이도 모두 복사한 뒤에야 용량 초과를 알린다,edc42875,tests/profile_archive_tests.cpp tests/replay_profile_transfer_tests.cpp,startup.md#y13
+Y14,P2,낮음,앱 시작·프로필 이관과 복구,프로필 ZIP을 검증할 때 원본 외에 같은 내용의 사본 세 벌을 보관한다,edc42875,tests/profile_archive_tests.cpp tests/replay_profile_transfer_tests.cpp,startup.md#y14
+Y15,P2,낮음,앱 시작·프로필 이관과 복구,최신 버전 DB도 앱 시작 전 검사에서 파일 크기의 최소 다섯 배를 읽는다,25d2ab8e,tests/score_provenance_db_tests.cpp,startup.md#y15
+Y16,P3,이관,앱 시작·프로필 이관과 복구,프로필 내보내기에서 허용한 ZIP이 문서 저장 단계의 크기 제한에 걸릴 수 있다,edc42875,tests/profile_archive_tests.cpp tests/replay_profile_transfer_tests.cpp,startup.md#y16
+Z01,P2,낮음,압축 풀기와 중단 복구,일괄 압축 풀기의 마지막 색인에서 복구 기록을 폴더 수만큼 전부 다시 읽는다,0a510a93,tests/archive_unzip_modal_tests.cpp tests/archive_unzip_operation_tests.cpp,unzip.md#z01
+Z02,P3,낮음,압축 풀기와 중단 복구,단일 압축 풀기 진행률이 100%에서 98%로 내려간다,c8192895,tests/archive_unzip_operation_tests.cpp,unzip.md#z02
+Z03,P3,낮음,압축 풀기와 중단 복구,종료된 단일 작업에도 ‘압축 파일 처리 중’이 남는다,dafb4c84,tests/archive_unzip_modal_indexing_fixture.cpp tests/archive_unzip_modal_tests.cpp,unzip.md#z03
+Z04,P2,이관,압축 풀기와 중단 복구,취소 직후 재시도하면 복구가 끝난 뒤 같은 압축 파일이 두 폴더에 풀린다,4a91e5a4,tests/archive_unzip_operation_tests.cpp,unzip.md#z04
+Z05,P2,낮음,압축 풀기와 중단 복구,기존에 풀어 둔 폴더에서 옮긴 채보를 압축 풀기 결과가 계속 가리킨다,0a510a93,tests/archive_unzip_modal_tests.cpp tests/archive_unzip_operation_tests.cpp,unzip.md#z05
+Z06,P3,낮음,압축 풀기와 중단 복구,스킨 선곡에서 압축 풀기 창을 닫아도 매번 상위 뷰까지 다시 배치한다,dafb4c84,tests/archive_unzip_modal_indexing_fixture.cpp tests/archive_unzip_modal_tests.cpp,unzip.md#z06
+Z07,P3,낮음,압축 풀기와 중단 복구,창 너비가 바뀌면 진행 막대가 테두리보다 길어진다,dafb4c84,tests/archive_unzip_modal_indexing_fixture.cpp tests/archive_unzip_modal_tests.cpp,unzip.md#z07
+Z08,P3,낮음,압축 풀기와 중단 복구,바뀌지 않은 완료 폴더를 재사용해도 채보를 전부 다시 쓰고 라이브러리 버전을 올린다,62ed5b30 0a510a93,tests/archive_unzip_modal_tests.cpp tests/archive_unzip_operation_tests.cpp,unzip.md#z08
+Z09,P2,이관,압축 풀기와 중단 복구,미완료 폴더를 복구할 때 한 폴더 전체를 지울 때까지 일시 정지 요청을 확인하지 않는다,4a91e5a4,tests/archive_unzip_operation_tests.cpp,unzip.md#z09
