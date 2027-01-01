@@ -2662,15 +2662,9 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
     // in that backend suppresses only the edges already delivered natively.
     activeSession.registryRealtimeClasses[static_cast<std::size_t>(deviceClass)] = true;
   }
-#elif TARGET_OS_WINDOWS
-  for (const auto deviceClass :
-       {input::DeviceClass::Keyboard, input::DeviceClass::GameController,
-        input::DeviceClass::Midi}) {
-    claimedClasses[static_cast<std::size_t>(deviceClass)] = true;
-    activeSession
-        .registryRealtimeClasses[static_cast<std::size_t>(deviceClass)] = true;
-  }
-#elif TARGET_OS_OSX || TARGET_OS_LINUX
+#elif TARGET_OS_WINDOWS || TARGET_OS_OSX || TARGET_OS_LINUX
+  // Route deferred hotplug presses and immediate SDL releases to the same
+  // logical owner, including joysticks outside Windows XInput.
   for (const auto deviceClass :
        {input::DeviceClass::Keyboard, input::DeviceClass::GameController,
         input::DeviceClass::Joystick, input::DeviceClass::Midi}) {

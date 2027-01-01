@@ -51,15 +51,20 @@ struct Registry {
     consumedOnce = consumeOnce;
     if (!deviceKnown) return 0;
     out[0].control.deviceClass = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN
-        ? input::DeviceClass::GameController : event.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN
+        ? input::DeviceClass::GameController
+        : (event.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN || event.type == SDL_EVENT_JOYSTICK_BUTTON_UP)
         ? input::DeviceClass::Joystick : input::DeviceClass::Keyboard;
+    out[0].normalizedValue = event.type == SDL_EVENT_JOYSTICK_BUTTON_UP ? 0.0F : 1.0F;
     return 1;
   }
 };
 struct Router {
   int delivered = 0, disconnects = 0, releases = 0;
   bool held = false, enabled = true;
-  void consume(const input::PhysicalInputEvent &, std::int64_t) { ++delivered; held = true; }
+  void consume(const input::PhysicalInputEvent &event, std::int64_t) {
+    ++delivered;
+    held = event.control.deviceClass != input::DeviceClass::Joystick || event.normalizedValue != 0;
+  }
   void cancelInputs(std::int64_t) { if (held && enabled) ++releases; held = false; }
   void setGameplayEnabled(bool value, std::int64_t) { enabled = value; }
   void disconnectDevice(const std::string &, std::int64_t) { ++disconnects; }
@@ -201,6 +206,28 @@ int main() {
   pad.control.deviceClass = input::DeviceClass::GameController;
   configuration.onInput(pad);
   require(router.delivered == beforeHotplug + 1, "deferred registry delivery lost hotplug input");
+  for (const bool deferredRelease : {false, true}) {
+    const int before = router.delivered;
+    registry.deviceKnown = false;
+    event.type = SDL_EVENT_JOYSTICK_BUTTON_DOWN;
+    configuration.sdlWatch(configuration.sdlWatchContext, &event);
+    registry.deviceKnown = true;
+    input::PhysicalInputEvent joystick{};
+    joystick.control.deviceClass = input::DeviceClass::Joystick;
+    joystick.normalizedValue = 1.0F;
+    configuration.onInput(joystick);
+    require(router.delivered == before + 1 && router.held,
+            "deferred joystick presses use realtime ownership");
+    if (deferredRelease) {
+      joystick.normalizedValue = 0.0F;
+      configuration.onInput(joystick);
+    } else {
+      event.type = SDL_EVENT_JOYSTICK_BUTTON_UP;
+      configuration.sdlWatch(configuration.sdlWatchContext, &event);
+    }
+    require(router.delivered == before + 2 && !router.held,
+            "immediate and deferred joystick releases both retire the hotplug press");
+  }
 #if !FIXTURE_IOS
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
   require(SDL_Init(SDL_INIT_VIDEO), SDL_GetError());
