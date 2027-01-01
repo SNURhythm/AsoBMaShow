@@ -187,7 +187,9 @@ const Projector::Membership &Projector::members(const Source &source) {
     const int table=sqlite3_column_int(found,0);
     result.exists=source.kind==SourceKind::Table;
     sql="SELECT COALESCE(NULLIF(cm.sha256,''),NULLIF(e.sha256,''),'md5:'||e.md5),cm.path,"
-        "cm.ln_mode,cm.total_long_notes+cm.total_backspin_notes,cm.total_notes "
+        "cm.ln_mode,cm.total_long_notes+cm.total_backspin_notes,cm.total_notes,"
+        "CASE WHEN cm.path IS NOT NULL THEN e.sha256<>'' AND e.sha256<>cm.sha256 "
+        "ELSE " + asobmshow::chart_sql::difficultyIdentityConflict("e") + " END "
         "FROM difficulty_table_entries e LEFT JOIN chart_meta cm ON cm.path=" +
         asobmshow::chart_sql::matchedChartPathSubquery("e") + " WHERE e.table_id=?1";
     if (source.kind==SourceKind::Level) sql+=" AND e.level=?2";
@@ -197,6 +199,8 @@ const Projector::Membership &Projector::members(const Source &source) {
   int rc;
   while ((rc=sqlite3_step(q))==SQLITE_ROW) {
     result.exists=true;
+    if (source.kind!=SourceKind::Directory && sqlite3_column_int(q,5))
+      result.unresolvedIdentity=true;
     result.charts.push_back({.hash=sqliteColumnString(q,0),
         .available=!sqliteColumnString(q,1).empty(), .mode=sqlite3_column_int(q,2),
         .longNotes=sqlite3_column_int(q,3), .notes=sqlite3_column_int(q,4)});
@@ -249,7 +253,8 @@ std::vector<Progress> Projector::projectAll(std::span<const Goal> goals,const Ev
     const auto summary=summarize(goals[indices.front()],evidence);
     for (auto i:indices) {
       auto progress=evaluateAggregate(goals[i].target,summary);
-      if (!progress.sourceAvailable) progress.achieved=false;
+      if (!progress.sourceAvailable || members(goals[i].source).unresolvedIdentity)
+        progress.achieved=false;
       out[i]=progress;
     }
   }

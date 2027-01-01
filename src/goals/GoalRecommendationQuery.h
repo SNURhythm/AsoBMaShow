@@ -43,8 +43,9 @@ inline std::string tableOrder(std::string_view hash, int tableId) {
   const std::string value(hash);
   return "(SELECT MIN(entry_order) FROM (SELECT e.sort_order AS entry_order FROM difficulty_table_entries e "
       "WHERE e.table_id=" + id + " AND e.sha256=" + value +
+      " AND (e.md5='' OR e.md5 IN (SELECT c.md5 FROM chart_meta c WHERE c.sha256=" + value + "))"
       " UNION ALL SELECT e.sort_order FROM difficulty_table_entries e WHERE e.table_id=" + id +
-      " AND e.md5<>'' AND e.md5 IN (SELECT c.md5 FROM chart_meta c WHERE c.sha256=" + value + ")))";
+      " AND e.sha256='' AND e.md5<>'' AND e.md5 IN (SELECT c.md5 FROM chart_meta c WHERE c.sha256=" + value + ")))";
 }
 inline std::string tableFilter(std::string_view hash, int tableId) {
   return tableId == 0 ? "" : " AND " + tableOrder(hash, tableId) + " IS NOT NULL";

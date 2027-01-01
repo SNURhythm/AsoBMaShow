@@ -1310,6 +1310,65 @@ void testChartQueryBehaviorMatrix() {
 
 }
 
+void testDifficultyEntriesNeverCombineDifferentChartIdentities() {
+  TempDirectory temporary;
+  ChartRepository charts(temporary.path() / "chart.db");
+  auto session = charts.OpenSession();
+  assert(session);
+  auto a = chartMeta(temporary.path() / "z");
+  auto b = chartMeta(temporary.path() / "a");
+  a.SHA256.assign(64, 'a');
+  a.MD5.assign(32, '1');
+  b.SHA256.assign(64, 'b');
+  b.MD5.assign(32, '2');
+  a.Title = "Local A";
+  b.Title = "Local B";
+  assert(session->InsertChartMeta(b));
+  difficulty_table::Document table;
+  table.name = "Conflicting hashes";
+  table.symbol = "*";
+  table.sourceUrl = "https://table.example/conflicting";
+  table.charts = {{.level = "1", .md5 = b.MD5, .sha256 = a.SHA256, .title = "Advertised"}};
+  table.courses = {{.name = "Course", .groupName = "Group", .charts = table.charts}};
+  assert(session->ReplaceDifficultyTable(table));
+  const auto tableId = session->SelectDifficultyTables().at(0).id;
+  const auto courseId = session->SelectDifficultyCourses(tableId, "Group").at(0).id;
+  const auto rows = [&](const ChartMetaQuery &query) {
+    std::vector<ChartMetaRecord> result;
+    session->QueryChartMeta(query, result);
+    return result;
+  };
+  for (auto query : {ChartMetaQuery{.tableId = tableId}, ChartMetaQuery{.courseId = courseId}}) {
+    const auto row = rows(query).at(0);
+    assert(row.meta.BmsPath == b.BmsPath && row.meta.Title == b.Title);
+    assert(row.meta.MD5 == b.MD5 && row.meta.SHA256 == b.SHA256);
+    assert(row.difficultyTableLabels.ends_with("?"));
+    assert(session->FindDifficultyEntryIndex(query, b.SHA256) == 0);
+    assert(session->FindDifficultyEntryIndex(query, a.SHA256) == -1);
+  }
+  assert(session->InsertChartMeta(a));
+  for (auto query : {ChartMetaQuery{.tableId = tableId}, ChartMetaQuery{.courseId = courseId}}) {
+    const auto row = rows(query).at(0);
+    assert(row.unavailable && row.meta.BmsPath.empty() && row.meta.Title == "Advertised");
+    assert(row.meta.MD5.empty() && row.meta.SHA256.empty());
+    assert(row.difficultyTableLabels.ends_with("!"));
+    assert(session->FindDifficultyEntryIndex(query, b.MD5) == -1);
+    assert(session->FindDifficultyEntryIndex(query, a.SHA256) == -1);
+    query.rawSongData = true;
+    assert(rows(query).empty());
+  }
+  for (const auto &meta : {a, b}) {
+    assert(session->DifficultyTableSourcesForChart(meta).empty());
+    assert(session->DifficultyTableLabelsForChart(meta).empty());
+  }
+  assert(rows({}).size() == 2);
+  table.charts[0].md5 = a.MD5;
+  table.courses[0].charts[0].sha256.clear();
+  assert(session->ReplaceDifficultyTable(table));
+  assert(rows({.tableId = tableId}).at(0).meta.BmsPath == a.BmsPath);
+  assert(rows({.courseTableId = tableId}).at(0).meta.BmsPath == b.BmsPath);
+}
+
 void testDifficultyEntryDownloadUrlsFollowTheirSourceRows() {
   TempDirectory temporary;
   const auto chartPath = temporary.path() / "chart.db";
@@ -5317,6 +5376,7 @@ int main(int argc, char **argv) {
   testSelectChartMetaByHashUsesDurableIndexedIdentity();
   testRejectedFamiliesRemainUnchanged();
   testChartQueryBehaviorMatrix();
+  testDifficultyEntriesNeverCombineDifferentChartIdentities();
   testDifficultyEntryDownloadUrlsFollowTheirSourceRows();
   testExactFolderQuery();
   testFolderProbeAndCancelledReadsDoNotPoisonSession();

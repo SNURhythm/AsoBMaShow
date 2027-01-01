@@ -55,6 +55,7 @@ using asobmshow::chart_sql::defaultChartMetaBeforeTargetPredicate;
 using asobmshow::chart_sql::kChartMetaColumnCount;
 using asobmshow::chart_sql::kChartMetaSelectColumns;
 using asobmshow::chart_sql::matchedChartPathSubquery;
+using asobmshow::chart_sql::difficultyEntryHash;
 using asobmshow::chart_sql::normalizedSqlHash;
 using asobmshow::chart_sql::preferredChartPredicate;
 using asobmshow::chart_sql::sqlTextHasValue;
@@ -97,10 +98,18 @@ bool stepReadRow(sqlite3 *database, sqlite3_stmt *statement, std::stop_token sto
   return status == SQLITE_ROW;
 }
 
-constexpr const char *kDifficultyEntrySelectColumns =
-    "COALESCE(cm.path, ''),"
-    "COALESCE(NULLIF(dte.md5, ''), cm.md5, ''),"
-    "COALESCE(NULLIF(dte.sha256, ''), cm.sha256, ''),"
+// Preserve browsing via an MD5 fallback when the advertised SHA isn't
+// installed. Flag that provisional link separately from a conflicting pair.
+std::string difficultyIdentitySuffix(const std::string &entry) {
+  return " || CASE WHEN cm.path IS NOT NULL THEN CASE WHEN " + entry +
+         ".sha256 != '' AND " + entry + ".sha256 != cm.sha256 THEN ' ?' ELSE '' END "
+         "WHEN " + asobmshow::chart_sql::difficultyIdentityConflict(entry) +
+         " THEN ' !' ELSE '' END";
+}
+
+const std::string kDifficultyEntrySelectColumns =
+    "COALESCE(cm.path, '')," + difficultyEntryHash("dte", "md5") + "," +
+    difficultyEntryHash("dte", "sha256") + ","
     "COALESCE(NULLIF(cm.title, ''), NULLIF(dte.title, ''), "
     "NULLIF(dte.sha256, ''), NULLIF(dte.md5, ''), 'Untitled'),"
     "COALESCE(NULLIF(cm.subtitle, ''), dte.subtitle, ''),"
@@ -139,7 +148,7 @@ constexpr const char *kDifficultyEntrySelectColumns =
     "COALESCE(cm.rank_type, 0),"
     "COALESCE(cm.total_is_relative, 0),"
     "COALESCE(cm.bmson_mode_hint, ''),"
-    "dt.symbol || dte.level,"
+    "dt.symbol || dte.level" + difficultyIdentitySuffix("dte") + ","
     "CASE WHEN cm.path IS NULL THEN 1 ELSE 0 END";
 
 constexpr const char *kDifficultyEntrySearchText =
@@ -148,10 +157,9 @@ constexpr const char *kDifficultyEntrySearchText =
     "COALESCE(NULLIF(cm.artist, ''), dte.artist, '') || ' ' || "
     "COALESCE(NULLIF(cm.sub_artist, ''), dte.subartist, '') || ' ' || "
     "COALESCE(cm.genre, ''))";
-constexpr const char *kDifficultyCourseEntrySelectColumns =
-    "COALESCE(cm.path, ''),"
-    "COALESCE(NULLIF(dce.md5, ''), NULLIF(dte.md5, ''), cm.md5, ''),"
-    "COALESCE(NULLIF(dce.sha256, ''), NULLIF(dte.sha256, ''), cm.sha256, ''),"
+const std::string kDifficultyCourseEntrySelectColumns =
+    "COALESCE(cm.path, '')," + difficultyEntryHash("dce", "md5") + "," +
+    difficultyEntryHash("dce", "sha256") + ","
     "COALESCE(NULLIF(cm.title, ''), NULLIF(dce.title, ''), "
     "NULLIF(dte.title, ''), NULLIF(dce.sha256, ''), NULLIF(dce.md5, ''), "
     "'Course chart ' || (dce.sort_order + 1)),"
@@ -199,7 +207,8 @@ constexpr const char *kDifficultyCourseEntrySelectColumns =
     "COALESCE(NULLIF(dt.symbol || NULLIF(NULLIF(dce.level, ''), '0'), "
     "dt.symbol), NULLIF(dt.symbol || NULLIF(dte.level, ''), dt.symbol), "
     "NULLIF(dt.symbol || NULLIF(dce.level, ''), dt.symbol), "
-    "NULLIF(dt.symbol || NULLIF(dc.level, ''), dt.symbol), ''),"
+    "NULLIF(dt.symbol || NULLIF(dc.level, ''), dt.symbol), '')" +
+    difficultyIdentitySuffix("dce") + ","
     "CASE WHEN cm.path IS NULL THEN 1 ELSE 0 END";
 constexpr const char *kDifficultyCourseEntrySearchText =
     "rtrim(COALESCE(NULLIF(cm.title, ''), NULLIF(dce.title, ''), "
@@ -434,10 +443,7 @@ std::string difficultyEntryClearMarkRankExpr(
   const std::string lnModeExpr =
       scoreLongNoteModeExpr(chartAlias, selectedLongNoteMode);
   return "COALESCE(" +
-         scoreRankLookupExpr(storedHashColumn(entryAlias, "sha256"),
-                             lnModeExpr) +
-         ", " +
-         scoreRankLookupExpr(storedHashColumn(chartAlias, "sha256"),
+         scoreRankLookupExpr(difficultyEntryHash(entryAlias, "sha256", chartAlias),
                              lnModeExpr) +
          ", " + std::to_string(kNoPlayClearMarkRank) + ")";
 }
@@ -471,13 +477,8 @@ std::string difficultyEntryBestScoreExpr(const std::string &entryAlias,
                                          int selectedLongNoteMode) {
   const std::string lnModeExpr =
       scoreLongNoteModeExpr(chartAlias, selectedLongNoteMode);
-  return "COALESCE(" +
-         scoreBestLookupExpr(storedHashColumn(entryAlias, "sha256"),
-                             lnModeExpr, column) +
-         ", " +
-         scoreBestLookupExpr(storedHashColumn(chartAlias, "sha256"),
-                             lnModeExpr, column) +
-         ")";
+  return scoreBestLookupExpr(difficultyEntryHash(entryAlias, "sha256", chartAlias),
+                             lnModeExpr, column);
 }
 
 // Use the same maximum as the displayed EX rate, including legacy records.
@@ -519,8 +520,7 @@ bool chartMetaQueryUsesDifficultyEntries(const ChartMetaQuery &chartQuery) {
 }
 
 bool chartMetaQueryUsesCourseEntries(const ChartMetaQuery &chartQuery) {
-  return chartQuery.coursesOnly || chartQuery.courseId > 0 ||
-         chartQuery.courseTableId > 0 || chartQuery.courseGroupName.has_value();
+  return !chartQuery.rawSongData && chartMetaQueryHasCourseFilter(chartQuery);
 }
 
 bool chartMetaQueryHasBpmFilter(const ChartMetaQuery &chartQuery) {
@@ -1009,12 +1009,17 @@ std::string matchedDifficultyEntryIdSubquery(
   // every course stage. Collect candidates through both hash indexes first,
   // then preserve the authored ordering across their union.
   const auto candidates = [&](std::string_view hash) {
+    const auto other = hash == "sha256" ? "md5" : "sha256";
     return "SELECT " + matchAlias + ".id, " + matchAlias + ".sort_order, " +
            matchAlias + ".title FROM difficulty_table_entries " + matchAlias +
            " WHERE " + matchAlias + ".table_id = " + courseAlias +
            ".table_id AND " + sqlHashColumnHasValue(courseEntryAlias, hash) +
            " AND " + storedHashColumn(matchAlias, hash) + " = " +
-           storedHashColumn(courseEntryAlias, hash);
+           storedHashColumn(courseEntryAlias, hash) + " AND (" +
+           storedHashColumn(courseEntryAlias, other) + " = '' OR " +
+           storedHashColumn(matchAlias, other) + " = '' OR " +
+           storedHashColumn(matchAlias, other) + " = " +
+           storedHashColumn(courseEntryAlias, other) + ")";
   };
   return "(SELECT id FROM (" + candidates("sha256") + " UNION " +
          candidates("md5") +
@@ -1048,63 +1053,30 @@ void appendChartMetaFilters(std::string &query,
   appendExactFolderFilter(query, "cm", chartQuery);
   appendAllowedChartHashes(query, chartQuery);
 
+  // Inventory and statistics include every installed copy of a confirmed
+  // identity. Use uncorrelated sets so each table is read once per key type.
+  const auto appendMembership = [&](const std::string &source) {
+    query += " AND (cm.sha256 IN (SELECT e.sha256 " + source +
+             " AND e.sha256 != '' AND e.md5 = '') OR "
+             "cm.md5 IN (SELECT e.md5 " + source +
+             " AND e.md5 != '' AND e.sha256 = '') OR "
+             "(cm.sha256, cm.md5) IN (SELECT e.sha256, e.md5 " + source +
+             " AND e.sha256 != '' AND e.md5 != ''))";
+  };
   if (chartQuery.tableId > 0) {
-    query += " AND (cm.sha256 IN (SELECT ";
-    query += storedHashColumn("dte", "sha256");
-    query += " FROM "
-             "difficulty_table_entries dte "
-             "WHERE dte.table_id = @table_id AND ";
-    query += sqlHashColumnHasValue("dte", "sha256");
-    if (chartQuery.exactTableLevel || !chartQuery.tableLevel.empty()) {
-      query += " AND dte.level = @table_level";
-    }
-    query += ") OR cm.md5 IN (SELECT ";
-    query += storedHashColumn("dte", "md5");
-    query += " FROM difficulty_table_entries dte "
-             "WHERE dte.table_id = @table_id AND ";
-    query += sqlHashColumnHasValue("dte", "md5");
-    if (chartQuery.rawSongData) {
-      query += " AND (dte.sha256 IS NULL OR dte.sha256 = '')";
-    }
-    if (chartQuery.exactTableLevel || !chartQuery.tableLevel.empty()) {
-      query += " AND dte.level = @table_level";
-    }
-    query += "))";
+    std::string source = "FROM difficulty_table_entries e WHERE e.table_id = @table_id";
+    if (chartQuery.exactTableLevel || !chartQuery.tableLevel.empty())
+      source += " AND e.level = @table_level";
+    appendMembership(source);
   }
 
   if (chartMetaQueryHasCourseFilter(chartQuery)) {
-    query += " AND (cm.sha256 IN (SELECT ";
-    query += storedHashColumn("dce", "sha256");
-    query += " FROM "
-             "difficulty_course_entries dce "
-             "JOIN difficulty_courses dc ON dc.id = dce.course_id "
-             "WHERE ";
-    query += sqlHashColumnHasValue("dce", "sha256");
-    if (chartQuery.courseId > 0) {
-      query += " AND dce.course_id = @course_id";
-    }
-    if (chartQuery.courseTableId > 0) {
-      query += " AND dc.table_id = @course_table_id";
-    }
-    if (chartQuery.courseGroupName.has_value()) {
-      query += " AND dc.group_name = @course_group_name";
-    }
-    query += ") OR cm.md5 IN (SELECT ";
-    query += storedHashColumn("dce", "md5");
-    query += " FROM difficulty_course_entries dce "
-             "JOIN difficulty_courses dc ON dc.id = dce.course_id "
-             "WHERE ";
-    query += sqlHashColumnHasValue("dce", "md5");
-    if (chartQuery.courseId > 0) {
-      query += " AND dce.course_id = @course_id";
-    }
-    if (chartQuery.courseTableId > 0) {
-      query += " AND dc.table_id = @course_table_id";
-    }
-    if (chartQuery.courseGroupName.has_value()) {
-      query += " AND dc.group_name = @course_group_name";
-    }
-    query += "))";
+    std::string source = "FROM difficulty_course_entries e "
+                         "JOIN difficulty_courses dc ON dc.id = e.course_id WHERE 1 = 1";
+    if (chartQuery.courseId > 0) source += " AND e.course_id = @course_id";
+    if (chartQuery.courseTableId > 0) source += " AND dc.table_id = @course_table_id";
+    if (chartQuery.courseGroupName.has_value()) source += " AND dc.group_name = @course_group_name";
+    appendMembership(source);
   }
 
   appendChartMetadataFilters(query, "cm", chartQuery);
@@ -1280,11 +1252,12 @@ bool populateDifficultyTableLabels(sqlite3 *db,
            "SELECT k.idx, 0 AS priority, e.table_id, e.level, e.sort_order "
            "FROM label_keys k CROSS JOIN difficulty_table_entries e "
            "INDEXED BY idx_difficulty_entries_sha256 WHERE e.sha256 = k.sha256 "
+           "AND (k.md5 IS NULL OR e.md5 = '' OR e.md5 = k.md5) "
            "UNION ALL "
            "SELECT k.idx, 1, e.table_id, e.level, e.sort_order "
            "FROM label_keys k CROSS JOIN difficulty_table_entries e "
            "INDEXED BY idx_difficulty_entries_md5 "
-           "WHERE e.md5 = k.md5 AND e.sha256 IS NOT k.sha256) "
+           "WHERE e.md5 = k.md5 AND (k.sha256 IS NULL OR e.sha256 = '')) "
            "SELECT m.idx, dt.symbol || m.level AS label, m.table_id, m.level "
            "FROM matches m CROSS JOIN difficulty_tables dt ON dt.id = m.table_id "
            "ORDER BY m.idx, m.priority, m.table_id, m.sort_order, label";
@@ -2074,7 +2047,7 @@ std::array<int, 3> ChartRepository::Session::RandomChartMetaIndices(
   // Reservoir sampling retains only three indices and reads no chart payloads.
   const bool table = chartMetaQueryUsesDifficultyEntries(query);
   std::string sql = "SELECT COALESCE(cm.path, '') != '', ";
-  sql += table ? "COALESCE(NULLIF(dte.sha256, ''), cm.sha256, '')" : "cm.sha256";
+  sql += table ? difficultyEntryHash("dte", "sha256") : "cm.sha256";
   sql += ", cm.ln_mode, cm.total_long_notes, cm.total_backspin_notes";
   if (table) {
     sql += " FROM difficulty_table_entries dte "
@@ -2143,7 +2116,7 @@ std::array<bool, 3> ChartRepository::Session::RandomChartMetaAvailability(
   // Existence is independent of order; stop once all thresholds are met.
   const bool table = chartMetaQueryUsesDifficultyEntries(query);
   std::string sql = "SELECT COALESCE(cm.path, '') != '', ";
-  sql += table ? "COALESCE(NULLIF(dte.sha256, ''), cm.sha256, '')" : "cm.sha256";
+  sql += table ? difficultyEntryHash("dte", "sha256") : "cm.sha256";
   sql += ", cm.ln_mode, cm.total_long_notes, cm.total_backspin_notes";
   if (table) {
     sql += " FROM difficulty_table_entries dte "
@@ -3104,10 +3077,8 @@ int findChartMetaIndex(sqlite3 *db,
       // Missing entries have no path. Once installed, require the actual
       // local chart to match the same digest, even if the title has changed.
       const std::string column = entryHash.size() == 64 ? "sha256" : "md5";
-      query = "SELECT CASE WHEN cm.path IS NOT NULL THEN cm." + column + " ELSE ";
-      if (course) query += "COALESCE(NULLIF(dce." + column + ", ''), dte." + column + ")";
-      else query += "dte." + column;
-      query += " END = @entry_hash";
+      query = "SELECT " + difficultyEntryHash(course ? "dce" : "dte", column) +
+              " = @entry_hash";
     }
     if (chartQuery.solidArchivesOnly) {
       query = "SELECT sa.path FROM solid_archives sa WHERE 1 = 1";
@@ -3780,8 +3751,8 @@ LoadFolderClearDataByLongNoteMode(
   std::string currentLevel;
   std::string currentLevelKey;
   runQuery(
-      "SELECT dte.table_id, dte.level, "
-      "COALESCE(NULLIF(dte.sha256, ''), cm.sha256, ''), "
+      "SELECT dte.table_id, dte.level, " +
+      asobmshow::chart_sql::difficultyEntryHash("dte", "sha256") + ", "
       "COALESCE(cm.ln_mode, 0), COALESCE(cm.total_long_notes, 0), "
       "COALESCE(cm.total_backspin_notes, 0), cm.path "
       "FROM difficulty_table_entries dte "

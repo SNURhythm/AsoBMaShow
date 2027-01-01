@@ -293,6 +293,15 @@ int main() {
     CHECK(sqlite3_step(query)==SQLITE_ROW && sqliteColumnString(query,0)=="light" && sqlite3_column_int(query,1)==100);
     CHECK(sqlite3_step(query)==SQLITE_DONE);
     query.reset();
+    CHECK(sqlite3_exec(recommendations,
+        "ALTER TABLE chart_meta ADD COLUMN md5 TEXT;"
+        "INSERT INTO chart_meta(sha256,md5) VALUES('A','a'),('B','b');"
+        "CREATE TABLE difficulty_table_entries(table_id,sha256,md5,sort_order);"
+        "INSERT INTO difficulty_table_entries VALUES(1,'A','b',1),(1,'','a',2),(1,'B','b',3);",
+        nullptr,nullptr,nullptr)==SQLITE_OK);
+    CHECK(prepareSqliteStatement(recommendations,"SELECT "+tableOrder("'A'",1)+","+tableOrder("'B'",1),query)==SQLITE_OK);
+    CHECK(sqlite3_step(query)==SQLITE_ROW && sqlite3_column_int(query,0)==2 && sqlite3_column_int(query,1)==3);
+    query.reset();
     sqlite3_close(recommendations);
   }
   RecommendationIndex recommendations;

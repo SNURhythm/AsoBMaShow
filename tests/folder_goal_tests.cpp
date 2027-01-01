@@ -252,9 +252,19 @@ int main() {
     CHECK(progress.sourceAvailable && progress.available==2 && progress.missing==0);
     CHECK(progress.qualifying==1 && !progress.achieved);
     CHECK(projector.contains(fallback.source,"resolved") && !projector.contains(fallback.source,"archive"));
+    auto allCleared=evidence;
+    allCleared["resolved"][0].lamp=200;
+    CHECK(!projector.project(fallback,allCleared).achieved);
     fallback.target={.type=Type::AverageEx,.percent=7000};
     CHECK(projector.project(fallback,evidence).percent==25);
   }
+  CHECK(sqlite3_exec(db,"INSERT INTO chart_meta VALUES('/z/other','advertised','other',0,0,0,100,0,NULL);",
+      nullptr,nullptr,nullptr)==SQLITE_OK);
+  Projector conflict(db);
+  goal.source={.kind=SourceKind::Table,.identity="https://fallback"};
+  goal.target={.type=Type::Lamp,.lamp=200,.percent=10000};
+  CHECK(!conflict.contains(goal.source,"resolved") && !conflict.contains(goal.source,"advertised"));
+  CHECK(conflict.project(goal,evidence).missing==1 && !conflict.project(goal,evidence).achieved);
   goal.source={.kind=SourceKind::Table,.identity="gone",.name="Gone"};
   CHECK(!projector.project(goal,evidence).sourceAvailable);
   sqlite3_close(db);

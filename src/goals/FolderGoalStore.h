@@ -29,7 +29,7 @@ public:
   bool contains(const Source &, std::string_view hash);
 private:
   struct Chart { std::string hash; bool available = false; int mode = 0, longNotes = 0, notes = 0; };
-  struct Membership { bool exists = false; std::vector<Chart> charts; };
+  struct Membership { bool exists = false, unresolvedIdentity = false; std::vector<Chart> charts; };
   const Membership &members(const Source &);
   Aggregate summarize(const Goal &, const Evidence &);
   sqlite3 *charts_;

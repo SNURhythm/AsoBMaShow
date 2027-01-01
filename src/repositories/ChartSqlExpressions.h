@@ -208,6 +208,27 @@ inline std::string chartIdentityPreferenceOrderBy(std::string_view itemAlias,
          " THEN 2 ELSE 3 END";
 }
 
+inline std::string difficultyShaInstalled(const std::string &entry) {
+  return "EXISTS (SELECT 1 FROM chart_meta sha_match WHERE sha_match.sha256 = " +
+         entry + ".sha256)";
+}
+
+// When both digests are advertised and the SHA is installed, a failed join
+// means the supplied pair is inconsistent. Keep the source row for a future
+// refresh but don't attach a score, replay or chart index to either digest.
+inline std::string difficultyIdentityConflict(const std::string &entry) {
+  return "(" + entry + ".sha256 != '' AND " + entry + ".md5 != '' AND " +
+         difficultyShaInstalled(entry) + ")";
+}
+
+inline std::string difficultyEntryHash(const std::string &entry,
+                                       const std::string &column,
+                                       const std::string &chart = "cm") {
+  return "CASE WHEN " + chart + ".path IS NOT NULL THEN " + chart + "." +
+         column + " WHEN " + difficultyIdentityConflict(entry) +
+         " THEN '' ELSE " + entry + "." + column + " END";
+}
+
 inline std::string matchedChartPathSubquery(
     std::string_view sourceAlias, bool includeTitleTieBreaker = false,
     std::string_view matchAlias = "cm_match") {
@@ -218,9 +239,12 @@ inline std::string matchedChartPathSubquery(
   std::string query = "(SELECT " + matchText + ".path FROM " +
                       kChartMetaTable + " " + matchText + " WHERE ((" +
                       sourceSha256 + " != '' AND " + matchText +
-                      ".sha256 = " + sourceSha256 + ") OR (" + sourceMd5 +
+                      ".sha256 = " + sourceSha256 + " AND (" + sourceMd5 +
+                      " = '' OR " + matchText + ".md5 = " + sourceMd5 +
+                      ")) OR (" + sourceMd5 +
                       " != '' AND " + matchText + ".md5 = " + sourceMd5 +
-                      ")) ORDER BY " +
+                      " AND (" + sourceSha256 + " = '' OR NOT " +
+                      difficultyShaInstalled(sourceText) + "))) ORDER BY " +
                       chartSourceOrderBy(matchText);
   if (includeTitleTieBreaker) {
     query += ", " + matchText + ".title COLLATE NOCASE";
