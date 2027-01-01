@@ -902,6 +902,32 @@ void testIrSourceHistoryOverGlobalBoundReturnsKeysetPages() {
   assert(firstPage.status == ir::IrUploadCandidateReadStatus::Loaded && firstPage.nextBeforeModernChartResultId);
   std::cout << "Warm first IR page VM blocks: " << irSummaryVmBlocks << std::endl;
   assert(irSummaryVmBlocks < 200 && "first 32-row page must not scan all cached history");
+
+  // Reuse this history to exercise the replay path index. A malformed
+  // unrelated row must not block an exact slot lookup.
+  exec(database.get(),
+       "INSERT INTO modern_replay_files(modern_chart_result_id,stem,"
+       "history_index,relative_path,content_sha256,compressed_size,codec_version) "
+       "SELECT id,chart_sha256,id-1,'replay/'||chart_sha256||"
+       "CASE WHEN id=1 THEN '' ELSE '_'||(id-1) END||'.brd',chart_sha256,123,1 "
+       "FROM modern_chart_results WHERE id<=10001");
+  exec(database.get(), "UPDATE modern_replay_files SET stem='invalid' WHERE id=2");
+  std::string diagnostic;
+  const auto slot = replay::pathForStem(seed.score.chartSha256, 0, diagnostic);
+  assert(slot);
+  irSummaryVmBlocks = 0;
+  countIrSummaryVm = true;
+  const auto selected = repository.FindModernReplayFileReference(*slot);
+  countIrSummaryVm = false;
+  assert(selected.status == ModernReplayFileInventoryStatus::Loaded &&
+         selected.entries.size() == 1 &&
+         selected.entries[0].reference.resultId == seedStage.receipt->resultId);
+  assert(irSummaryVmBlocks < 10 && "slot lookup must not scan all replay files");
+  auto alias = *slot;
+  ++alias.historyIndex;
+  assert(repository.FindModernReplayFileReference(alias).entries.empty());
+  exec(database.get(), "UPDATE modern_replay_files SET user_deleted=1 WHERE id=1");
+  assert(repository.FindModernReplayFileReference(*slot).entries.empty());
   sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(installIrSummaryVmCounter));
 }
 

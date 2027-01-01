@@ -3162,7 +3162,14 @@ ReplayRepository::ListUserDeletedModernReplayFileReferences() {
 }
 
 ModernReplayFileInventoryOutcome
-ReplayRepository::ListModernReplayFileReferences(bool userDeletedOnly) {
+ReplayRepository::FindModernReplayFileReference(
+    const replay::ReplayPathIdentity &slot) {
+  return ListModernReplayFileReferences(false, &slot);
+}
+
+ModernReplayFileInventoryOutcome
+ReplayRepository::ListModernReplayFileReferences(
+    bool userDeletedOnly, const replay::ReplayPathIdentity *slot) {
   profile_database_activity::ReadGuard readGuard;
   std::lock_guard lock(impl_->sessionMutex);
   if (!EnsureSessionDatabaseLocked()) {
@@ -3170,7 +3177,7 @@ ReplayRepository::ListModernReplayFileReferences(bool userDeletedOnly) {
             .diagnostic = "replay storage is unavailable"};
   }
   SqliteStatementHandle statement;
-  constexpr const char *query =
+  std::string query =
       "SELECT f.id,CASE WHEN f.modern_chart_result_id IS NOT NULL THEN 0 ELSE 1 END,"
       "COALESCE(f.modern_chart_result_id,f.modern_course_result_id),"
       "COALESCE(c.attempt_id,k.attempt_id),f.stem,f.history_index,"
@@ -3178,12 +3185,12 @@ ReplayRepository::ListModernReplayFileReferences(bool userDeletedOnly) {
       "f.user_deleted FROM modern_replay_files f "
       "LEFT JOIN modern_chart_results c ON c.id=f.modern_chart_result_id "
       "LEFT JOIN modern_course_results k ON k.id=f.modern_course_result_id "
-      "WHERE (?=0 OR f.user_deleted=1) "
-      "ORDER BY f.id";
-  if (prepareSqliteStatement(impl_->sessionDatabase, query, statement) !=
+      "WHERE ";
+  query += slot ? "f.relative_path=?" : userDeletedOnly ? "f.user_deleted=1" : "1";
+  query += " ORDER BY f.id";
+  if (prepareSqliteStatement(impl_->sessionDatabase, query.c_str(), statement) !=
           SQLITE_OK ||
-      sqlite3_bind_int(statement.get(), 1, userDeletedOnly ? 1 : 0) !=
-          SQLITE_OK) {
+      (slot && !bindText(statement.get(), 1, slot->relativePath.generic_string()))) {
     return {.status = ModernReplayFileInventoryStatus::StorageFailure,
             .diagnostic = "could not prepare modern replay inventory"};
   }
@@ -3238,6 +3245,10 @@ ReplayRepository::ListModernReplayFileReferences(bool userDeletedOnly) {
                                 ? "modern replay inventory is inconsistent"
                                 : std::move(validation)};
     }
+    // Different course stems can map to the same relative path. A slot
+    // requires the complete identity, even if a replacement file exists.
+    if (slot && (entry.reference.userDeleted || entry.reference.identity != *slot))
+      continue;
     outcome.entries.push_back(std::move(entry));
   }
   if (rc != SQLITE_DONE) {

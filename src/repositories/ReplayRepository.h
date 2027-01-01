@@ -596,6 +596,8 @@ public:
                                   const ModernReplayFileReference &expected);
   ModernReplayFileInventoryOutcome ListModernReplayFileReferences();
   ModernReplayFileInventoryOutcome
+  FindModernReplayFileReference(const replay::ReplayPathIdentity &slot);
+  ModernReplayFileInventoryOutcome
   ListUserDeletedModernReplayFileReferences();
   ModernIrSnapshotReadOutcome
   LoadModernIrSubmissionSnapshot(std::string_view attemptId);
@@ -731,7 +733,8 @@ private:
   void SetSessionSuspended(bool suspended);
   struct Impl;
   ModernReplayFileInventoryOutcome
-  ListModernReplayFileReferences(bool userDeletedOnly);
+  ListModernReplayFileReferences(
+      bool userDeletedOnly, const replay::ReplayPathIdentity *slot = nullptr);
   [[nodiscard]] std::filesystem::path GetResolvedDatabasePathLocked() const;
   bool EnsureSessionDatabaseLocked();
   void ShutdownLocked();
