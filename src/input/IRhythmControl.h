@@ -5,6 +5,7 @@
 class IRhythmControl {
 public:
   virtual ~IRhythmControl() = default;
+  [[nodiscard]] virtual std::int64_t chatteringWindowMicros() const { return 0; }
   virtual bms_parser::Note *pressLaneAt(int lane, std::int64_t) {
     return pressLane(lane, 0.0);
   }

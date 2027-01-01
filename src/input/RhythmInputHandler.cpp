@@ -102,12 +102,23 @@ void RhythmInputHandler::beginFingerLane(SDL_FingerID fingerIndex, int lane,
                                           true,
                                           0,
                                           nullptr};
+    if (touchPressCallback) touchPressCallback(fingerIndex, gameplay::TouchPress::State::AwaitDirection);
     return;
   }
 
   flickStates.erase(fingerIndex);
-  (void)applyTouchLane(lane, true, std::nullopt);
+  (void)pressFingerLane(fingerIndex, lane, std::nullopt);
   fingerLanePressed[fingerIndex] = true;
+}
+
+bms_parser::Note *RhythmInputHandler::pressFingerLane(
+    SDL_FingerID finger, int lane, std::optional<int> direction) {
+  auto *note = applyTouchLane(lane, true, direction);
+  if (touchPressCallback) {
+    touchPressCallback(finger, logicalInputPipeline && logicalInputPipeline->touchPressRejected()
+        ? gameplay::TouchPress::State::Rejected : gameplay::TouchPress::State::Accepted);
+  }
+  return note;
 }
 
 void RhythmInputHandler::releaseFingerLane(SDL_FingerID fingerIndex) {
@@ -178,7 +189,7 @@ void RhythmInputHandler::handleScratchMove(SDL_FingerID fingerIndex,
         (void)applyTouchLane(lane, false, previousDirection, true);
         fingerLanePressed[fingerIndex] = false;
       }
-      auto *note = applyTouchLane(lane, true, direction);
+      auto *note = pressFingerLane(fingerIndex, lane, direction);
       flickState.activeLongNote =
           note != nullptr && note->IsLongNote()
               ? static_cast<bms_parser::LongNote *>(note)
@@ -494,8 +505,10 @@ void RhythmInputHandler::setTouchLaneOrder(
 }
 
 void RhythmInputHandler::setTouchEventCallback(
-    std::function<bool(SDL_FingerID, ReplayTouchAction, Vector3, std::uint64_t)> callback) {
+    std::function<bool(SDL_FingerID, ReplayTouchAction, Vector3, std::uint64_t)> callback,
+    std::function<void(SDL_FingerID, gameplay::TouchPress::State)> pressCallback) {
   touchEventCallback = std::move(callback);
+  touchPressCallback = std::move(pressCallback);
 }
 
 void RhythmInputHandler::setTouchLaneLayout(

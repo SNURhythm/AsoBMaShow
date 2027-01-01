@@ -8,6 +8,31 @@ The same logical transitions must remain deterministic for live input, replay
 recording, gameplay practice, and visual-controller presentation.
 Menus use these bindings for keyboard encoders, IIDX-style decks and gamepads.
 
+## Chattering prevention
+
+Under **Settings → Input → General input**, turn on **Chattering prevention**
+to ignore accidental double presses. It defaults to Off for new and existing
+profiles. The minimum interval starts at 20 ms and can be set from 1 to 100 ms
+in 1 ms steps. Turning it off keeps the saved interval.
+
+The first press is immediate. With a 20 ms interval, another press on the same
+lane 19 ms later is ignored, and a press at 20 ms is accepted. An ignored press
+does not extend the interval. The filter uses real input time across devices,
+so practice speed does not change the interval. Other lanes and releases of
+accepted presses remain responsive. Lower the interval if fast repeated notes
+stop registering.
+
+For scratches, the filter checks the active direction. Reversing a flick or
+spin releases the previous direction and accepts the opposite direction
+immediately. The normal lift and spin timeout still release the scratch.
+Rejected presses and their releases produce no judgements, keysounds, lane
+flashes, touch markers or replay samples. A flick or spin becomes visible
+when its direction is accepted. The replay keeps the original touch-down
+position and time for that gesture. If a rejected contact reverses direction
+or slides onto an accepted lane, the marker starts at that position. Earlier
+touch trails keep their original duration. Existing replays and autoplay
+are unaffected.
+
 ## Navigating controls
 
 The amber outline marks the focused control. Tab follows the visible layout,

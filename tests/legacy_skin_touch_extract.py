@@ -17,6 +17,7 @@ signatures = (
     "Vector3 RhythmInputHandler::normalizedTouchToRenderLocation(",
     "bool RhythmInputHandler::isLaneOccupied(",
     "void RhythmInputHandler::beginFingerLane(",
+    "bms_parser::Note *RhythmInputHandler::pressFingerLane(",
     "void RhythmInputHandler::releaseFingerLane(",
     "void RhythmInputHandler::handleScratchMove(",
     "void RhythmInputHandler::onFingerDown(",
@@ -34,6 +35,9 @@ signatures = (
 methods = "\n\n".join(extract(source, signature) for signature in signatures)
 scene_source = (args.root / "src/scene/play/GamePlayScene.cpp").read_text()
 methods += "\n\n" + "\n\n".join(extract(scene_source, signature) for signature in (
+    "replay::ReplayTouchAction modernTouchAction(",
+    "void GamePlayScene::publishTouchPoint(",
+    "void GamePlayScene::drainTouchVisualization()",
     "bool GamePlayScene::handleTouchInputAtGameplayTime(",
     "bool GamePlayScene::handleTouchInput(",
     "void GamePlayScene::cancelLegacyFloatingLaneCoverTouch()",

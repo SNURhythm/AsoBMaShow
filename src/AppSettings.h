@@ -137,6 +137,9 @@ public:
   // rows, expressed as independent positions in the reference viewport.
   static constexpr float kDefaultJudgementTimingY = kDefaultJudgementTextY + 52.0f / 1080.0f;
   static constexpr float kDefaultPacemakerDiffY = kDefaultJudgementTextY + 93.0f / 1080.0f;
+  static constexpr int kDefaultChatteringThresholdMs = 20;
+  static constexpr int kMinChatteringThresholdMs = 1;
+  static constexpr int kMaxChatteringThresholdMs = 100;
   static constexpr int kDefaultJudgementFeedbackSizePercent = 50;
   static constexpr int kDefaultPacemakerDiffSizePercent = 100;
   static constexpr int kMinJudgementFeedbackSizePercent = 25;
@@ -255,6 +258,11 @@ public:
   float bgaBlurStrength = kDefaultBgaBlurStrength;
   BgaDisplayMode bgaDisplayMode = BgaDisplayMode::Fit;
   NotePriorityMode notePriorityMode = NotePriorityMode::Combo;
+  bool chatteringPreventionEnabled = false;
+  int chatteringThresholdMs = kDefaultChatteringThresholdMs;
+  [[nodiscard]] std::int64_t chatteringWindowMicros() const {
+    return chatteringPreventionEnabled ? chatteringThresholdMs * 1000LL : 0;
+  }
   using PresentationOrientation = player_settings::PresentationOrientation;
   struct PresentationSettings {
     bool scratchLaneOnRight = false;

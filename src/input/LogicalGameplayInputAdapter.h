@@ -5,6 +5,7 @@
 #include "InputBindingResolver.h"
 #include "InputProfile.h"
 #include "InputTypes.h"
+#include "LanePressHistory.h"
 #include "../replay/ReplayPlayback.h"
 
 #include <functional>
@@ -43,6 +44,7 @@ public:
   void apply(std::span<const input::LogicalInputTransition> transitions);
   [[nodiscard]] bms_parser::Note *
   applyTouch(const input::LogicalInputTransition &transition, bool backSpin = false);
+  [[nodiscard]] bool touchPressRejected() const { return touchPressRejected_; }
   [[nodiscard]] static int physicalScratchLane(input::InputScope scope);
   void reset();
 
@@ -90,10 +92,12 @@ private:
   CommandCallback commandCallback_;
   AppliedTransitionCallback appliedTransitionCallback_;
   std::map<int, std::set<LaneOwner>> heldLaneOwners_;
+  std::map<int, input::LanePressHistory> pressHistory_;
   std::map<int, ScratchLaneState> scratchLaneStates_;
   std::map<int, replay::LogicalControl> recordedScratchControls_;
   std::map<int, std::size_t> pendingPhysicalEdges_;
   bms_parser::Note *latestPressedNote_ = nullptr;
+  bool touchPressRejected_ = false;
 };
 
 struct LogicalGameplayRegistryPolicy {
@@ -120,6 +124,7 @@ public:
   bool consumeDirectKeyboard(int scancode, bool pressed);
   [[nodiscard]] bms_parser::Note *consumeTouchTransition(
       const input::LogicalInputTransition &transition, bool backSpin = false);
+  [[nodiscard]] bool touchPressRejected() const { return adapter_.touchPressRejected(); }
   [[nodiscard]] bms_parser::Note *consumePhysicalTouchLane(
       input::InputScope scope, int lane, bool pressed,
       std::optional<int> scratchDirection, std::uint64_t timestampMicros = 0,

@@ -163,6 +163,30 @@ void testAntiAliasingPersistenceAndMigration() {
          "existing settings preserve platform anti-aliasing defaults");
 }
 
+void testChatteringPreventionSettings() {
+  TempDirectory temp;
+  const auto path = temp.path() / "chattering.json";
+  expect(AppSettings{}.chatteringWindowMicros() == 0, "new profiles leave chattering prevention off");
+  const auto check = [&](std::string_view json, bool enabled, int thresholdMs) {
+    writeFile(path, json);
+    const auto loaded = AppSettingsStore::Load(path);
+    expect(loaded.settings.chatteringWindowMicros() == (enabled ? thresholdMs * 1'000LL : 0),
+           "only enabled profiles apply the saved interval in microseconds");
+    std::string error;
+    expect(AppSettingsStore::Save(path, loaded.settings, error), "input settings save");
+    const auto saved = nlohmann::json::parse(readFile(path));
+    expect(saved.value("chatteringPreventionEnabled", !enabled) == enabled &&
+               saved.value("chatteringThresholdMs", -1) == thresholdMs,
+           "chattering preference and bounded interval round-trip for " + std::string(json));
+  };
+  check(R"({"schemaVersion":8})", false, 20);
+  check(R"({"schemaVersion":8,"chatteringPreventionEnabled":true,"chatteringThresholdMs":13})", true, 13);
+  check(R"({"schemaVersion":8,"chatteringPreventionEnabled":false,"chatteringThresholdMs":37})", false, 37);
+  check(R"({"schemaVersion":8,"chatteringThresholdMs":-3})", false, 1);
+  check(R"({"schemaVersion":8,"chatteringThresholdMs":101})", false, 100);
+  check(R"({"schemaVersion":8,"chatteringPreventionEnabled":"on","chatteringThresholdMs":1.5})", false, 20);
+}
+
 void testPrepMetronomeDurationPersistence() {
   TempDirectory temp;
   const auto path = temp.path() / "prep-duration.json";
@@ -3338,6 +3362,11 @@ void testSettingsSearch() {
            "the hyphenated Count-in alias resolves directly to the setting");
   }
   i18n::setLanguage(i18n::Language::Korean);
+  for (const auto query : {"채터링", "debounce"}) {
+    const auto matches = search(query, resolve);
+    expect(matches.size() == 1 && matches.front().destination == Destination::Input,
+           "chattering prevention is searchable under Input");
+  }
   const auto timing = search("  +/- MS  ", resolve);
   expect(!timing.empty() && timing.front().destination == Destination::Skin,
          "search accepts aliases and routes custom timing to selected skin");
@@ -3402,6 +3431,7 @@ int main() {
   testChartPreviewSettings();
   testAntiAliasingPersistenceAndMigration();
   testMetalDisplayLinkDefaultPersistence();
+  testChatteringPreventionSettings();
   testPrepMetronomeDurationPersistence();
   testQuickRetryRoundTrip();
   testPacemakerDisplayModeRoundTrip();

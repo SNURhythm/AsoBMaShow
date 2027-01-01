@@ -433,6 +433,8 @@ void AppSettings::sanitize() {
   }
   replayPreferences.sanitize();
   storagePreferences = storage_management::Sanitize(storagePreferences);
+  chatteringThresholdMs = std::clamp(chatteringThresholdMs,
+      kMinChatteringThresholdMs, kMaxChatteringThresholdMs);
   switch (notePriorityMode) {
   case NotePriorityMode::Lowest:
   case NotePriorityMode::Combo:

@@ -75,6 +75,7 @@ void LogicalGameplayInputAdapter::apply(
 
 bms_parser::Note *LogicalGameplayInputAdapter::applyTouch(
     const input::LogicalInputTransition &transition, bool backSpin) {
+  touchPressRejected_ = false;
   applyOwned(std::span(&transition, 1), OwnerKind::Touch, backSpin);
   return latestPressedNote_;
 }
@@ -176,6 +177,8 @@ void LogicalGameplayInputAdapter::reset() {
     if (lane >= 0) control_.releaseLane(lane, 0.0, false);
   }
   heldLaneOwners_.clear();
+  pressHistory_.clear();
+  touchPressRejected_ = false;
   scratchLaneStates_.clear();
   recordedScratchControls_.clear();
   pendingPhysicalEdges_.clear();
@@ -226,6 +229,12 @@ void LogicalGameplayInputAdapter::applyLane(
       replay::isDirectionalScratchControl(logicalControl.kind);
   const LaneOwner owner{.scope = transition.scope, .kind = ownerKind};
   if (transition.pressed) {
+    const auto window = control_.chatteringWindowMicros();
+    if (window > 0 && !wasHeld &&
+        pressHistory_[lane].repeats(transition.timestampMicros, window, logicalControl.kind)) {
+      touchPressRejected_ = ownerKind == OwnerKind::Touch;
+      return;
+    }
     const bool inserted = heldLaneOwners_[lane].insert(owner).second;
     if (inserted) {
       if (!wasHeld) {
@@ -312,6 +321,15 @@ void LogicalGameplayInputAdapter::applyScratch(
   }
 
   const bool wasHeld = isLaneHeld(lane);
+  const auto window = control_.chatteringWindowMicros();
+  const auto kind = direction == ScratchDirection::Clockwise
+      ? replay::LogicalControlKind::ScratchClockwise
+      : replay::LogicalControlKind::ScratchCounterClockwise;
+  if (window > 0 && lane >= 0 && !wasHeld &&
+      pressHistory_[lane].repeats(transition.timestampMicros, window, kind)) {
+    touchPressRejected_ = ownerKind == OwnerKind::Touch;
+    return;
+  }
   auto &state = scratchLaneStates_[lane];
   if (!state.heldOwners.insert(owner).second) {
     return;
@@ -405,6 +423,9 @@ void LogicalGameplayInputAdapter::notifyApplied(
       commandCallback_(command);
     }
     return;
+  }
+  if (pressed && physicalLane >= 0 && control_.chatteringWindowMicros() > 0) {
+    pressHistory_[physicalLane] = {static_cast<std::int64_t>(source.timestampMicros), control.kind};
   }
   const auto pending = pendingPhysicalEdges_.find(physicalLane);
   const bool replayOnly = pending == pendingPhysicalEdges_.end();

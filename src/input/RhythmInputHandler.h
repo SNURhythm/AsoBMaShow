@@ -64,6 +64,7 @@ private:
   Vector3 normalizedTouchToRenderLocation(Vector3 normalizedLocation) const;
   void beginFingerLane(SDL_FingerID fingerIndex, int lane,
                        Vector3 normalizedLocation);
+  bms_parser::Note *pressFingerLane(SDL_FingerID finger, int lane, std::optional<int> direction);
   void releaseFingerLane(SDL_FingerID fingerIndex);
   void handleScratchMove(SDL_FingerID fingerIndex,
                          Vector3 normalizedLocation);
@@ -71,6 +72,7 @@ private:
   std::map<SDL_FingerID, Uint64> cancelGraceExpiry;
   std::function<bool(SDL_FingerID, ReplayTouchAction, Vector3, std::uint64_t)>
       touchEventCallback;
+  std::function<void(SDL_FingerID, gameplay::TouchPress::State)> touchPressCallback;
   bool notifyTouchEvent(SDL_FingerID fingerIndex, ReplayTouchAction action,
                         Vector3 normalizedLocation);
   void onFingerCancel(SDL_FingerID fingerIndex, Vector3 normalizedLocation) override;
@@ -122,5 +124,6 @@ public:
   void setLongNoteHeldCallback(
       std::function<std::optional<bool>(int)> callback);
   void setTouchEventCallback(
-      std::function<bool(SDL_FingerID, ReplayTouchAction, Vector3, std::uint64_t)> callback);
+      std::function<bool(SDL_FingerID, ReplayTouchAction, Vector3, std::uint64_t)> callback,
+      std::function<void(SDL_FingerID, gameplay::TouchPress::State)> pressCallback = {});
 };

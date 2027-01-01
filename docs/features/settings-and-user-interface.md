@@ -236,9 +236,10 @@ throughput. Buffer count is not a user setting.
 
 - Profiles shows the active profile first, other profiles next, then creation
   and import/export tools.
-- Input separates profile-wide note priority, touch indicators, and iPad
-  gesture reminders from scoped configuration. These preferences appear above
-  the scope selector and apply to every mode/device. In the scoped section,
+- Input shows profile-wide settings above the scope selector. Note priority,
+  [chattering prevention](input-and-controllers.md#chattering-prevention),
+  touch indicators, and iPad gesture reminders apply to every key mode and
+  device in the profile. In the scoped section,
   key mode selects touch/virtual-controller layouts and bindings; player and
   device select bindings. Touch and virtual-controller editors precede bindings,
   and the input monitor follows the binding list.

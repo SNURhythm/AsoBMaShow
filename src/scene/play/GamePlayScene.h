@@ -26,6 +26,7 @@
 #include "PlayfieldVisualState.h"
 #include "VirtualControllerLayout.h"
 #include "PracticeMenuTouchInput.h"
+#include "TouchVisualization.h"
 #include "../../rendering/SimpleBatchRenderer.h"
 #include "StartSelectControl.h"
 #include "GuidedAccessReminder.h"
@@ -111,6 +112,7 @@ public:
   [[nodiscard]] GameplaySkinSessionStopHandle
   gameplaySkinPreparationCancellationHandle() const noexcept;
   void cancelGameplaySkinPreparation() noexcept;
+  [[nodiscard]] std::int64_t chatteringWindowMicros() const override;
   bms_parser::Note *pressLaneAt(int lane, std::int64_t timestampMicros) override;
   bms_parser::Note *releaseLaneAt(int lane, std::int64_t timestampMicros,
                                   bool backSpin = false) override;
@@ -363,7 +365,10 @@ private:
   bool handleTouchInputAtGameplayTime(
       SDL_FingerID fingerIndex, ReplayTouchAction action,
       Vector3 normalizedLocation, long long gameplayTimeMicros,
-      bool allowBuiltInControl = true);
+      bool allowBuiltInControl = true, gameplay::TouchPress press = {});
+  void drainTouchVisualization();
+  void publishTouchPoint(SDL_FingerID finger, ReplayTouchAction action,
+                         Vector3 point, long long gameplayTimeMicros);
   bool handleFloatingLaneCoverInput(SDL_FingerID fingerIndex,
                                     ReplayTouchAction action,
                                     Vector3 normalizedLocation,
@@ -441,6 +446,7 @@ private:
   ResultPersistenceOptions resultPersistenceOptions;
   std::string resultPersistenceAttemptId;
   std::unordered_map<long long, ReplayTouchSample> lastRecordedTouchSamples;
+  gameplay::TouchVisualization touchVisualization;
   std::unordered_map<std::string, bms_parser::Note *> replayNoteLookup;
   std::unordered_map<bms_parser::LongNote *, long long>
       hellChargeGaugeBalanceMicros;

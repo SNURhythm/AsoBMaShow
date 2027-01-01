@@ -1097,6 +1097,8 @@ struct GamePlayScene::RealtimeGameplaySession {
   std::unique_ptr<gameplay::RealtimeGameplayInputBridge> legacyInputBridge;
   std::unique_ptr<gameplay::RealtimeTouchInputRouter> touchRouter;
   std::mutex touchRouterMutex;
+  gameplay::TouchPress routedTouchPress; // Protected by touchRouterMutex.
+  gameplay::TouchPress legacyTouchPress; // Scene thread only.
   std::unique_ptr<input::RealtimePhysicalInputRouter> physicalInputRouter;
 #if TARGET_OS_ANDROID
   std::unique_ptr<input::AndroidRealtimeInputGate> androidPhysicalInputGate;
@@ -1361,7 +1363,7 @@ struct GamePlayScene::RealtimeGameplaySession {
       session.enqueueStartSelectInput(owned);
       return true;
     }
-    const bool accepted = session.worker->enqueueInput(owned);
+    const bool accepted = session.worker->enqueueInput(owned, &session.routedTouchPress);
     if (accepted) {
       session.enqueueStartSelectInput(owned);
     }
@@ -1400,7 +1402,7 @@ struct GamePlayScene::RealtimeGameplaySession {
     auto &session = *static_cast<RealtimeGameplaySession *>(context);
     if (session.inputInterrupted.load(std::memory_order_acquire) &&
         input.type != gameplay::RealtimeGameplayInputType::Release) return true;
-    return session.worker != nullptr && session.worker->enqueueInput(input);
+    return session.worker != nullptr && session.worker->enqueueInput(input, &session.legacyTouchPress);
   }
 
   bool prepareLegacyInput(gameplay::RealtimeGameplayInputType type, int lane,
@@ -1721,7 +1723,9 @@ struct GamePlayScene::RealtimeGameplaySession {
         // and presentation. UIKit retains its separate continuation grace.
         auto routingSample = sample;
         if (terminalRelease) routingSample.phase = gameplay::RealtimeTouchPhase::Up;
-        disposition = session.touchRouter->consumeForPublication(routingSample);
+        session.routedTouchPress = {};
+        disposition = session.touchRouter->consumeForPublication(routingSample, &session.routedTouchPress);
+        sample.press = session.routedTouchPress;
       }
     }
     bool auxiliaryPublished = false;
@@ -2568,6 +2572,7 @@ bool GamePlayScene::startRealtimeGameplayAuthority() {
       .inputMaintenance = {.context = session.get(),
                             .run = &RealtimeGameplaySession::maintainTouchInput},
       .inputTriggeredKeysounds = !options.autoKeySound,
+      .chatteringWindowMicros = context.settings.chatteringWindowMicros(),
       .publishQuickRetryProjection = !quickRetryTargets.empty() ||
           pacemaker::displayModeFromId(context.settings.pacemakerDisplayMode) == pacemaker::DisplayMode::ScoreMinus,
       .activationSongTimeMicros = policy.activationSongTimeMicros,
@@ -2948,7 +2953,7 @@ void GamePlayScene::drainRealtimeTouchSamples(
         static_cast<SDL_FingerID>(sample.fingerId), action,
         Vector3(presentationPoint.x, presentationPoint.y, 0.0F), *gameplayTime,
         gameplay::realtimeTouchAllowsLegacyBuiltInControl(
-            sample.presentationHit));
+            sample.presentationHit), sample.press);
   };
   gameplay::RealtimeTouchSample sample;
   while (session.auxiliaryTouches.tryPop(sample)) {
@@ -3475,6 +3480,7 @@ void GamePlayScene::stopRealtimeGameplayAuthority(bool transferReplay) {
   }
 #endif
   session.worker->stop();
+  drainTouchVisualization();
   syncRealtimeGameplaySnapshot();
   transferRealtimeGameplayResult(transferReplay);
   if (inputHandler != nullptr) {
@@ -3882,7 +3888,15 @@ void GamePlayScene::init() {
                                                ReplayTouchAction action,
                                                Vector3 normalizedLocation,
                                                std::uint64_t timestampMicros) {
+      if (realtimeGameplaySession) realtimeGameplaySession->legacyTouchPress = {};
       return handleTouchInput(fingerIndex, action, normalizedLocation, timestampMicros);
+    }, [this](SDL_FingerID finger, gameplay::TouchPress::State state) {
+      gameplay::TouchPress press{state};
+      if (state == gameplay::TouchPress::State::Accepted && realtimeGameplaySession &&
+          realtimeGameplaySession->legacyTouchPress.ticket) {
+        press = realtimeGameplaySession->legacyTouchPress;
+      }
+      touchVisualization.setLegacyPress(finger, press);
     });
     inputHandler->discardPendingTouchEvents();
     refreshGameplayPresentationGeometry();
@@ -4317,6 +4331,7 @@ bool GamePlayScene::reset() {
     playfieldVisualStateStore->setPlayStartMicros(getStartPositionMicros());
     playfieldVisualStateStore->clearLiveTouchPoints();
   }
+  touchVisualization.clear();
   currentGameplayBpm = chart != nullptr ? chart->Meta.Bpm : 0.0;
   currentGameplayScrollRate = 1.0;
   ownedState = std::make_unique<RhythmState>(chart, false,
@@ -4983,6 +4998,8 @@ void GamePlayScene::showPauseMenu(bool pausePlayback) {
     SDL_LogError(SDL_LOG_CATEGORY_INPUT,
                  "Realtime gameplay worker failed to suspend");
   }
+  drainTouchVisualization();
+  touchVisualization.clear();
   if (pausePlayback) {
     context.jukebox.pause();
     persistFloatingLaneCoverSettings();
@@ -7633,6 +7650,7 @@ void GamePlayScene::update(float dt) {
       return;
     }
   }
+  drainTouchVisualization();
   if (practiceMenuActive) {
     if ((pauseLayout && pauseLayout->getVisible()) ||
         context.appInBackground.load(std::memory_order_acquire)) {
@@ -8362,6 +8380,13 @@ void GamePlayScene::cleanupScene() {
   skinResetLayoutButton = nullptr;
   SDL_Log("Cleaned up GamePlayScene");
 }
+std::int64_t GamePlayScene::chatteringWindowMicros() const {
+  // The worker filters all live sources together. Only filter locally when
+  // this scene is judging inputs itself, outside of practice menu navigation.
+  return realtimeGameplayAuthorityActive() || practiceMenuActive
+      ? 0 : context.settings.chatteringWindowMicros();
+}
+
 bms_parser::Note *GamePlayScene::pressLaneAt(int lane, std::int64_t timestampMicros) {
   const auto previous = legacyInputTimestampMicros;
   legacyInputTimestampMicros = timestampMicros;
@@ -9407,22 +9432,44 @@ bool GamePlayScene::handleTouchInput(SDL_FingerID fingerIndex,
                                         gameplayTimeMicros);
 }
 
+void GamePlayScene::publishTouchPoint(SDL_FingerID finger, ReplayTouchAction action,
+                                      Vector3 point, long long gameplayTimeMicros) {
+  if (playfieldVisualStateStore != nullptr) {
+    playfieldVisualStateStore->setLiveTouchPoint(
+        static_cast<long long>(finger), action, point.x, point.y, gameplayTimeMicros);
+  }
+  appendReplayTouchSample(finger, action, point, gameplayTimeMicros);
+}
+
+void GamePlayScene::drainTouchVisualization() {
+  touchVisualization.drain([this](std::uint64_t ticket) {
+    return realtimeGameplaySession ? realtimeGameplaySession->worker->touchPressResult(ticket)
+                                   : gameplay::TouchPress::State::Rejected;
+  }, [this](const replay::ReplayTouchSample &sample) {
+    publishTouchPoint(static_cast<SDL_FingerID>(sample.fingerId),
+                      static_cast<ReplayTouchAction>(sample.action),
+                      Vector3(sample.x, sample.y, 0.0F), sample.songTimeMicros);
+  });
+}
+
 bool GamePlayScene::handleTouchInputAtGameplayTime(
     SDL_FingerID fingerIndex, ReplayTouchAction action,
     Vector3 normalizedLocation, long long gameplayTimeMicros,
-    bool allowBuiltInControl) {
+    bool allowBuiltInControl, gameplay::TouchPress press) {
+  const auto recordPoint = [&] {
+    if (context.settings.chatteringPreventionEnabled) {
+      touchVisualization.push({modernTouchAction(action), static_cast<std::int64_t>(fingerIndex),
+                               gameplayTimeMicros, normalizedLocation.x, normalizedLocation.y}, press);
+    } else {
+      publishTouchPoint(fingerIndex, action, normalizedLocation, gameplayTimeMicros);
+    }
+  };
   const bool activeFloatingDrag =
       floatingLaneCoverDragActive && fingerIndex == floatingLaneCoverFinger;
   if (action == ReplayTouchAction::Cancel) {
     // Cancellation closes an existing pointer stream even after gameplay
     // becomes paused, ends, or crosses a practice-input boundary.
-    if (playfieldVisualStateStore != nullptr) {
-      playfieldVisualStateStore->setLiveTouchPoint(
-          static_cast<long long>(fingerIndex), action, normalizedLocation.x,
-          normalizedLocation.y, gameplayTimeMicros);
-    }
-    appendReplayTouchSample(fingerIndex, action, normalizedLocation,
-                            gameplayTimeMicros);
+    recordPoint();
     if (activeFloatingDrag) cancelLegacyFloatingLaneCoverTouch();
     return !allowBuiltInControl || activeFloatingDrag;
   }
@@ -9444,13 +9491,7 @@ bool GamePlayScene::handleTouchInputAtGameplayTime(
 
   // The state store exists before ingress opens. Keep the first Down even
   // when it is drained before the first rendered gameplay frame.
-  if (playfieldVisualStateStore != nullptr) {
-    playfieldVisualStateStore->setLiveTouchPoint(
-        static_cast<long long>(fingerIndex), action, normalizedLocation.x,
-        normalizedLocation.y, gameplayTimeMicros);
-  }
-  appendReplayTouchSample(fingerIndex, action, normalizedLocation,
-                          gameplayTimeMicros);
+  recordPoint();
   return !allowBuiltInControl ||
          handleFloatingLaneCoverInput(fingerIndex, action,
                                       normalizedLocation, gameplayTimeMicros);

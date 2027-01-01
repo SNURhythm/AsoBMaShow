@@ -156,6 +156,7 @@ struct RealtimeTouchSample {
   PresentationUiHit presentationHit;
   std::optional<UiLogicalPoint> presentationUiPoint;
   std::optional<RealtimeTouchPoint> presentationPoint;
+  TouchPress press;
 
   bool operator==(const RealtimeTouchSample &) const = default;
 };
@@ -276,7 +277,7 @@ public:
 
   bool consume(const RealtimeTouchSample &sample) noexcept;
   [[nodiscard]] RealtimeTouchRoutingDisposition
-  consumeForPublication(const RealtimeTouchSample &sample) noexcept;
+  consumeForPublication(const RealtimeTouchSample &sample, TouchPress *press = nullptr) noexcept;
   // Routed Up releases gameplay ownership immediately, but retains auxiliary
   // ownership until publication succeeds so overflow recovery can close it.
   [[nodiscard]] bool
@@ -339,8 +340,8 @@ private:
   [[nodiscard]] bool laneOccupied(
       int lane, std::optional<replay::LogicalControl> replayControl,
                                   std::int64_t exceptFinger) const noexcept;
-  bool consumeImpl(const RealtimeTouchSample &sample,
-                   bool &publishAuxiliary) noexcept;
+  bool consumeImpl(const RealtimeTouchSample &sample, bool &publishAuxiliary,
+                   TouchPress *press) noexcept;
   bool emit(RealtimeGameplayInputType type, int lane,
             std::optional<replay::LogicalControl> replayControl,
             std::int64_t timestampMicros, bool backSpin = false,
@@ -348,7 +349,7 @@ private:
   void emitAnalogScratchTicks(replay::LogicalControl control, int ticks,
                               std::int64_t timestampMicros) noexcept;
   bool beginLane(FingerState &finger, std::size_t laneIndex,
-                 const RealtimeTouchSample &sample) noexcept;
+                 const RealtimeTouchSample &sample, TouchPress *press) noexcept;
   bool releaseLane(FingerState &finger, std::int64_t timestampMicros,
                    bool backSpin = false) noexcept;
   bool handleScratchMove(FingerState &finger,

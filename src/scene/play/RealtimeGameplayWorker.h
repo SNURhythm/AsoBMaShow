@@ -2,6 +2,7 @@
 
 #include "GameplaySimulation.h"
 #include "CompletionCelebration.h"
+#include "../../input/LanePressHistory.h"
 #include "../../replay/ReplayPlayback.h"
 
 #include <array>
@@ -30,6 +31,13 @@ enum class RealtimeGameplayInputSource : std::uint8_t {
   LegacyAdapter,
 };
 
+struct TouchPress {
+  enum class State : std::uint8_t { None, AwaitDirection, Pending, Accepted, Rejected };
+  State state = State::None;
+  std::uint64_t ticket = 0;
+  bool operator==(const TouchPress &) const = default;
+};
+
 struct RealtimeGameplayInput {
   std::uint64_t epoch = 0;
   RealtimeGameplayInputType type = RealtimeGameplayInputType::Press;
@@ -47,6 +55,7 @@ struct RealtimeGameplayInput {
   bool hasReplayControl = false;
   replay::LogicalControl replayControl;
   bool replayOnly = false;
+  std::uint64_t touchPressTicket = 0;
 };
 
 struct RealtimeGameplayAudioReservation {
@@ -90,6 +99,7 @@ struct RealtimeGameplayWorkerConfig {
     void (*run)(void *, std::int64_t steadyTimestampMicros) = nullptr;
   } inputMaintenance;
   bool inputTriggeredKeysounds = true;
+  std::int64_t chatteringWindowMicros = 0;
   bool publishQuickRetryProjection = false;
   std::size_t maximumReplayInputTransitions =
       replay::kReplayLimits.maxInputTransitions;
@@ -238,7 +248,8 @@ public:
   bool suspend();
   bool resume();
   bool completeChartWhileSuspended(std::int64_t songTimeMicros);
-  bool enqueueInput(const RealtimeGameplayInput &input) noexcept;
+  bool enqueueInput(const RealtimeGameplayInput &input, TouchPress *touchPress = nullptr) noexcept;
+  [[nodiscard]] TouchPress::State touchPressResult(std::uint64_t ticket) const noexcept;
   [[nodiscard]] SnapshotLease acquireLatestSnapshot() const noexcept;
   [[nodiscard]] RealtimeGameplayFault fault() const noexcept;
   [[nodiscard]] bool running() const noexcept;
@@ -262,6 +273,7 @@ private:
 
   struct OwnedLaneState {
     std::array<OwnedInputSourceState, kOwnedInputSourceCount> sources{};
+    input::LanePressHistory pressHistory;
   };
 
   struct OwnedInputDecision {
@@ -321,6 +333,8 @@ private:
   completion_celebration::Tracker completionTracker_;
   int completionPassedNotes_ = 0;
   std::vector<OwnedLaneState> ownedInputLanes_;
+  std::atomic<std::uint64_t> nextTouchPressTicket_{1};
+  std::vector<std::atomic<std::uint64_t>> touchPressResults_;
   std::uint64_t ownedInputClaimSequence_ = 0;
   std::vector<QueuedInput> queuedInputs_;
   std::vector<GameplayInputWork> gameplayInputWork_;
