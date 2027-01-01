@@ -445,6 +445,18 @@ return {
   property={{name=text, item={{name="Value", op=901}}}},
 }
 )lua");
+    writeText(source / "skin/image-destinations.luaskin", R"lua(
+return {
+  type=0, source={{id="atlas", path="images/bg.png"}},
+  image={{id="shown", src="atlas", x=3, w=10, h=10},
+         {id="shown", src="atlas", x=55, w=10, h=10},
+         {id="nested", src="atlas", w=10, h=10, act=")"}},
+  judge={{id="judge", images={{id="nested", dst={{}}}},
+          numbers={{id="missing-number", dst={{}}}}}},
+  destination={{id="shown", dst={{}}}, {id="shown", dst={{}}},
+               {id="judge", dst={{}}}}
+}
+)lua");
     writeText(source / "skin/duplicate-font.luaskin", R"lua(
 return {
   type=0,
@@ -953,6 +965,16 @@ void testUnresolvedHeaderConfigurationRemainsSelectable() {
           missingFile.configuration->orderedFiles.front().selectedValue.empty(),
       "a missing custom-file directory remains unconfigured instead of "
       "making the skin unselectable");
+}
+
+void testImageDestinationIndexKeepsFirstDefinitionAndSkipsNestedActions() {
+  const auto decoded = fixture().decodeGameplay("image-destinations.luaskin");
+  const auto *shown = decoded.model ? objectNamed(*decoded.model, "shown") : nullptr;
+  const auto *image = shown ? std::get_if<SkinImageObject>(&shown->payload) : nullptr;
+  expect(decoded.model && decoded.diagnostics.empty() && image &&
+             !image->orderedStates.empty() && !image->orderedStates[0].frames.empty() &&
+             image->orderedStates[0].frames[0].x == 3,
+         "duplicate destination references keep the first image and ignore judge-only actions");
 }
 
 void testDuplicateFontNamesUseTheFirstBeatorajaDefinition() {
@@ -1690,6 +1712,7 @@ int main() {
   testDuplicateCustomFilesReuseTheirPersistedSelection();
   testUnresolvedHeaderConfigurationRemainsSelectable();
   testDuplicateFontNamesUseTheFirstBeatorajaDefinition();
+  testImageDestinationIndexKeepsFirstDefinitionAndSkipsNestedActions();
   testResourcePathsFollowBeatorajaResolution();
   testReconciliationDefaultsSanitizesAndIndexesConfiguration();
   testRandomOptionKeepsPersistedSentinelAndExportsAnAuthoredChoice();

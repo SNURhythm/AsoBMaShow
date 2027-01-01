@@ -44,6 +44,7 @@ extern "C" {
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -4951,13 +4952,18 @@ bool bindGameplayDefinitions(GameplayDecodeRequest &request,
                              LuaSkinBindingDecoder &decoder,
                              const LuaValueHandle &value,
                              SkinBuiltinBindingCatalogView builtins) {
+  // Only a top-level destination binds an image's state selector and click
+  // event. Nested judge and note references still use the sprite alone.
+  std::unordered_set<std::string_view> destinationIds;
+  destinationIds.reserve(request.rawDestinations.size());
+  for (const auto &destination : request.rawDestinations) {
+    destinationIds.insert(destination.id);
+  }
   for (auto &image : request.rawImages) {
     if (!bindImageTimer(request, decoder, value, "image", image)) {
       return false;
     }
-    const bool hasGenericDestination = std::ranges::any_of(
-        request.rawDestinations,
-        [&](const auto &destination) { return destination.id == image.id; });
+    const bool hasGenericDestination = destinationIds.contains(image.id);
     if (hasGenericDestination && image.stateCount > 1) {
       SkinIntegerPropertyId id;
       if (!decodeRequiredBinding(
