@@ -1026,7 +1026,9 @@ int main() {
 constexpr int SDL_EVENT_MOUSE_MOTION=1, SDL_EVENT_FINGER_MOTION=2, SDL_EVENT_WINDOW_FIRST=4, SDL_EVENT_WINDOW_LAST=8,
               SDL_EVENT_WINDOW_RESIZED=4, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED=5,
               SDL_EVENT_WINDOW_METAL_VIEW_RESIZED=6, SDL_EVENT_WINDOW_DISPLAY_CHANGED=7,
-              SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED=8, SDL_EVENT_KEY_DOWN=9;
+              SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED=8, SDL_EVENT_KEY_DOWN=9,
+              SDL_EVENT_FINGER_DOWN=10, SDL_EVENT_FINGER_UP=11, SDL_EVENT_FINGER_CANCELED=12,
+              SDL_EVENT_MOUSE_BUTTON_DOWN=13, SDL_EVENT_MOUSE_BUTTON_UP=14;
 struct SDL_Event {
   int type=0;
   struct { int data1=0, data2=0; } window;
@@ -1047,7 +1049,9 @@ int main() {
   PresentationOrientationState orientation;
   orientation.updateViewport(1920,1080);
   PresentationOrientation locked = PresentationOrientation::Landscape;
+  std::vector<int> registryEvents, sceneEvents;
   Context context{{[&](const SDL_Event &event) {
+    if (!isWindowGeometryEvent(event)) registryEvents.push_back(event.type);
     if (event.type == SDL_EVENT_KEY_DOWN) {
       orientation.setGameplayLocked(true);
       locked=orientation.orientation();
@@ -1056,17 +1060,19 @@ int main() {
   std::vector<SDL_Event> events{
       {.type=SDL_EVENT_WINDOW_RESIZED,.window={1920,1080}},
       {.type=resizeType,.window={1080,1920}},
-      {.type=SDL_EVENT_KEY_DOWN}};
+      {.type=SDL_EVENT_KEY_DOWN},
+      {.type=SDL_EVENT_FINGER_DOWN}, {.type=SDL_EVENT_FINGER_MOTION}, {.type=SDL_EVENT_FINGER_UP},
+      {.type=SDL_EVENT_FINGER_DOWN}, {.type=SDL_EVENT_FINGER_MOTION}, {.type=SDL_EVENT_FINGER_CANCELED},
+      {.type=SDL_EVENT_MOUSE_BUTTON_DOWN}, {.type=SDL_EVENT_MOUSE_MOTION}, {.type=SDL_EVENT_MOUSE_BUTTON_UP}};
   std::size_t eventIndex=0;
   auto pollApplicationEvent=[&](SDL_Event *event) {
     if(eventIndex==events.size())return false;
     *event=events[eventIndex++];return true;
   };
-  SDL_Event e, pendingMouseMotion, pendingResizeEvent;
-  std::vector<SDL_Event> pendingFingerMotions;
-  bool hasPendingResize=false, hasPendingMouseMotion=false;
-  uint32_t pendingResizeCount=0, pendingMouseMotionCount=0, pendingFingerMotionCount=0;
+  SDL_Event e, pendingResizeEvent;
+  bool hasPendingResize=false;
   auto processEvent=[&](const SDL_Event &event) {
+    if (!isWindowGeometryEvent(event)) sceneEvents.push_back(event.type);
     if(event.type>=SDL_EVENT_WINDOW_FIRST && event.type<=SDL_EVENT_WINDOW_LAST)orientation.updateViewport(event.window.data1,event.window.data2);
   };
 FLUSH
@@ -1074,6 +1080,7 @@ LOOP
   if(hasPendingResize)processEvent(pendingResizeEvent);
   assert(locked==PresentationOrientation::Portrait);
   assert(orientation.orientation()==PresentationOrientation::Portrait);
+  assert(sceneEvents.size()==10 && sceneEvents==registryEvents);
   }
 }
 '''.replace("GEOMETRY", geometry).replace("FLUSH", flush).replace("LOOP", loop)

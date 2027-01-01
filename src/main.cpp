@@ -1321,13 +1321,7 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
             .count();
     lastFrameTime = currentFrameTime;
 
-    SDL_Event pendingMouseMotion{};
-    std::vector<SDL_Event> pendingFingerMotions;
     SDL_Event pendingResizeEvent{};
-
-
-
-    bool hasPendingMouseMotion = false;
     bool hasPendingResize = false;
 
     auto deferWindowResize = [&](int logicalW, int logicalH) {
@@ -1621,28 +1615,10 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
       if (!resizeEvent) flushPendingResize();
       context.inputDeviceRegistry.handleSdlEventAndDispatch(e);
 
-      if (e.type == SDL_EVENT_MOUSE_MOTION) {
-        pendingMouseMotion = e;
-        hasPendingMouseMotion = true;
-
-        continue;
-      }
-      if (e.type == SDL_EVENT_FINGER_MOTION) {
-        auto existing = std::find_if(
-            pendingFingerMotions.begin(), pendingFingerMotions.end(),
-            [&](const SDL_Event &pending) {
-              return pending.tfinger.touchID == e.tfinger.touchID &&
-                     pending.tfinger.fingerID == e.tfinger.fingerID;
-            });
-        if (existing != pendingFingerMotions.end()) {
-          *existing = e;
-        } else {
-          pendingFingerMotions.push_back(e);
-        }
-
-        continue;
-      }
-      if (isWindowGeometryEvent(e)) {
+      // The application queue already coalesces consecutive pointer motion.
+      // Dispatch it here so releases, cancellations and viewport changes
+      // cannot reach the scene before the preceding movement.
+      if (resizeEvent) {
         pendingResizeEvent = e;
         hasPendingResize = true;
 
@@ -1688,16 +1664,6 @@ runReadyApplicationAfterResultRecovery(ApplicationContext &context) {
     if (!platform::applicationActive()) setAppBackground(true);
 #endif
     flushPendingResize();
-    if (!pendingFingerMotions.empty()) {
-      for (const auto &pendingFingerMotion : pendingFingerMotions) {
-        processEvent(pendingFingerMotion);
-      }
-
-    }
-    if (hasPendingMouseMotion) {
-      processEvent(pendingMouseMotion);
-
-    }
 #if TARGET_OS_IPHONE || TARGET_OS_ANDROID
     // Gameplay-owned gestures bypass SDL on the native input thread. Their
     // presentation events still traverse the ordinary registry and scene UI
