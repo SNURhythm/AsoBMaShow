@@ -316,6 +316,32 @@ void testSfxVolumeRoundTrip() {
   check(R"({"schemaVersion":8,"audio":{"menuSfxVolume":"invalid","gameplaySfxVolume":null}})", 1.0f, 1.0f);
 }
 
+void testConfirmedAudioDevicePreservesLegacyOrdinal() {
+  TempDirectory temp;
+  const auto path = temp.path() / "desktop-audio.json";
+  const std::string legacy = "portaudio:1122334455667788:1";
+  writeFile(path, R"({"schemaVersion":8,"audio":{"outputDeviceId":"portaudio:1122334455667788:1","requestedSampleRate":48000}})");
+  auto loaded = AppSettingsStore::Load(path);
+  auto &audio = loaded.settings.audioVideo.audio;
+  std::string error;
+  expect(audio.outputDeviceId == legacy && audio.legacyOutputDeviceId.empty() &&
+             AppSettingsStore::Save(path, loaded.settings, error),
+         "reading the old profile alone does not confirm a device");
+  expect(!nlohmann::json::parse(readFile(path))["audio"].contains("confirmedOutputDeviceId"),
+         "unconfirmed device keeps its original layout");
+  audio.legacyOutputDeviceId = legacy;
+  for (const auto &selection : {"portaudio-uid:abc", ""}) {
+    audio.outputDeviceId = selection;
+    expect(AppSettingsStore::Save(path, loaded.settings, error), "save confirmed desktop audio");
+    const auto encoded = nlohmann::json::parse(readFile(path))["audio"];
+    const auto restored = AppSettingsStore::Load(path).settings.audioVideo.audio;
+    expect(encoded.at("outputDeviceId") == legacy && encoded.at("confirmedOutputDeviceId") == selection &&
+               restored.outputDeviceId == selection && restored.legacyOutputDeviceId == legacy &&
+               restored.requestedSampleRate == 48000,
+           "confirmed device and explicit system default survive restart alongside the prior ID");
+  }
+}
+
 void testMonoAudioRoundTrip() {
   TempDirectory temp;
   const auto path = temp.path() / "mono-audio.json";
@@ -3492,6 +3518,7 @@ int main() {
   testSettingsSearch();
   testAudioDeviceTimingProfiles();
   testAudioTimingProfileValidation();
+  testConfirmedAudioDevicePreservesLegacyOrdinal();
   testMonoAudioRoundTrip();
   testSfxVolumeRoundTrip();
   testKeybombSettingsPersist();

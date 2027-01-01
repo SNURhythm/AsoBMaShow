@@ -1013,6 +1013,11 @@ json settingsToJson(const AppSettings &settings) {
     document["presentations"][player_settings::presentationOrientationName(orientation)] =
         presentationToJson(settings.presentation(orientation));
   }
+  const auto &audio = settings.audioVideo.audio;
+  if (!audio.legacyOutputDeviceId.empty()) {
+    document["audio"]["outputDeviceId"] = audio.legacyOutputDeviceId;
+    document["audio"]["confirmedOutputDeviceId"] = audio.outputDeviceId;
+  }
   return document;
 }
 
@@ -1522,6 +1527,13 @@ AppSettings settingsFromJson(const json &document,
     } else {
       readValue(*audio, "outputDeviceId",
                 settings.audioVideo.audio.outputDeviceId, diagnostics);
+      std::string confirmedDevice;
+      if (settings.audioVideo.audio.outputDeviceId.starts_with("portaudio:") &&
+          readValue(*audio, "confirmedOutputDeviceId", confirmedDevice, diagnostics)) {
+        auto &settingsAudio = settings.audioVideo.audio;
+        settingsAudio.legacyOutputDeviceId = std::move(settingsAudio.outputDeviceId);
+        settingsAudio.outputDeviceId = std::move(confirmedDevice);
+      }
       readValue(*audio, "requestedSampleRate",
                 settings.audioVideo.audio.requestedSampleRate, diagnostics);
       readValue(*audio, "requestedBufferFrames",
