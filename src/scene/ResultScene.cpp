@@ -4721,8 +4721,10 @@ void ResultScene::updateCourseReplayTransition() {
     resultTransitionQueued_ = false;
     if (!courseReplayContinueMicros_ || resultModalOpen()) return true;
     courseReplayContinueMicros_.reset();
+    auto *manager = context.sceneManager;
+    const auto *previous = manager->currentScene;
     continueCourse();
-    return false;
+    return manager->currentScene == previous;
   }, 0, true);
 }
 
@@ -4822,7 +4824,8 @@ void ResultScene::renderScene() {
         local != nullptr && isCourseStageResult() &&
         local->courseOptions.session != nullptr &&
         local->courseOptions.session->courseReplayPlayback;
-    if (goalPresentation_.active() || komboPresentation_.active() || persistenceDecisionRequired() ||
+    if (retryFailureNotice || goalPresentation_.active() || komboPresentation_.active() ||
+        persistenceDecisionRequired() ||
         (courseDetailsModalRoot != nullptr && courseDetailsModalRoot->getVisible())) {
       resultSkinFadeoutStartedMillis.reset();
     } else if (!resultModalOpen() && !courseReplayRestOwnsTransition &&
@@ -4838,16 +4841,21 @@ void ResultScene::renderScene() {
         defer([this]() {
           resultTransitionQueued_ = false;
           if (resultSkinRuntimeFailed_ || !resultSkinSession ||
-              !resultSkinFadeoutStartedMillis || resultModalOpen() ||
+              !resultSkinFadeoutStartedMillis || resultModalOpen() || retryFailureNotice ||
               goalPresentation_.active() || komboPresentation_.active() ||
               persistenceDecisionRequired() ||
               (courseDetailsModalRoot && courseDetailsModalRoot->getVisible())) return true;
+          // A failed audio load leaves this scene in place. Retire the
+          // callback and restore input so the user can decide whether to retry.
+          resultSkinFadeoutStartedMillis.reset();
+          auto *manager = context.sceneManager;
+          const auto *previous = manager->currentScene;
           if (isCourseStageResult()) {
             continueCourse();
           } else {
             exitResult();
           }
-          return false;
+          return manager->currentScene == previous;
         }, 0, true);
         return;
       }

@@ -191,6 +191,8 @@ struct ResultScene final : Scene {
   Observations &observations;
   bool course;
   bool persistenceBlocked = false;
+  bool continuationFails = false;
+  View *retryFailureNotice = nullptr;
   kombo::ResultPresentation komboPresentation_;
   GoalResultPresentation goalPresentation_;
   long long komboSkinResumeMillis_ = 0;
@@ -298,6 +300,10 @@ PRODUCTION_RESULT_LAYOUT
   }
   void continueCourse() {
     ++observations.continuations;
+    if (continuationFails) {
+      retryFailureNotice = viewportLayout;
+      return;
+    }
     context.sceneManager->changeScene("destination");
   }
 };
@@ -475,6 +481,22 @@ void testModalPointerOwnershipAndReplayRest() {
   fixture.requireTransition(true);
 }
 
+void testFailedContinuationDoesNotLoop() {
+  Fixture fixture(true);
+  fixture.result->continuationFails = true;
+  fixture.renderAt(101);
+  fixture.renderAt(122);
+  fixture.nextFrame();
+  fixture.nextFrame();
+  fixture.renderAt(500);
+  fixture.renderAt(800);
+  fixture.nextFrame();
+  fixture.requireStillResult();
+  require(fixture.observations.continuations == 1 &&
+              !fixture.result->resultSkinFadeoutStartedMillis,
+          "a failed stage load restores input without queuing another automatic attempt");
+}
+
 void testCourseReplayOwnsTransition() {
   Fixture fixture(true);
   fixture.result->local.courseOptions.session->courseReplayPlayback = true;
@@ -557,6 +579,7 @@ int main() {
   testBlockedFadeout(false);
   testBlockedFadeout(true);
   testModalPointerOwnershipAndReplayRest();
+  testFailedContinuationDoesNotLoop();
   testPauseWhileModalOpen(false);
   testPauseWhileModalOpen(true);
   testCourseReplayOwnsTransition();
