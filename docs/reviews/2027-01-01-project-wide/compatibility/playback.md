@@ -13,9 +13,13 @@
 
 [과거 BRD 대조 결과](evidence.md)와 [기존 코스 시험](../../../../tests/course_replay_consumer_tests.cpp#L384)을 함께 기준으로 삼는다. 코스 시험은 재판정 점수 12와 저장 점수 14가 달라도 관전과 같은 패턴 재시도를 허용하고, 재판정 내부의 게이지 불일치는 거부한다. [과거 자료 시험의 savedPlaybackReady](../../../../tests/historical_replay_compatibility.cpp#L341)는 `matched()`를 요구하는 별도 비교값이다. 이 값으로 실제 메뉴가 열리는지 판단하면 차이를 표시하며 재생하는 경우를 놓친다.
 
+[원본 파일 없이 DB에서 다시 연 단곡 11건](evidence.md#facts-only)은 저장 결과의 지문과 판정 수, 게이지 이력이 모두 남았다. 기존 상세를 열기 어려울 때에는 이 값을 읽는 결과 보기를 추가할 수 있다. 프로필에 요약만 남은 옛 형식은 판정 이력까지 있다고 가정하지 않는다.
+
 ### 당시 규칙을 별도로 재현할 때
 
 현재 [규칙 식별자](../../../../src/scene/play/GameplayRuleset.h#L67)는 LR2 5와 Beatoraja 4다. [구형 입력 허용 목록](../../../../src/replay/ReplaySetup.cpp#L74)은 점수 모델 `asobmashow-v1`에 더해 LR2 3·4의 `lr2-v1`·`lr2-gauge-v1`, Beatoraja 2·3의 `bms-rank-v1`·`beatoraja-profile-gauge-v2`를 대조한다. 이 조건을 통과한 옛 입력에는 [현재 규칙을 다시 구성](../../../../src/replay/ReplayPlaybackMaterializer.cpp#L177)하고 [실행용 판정창·게이지를 별도로 전달](../../../../src/replay/ReplayPlaybackMaterializer.cpp#L520)한다. [회귀 시험](../../../../tests/replay_playback_driver_tests.cpp#L361)도 이때 저장한 연주 정보가 변하지 않는지 본다. 구버전 번호가 남아 있다는 사실만으로 과거 판정 알고리즘까지 실행됐다고 볼 수 없다.
+
+[10키 PMS의 시험용 판독기](evidence.md#pms)는 현행 파서의 파일명 없는 입력 방식만으로 관전용 채보와 결과 상세를 재현했다. BRD가 사라진 뒤에는 DB에서 읽은 난수 설정으로 상세만 복구했다. 같은 이름의 파일로 교체한 경우에는 양쪽 모두 원래 채보인지 확인하는 검사에서 걸러졌다.
 
 **제안하는 추가 선택지는 ‘당시 규칙으로 관전’이다.** 기존 재생과 별도로 다음 조건을 둔다.
 
@@ -65,7 +69,7 @@
 
 [게이지 결정 함수](../../../../src/scene/play/GameplayGaugeRules.cpp#L193)에 따르면 기본 LR2는 `CourseLR2`, 기본 Beatoraja는 [키 수별 규칙](../../../../src/scene/play/GameplayGaugeTypes.h#L339)을 사용한다. 명시한 `gauge_7k` 같은 제약은 그대로 적용한다. 알려진 구형 코스에는 [저장한 제약에서 현재 재판정용 게이지를 얻는 분기](../../../../src/replay/CourseReplayConsumer.cpp#L368)가 있으므로 원래 설정 비교와 실행용 값 계산을 분리한다. [마지막 곡의 값](../../../../src/replay/CourseReplayConsumer.cpp#L478)을 전체 코스의 요청으로 되돌려 쓰지 않도록 재시작·[영상의 실패 시각](../../../../src/ReplayVideoExporter.cpp#L4600)도 곡별로 비교한다.
 
-[현행판과 임시 후보판을 대조](evidence.md#courses)하자 기존 3건은 계속 열렸고 후보판에서 새로 연주한 11건은 모두 재개방됐다. 현행판은 새 기본 게이지 8건을 열지 못했다. 혼합 키 4건에서 영상용 초기 게이지도 곡별로 넘겨야 했다.
+[수정 전 코스 기록을 임시 후보판에서 두 번 열었다](evidence.md#courses). 기존 11건의 점수와 22개 스테이지가 그대로였고, 원래 첨부된 3개는 바이트가 같고 모두 관전 준비에 성공했다. 나머지 8건에는 처음부터 입력 파일이 없었다. 후보판에서 새로 연주한 11건은 모두 첨부되고 다시 열렸다. 혼합 키 4건에서 영상용 초기 게이지는 곡별로 넘겨야 했다.
 
 검증은 7→5·9·24키와 역순, 7→7키, 명시 제약, LR2 기본, 중간 실패를 교차한다. 첫 곡부터 완료한 곡까지만 순서·휴식·배치·게이지와 콤보를 확인한다. 고친 버전의 새 시도는 정상적인 코스라면 BRD 참조 한 건이 생기고 재개방·관전·영상 준비까지 성공해야 한다. 과거 미첨부 행은 시도 ID·점수·첨부 0건을 유지한다.
 
@@ -120,7 +124,7 @@
 
 [V06](../replay.md#v06)은 [스키마 1](../../../../src/practice/PracticePresetStore.h#L13)을 유지하면서 고칠 수 있다. [다른 이름으로 저장](../../../../src/practice/PracticePresetStore.cpp#L649)할 때 [새 구간의 끝을 읽기 상한으로 전달](../../../../src/practice/PracticePresetStore.cpp#L390)해 [기존 범위까지 제한](../../../../src/practice/PracticeConfiguration.cpp#L991)한다. [120초 채보 실험](../probes/rpl_practice.cpp)에서 1~5초의 `Start`를 추가하자 기존 60~90초의 `Finish`와 `lastUsed`가 5~5초가 됐다.
 
-새 설정은 파일이 없을 때만 `lastUsed`의 기본값으로 쓴다. 기존 파일은 다른 편집 경로처럼 새 구간의 제한 없이 읽고, 채보 전체 길이가 확인되면 편집한 항목의 범위를 검증한다. 나머지 ID·이름·배속·구간은 유지한다. [V07](../replay.md#v07)은 [UTF-8 128바이트](../../../../src/practice/PracticePresetStore.cpp#L41)라는 단위를 안내한다. 제한을 128글자로 조용히 바꾸면 [옛 판독기](../../../../src/practice/PracticePresetStore.cpp#L335)가 긴 이름 하나 때문에 파일을 거부할 수 있다.
+새 설정은 파일이 없을 때만 `lastUsed`의 기본값으로 쓴다. 기존 파일은 다른 편집 경로처럼 새 구간의 제한 없이 읽고, 채보 전체 길이가 확인되면 편집한 항목의 범위를 검증한다. 나머지 ID·이름·배속·구간은 유지한다. [V07](../replay.md#v07)은 [UTF-8 128바이트](../../../../src/practice/PracticePresetStore.cpp#L41)라는 단위를 안내한다. [기존 판독 한도](../../../../src/practice/PracticePresetStore.cpp#L335) 안에서 정상적으로 저장한 옛 프리셋은 이름이 한글이거나 이모지를 포함해도 그대로 읽는다.
 
 이미 잘렸다면 다음 저장 전 [같은 해시의 `.json.bak`](../../../../tests/practice_preset_store_tests.cpp#L118)에 이전 범위가 남아 있을 수 있다. 양쪽 원본을 보전한 채 채보 해시·스키마·프리셋 ID와 나머지 설정을 비교하고 복구 후보를 보여 준다. 선택한 구간만 되돌려 새 `Start`를 잃지 않게 한다. 백업은 [임시 파일로 분류](../../../../tests/practice_preset_store_tests.cpp#L207)되므로 다른 프로필에 남아 있다고 가정할 수 없다. 5~5초만으로 60~90초를 추론할 수 없다.
 

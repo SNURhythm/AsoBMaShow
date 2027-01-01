@@ -4,7 +4,7 @@
 
 [전체 색인](INDEX.md) · [우선 확인할 항목](INDEX.md#p1) · [필터용 CSV](findings.csv) · [검사 범위와 한계](platform.md) · [재현 방법](probes/README.md) · [실험 출력](probes/observations.md) · [조사 일지](investigation.md)
 
-**수정 후에도 이전 점수와 리플레이를 보존하려면** [하위 호환성 검토](compatibility/README.md)에서 시작한다. [주의할 100건](compatibility/INDEX.md)과 [556건 전체의 보존 방법·회귀 검사](compatibility/matrix.csv), [구버전 대조 실험](compatibility/evidence.md)을 따로 정리했다.
+**업데이트 후에도 구버전 기록을 보존하려면** [점수·리플레이 27건](compatibility/README.md#priority), [목표·보상·IR 11건](compatibility/README.md#related), [접근·복구 14건](compatibility/README.md#access)을 먼저 본다. [관전 허용 기준](compatibility/README.md)과 [실험 결과](compatibility/evidence.md), [556건의 보존 방법과 회귀 검사](compatibility/matrix.csv)를 정리했다.
 
 ## 먼저 확인할 문제
 

@@ -1,6 +1,8 @@
-"""Compare two course gauge interpretations in throwaway binaries and profiles."""
+"""Open existing course records twice with an updated reader and check preservation."""
+from contextlib import closing
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -60,6 +62,25 @@ def variant(name):
                        "(setup.gaugeProfile != result.gaugeProfile && !resolvedDefault(setup, result)) ||")
 
 
+def saved_data(dest):
+    # Only the tiny synthetic profiles created here. Compare all values,
+    # including original IDs, fingerprints, file references, and BRD bytes.
+    tables = {"score.db": ("course_scores",),
+              "replay.db": ("modern_course_results", "modern_course_stages",
+                            "modern_course_entries", "modern_replay_files")}
+    records = {}
+    for idx in range(11):
+        for filename, names in tables.items():
+            database = dest / str(idx) / filename
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+                for name in names:
+                    records[idx, name] = sorted(conn.execute(f"SELECT * FROM {name}"), key=repr)
+    files = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*.brd")}
+    if len(files) != 3 or sum(len(records[i, "modern_course_stages"]) for i in range(11)) != 22:
+        raise ValueError("Unexpected baseline attachments or stages")
+    return records, files
+
+
 def run_experiment(work):
     compiler, linker, original, entry = runner.commands("main")
 
@@ -81,12 +102,23 @@ def run_experiment(work):
         link[link.index("-o") + 1] = work / version
         subprocess.run(link, check=True, cwd=runner.BUILD)
     env = dict(os.environ, HOME=str(work), TMPDIR=str(work))
-    for writer in ("baseline", "candidate"):
-        dest = work / (writer + "-data")
-        dest.mkdir()
-        for reader in (writer, "candidate" if writer == "baseline" else "baseline"):
-            print(f"writer={writer} reader={reader}", flush=True)
-            subprocess.run([work / reader, writer, reader], check=True, cwd=dest, env=env, timeout=120)
+
+    def observe(dest, writer, reader):
+        print(f"writer={writer} reader={reader}", flush=True)
+        subprocess.run([work / reader, writer, reader], check=True, cwd=dest, env=env, timeout=120)
+
+    old = work / "existing-records"
+    old.mkdir()
+    observe(old, "baseline", "baseline")
+    expected = saved_data(old)
+    for n in (1, 2):
+        observe(old, "baseline", "candidate")
+        if saved_data(old) != expected:
+            raise ValueError("Opening existing data changed scores, facts, references, or BRDs")
+        print(f"preserved open={n} profiles=11 stages=22 identical-BRDs=3", flush=True)
+    new = work / "new-records"
+    new.mkdir()
+    observe(new, "candidate", "candidate")
 
 
 if __name__ == "__main__":

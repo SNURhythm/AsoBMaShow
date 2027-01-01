@@ -153,7 +153,7 @@ static void capture(const Pair &pair, const std::vector<fs::path> &paths, bool c
   std::ofstream("attempt.txt") << session->modernCourseAttemptId << '\n' << result->resultFingerprint;
 }
 
-static void inspect(const Pair &pair, const std::vector<fs::path> &paths, bool attached, bool readable) {
+static void inspect(const Pair &pair, const std::vector<fs::path> &paths, bool attached) {
   std::string attempt, fingerprint;
   std::ifstream("attempt.txt") >> attempt >> fingerprint;
   require(!attempt.empty() && !fingerprint.empty(), "attempt id and fingerprint");
@@ -165,7 +165,7 @@ static void inspect(const Pair &pair, const std::vector<fs::path> &paths, bool a
   std::atomic_bool cancelled{false};
   auto watch = replay::makeRuntimeCourseReplayConsumer(replays).load(*before.record, paths, cancelled);
   const auto diagnostic = watch.diagnostic;
-  require(watch.ready() == readable, "unexpected replay availability");
+  require(watch.ready() == attached, "unexpected replay availability");
   std::cout << gameplayRulesetId(pair.rules) << " " << pair.first << "/" << pair.second << " "
             << pair.constraints << " attached=" << attached << " ready=" << watch.ready()
             << " saved=" << before.record->result.finalScore;
@@ -210,9 +210,8 @@ static void inspect(const Pair &pair, const std::vector<fs::path> &paths, bool a
     }
     std::cout << " watch-retry-options=ok";
   } else {
-    require(!readable && watch.context.state == (attached
-                ? replay::CourseReplayContextState::SharedFactsMismatch
-                : replay::CourseReplayContextState::ReplayNotAttached), "replay unavailable reason");
+    require(!attached && watch.context.state == replay::CourseReplayContextState::ReplayNotAttached,
+            "replay unavailable reason");
   }
   if (!diagnostic.empty()) std::cout << " [" << diagnostic << "]";
   std::cout << std::endl;
@@ -242,7 +241,7 @@ int main(int argc, char **argv) {
     const std::vector<fs::path> paths{tmp / (pair.first == 9 ? "first.pms" : "first.bms"),
                                       tmp / (pair.second == 9 ? "second.pms" : "second.bms")};
     if (writing) capture(pair, paths, candidateWriter);
-    inspect(pair, paths, pair.named || candidateWriter, pair.named || (candidateWriter && candidateReader));
+    inspect(pair, paths, pair.named || candidateWriter);
     fs::current_path(root);
   }
 }

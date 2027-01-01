@@ -2,7 +2,7 @@
 
 [실행 방법과 한계](../evidence.md#commands) · [해석](../evidence.md) · [전체 목록](../matrix.csv)
 
-설치 경로가 든 컴파일러 로그는 뺐다. 실험별 표준 출력에서 판정과 결과를 담은 행은 그대로 수록했다. 1은 참, 0은 거짓이고 상세 결과의 `recall=-1`은 열리지 않았다는 뜻이다. `current` 등 시각 실험의 세 숫자는 EX, 종료 게이지, 램프 순위다. BPM의 `exact`는 기존·변경·복원 순으로 재판정 일치를 비교한다. 코스의 `session`은 관전 어댑터의 게이지 값이다.
+설치 경로가 든 컴파일러 로그는 뺐다. 실험별 표준 출력에서 판정과 결과를 담은 행은 그대로 수록했다. 1은 참, 0은 거짓이고 상세 결과의 `recall=-1`은 열리지 않았다는 뜻이다. PMS 행에서 `pms-candidate`부터 `result-only-changed-file-blocked`까지는 [시험용 판독기](../evidence.md#pms)의 출력이다. 단곡의 `ready`와 `recall`은 현행 경로의 결과다. `db-only-facts`와 `gauge-samples`는 [채보와 입력이 없는 상태](../evidence.md#facts-only)에서 저장한 결과와 대조한 값과 게이지 표본 수다. `current` 등 시각 실험의 세 숫자는 EX, 종료 게이지, 램프 순위다. BPM의 `exact`는 기존·변경·복원 순으로 재판정 일치를 비교한다. 코스의 `session`은 관전 어댑터의 게이지 값이다.
 
 ## 첫 박의 BPM과 램프
 
@@ -17,22 +17,22 @@ BPM 0-180 -> 120-180 option=BPM-GUIDE EX=8->8 lamp=50->50 eligibility=modified->
 BPM 0-180 -> 120-180 option=DRAG+BPM-GUIDE EX=8->8 lamp=50->50 eligibility=modified->modified exact=1/1/1
 ```
 
-## 과거 단곡과 현행 경로
+## 과거 단곡과 현행 경로, PMS 시험용 판독기
 
 [historical.cpp](historical.cpp) · [측정 범위와 해석](../evidence.md#historical)
 
 ```text
-ordinary rules=lr2/4 key=5->5 score=6->6 exact=1 track=1 representable=1 total=3->3 stored=6/6 linked=1 ready=1 stale=0 recall=6 recall-without-file=6 preserved=1
-fractional_stop rules=lr2/4 key=5->5 score=10->10 exact=1 track=1 representable=1 total=5->5 stored=10/10 linked=1 ready=1 stale=0 recall=10 recall-without-file=10 preserved=1
-long_notes rules=lr2/4 key=5->5 score=4->4 exact=1 track=1 representable=1 total=2->2 stored=4/4 linked=1 ready=1 stale=0 recall=4 recall-without-file=4 preserved=1
-lnobj rules=lr2/4 key=5->5 score=4->4 exact=1 track=1 representable=1 total=2->2 stored=4/4 linked=1 ready=1 stale=0 recall=4 recall-without-file=4 preserved=1
-random_1 rules=lr2/4 key=5->5 score=6->6 exact=1 track=1 representable=1 total=3->3 stored=6/6 linked=1 ready=1 stale=0 recall=6 recall-without-file=6 preserved=1
-random_2 rules=lr2/4 key=5->5 score=2->2 exact=1 track=1 representable=1 total=1->1 stored=2/2 linked=1 ready=1 stale=0 recall=2 recall-without-file=2 preserved=1
-pms_path rules=lr2/4 key=9->9 score=8->8 exact=1 track=1 representable=1 total=4->4 stored=8/8 linked=1 ready=1 stale=0 recall=8 recall-without-file=8 preserved=1
-pms_buffered rules=lr2/4 key=10->9 score=8->4 exact=0 track=1 representable=1 total=4->4 stored=8/8 linked=1 ready=0 stale=0 recall=-1 recall-without-file=-1 preserved=1 watch=[Prepared replay chart differs from the saved result.] recall-error=[saved chart identity does not match]
-orphan rules=lr2/4 key=5->5 score=0->2 exact=0 track=1 representable=1 total=1->1 stored=0/2 linked=1 ready=1 stale=1 recall=0 recall-without-file=0 preserved=1 watch=[score outcome facts differ]
-detached_head rules=lr2/4 key=5->5 score=2->2 exact=0 track=1 representable=1 total=1->2 stored=2/2 linked=1 ready=1 stale=1 recall=-1 recall-without-file=-1 preserved=1 watch=[score outcome facts differ] recall-error=[saved chart setup does not match]
-detached_tail rules=lr2/4 key=5->5 score=2->4 exact=0 track=1 representable=1 total=2->2 stored=2/4 linked=1 ready=1 stale=1 recall=2 recall-without-file=2 preserved=1 watch=[score outcome facts differ]
+ordinary rules=lr2/4 key=5->5 score=6->6 exact=1 track=1 representable=1 db-only-facts=1 gauge-samples=3 no-chart-recall=0 no-brd-actions=0 total=3->3 stored=6/6 linked=1 ready=1 stale=0 recall=6 recall-without-file=6 preserved=1
+fractional_stop rules=lr2/4 key=5->5 score=10->10 exact=1 track=1 representable=1 db-only-facts=1 gauge-samples=5 no-chart-recall=0 no-brd-actions=0 total=5->5 stored=10/10 linked=1 ready=1 stale=0 recall=10 recall-without-file=10 preserved=1
+long_notes rules=lr2/4 key=5->5 score=4->4 exact=1 track=1 representable=1 db-only-facts=1 gauge-samples=2 no-chart-recall=0 no-brd-actions=0 total=2->2 stored=4/4 linked=1 ready=1 stale=0 recall=4 recall-without-file=4 preserved=1
+lnobj rules=lr2/4 key=5->5 score=4->4 exact=1 track=1 representable=1 db-only-facts=1 gauge-samples=2 no-chart-recall=0 no-brd-actions=0 total=2->2 stored=4/4 linked=1 ready=1 stale=0 recall=4 recall-without-file=4 preserved=1
+random_1 rules=lr2/4 key=5->5 score=6->6 exact=1 track=1 representable=1 db-only-facts=1 gauge-samples=3 no-chart-recall=0 no-brd-actions=0 total=3->3 stored=6/6 linked=1 ready=1 stale=0 recall=6 recall-without-file=6 preserved=1
+random_2 rules=lr2/4 key=5->5 score=2->2 exact=1 track=1 representable=1 db-only-facts=1 gauge-samples=1 no-chart-recall=0 no-brd-actions=0 total=1->1 stored=2/2 linked=1 ready=1 stale=0 recall=2 recall-without-file=2 preserved=1
+pms_path rules=lr2/4 key=9->9 score=8->8 exact=1 track=1 representable=1 pms-candidate=9 detail-ex=8 fingerprint=1 same-prefix=8 old-extra-unjudged-release=1 notes-ghost-sounds=1 changed-file-blocked=1 missing-blocked=1 pms-detail-without-brd=8 result-only-changed-file-blocked=1 db-only-facts=1 gauge-samples=4 no-chart-recall=0 no-brd-actions=0 total=4->4 stored=8/8 linked=1 ready=1 stale=0 recall=8 recall-without-file=8 preserved=1
+pms_buffered rules=lr2/4 key=10->9 score=8->4 exact=0 track=1 representable=1 pms-candidate=10 detail-ex=8 fingerprint=1 same-prefix=8 old-extra-unjudged-release=1 notes-ghost-sounds=1 changed-file-blocked=1 missing-blocked=1 pms-detail-without-brd=8 result-only-changed-file-blocked=1 db-only-facts=1 gauge-samples=4 no-chart-recall=0 no-brd-actions=0 total=4->4 stored=8/8 linked=1 ready=0 stale=0 recall=-1 recall-without-file=-1 preserved=1 watch=[Prepared replay chart differs from the saved result.] recall-error=[saved chart identity does not match]
+orphan rules=lr2/4 key=5->5 score=0->2 exact=0 track=1 representable=1 db-only-facts=1 gauge-samples=0 no-chart-recall=0 no-brd-actions=0 total=1->1 stored=0/2 linked=1 ready=1 stale=1 recall=0 recall-without-file=0 preserved=1 watch=[score outcome facts differ]
+detached_head rules=lr2/4 key=5->5 score=2->2 exact=0 track=1 representable=1 db-only-facts=1 gauge-samples=2 no-chart-recall=0 no-brd-actions=0 total=1->2 stored=2/2 linked=1 ready=1 stale=1 recall=-1 recall-without-file=-1 preserved=1 watch=[score outcome facts differ] recall-error=[saved chart setup does not match]
+detached_tail rules=lr2/4 key=5->5 score=2->4 exact=0 track=1 representable=1 db-only-facts=1 gauge-samples=1 no-chart-recall=0 no-brd-actions=0 total=2->2 stored=2/4 linked=1 ready=1 stale=1 recall=2 recall-without-file=2 preserved=1 watch=[score outcome facts differ]
 ```
 
 ## 당시 판정기로 다시 읽기
@@ -95,7 +95,7 @@ v13 open=2 version=21 raw-tables=0 charts=2 courses=1 score11=1111 partial=0 ori
 legacy list=1 recall=0 watch=0 IR=0
 ```
 
-## 코스 작성판과 읽기판 조합
+## 수정 전 코스 기록을 후보판에서 두 번 열기
 
 [course_profiles.py](course_profiles.py) · [측정 범위와 해석](../evidence.md#courses)
 
@@ -124,6 +124,20 @@ beatoraja 7/7 ["gauge_7k"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 r
 lr2 7/7 [] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
 lr2 7/9 [] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
 lr2 7/7 ["gauge_lr2"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=6 session=6 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
+preserved open=1 profiles=11 stages=22 identical-BRDs=3
+writer=baseline reader=candidate
+beatoraja 7/7 [] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
+beatoraja 7/5 [] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
+beatoraja 7/9 [] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
+beatoraja 5/7 [] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
+beatoraja 9/7 [] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
+beatoraja 7/7 ["ln"] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
+beatoraja 7/9 ["gauge_7k"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=3 session=3 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
+beatoraja 7/7 ["gauge_7k"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=3 session=3 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
+lr2 7/7 [] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
+lr2 7/9 [] attached=0 ready=0 saved=8 [The saved course result has no replay file reference.]
+lr2 7/7 ["gauge_lr2"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=6 session=6 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
+preserved open=2 profiles=11 stages=22 identical-BRDs=3
 writer=candidate reader=candidate
 beatoraja 7/7 [] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=1 session=3 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
 beatoraja 7/5 [] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=1 session=2 export-shared-drift=1 export-stage-drift=0 watch-retry-options=ok
@@ -135,18 +149,6 @@ beatoraja 7/9 ["gauge_7k"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 r
 beatoraja 7/7 ["gauge_7k"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=3 session=3 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
 lr2 7/7 [] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=1 session=6 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
 lr2 7/9 [] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=1 session=6 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
-lr2 7/7 ["gauge_lr2"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=6 session=6 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
-writer=candidate reader=baseline
-beatoraja 7/7 [] attached=1 ready=0 saved=8 [course replay stage setup differs from the saved result]
-beatoraja 7/5 [] attached=1 ready=0 saved=8 [course replay stage setup differs from the saved result]
-beatoraja 7/9 [] attached=1 ready=0 saved=8 [course replay stage setup differs from the saved result]
-beatoraja 5/7 [] attached=1 ready=0 saved=8 [course replay stage setup differs from the saved result]
-beatoraja 9/7 [] attached=1 ready=0 saved=8 [course replay stage setup differs from the saved result]
-beatoraja 7/7 ["ln"] attached=1 ready=0 saved=8 [course replay stage setup differs from the saved result]
-beatoraja 7/9 ["gauge_7k"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=3 session=3 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
-beatoraja 7/7 ["gauge_7k"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=3 session=3 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
-lr2 7/7 [] attached=1 ready=0 saved=8 [course replay stage setup differs from the saved result]
-lr2 7/9 [] attached=1 ready=0 saved=8 [course replay stage setup differs from the saved result]
 lr2 7/7 ["gauge_lr2"] attached=1 ready=1 saved=8 judged=8 combo=4 stale=0 requested=6 session=6 export-shared-drift=0 export-stage-drift=0 watch-retry-options=ok
 ```
 
