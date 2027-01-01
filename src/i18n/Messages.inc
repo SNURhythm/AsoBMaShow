@@ -2318,7 +2318,7 @@
 {"settings.scratchless.disabled.label", "Disabled", "사용 안 함", "無効", "禁用", "停用"},
 {"settings.scratchless.enabled.label", "Enabled", "사용", "有効", "启用", "啟用"},
 {"settings.scratchless.selected_tables.label", "Enabled for selected difficulty tables", "선택한 난이도표에서 사용", "選択した難易度表で有効", "仅对所选难度表启用", "僅對所選難度表啟用"},
-{"settings.scratchless.tables.message", "Any selected table applies. Default: {table}.", "선택한 표 중 하나에 해당하면 적용합니다. 기본: {table}.", "選択した表のいずれかに適用します。初期設定：{table}。", "匹配任一所选表即可。默认：{table}。", "符合任一所選表即可。預設：{table}。"},
+{"settings.scratchless.tables.message", "Any selected table applies. Select up to 256 tables, including the default ({table}). Each URL can be up to 4096 bytes.", "선택한 표 중 하나에 해당하면 적용합니다. 기본 표({table})를 포함해 최대 256개까지 선택할 수 있습니다. URL은 각각 4096바이트 이하여야 합니다.", "選択した表のいずれかに適用します。初期設定の表（{table}）を含めて最大256件まで選択できます。各URLは4096バイト以内です。", "匹配任一所选表即可。包括默认表（{table}）在内，最多可选择256个表。每个网址不得超过4096字节。", "符合任一所選表即可。包含預設表（{table}）在內，最多可選擇256個表。每個網址不得超過4096位元組。"},
 {"settings.scratchless.title", "Scratchless mode", "스크래치 없는 모드", "スクラッチなしモード", "无转盘模式", "無轉盤模式"},
 {"settings.skins.activation_preparation_failed_queued.message", "Skin activation preparation could not be queued.", "스킨 활성화 준비를 요청하지 못했습니다.", "スキンの有効化準備を開始できませんでした。", "无法将皮肤启用准备工作加入队列。", "無法將皮膚啟用準備工作加入佇列。"},
 {"settings.skins.activation_preparation_started.message", "Skin activation preparation started.", "스킨 활성화 준비를 시작했습니다.", "スキンの有効化準備を開始しました。", "已开始准备启用皮肤。", "已開始準備啟用皮膚。"},
