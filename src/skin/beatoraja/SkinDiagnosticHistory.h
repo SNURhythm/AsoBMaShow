@@ -47,7 +47,7 @@ public:
   std::vector<SkinDiagnosticHistoryRecord> records() const;
   std::vector<SkinDiagnosticHistoryRecord>
   recordsFor(const SkinEntryId &entry) const;
-  void flush();
+  bool flush();
 
 private:
   struct Impl;

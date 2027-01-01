@@ -45,6 +45,7 @@ public:
   std::vector<SkinDiagnosticHistoryRecord> loadDiagnosticHistory() const;
   bool replaceDiagnosticHistory(
       std::span<const SkinDiagnosticHistoryRecord> records);
+  bool flushDiagnosticHistory();
   void flush();
   void shutdown() noexcept;
 

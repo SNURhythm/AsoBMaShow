@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -38,17 +39,22 @@ struct SkinDiagnosticHistory::Impl {
       try {
         replacement = values;
       } catch (...) {
+        lastWriteSucceeded = false;
         completedGeneration = std::max(completedGeneration, generation);
         completed.notify_all();
         continue;
       }
       writing = true;
       lock.unlock();
+      bool saved = false;
       try {
-        (void)catalog.replaceDiagnosticHistory(replacement);
+        saved = catalog.replaceDiagnosticHistory(replacement) &&
+                catalog.flushDiagnosticHistory();
       } catch (...) {
       }
+      if (!saved) std::fputs("Unable to persist skin diagnostic history\n", stderr);
       lock.lock();
+      lastWriteSucceeded = saved;
       completedGeneration = std::max(completedGeneration, generation);
       writing = false;
       completed.notify_all();
@@ -77,6 +83,7 @@ struct SkinDiagnosticHistory::Impl {
   std::uint64_t submittedGeneration = 0;
   std::uint64_t completedGeneration = 0;
   bool pending = false;
+  bool lastWriteSucceeded = true;
   bool writing = false;
   bool closing = false;
   std::once_flag stopOnce;
@@ -145,13 +152,14 @@ SkinDiagnosticHistory::recordsFor(const SkinEntryId &entry) const {
   return result;
 }
 
-void SkinDiagnosticHistory::flush() {
+bool SkinDiagnosticHistory::flush() {
   std::unique_lock lock(impl_->mutex);
   const std::uint64_t target = impl_->submittedGeneration;
   impl_->completed.wait(lock, [this, target] {
     return impl_->completedGeneration >= target ||
            (impl_->closing && !impl_->pending && !impl_->writing);
   });
+  return impl_->lastWriteSucceeded;
 }
 
 } // namespace skin

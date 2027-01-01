@@ -210,6 +210,53 @@ void testHistoryReconstructsPersistedSafeFields() {
          "history reconstruction preserves its safe persisted fields");
 }
 
+void testGlobalAndPerEntryHistoryRecoverIndependently() {
+  TempDirectory temp;
+  const auto globalPath = temp.root() / "global-diagnostic-history.json";
+  const auto appendGlobal = [](SkinDiagnosticHistory &history) {
+    history.append({.phase = SkinDiagnosticPhase::Scan,
+                    .diagnostic = {.code = "loose-file", .message = "unexpected file"}});
+  };
+  {
+    SkinPackageCatalog catalog(temp.root());
+    SkinDiagnosticHistory history(catalog);
+    history.append(fixtureRecord("first"));
+    history.flush();
+    catalog.flush();
+    appendGlobal(history);
+    history.append(fixtureRecord("last"));
+    history.flush();
+    catalog.flush();
+  }
+  {
+    SkinPackageCatalog catalog(temp.root());
+    SkinDiagnosticHistory history(catalog);
+    const auto records = history.records();
+    expect(records.size() == 3 && records.front().diagnostic.code == "first" &&
+               records[1].entry == SkinEntryId{} && records[1].diagnostic.code == "loose-file" &&
+               records.back().diagnostic.code == "last" && records.back().recordSerial == 3,
+           "restart merges global and entry diagnostics in original chronology");
+    expect(history.recordsFor(fixtureEntry()).size() == 2 && fs::is_regular_file(globalPath),
+           "entry history retains its original file and excludes global diagnostics");
+    auto partial = fixtureRecord("partial");
+    partial.entry = {};
+    expect(!replaceOne(catalog, partial), "missing identity with hashes is not a global record");
+  }
+  fs::remove(globalPath);
+  fs::create_directory(globalPath);
+  {
+    SkinPackageCatalog catalog(temp.root());
+    SkinDiagnosticHistory history(catalog);
+    appendGlobal(history);
+    history.append(fixtureRecord("survives"));
+    expect(!history.flush(), "global write failure is observable after the history flush");
+    catalog.flush();
+    const auto records = catalog.loadDiagnosticHistory();
+    expect(records.size() == 3 && records.back().diagnostic.code == "survives",
+           "a global file write failure cannot block a valid entry diagnostic");
+  }
+}
+
 void testCorruptHistoryFailsClosedWithoutCatalogDamage() {
   TempDirectory temp;
   {
@@ -236,6 +283,7 @@ void testCorruptHistoryFailsClosedWithoutCatalogDamage() {
 } // namespace
 
 int main() {
+  testGlobalAndPerEntryHistoryRecoverIndependently();
   testAppendPublishesChronologicalValueSnapshots();
   testBoundsKeepNewestPerEntryAndGlobally();
   testCatalogDeepCopiesAndCoalescesHistoryReplacements();

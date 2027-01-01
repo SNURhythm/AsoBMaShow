@@ -44,6 +44,7 @@ using OrderedJson = nlohmann::ordered_json;
 constexpr int kCatalogSchemaVersion = 1;
 constexpr int kDiagnosticHistorySchemaVersion = 1;
 constexpr std::string_view kDiagnosticHistoryFile = "diagnostic-history.json";
+constexpr std::string_view kGlobalHistoryFile = "global-diagnostic-history.json";
 
 bool ensureDirectoryNoFollow(const fs::path &directory) {
 #if TARGET_OS_IOS || TARGET_OS_SIMULATOR
@@ -657,15 +658,20 @@ bool decodeDiagnostic(const Json &encoded, SkinDiagnostic &diagnostic) {
 }
 
 bool validDiagnosticHistoryRecord(const SkinDiagnosticHistoryRecord &record) {
+  if (!record.recordSerial ||
+      static_cast<std::uint8_t>(record.phase) >
+          static_cast<std::uint8_t>(SkinDiagnosticPhase::FrameFallback) ||
+      !validateDiagnostic(record.diagnostic)) {
+    return false;
+  }
+  if (record.entry == SkinEntryId{}) {
+    return record.revisionDigest.empty() && record.configurationDigest.empty();
+  }
   const auto normalized =
       normalizeEntryPath(record.entry.package, record.entry.packageRelativePath);
-  return record.recordSerial != 0 && normalized.entry &&
-         *normalized.entry == record.entry &&
+  return normalized.entry && *normalized.entry == record.entry &&
          lowercaseSha256(record.revisionDigest) &&
-         lowercaseSha256(record.configurationDigest) &&
-         static_cast<std::uint8_t>(record.phase) <=
-             static_cast<std::uint8_t>(SkinDiagnosticPhase::FrameFallback) &&
-         validateDiagnostic(record.diagnostic);
+         lowercaseSha256(record.configurationDigest);
 }
 
 bool validDiagnosticHistoryRecords(
@@ -687,16 +693,19 @@ bool validDiagnosticHistoryRecords(
 }
 
 OrderedJson encodeDiagnosticHistory(
-    std::span<const SkinDiagnosticHistoryRecord> records) {
+    std::span<const SkinDiagnosticHistoryRecord> records, bool global) {
   OrderedJson document = OrderedJson::object();
   document["schemaVersion"] = kDiagnosticHistorySchemaVersion;
   document["records"] = OrderedJson::array();
   for (const auto &record : records) {
+    if ((record.entry == SkinEntryId{}) != global) continue;
     OrderedJson encoded = OrderedJson::object();
     encoded["recordSerial"] = record.recordSerial;
-    encoded["entry"] = encodeEntryId(record.entry);
-    encoded["revisionDigest"] = record.revisionDigest;
-    encoded["configurationDigest"] = record.configurationDigest;
+    if (!global) {
+      encoded["entry"] = encodeEntryId(record.entry);
+      encoded["revisionDigest"] = record.revisionDigest;
+      encoded["configurationDigest"] = record.configurationDigest;
+    }
     encoded["phase"] = static_cast<std::uint8_t>(record.phase);
     encoded["diagnostic"] = encodeDiagnostic(record.diagnostic);
     if (record.luaLine) {
@@ -710,21 +719,7 @@ OrderedJson encodeDiagnosticHistory(
   return document;
 }
 
-bool encodedDiagnosticHistoryBytes(
-    std::span<const SkinDiagnosticHistoryRecord> records, std::string &bytes) {
-  try {
-    if (!validDiagnosticHistoryRecords(records)) {
-      return false;
-    }
-    bytes = encodeDiagnosticHistory(records).dump() + "\n";
-    return bytes.size() <= package_metadata::maximumBytes;
-  } catch (...) {
-    bytes.clear();
-    return false;
-  }
-}
-
-bool decodeDiagnosticHistory(const Json &document,
+bool decodeDiagnosticHistory(const Json &document, bool global,
                              std::vector<SkinDiagnosticHistoryRecord> &records) {
   try {
     if (!document.is_object()) {
@@ -748,10 +743,15 @@ bool decodeDiagnosticHistory(const Json &document,
       const auto entry = encoded.find("entry");
       const auto phase = encoded.find("phase");
       const auto diagnostic = encoded.find("diagnostic");
+      if (global) {
+        if (entry != encoded.end() || encoded.contains("revisionDigest") ||
+            encoded.contains("configurationDigest")) return false;
+      } else if (entry == encoded.end() || !decodeEntryId(*entry, record.entry) ||
+                 !getString(encoded, "revisionDigest", record.revisionDigest) ||
+                 !getString(encoded, "configurationDigest", record.configurationDigest)) {
+        return false;
+      }
       if (serial == encoded.end() || !serial->is_number_unsigned() ||
-          entry == encoded.end() || !decodeEntryId(*entry, record.entry) ||
-          !getString(encoded, "revisionDigest", record.revisionDigest) ||
-          !getString(encoded, "configurationDigest", record.configurationDigest) ||
           phase == encoded.end() || !phase->is_number_unsigned() ||
           diagnostic == encoded.end() || !decodeDiagnostic(*diagnostic, record.diagnostic)) {
         return false;
@@ -1002,14 +1002,8 @@ bool writeCatalogFile(const fs::path &path,
                                       error, &operations);
 }
 
-bool writeDiagnosticHistoryFile(
-    const fs::path &path,
-    std::span<const SkinDiagnosticHistoryRecord> records, std::string &error) {
-  std::string encoded;
-  if (!encodedDiagnosticHistoryBytes(records, encoded)) {
-    error = "private diagnostic history is invalid or exceeds its size bound";
-    return false;
-  }
+bool writeDiagnosticHistoryFile(const fs::path &path, const std::string &encoded,
+                                std::string &error) {
   const auto operations = atomic_file::privateFileOperations();
   return atomic_file::writeWithBackup(path, std::as_bytes(std::span(encoded)),
                                       error, &operations);
@@ -1031,7 +1025,8 @@ struct SkinPackageCatalog::Impl {
   };
 
   struct HistoryWriteWork {
-    std::vector<SkinDiagnosticHistoryRecord> records;
+    std::string entries;
+    std::string global;
     std::uint64_t sequence = 0;
   };
 
@@ -1106,6 +1101,8 @@ struct SkinPackageCatalog::Impl {
   }
 
   void runHistory() noexcept {
+    std::string lastEntries;
+    std::string lastGlobal;
     std::unique_lock lock(mutex);
     while (true) {
       historyChanged.wait(lock,
@@ -1120,10 +1117,18 @@ struct SkinPackageCatalog::Impl {
       std::string error;
       try {
         const bool directoryReady = ensureDirectoryNoFollow(root);
-        saved = directoryReady &&
-                writeDiagnosticHistoryFile(root / kDiagnosticHistoryFile,
-                                           work.records, error);
-        if (!directoryReady) {
+        if (directoryReady) {
+          const auto save = [&](std::string_view file, std::string &bytes,
+                                std::string &last) {
+            if (bytes == last) return true;
+            if (!writeDiagnosticHistoryFile(root / file, bytes, error)) return false;
+            last = std::move(bytes);
+            return true;
+          };
+          const bool entriesSaved = save(kDiagnosticHistoryFile, work.entries, lastEntries);
+          const bool globalSaved = save(kGlobalHistoryFile, work.global, lastGlobal);
+          saved = entriesSaved && globalSaved;
+        } else {
           error = "private catalog directory is unavailable";
         }
       } catch (...) {
@@ -1207,18 +1212,21 @@ struct SkinPackageCatalog::Impl {
   }
 
   bool enqueueDiagnosticHistory(
-      std::vector<SkinDiagnosticHistoryRecord> records) noexcept {
+      std::span<const SkinDiagnosticHistoryRecord> records) noexcept {
     try {
-      std::string boundedEncoding;
-      if (!encodedDiagnosticHistoryBytes(records, boundedEncoding)) {
+      if (!validDiagnosticHistoryRecords(records)) return false;
+      HistoryWriteWork work{
+          .entries = encodeDiagnosticHistory(records, false).dump() + "\n",
+          .global = encodeDiagnosticHistory(records, true).dump() + "\n"};
+      if (work.entries.size() > package_metadata::maximumBytes ||
+          work.global.size() > package_metadata::maximumBytes) {
         return false;
       }
       std::scoped_lock lock(mutex);
       if (closing) {
         return false;
       }
-      HistoryWriteWork work{.records = std::move(records),
-                            .sequence = submittedHistorySequence + 1};
+      work.sequence = submittedHistorySequence + 1;
       historyPending = std::move(work);
       submittedHistorySequence = historyPending->sequence;
       historyChanged.notify_one();
@@ -1409,31 +1417,37 @@ SkinPackageCatalog::snapshot() const noexcept {
 
 std::vector<SkinDiagnosticHistoryRecord>
 SkinPackageCatalog::loadDiagnosticHistory() const {
-  const auto bytes =
-      package_metadata::readFile(impl_->root / kDiagnosticHistoryFile);
-  if (!bytes) {
-    return {};
-  }
-  try {
-    std::vector<SkinDiagnosticHistoryRecord> records;
-    if (!decodeDiagnosticHistory(Json::parse(*bytes), records)) {
-      return {};
+  std::vector<SkinDiagnosticHistoryRecord> records;
+  for (const bool global : {false, true}) {
+    const auto bytes = package_metadata::readFile(
+        impl_->root / (global ? kGlobalHistoryFile : kDiagnosticHistoryFile));
+    if (!bytes) continue;
+    try {
+      std::vector<SkinDiagnosticHistoryRecord> decoded;
+      if (decodeDiagnosticHistory(Json::parse(*bytes), global, decoded)) {
+        for (auto &record : decoded) records.push_back(std::move(record));
+      }
+    } catch (...) {
+      // A damaged or missing file must not hide the other history.
     }
-    return records;
-  } catch (...) {
-    return {};
   }
+  std::ranges::stable_sort(records, {}, &SkinDiagnosticHistoryRecord::recordSerial);
+  auto duplicates = std::ranges::unique(records, {}, &SkinDiagnosticHistoryRecord::recordSerial);
+  records.erase(duplicates.begin(), duplicates.end());
+  if (records.size() > SkinDiagnosticHistory::maxGlobalRecords) {
+    records.erase(records.begin(), records.end() - SkinDiagnosticHistory::maxGlobalRecords);
+  }
+  return records;
 }
 
 bool SkinPackageCatalog::replaceDiagnosticHistory(
     std::span<const SkinDiagnosticHistoryRecord> records) {
-  try {
-    std::vector<SkinDiagnosticHistoryRecord> owned(records.begin(),
-                                                    records.end());
-    return impl_->enqueueDiagnosticHistory(std::move(owned));
-  } catch (...) {
-    return false;
-  }
+  return impl_->enqueueDiagnosticHistory(records);
+}
+
+bool SkinPackageCatalog::flushDiagnosticHistory() {
+  std::string error;
+  return impl_->waitForHistoryWrites(error);
 }
 
 void SkinPackageCatalog::flush() {
