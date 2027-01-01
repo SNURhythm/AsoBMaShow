@@ -10,6 +10,7 @@
 #include <array>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -150,9 +151,15 @@ bool BokutachiCacheStore::activate(const std::filesystem::path &path,
           diagnostic = "Bokutachi cache contains a duplicate chart mapping";
           return false;
         }
+        // A v1 mapping without a verified count still identifies the chart
+        // for diagnostics but cannot authorize calculating a ranking rate.
+        const auto count = fields::requiredInteger(encodedChart, "notecount");
+        const int verified = count && *count > 0 && *count <= std::numeric_limits<int>::max() / 2
+            ? static_cast<int>(*count) : 0;
         entry.charts.push_back({.game = game->get<std::string>(),
                                 .sha256 = sha->get<std::string>(),
-                                .chartId = chartId->get<std::string>()});
+                                .chartId = chartId->get<std::string>(),
+                                .noteCount = verified});
       }
       parsed.push_back(std::move(entry));
     }
@@ -183,7 +190,8 @@ BokutachiCacheStore::userId(std::string_view serverOrigin) const noexcept {
 std::optional<std::string>
 BokutachiCacheStore::chartId(std::string_view serverOrigin,
                              std::string_view game,
-                             std::string_view chartSha256) const noexcept {
+                             std::string_view chartSha256,
+                             int requiredNoteCount) const noexcept {
   try {
     std::scoped_lock lock(mutex_);
     const auto origin =
@@ -193,7 +201,8 @@ BokutachiCacheStore::chartId(std::string_view serverOrigin,
     }
     const auto chart = std::ranges::find_if(
         origin->charts, [&](const ChartMapping &candidate) {
-          return candidate.game == game && candidate.sha256 == chartSha256;
+          return candidate.game == game && candidate.sha256 == chartSha256 &&
+                 (!requiredNoteCount || candidate.noteCount == requiredNoteCount);
         });
     return chart == origin->charts.end()
                ? std::nullopt
@@ -244,65 +253,11 @@ bool BokutachiCacheStore::rememberChartId(std::string_view serverOrigin,
                                           std::string_view game,
                                           std::string_view chartSha256,
                                           std::string_view chartId,
-                                          std::string &diagnostic) noexcept {
+                                          std::string &diagnostic,
+                                          int noteCount) noexcept {
   try {
-    std::scoped_lock lock(mutex_);
-    diagnostic.clear();
-    if (!activated_ || !writesEnabled_) {
-      diagnostic = "Bokutachi cache writes are unavailable";
-      return false;
-    }
-    if (!validNormalizedOrigin(serverOrigin) || !validGame(game) ||
-        !canonical_digest::isCanonicalLowerHex(chartSha256, 64) ||
-        !fields::validChartId(chartId)) {
-      diagnostic = "Bokutachi cache chart mapping is invalid";
-      return false;
-    }
-    auto origin =
-        std::ranges::find(origins_, serverOrigin, &OriginEntry::serverOrigin);
-    if (origin != origins_.end()) {
-      const auto chart = std::ranges::find_if(
-          origin->charts, [&](const ChartMapping &candidate) {
-            return candidate.game == game && candidate.sha256 == chartSha256;
-          });
-      if (chart != origin->charts.end()) {
-        if (chart->chartId == chartId) {
-          return true;
-        }
-        chart->chartId = chartId;
-        return saveLocked(diagnostic);
-      }
-    }
-    if (origin == origins_.end()) {
-      if (origins_.size() == kMaximumOrigins) {
-        origins_.erase(origins_.begin());
-      }
-      origins_.push_back({.serverOrigin = std::string(serverOrigin)});
-      origin = std::prev(origins_.end());
-    }
-    while (chartCountLocked() >= kMaximumChartMappings) {
-      const auto oldest =
-          std::ranges::find_if(origins_, [](const OriginEntry &candidate) {
-            return !candidate.charts.empty();
-          });
-      if (oldest == origins_.end()) {
-        break;
-      }
-      oldest->charts.erase(oldest->charts.begin());
-    }
-    origin =
-        std::ranges::find(origins_, serverOrigin, &OriginEntry::serverOrigin);
-    if (origin == origins_.end()) {
-      origins_.push_back({.serverOrigin = std::string(serverOrigin)});
-      origin = std::prev(origins_.end());
-    }
-    origin->charts.push_back({.game = std::string(game),
-                              .sha256 = std::string(chartSha256),
-                              .chartId = std::string(chartId)});
-    return saveLocked(diagnostic);
-  } catch (const std::exception &error) {
-    diagnostic = std::string("Bokutachi cache update failed: ") + error.what();
-    return false;
+    return rememberSnapshot(serverOrigin, std::nullopt,
+        {{std::string(game), std::string(chartSha256), std::string(chartId), noteCount}}, diagnostic);
   } catch (...) {
     diagnostic = "Bokutachi cache update failed";
     return false;
@@ -329,7 +284,8 @@ bool BokutachiCacheStore::rememberSnapshot(
     for (const auto &mapping : chartMappings) {
       if (!validGame(mapping.game) ||
           !canonical_digest::isCanonicalLowerHex(mapping.chartSha256, 64) ||
-          !fields::validChartId(mapping.chartId)) {
+          !fields::validChartId(mapping.chartId) || mapping.noteCount < 0 ||
+          mapping.noteCount > std::numeric_limits<int>::max() / 2) {
         diagnostic = "Bokutachi cache snapshot chart mapping is invalid";
         return false;
       }
@@ -337,7 +293,8 @@ bool BokutachiCacheStore::rememberSnapshot(
       const auto [existing, inserted] =
           mappingIndexes.emplace(key, uniqueMappings.size());
       if (!inserted) {
-        if (uniqueMappings[existing->second].chartId != mapping.chartId) {
+        if (uniqueMappings[existing->second].chartId != mapping.chartId ||
+            uniqueMappings[existing->second].noteCount != mapping.noteCount) {
           diagnostic =
               "Bokutachi cache snapshot has a conflicting chart mapping";
           return false;
@@ -385,15 +342,17 @@ bool BokutachiCacheStore::rememberSnapshot(
         const auto chart = existingChartIndexes.find(key);
         if (chart != existingChartIndexes.end()) {
           auto &existing = origin->charts[chart->second];
-          if (existing.chartId != mapping.chartId) {
+          if (existing.chartId != mapping.chartId || existing.noteCount != mapping.noteCount) {
             existing.chartId = mapping.chartId;
+            existing.noteCount = mapping.noteCount;
             changed = true;
           }
           continue;
         }
         origin->charts.push_back({.game = mapping.game,
                                   .sha256 = mapping.chartSha256,
-                                  .chartId = mapping.chartId});
+                                  .chartId = mapping.chartId,
+                                  .noteCount = mapping.noteCount});
         existingChartIndexes.emplace(key, origin->charts.size() - 1);
         changed = true;
       }
@@ -521,6 +480,7 @@ bool BokutachiCacheStore::saveLocked(std::string &diagnostic) {
         encodedCharts.push_back({{"game", chart.game},
                                  {"sha256", chart.sha256},
                                  {"chartID", chart.chartId}});
+        if (chart.noteCount) encodedCharts.back()["notecount"] = chart.noteCount;
       }
       nlohmann::json encodedOrigin{{"serverOrigin", origin.serverOrigin},
                                    {"charts", std::move(encodedCharts)}};

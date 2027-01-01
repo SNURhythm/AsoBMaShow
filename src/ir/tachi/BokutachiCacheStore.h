@@ -18,6 +18,7 @@ struct BokutachiChartMapping {
   std::string game;
   std::string chartSha256;
   std::string chartId;
+  int noteCount = 0; // Absent on legacy mappings.
 };
 
 class BokutachiCacheStore final {
@@ -40,7 +41,7 @@ public:
   userId(std::string_view serverOrigin) const noexcept;
   [[nodiscard]] std::optional<std::string>
   chartId(std::string_view serverOrigin, std::string_view game,
-          std::string_view chartSha256) const noexcept;
+          std::string_view chartSha256, int requiredNoteCount = 0) const noexcept;
 
   [[nodiscard]] bool rememberUserId(std::string_view serverOrigin,
                                     std::int64_t userId,
@@ -49,7 +50,8 @@ public:
                                      std::string_view game,
                                      std::string_view chartSha256,
                                      std::string_view chartId,
-                                     std::string &diagnostic) noexcept;
+                                     std::string &diagnostic,
+                                     int noteCount = 0) noexcept;
   [[nodiscard]] bool
   rememberSnapshot(std::string_view serverOrigin,
                    std::optional<std::int64_t> userId,
@@ -66,6 +68,7 @@ private:
     std::string game;
     std::string sha256;
     std::string chartId;
+    int noteCount = 0;
   };
 
   struct OriginEntry {

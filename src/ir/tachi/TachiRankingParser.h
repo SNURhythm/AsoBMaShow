@@ -24,6 +24,7 @@ struct TachiRankingIdentityOutcome {
 struct TachiChartResolveOutcome {
   ChartRankingStatus status = ChartRankingStatus::MalformedResponse;
   std::optional<std::string> chartId;
+  int noteCount = 0;
   std::string diagnostic;
 };
 

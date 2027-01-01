@@ -329,7 +329,8 @@ parseChartResolveResponse(std::string_view body,
                   "Tachi resolved chart does not match the request")};
     }
     return {.status = ChartRankingStatus::Succeeded,
-            .chartId = chartId->get<std::string>()};
+            .chartId = chartId->get<std::string>(),
+            .noteCount = static_cast<int>(*noteCount)};
   } catch (...) {
     return {.diagnostic =
                 malformedDiagnostic("Tachi chart response parsing failed")};

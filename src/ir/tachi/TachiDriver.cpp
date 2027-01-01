@@ -501,6 +501,8 @@ fetchNativeRankingPage(const IrChartQuery &query, std::string_view origin,
   if (page.status != ChartRankingStatus::Succeeded || !page.page) {
     return rankingParseFailure(page.status, page.diagnostic, config.apiKey);
   }
+  const auto fetchedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
   if (page.page->entries.empty()) {
     if (loadedEntries != 0 || expectedOutOf) {
       return rankingFailure(ChartRankingStatus::MalformedResponse,
@@ -509,7 +511,8 @@ fetchNativeRankingPage(const IrChartQuery &query, std::string_view origin,
     return {.status = ChartRankingStatus::Succeeded,
             .ranking = IrChartRanking{.providerId = std::string(kProviderId),
                                       .chart = query,
-                                      .totalPlayers = 0}};
+                                      .totalPlayers = 0,
+                                      .fetchedAtUnixMillis = fetchedAt}};
   }
   if (page.page->entries.front().rank < startRanking ||
       (expectedOutOf && page.page->outOf != *expectedOutOf)) {
@@ -526,7 +529,8 @@ fetchNativeRankingPage(const IrChartQuery &query, std::string_view origin,
   IrChartRanking ranking{.providerId = std::string(kProviderId),
                          .chart = query,
                          .totalPlayers = page.page->outOf,
-                         .entries = std::move(page.page->entries)};
+                         .entries = std::move(page.page->entries),
+                         .fetchedAtUnixMillis = fetchedAt};
   if (newLoadedEntries < page.page->outOf) {
     const int nextStart = ranking.entries.back().rank + 1;
     if (nextStart <= startRanking || nextStart > page.page->outOf) {
@@ -788,7 +792,7 @@ ChartRankingOutcome TachiDriver::fetchChartRanking(
   normalizedQuery.chartSha256 = *sha256;
   const std::string game(nativeBmsGame(query.keyMode));
   std::optional<std::string> chartId =
-      cacheStore_ ? cacheStore_->chartId(*origin, game, *sha256) : std::nullopt;
+      cacheStore_ ? cacheStore_->chartId(*origin, game, *sha256, normalizedQuery.totalNotes) : std::nullopt;
   const bool usedCachedChartId = chartId.has_value();
   auto resolveChart = [&]() -> std::optional<ChartRankingOutcome> {
     if (stopToken.stop_requested()) {
@@ -823,7 +827,7 @@ ChartRankingOutcome TachiDriver::fetchChartRanking(
     if (cacheStore_) {
       std::string ignoredDiagnostic;
       (void)cacheStore_->rememberChartId(*origin, game, *sha256, *chartId,
-                                         ignoredDiagnostic);
+                                         ignoredDiagnostic, parsed.noteCount);
     }
     return std::nullopt;
   };
@@ -1231,7 +1235,8 @@ IrUserScoreSnapshotOutcome TachiDriver::fetchUserScoreSnapshot(
     for (const auto &score : merged.scores) {
       mappings.push_back({.game = score.game,
                           .chartSha256 = score.chartSha256,
-                          .chartId = score.remoteChartId});
+                          .chartId = score.remoteChartId,
+                          .noteCount = score.noteCount});
     }
     std::string ignoredDiagnostic;
     (void)cacheStore_->rememberSnapshot(*origin, userId, mappings,

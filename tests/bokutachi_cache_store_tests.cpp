@@ -86,6 +86,13 @@ void testMissingCachePersistsAndReloadsLookups() {
   expect(reloaded.userId(kOrigin) == 123, "user identity round trips");
   expect(reloaded.chartId(kOrigin, "bms-7k", kSha) == "chart-native-7k",
          "chart mapping round trips");
+  expect(!reloaded.chartId(kOrigin, "bms-7k", kSha, 100),
+         "a legacy mapping has no verified note count");
+  expect(reloaded.rememberChartId(kOrigin, "bms-7k", kSha, "chart-native-7k", diagnostic, 100) &&
+         reloaded.activate(path, diagnostic) && reloaded.userId(kOrigin) == 123 &&
+         reloaded.chartId(kOrigin, "bms-7k", kSha, 100) == "chart-native-7k" &&
+         !reloaded.chartId(kOrigin, "bms-7k", kSha, 200),
+         "revalidating one legacy mapping preserves the account and persists the verified count");
 
   const auto document = nlohmann::json::parse(readFile(path));
   expect(document.at("schemaVersion") == 1, "cache writes schema version one");

@@ -1238,6 +1238,9 @@ void testSuccessfulUserScoreSnapshotPersistsBatchCacheBestEffort() {
           reloaded.chartId("https://boku.tachi.ac", "bms-14k",
                            std::string(64, 'a')) == "chart-14",
       "snapshot batch cache remembers bounded game/hash chart mappings");
+  expect(reloaded.chartId("https://boku.tachi.ac", "bms-14k", std::string(64, 'a'), 10) == "chart-14" &&
+         !reloaded.chartId("https://boku.tachi.ac", "bms-14k", std::string(64, 'a'), 20),
+         "a synchronized mapping is reusable only with the server note count");
 
   auto unavailableCache = std::make_shared<ir::tachi::BokutachiCacheStore>();
   const ir::tachi::TachiDriver unavailableDriver(unavailableCache);
@@ -1388,7 +1391,8 @@ void testNearbyRankDoesNotWaitForSequentialPages() {
     body["adjacentBelow"][0]["chartID"] = chartId;
     http.responses.push_back({.statusCode = 200, .body = adjacent.dump()});
     const auto result = driver.fetchChartRanking(rankingQuery(), runtimeConfig(), http, {});
-    expect(result.ranking && result.ranking->entries.size() == 1 &&
+    expect(result.ranking && result.ranking->fetchedAtUnixMillis > 0 &&
+               result.ranking->entries.size() == 1 &&
                result.ranking->nearbyEntries.size() == 3 &&
                result.ranking->nearbyEntries[1].currentUser &&
                result.ranking->nearbyEntries[1].rank == ownRank &&
@@ -1539,8 +1543,20 @@ void testRankingPrerequisitesPersistAcrossFetches() {
                                                     nlohmann::json::array())});
   auto result =
       driver.fetchChartRanking(rankingQuery(), runtimeConfig(), http, {});
-  expect(result.status == ir::ChartRankingStatus::Succeeded,
-         "cold cached ranking fetch succeeds");
+  expect(result.status == ir::ChartRankingStatus::Succeeded && result.ranking &&
+             result.ranking->fetchedAtUnixMillis > 0,
+         "a successful empty first page records the wall-clock fetch time");
+  auto restarted = std::make_shared<ir::tachi::BokutachiCacheStore>();
+  expect(restarted->activate(temp.cachePath(), diagnostic), "restart with verified chart cache");
+  const ir::tachi::TachiDriver afterRestart(restarted);
+  auto differentNotes = rankingQuery();
+  differentNotes.totalNotes *= 2;
+  FakeHttpClient mismatch;
+  mismatch.responses.push_back({.statusCode = 200, .body = rankingResolveBody()});
+  const auto rejected = afterRestart.fetchChartRanking(differentNotes, runtimeConfig(), mismatch, {});
+  expect(rejected.status == ir::ChartRankingStatus::MalformedResponse &&
+         mismatch.requests.size() == 1 && mismatch.requests.front().url.ends_with("/charts/resolve"),
+         "a cached chart with a different note count must be resolved before computing rates");
   expect(cache->userId("https://boku.tachi.ac") == 42,
          "successful identity lookup populates cache");
   expect(
@@ -1601,7 +1617,7 @@ void testStaleCachedChartIsResolvedOnce() {
              cache->rememberChartId("https://boku.tachi.ac", "bms-7k",
                                     "abcdefabcdefabcdefabcdefabcdefabcdefabcdef"
                                     "abcdefabcdefabcdefabcd",
-                                    "stale-chart-id", diagnostic),
+                                    "stale-chart-id", diagnostic, 100),
          "stale chart fixture populates cache");
   const ir::tachi::TachiDriver driver(cache);
   FakeHttpClient http;
@@ -1632,7 +1648,7 @@ void testStaleCachedChartIsResolvedOnce() {
   expect(cache->rememberChartId(
              "https://boku.tachi.ac", "bms-7k",
              "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd",
-             "stale-again", diagnostic),
+             "stale-again", diagnostic, 100),
          "second stale fixture updates mapping");
   http.requests.clear();
   http.responses.push_back({.statusCode = 404});
