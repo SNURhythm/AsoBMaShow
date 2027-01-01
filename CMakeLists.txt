@@ -48,6 +48,8 @@ else()
     set(PLATFORM_MACOS OFF)
 endif()
 if(APPLE)
+    set_source_files_properties(src/skin/beatoraja/LuaSkinJavaPatternFoundation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_source_files_properties(src/skin/beatoraja/LuaSkinFoundationHttpTransport.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_source_files_properties(src/platform/NativeDocumentApple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_source_files_properties(src/notifications/LocalNotificationsIOS.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_source_files_properties(src/video/HardwareVideoFrameApple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -8782,8 +8784,6 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
             cxx_std_23)
         target_compile_definitions(lua_skin_foundation_http_transport_tests PRIVATE
             ASOBMASHOW_TEST_FOUNDATION_HTTP_TRANSPORT=1)
-        target_compile_options(lua_skin_foundation_http_transport_tests PRIVATE
-            $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
         target_link_libraries(lua_skin_foundation_http_transport_tests PRIVATE
             "-framework Foundation" "-framework CFNetwork")
         add_test(NAME lua_skin_foundation_http_transport_tests
@@ -8798,8 +8798,6 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         target_compile_features(lua_skin_foundation_http_network_tests PRIVATE cxx_std_23)
         target_compile_definitions(lua_skin_foundation_http_network_tests PRIVATE
             ASOBMASHOW_TEST_FOUNDATION_HTTP_TRANSPORT=1)
-        target_compile_options(lua_skin_foundation_http_network_tests PRIVATE
-            $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
         target_link_libraries(lua_skin_foundation_http_network_tests PRIVATE
             "-framework Foundation" "-framework CFNetwork" Threads::Threads)
         add_test(NAME lua_skin_foundation_http_network_tests
@@ -8877,6 +8875,15 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         ${asobmashow_gameplay_ledger_runners} ${asobmashow_music_select_ledger_runners})
     list(REMOVE_DUPLICATES asobmashow_ledger_runners)
 
+    # Fixture setup and checks must run under Release as well as Debug.
+    function(asobmashow_enable_test_assertions target_name)
+        if(MSVC)
+            target_compile_options(${target_name} PRIVATE /UNDEBUG)
+        else()
+            target_compile_options(${target_name} PRIVATE -UNDEBUG)
+        endif()
+    endfunction()
+
     function(asobmashow_register_test target_name)
         set(test_name ${target_name})
         set(test_command_arguments)
@@ -8892,16 +8899,12 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         if(NOT test_target_prepared)
             target_link_libraries(${target_name} PRIVATE asobmashow_localization)
             target_compile_definitions(${target_name} PRIVATE SDL_MAIN_HANDLED)
-            # Many legacy fixtures use assert() for setup as well as validation.
-            # Release's NDEBUG would otherwise remove database/resource setup calls
-            # and make the test binaries exercise a different program.
+            asobmashow_enable_test_assertions(${target_name})
             if(MSVC)
-                target_compile_options(${target_name} PRIVATE /UNDEBUG)
                 target_sources(${target_name} PRIVATE
                     tests/support/MsvcTestDiagnostics.cpp
                 )
             else()
-                target_compile_options(${target_name} PRIVATE -UNDEBUG)
                 if(NOT ASOBMASHOW_TEST_FULL_DEBUG_INFO)
                     asobmashow_use_line_tables(${target_name} "Debug,RelWithDebInfo")
                 endif()
@@ -9992,8 +9995,7 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     set_tests_properties(play_recap_tests PROPERTIES ENVIRONMENT "TZ=UTC")
 
     # Standalone add_test() fixtures and support archives bypass the registration
-    # helper. Apply the same storage policy without changing their assertions,
-    # per-source optimization, or the compile contracts used for object sharing.
+    # helper. Keep their assertions and debug storage policy consistent too.
     get_property(test_candidates DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     foreach(candidate IN LISTS test_candidates)
         get_target_property(prepared ${candidate} ASOBMASHOW_TEST_TARGET_PREPARED)
@@ -10004,8 +10006,11 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
         if(NOT kind MATCHES "^(EXECUTABLE|STATIC_LIBRARY)$")
             continue()
         endif()
-        if(NOT prepared AND NOT ASOBMASHOW_TEST_FULL_DEBUG_INFO)
-            asobmashow_use_line_tables(${candidate} "Debug,RelWithDebInfo")
+        if(NOT prepared)
+            asobmashow_enable_test_assertions(${candidate})
+            if(NOT ASOBMASHOW_TEST_FULL_DEBUG_INFO)
+                asobmashow_use_line_tables(${candidate} "Debug,RelWithDebInfo")
+            endif()
         endif()
         if(kind STREQUAL "EXECUTABLE")
             if(APPLE AND NOT IOS)

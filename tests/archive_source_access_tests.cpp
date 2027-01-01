@@ -1,3 +1,4 @@
+#include "support/FixtureCheck.h"
 #include "archive/ArchiveSourceAccess.h"
 #include "archive/ArchiveReferenceRegistry.h"
 #include <atomic>
@@ -14,8 +15,8 @@ int main() {
   using namespace archive_source;
   const auto local = std::filesystem::temp_directory_path() / "asobmashow-source-access-test.bin";
   { std::ofstream out(local); out << "abcdefgh"; }
-  assert(resolve(local).path == local);
-  assert(!resolve("@androidarchive@/missing/test.zip"));
+  CHECK_FIXTURE(resolve(local).path == local);
+  CHECK_FIXTURE(!resolve("@androidarchive@/missing/test.zip"));
   std::atomic_int opens{0}, closes{0};
   Registry registry([&](const std::string &uri) -> Access {
     ++opens;
@@ -38,27 +39,27 @@ int main() {
   for (const auto *id : {"two", "three", "four"}) {
     auto path = std::filesystem::path("@androidarchive@") / id / "test.zip";
     registry.registerSource(path, "content://" + std::string(id));
-    assert(registry.acquire(path));
+    CHECK_FIXTURE(registry.acquire(path));
   }
   assert(closes >= 1);
-  assert(registry.acquire(first).owner == active.owner);
-  assert(registry.remove(first) == "content://first");
+  CHECK_FIXTURE(registry.acquire(first).owner == active.owner);
+  CHECK_FIXTURE(registry.remove(first) == "content://first");
   assert(!registry.referencesUri("content://first"));
-  assert(!registry.acquire(first));
+  CHECK_FIXTURE(!registry.acquire(first));
   std::ifstream stillReadable(active.path);
-  assert(stillReadable.get() == 'a');
+  CHECK_FIXTURE(stillReadable.get() == 'a');
   const int before = closes;
   active = {};
   assert(closes == before + 1);
   registry.registerSource(first, "unavailable");
-  assert(!registry.acquire(first));
+  CHECK_FIXTURE(!registry.acquire(first));
   registry.registerSource(first, "content://restored");
-  assert(registry.acquire(first));
+  CHECK_FIXTURE(registry.acquire(first));
   setResolver([&](const auto &path) { return registry.acquire(path); });
-  assert(resolve(first));
-  assert(!resolve("@androidarchive@/one/../../escape.zip"));
+  CHECK_FIXTURE(resolve(first));
+  CHECK_FIXTURE(!resolve("@androidarchive@/one/../../escape.zip"));
   setResolver({});
-  assert(!resolve(first));
+  CHECK_FIXTURE(!resolve(first));
 #if defined(__linux__)
   std::atomic_int descriptorOpens{0}, descriptorCloses{0};
   Registry descriptorRegistry([&](const std::string &) -> Access {
@@ -75,23 +76,23 @@ int main() {
   setResolver([&](const auto &path) { return descriptorRegistry.acquire(path); });
   {
     InputFile held(first, std::ios::binary);
-    assert(held.get() == 'a');
+    CHECK_FIXTURE(held.get() == 'a');
     std::vector<std::future<void>> descriptorReaders;
     for (int n = 0; n < 8; ++n) descriptorReaders.push_back(std::async(std::launch::async, [&] {
       InputFile input(first, std::ios::binary);
       for (int i = 0; i < 100; ++i) {
         input.seekg(i % 8);
-        assert(input.get() == 'a' + i % 8);
+        CHECK_FIXTURE(input.get() == 'a' + i % 8);
       }
     }));
     for (auto &reader : descriptorReaders) reader.get();
-    assert(descriptorOpens == 1 && held.get() == 'b');
+    CHECK_FIXTURE(descriptorOpens == 1 && held.get() == 'b');
     const std::filesystem::path other = "@androidarchive@/other/test.zip";
     descriptorRegistry.registerSource(other, "content://other");
-    assert(descriptorRegistry.acquire(other));
+    CHECK_FIXTURE(descriptorRegistry.acquire(other));
     assert(descriptorCloses == 0);
     descriptorRegistry.remove(first);
-    assert(descriptorCloses == 0 && held.get() == 'c');
+    CHECK_FIXTURE(descriptorCloses == 0 && held.get() == 'c');
   }
   assert(descriptorCloses == 1);
   setResolver({});

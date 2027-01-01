@@ -399,7 +399,20 @@ class CrossPlatformReleaseContractTests(unittest.TestCase):
         register_function = self.cmake.split(
             "function(asobmashow_register_test target_name)", 1
         )[1].split("endfunction()", 1)[0]
-        self.assertIn("target_compile_options(${target_name} PRIVATE -UNDEBUG)", register_function)
+        helper = self.cmake.split(
+            "function(asobmashow_enable_test_assertions target_name)", 1
+        )[1].split("endfunction()", 1)[0]
+        for option in ("-UNDEBUG", "/UNDEBUG"):
+            self.assertIn(f"target_compile_options(${{target_name}} PRIVATE {option})", helper)
+        self.assertIn("asobmashow_enable_test_assertions(${target_name})", register_function)
+        standalone = self.cmake.split("foreach(candidate IN LISTS test_candidates)", 1)[1].split("endforeach()", 1)[0]
+        self.assertIn("asobmashow_enable_test_assertions(${candidate})", standalone)
+
+    def test_foundation_fixtures_enable_arc_for_mm_sources_even_in_cxx_projects(self):
+        for source in ("LuaSkinFoundationHttpTransport.mm", "LuaSkinJavaPatternFoundation.mm"):
+            self.assertRegex(self.cmake,
+                             r'set_source_files_properties\(src/skin/beatoraja/' + re.escape(source) +
+                             r'\s+PROPERTIES COMPILE_OPTIONS "-fobjc-arc"\)')
 
     def test_macos_shader_inputs_have_a_real_build_dependency(self):
         self.assertIn("add_custom_target(copy_macos_bundle_shaders", self.cmake)

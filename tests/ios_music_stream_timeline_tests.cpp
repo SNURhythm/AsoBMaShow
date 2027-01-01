@@ -1,3 +1,4 @@
+#include "support/FixtureCheck.h"
 #include "../src/audio/IOSMusicStreamTimeline.h"
 #include "../src/audio/IOSMusicStreamWake.h"
 #include <cassert>
@@ -20,13 +21,13 @@ static void TestFeederWaitsForWork() {
   });
   entered.wait();
   // A full queue or EOF tail must sleep until a completion/control signal.
-  assert(worker.wait_for(50ms) == std::future_status::timeout);
+  CHECK_FIXTURE(worker.wait_for(50ms) == std::future_status::timeout);
   // Control operations must be able to acquire the transport lock while idle.
   {
     std::lock_guard lock(mutex);
     wake.Notify();
   }
-  assert(worker.wait_for(1s) == std::future_status::ready);
+  CHECK_FIXTURE(worker.wait_for(1s) == std::future_status::ready);
   worker.get();
 }
 
@@ -40,7 +41,7 @@ static void TestCompletionBeforeWaitIsRetained() {
     std::unique_lock lock(mutex);
     wake->Wait(lock);
   });
-  assert(worker.wait_for(1s) == std::future_status::ready);
+  CHECK_FIXTURE(worker.wait_for(1s) == std::future_status::ready);
   worker.get();
 
   // A late completion retains only its wake state after the adapter goes away.

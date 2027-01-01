@@ -1,3 +1,4 @@
+#include "support/FixtureCheck.h"
 #include "audio/PreviewStreamPlayer.h"
 #include "audio/AudioBackend.h"
 #include "audio/PagedPreviewSource.h"
@@ -72,7 +73,7 @@ struct BackendControl {
   std::atomic_int runtimeQueries{0};
   std::vector<short> pump(std::size_t frames, int channels = 2) {
     std::lock_guard lock(callbackMutex);
-    assert(render);
+    CHECK_FIXTURE(render);
     std::vector<short> output(frames * channels, 12345);
     if (timing) {
       const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -141,7 +142,7 @@ void waitFor(const auto &predicate) {
   const auto limit = std::chrono::steady_clock::now() + 3s;
   while (!predicate() && std::chrono::steady_clock::now() < limit)
     std::this_thread::sleep_for(1ms);
-  assert(predicate());
+  CHECK_FIXTURE(predicate());
 }
 std::shared_ptr<audio::PagedPreviewSource> source(std::shared_ptr<SourceControl> control) {
   nextSource = std::move(control);
@@ -150,7 +151,7 @@ std::shared_ptr<audio::PagedPreviewSource> source(std::shared_ptr<SourceControl>
 void start(audio::PreviewStreamPlayer &player, const std::shared_ptr<SourceControl> &input,
            const std::shared_ptr<BackendControl> &backend) {
   std::string error;
-  assert(player.Start(source(input), error));
+  CHECK_FIXTURE(player.Start(source(input), error));
   waitFor([&] { return backend->started.load(); });
 }
 bool all(const std::vector<short> &output, short value) {
@@ -167,7 +168,7 @@ void testStartupUsesActualBackendRateAndDoesNotMixBeforeCallback() {
     audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
     player.SetRequest({.deviceId = "selected-device", .sampleRate = 96000, .bufferFrames = 512});
     std::string error;
-    assert(player.Start(source(input), error));
+    CHECK_FIXTURE(player.Start(source(input), error));
     waitFor([&] { return input->beginRate.load() != 0 && input->waits.load() != 0; });
     assert(input->beginRate == rate && backend->request.deviceId == "selected-device");
     assert(input->skippingLeadingSilence);
@@ -177,7 +178,7 @@ void testStartupUsesActualBackendRateAndDoesNotMixBeforeCallback() {
     input->publish(rate * 2);
     waitFor([&] { return backend->started.load(); });
     assert(input->renderCalls == 0 && "control worker must never mix or refill audio");
-    assert(all(backend->pump(rate), 8191));
+    CHECK_FIXTURE(all(backend->pump(rate), 8191));
     assert(player.GetState().positionFrames == input->first + 44100);
     assert(input->maximumRenderFrames <= 4096 && "large native blocks must split into preallocated chunks");
     const auto before = backend->runtimeQueries.load();
@@ -200,11 +201,11 @@ void testFadeInUsesConsumedFramesAndRestarts() {
     backend->rate = rate;
     audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
     std::string error;
-    assert(player.Start(source(input), error, true));
+    CHECK_FIXTURE(player.Start(source(input), error, true));
     waitFor([&] { return backend->started.load(); });
     const auto first = backend->pump(rate / 10);
     assert(first.front() == 0 && first.back() > 5000 && first.back() < 5500);
-    assert(all(backend->pump(rate / 10), 0)); // Pending must not consume fade time.
+    CHECK_FIXTURE(all(backend->pump(rate / 10), 0)); // Pending must not consume fade time.
     input->publishAll();
     const auto rest = backend->pump(rate / 2); // Crosses internal scratch chunks.
     assert(rest.front() > 5000 && rest.front() < 5500);
@@ -214,9 +215,9 @@ void testFadeInUsesConsumedFramesAndRestarts() {
     auto replacement = std::make_shared<SourceControl>();
     replacement->samples.assign(rate * 2, 0.5f);
     replacement->publishAll();
-    assert(player.Start(source(replacement), error, true));
+    CHECK_FIXTURE(player.Start(source(replacement), error, true));
     waitFor([&] { return backend->started.load(); });
-    assert(backend->pump(1).front() == 0);
+    CHECK_FIXTURE(backend->pump(1).front() == 0);
   }
 }
 
@@ -228,12 +229,12 @@ void testFloatGainPrecedesClippingAndOutputEnergy() {
   audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
   start(player, input, backend);
   player.SetGain(0.5f);
-  assert(all(backend->pump(128), 24575));
+  CHECK_FIXTURE(all(backend->pump(128), 24575));
   assert(std::abs(player.GetOutputLevel() - 0.75f) < 0.001f);
   player.SetGain(1);
-  assert(all(backend->pump(128), 32767));
+  CHECK_FIXTURE(all(backend->pump(128), 32767));
   player.SetGain(0);
-  assert(all(backend->pump(128), 0) && player.GetOutputLevel() == 0);
+  CHECK_FIXTURE(all(backend->pump(128), 0) && player.GetOutputLevel() == 0);
   player.Stop();
   assert(player.GetOutputLevel() == 0);
 
@@ -247,7 +248,7 @@ void testFloatGainPrecedesClippingAndOutputEnergy() {
   start(player, stereo, backend);
   backend->pump(128);
   assert(std::abs(player.GetOutputLevel() - 0.5f) < 0.001f);
-  assert(all(backend->pump(128, 1), 0) && player.GetOutputLevel() == 0);
+  CHECK_FIXTURE(all(backend->pump(128, 1), 0) && player.GetOutputLevel() == 0);
   const auto surround = backend->pump(128, 6);
   for (std::size_t frame = 0; frame < 128; ++frame) {
     assert(surround[frame * 6] == 16383 && surround[frame * 6 + 1] == -16383);
@@ -269,17 +270,17 @@ void testMonoOutputAppliesLiveAndPersistsAcrossSessions() {
   const auto stereo = backend->pump(128);
   assert(stereo[0] == 32767 && stereo[1] == -16383);
   player.SetMonoAudio(true);
-  assert(all(backend->pump(5000), 16383) && "mono folds before clipping, across scratch chunks");
+  CHECK_FIXTURE(all(backend->pump(5000), 16383) && "mono folds before clipping, across scratch chunks");
   assert(std::abs(player.GetOutputLevel() - 0.5f) < 0.001f);
   player.SetMonoAudio(false);
-  assert(backend->pump(128) == stereo && "stereo separation returns without restarting");
+  CHECK_FIXTURE(backend->pump(128) == stereo && "stereo separation returns without restarting");
   player.SetMonoAudio(true);
   player.Stop();
   auto next = std::make_shared<SourceControl>();
   next->samples.assign(input->samples.begin(), input->samples.begin() + 512);
   next->publishAll();
   start(player, next, backend);
-  assert(all(backend->pump(128), 16383) && "mono preference survives a new preview session");
+  CHECK_FIXTURE(all(backend->pump(128), 16383) && "mono preference survives a new preview session");
 }
 
 void testSpectrumFollowsAudibleOutputAndResets() {
@@ -321,13 +322,13 @@ void testPendingFreezesSourceClockAndResumesDirectly() {
   auto backend = std::make_shared<BackendControl>();
   audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
   start(player, input, backend);
-  assert(all(backend->pump(4096), 8191));
-  assert(all(backend->pump(128), 0));
+  CHECK_FIXTURE(all(backend->pump(4096), 8191));
+  CHECK_FIXTURE(all(backend->pump(128), 0));
   assert(player.GetState().buffering && player.GetState().positionFrames == input->first + 4096);
   input->publishAll();
-  assert(all(backend->pump(4096), 8191));
+  CHECK_FIXTURE(all(backend->pump(4096), 8191));
   assert(!player.GetState().buffering && player.GetState().positionFrames == input->first + 8192);
-  assert(all(backend->pump(128), 0));
+  CHECK_FIXTURE(all(backend->pump(128), 0));
   assert(player.GetState().finished && player.GetState().positionFrames == input->first + 8192);
 }
 
@@ -339,11 +340,11 @@ void testOversizedPendingCallbackIsEntirelySilentAndFreezesClock() {
   auto backend = std::make_shared<BackendControl>();
   audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
   start(player, input, backend);
-  assert(all(backend->pump(8192), 0) && "a later missing page must silence the entire native callback");
+  CHECK_FIXTURE(all(backend->pump(8192), 0) && "a later missing page must silence the entire native callback");
   assert(player.GetState().buffering && player.GetState().positionFrames == input->first);
   assert(input->renderCalls == 0 && "readiness must precede every committing scratch chunk");
   input->publishAll();
-  assert(all(backend->pump(8192), 8191));
+  CHECK_FIXTURE(all(backend->pump(8192), 8191));
   assert(!player.GetState().buffering && player.GetState().positionFrames == input->first + 8192);
   assert(input->renderCalls == 2 && input->preflightCalls == 2);
   backend->pump(1);
@@ -417,7 +418,7 @@ void testStopInterruptsStartupAndPresentationWaitsAndReplacement() {
     auto backend = std::make_shared<BackendControl>();
     backend->timingKnown = true; backend->outputDelayMicros = 5000000;
     audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
-    std::string error; assert(player.Start(source(input), error));
+    std::string error; CHECK_FIXTURE(player.Start(source(input), error));
     if (phase) waitFor([&] { return backend->started.load(); });
     else waitFor([&] { return input->waits.load() > 0; });
     if (phase == 2) { backend->pump(2048); std::this_thread::sleep_for(1100ms); }
@@ -427,7 +428,7 @@ void testStopInterruptsStartupAndPresentationWaitsAndReplacement() {
     auto replacement = std::make_shared<SourceControl>();
     replacement->first = 900; replacement->samples.assign(4, 0.25f); replacement->publishAll();
     start(player, replacement, backend);
-    assert(all(backend->pump(2), 8191));
+    CHECK_FIXTURE(all(backend->pump(2), 8191));
     backend->pump(1);
     assert(player.GetState().finished && player.GetState().positionFrames == 902);
   }
@@ -440,7 +441,7 @@ void testFailuresAndCancellationStopOutputOffCallback() {
     auto backend = std::make_shared<BackendControl>();
     backend->failStart = failure == 0;
     audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
-    std::string error; assert(player.Start(source(input), error));
+    std::string error; CHECK_FIXTURE(player.Start(source(input), error));
     if (failure) {
       waitFor([&] { return backend->started.load(); });
       if (failure == 1) input->fail("injected failure during playback");
@@ -457,7 +458,7 @@ void testFailuresAndCancellationStopOutputOffCallback() {
   auto input = std::make_shared<SourceControl>(); input->failBegin = true;
   auto backend = std::make_shared<BackendControl>();
   audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
-  std::string error; assert(!player.Start(source(input), error) && !error.empty());
+  std::string error; CHECK_FIXTURE(!player.Start(source(input), error) && !error.empty());
   assert(input->cancelCalls == 1 && backend->stops > 0);
 }
 
@@ -468,7 +469,7 @@ void testStopRetainsSourceUntilInflightCallbackQuiesces() {
   audio::PreviewStreamPlayer player(std::make_unique<FakeFactory>(backend));
   auto paged = source(input);
   std::weak_ptr<audio::PagedPreviewSource> owner = paged;
-  std::string error; assert(player.Start(std::move(paged), error));
+  std::string error; CHECK_FIXTURE(player.Start(std::move(paged), error));
   waitFor([&] { return backend->started.load(); });
   input->blockRender = true;
   std::thread callback([&] { backend->pump(128); });
