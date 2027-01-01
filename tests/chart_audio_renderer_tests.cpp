@@ -798,8 +798,13 @@ void testShortMusicPreparationAlwaysStreams(const std::filesystem::path &root) {
             "#BPM 1200\n#WAV01 click.wav\n#00011:01\n#RANDOM 2\n"
             "#IF 1\n#BMP01 a.bmp\n#00004:01\n#ENDIF\n"
             "#IF 2\n#BMP02 b.bmp\n#00004:02\n#ENDIF\n#ENDRANDOM\n");
+  expect(!music_preparation::PrepareMusicForPlayback(random->Meta, cancelled, false).success &&
+             !play_options::parseChart(random->Meta, cancelled, "stale music video"),
+         "both music and video reject a chart replaced since selection");
+  auto selected = play_options::parseChart(random->Meta.BmsPath, cancelled, "random audio fixture");
+  if (!selected) throw std::runtime_error("Could not parse replacement audio fixture");
   for (const bool explicitHistory : {true, false}) {
-    auto meta = random->Meta;
+    auto meta = selected->Meta;
     meta.RandomSeed = 314159u;
     meta.RandomValues = explicitHistory ? std::vector<int>{2} : std::vector<int>{};
     auto audio = music_preparation::PrepareMusicForPlayback(meta, cancelled, false);
