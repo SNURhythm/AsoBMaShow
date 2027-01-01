@@ -189,7 +189,12 @@ bool openExternalUrl(std::string_view url, std::string &error) {
 #elif TARGET_OS_OSX
   return OpenURLInDefaultBrowser(urlText, error);
 #elif defined(_WIN32)
-  const HINSTANCE result = ShellExecuteA(nullptr, "open", urlText.c_str(),
+  const auto wideUrl = utf8_to_path_t(urlText);
+  if (wideUrl.empty()) {
+    error = "Invalid browser URL encoding";
+    return false;
+  }
+  const HINSTANCE result = ShellExecuteW(nullptr, L"open", wideUrl.c_str(),
                                          nullptr, nullptr, SW_SHOWNORMAL);
   if (reinterpret_cast<intptr_t>(result) <= 32) {
     error = "Could not open browser";

@@ -368,6 +368,51 @@ class CrossPlatformReleaseContractTests(unittest.TestCase):
             self.assertIn(token, diagnostics)
         self.assertIn("MsvcCliDiagnostics.cpp", self.src_cmake)
 
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "uses the host C++ driver")
+    def test_windows_browser_dispatch_preserves_unicode_and_percent_encoding(self):
+        source = read("src/PlatformOpen.cpp")
+        start = source.index("bool openExternalUrl(")
+        function = source[start:source.index("} // namespace platform_open", start)]
+        harness = r"""
+#include "PlatformOpen.h"
+#include <cassert>
+#include <cstdint>
+#undef TARGET_OS_OSX
+#define TARGET_OS_OSX 0
+#define TARGET_OS_ANDROID 0
+#define _WIN32 1
+using HINSTANCE = void *;
+constexpr int SW_SHOWNORMAL = 1;
+const std::string expected = "https://example.test/日本語?q=한글%20x";
+const std::wstring wide = L"https://example.test/日本語?q=한글%20x";
+std::wstring utf8_to_path_t(const std::string &text) {
+  return text == expected ? wide : std::wstring{};
+}
+int calls = 0;
+HINSTANCE ShellExecuteW(void *, const wchar_t *verb, const wchar_t *target,
+                        void *, void *, int) {
+  assert(std::wstring(verb) == L"open" && target == wide);
+  ++calls;
+  return reinterpret_cast<HINSTANCE>(33);
+}
+namespace platform_open {
+IMPLEMENTATION
+}
+int main() {
+  std::string error;
+  assert(platform_open::openExternalUrl(expected, error));
+  assert(!platform_open::openExternalUrl("https://example.test/\xff", error));
+  assert(!error.empty() && calls == 1);
+}
+""".replace("IMPLEMENTATION", function)
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "browser.cpp"
+            fixture.write_text(harness, encoding="utf-8")
+            binary = fixture.with_suffix("")
+            subprocess.run(["c++", "-std=c++20", "-I", str(ROOT / "src"), str(fixture),
+                            "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=15)
+
     def test_play_skin_session_archive_target_links_windows_system_libraries(self):
         session_target = self.cmake.split(
             "add_executable(play_skin_session_tests", 1
