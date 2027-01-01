@@ -23,6 +23,7 @@ struct ScoreRankByLongNoteMode {
   std::array<int, 4> ranks{kNoClearTypeRank, kNoClearTypeRank,
                            kNoClearTypeRank, kNoClearTypeRank};
 
+  [[nodiscard]] std::optional<int> fallbackModeFor(int lnMode) const;
   [[nodiscard]] int bestRankForMode(int lnMode) const;
 };
 
@@ -156,6 +157,8 @@ struct ScoreClearRankCache {
   CourseScoreRankMap rankByCourseKey;
   LegacyCourseScoreRankMap rankByLegacyCourseId;
 
+  [[nodiscard]] std::optional<int> fallbackModeFor(
+      const bms_parser::ChartMeta &chartMeta, int selectedLongNoteMode) const;
   [[nodiscard]] int bestRankFor(const bms_parser::ChartMeta &chartMeta,
                                 int selectedLongNoteMode = 0) const;
   [[nodiscard]] int bestRankForHash(const std::string &sha256,

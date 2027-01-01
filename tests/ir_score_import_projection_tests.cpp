@@ -924,6 +924,41 @@ void testGoalIgnoresReplacedChartAtSamePath() {
   assert(moved && moved->progress.bestScore && moved->progress.bestScore->score == 200);
 }
 
+void testFallbackLampNeverSatisfiesAnExplicitCnGoal() {
+  ScoreRepository scores(testRoot("fallback-mode") / "score.db");
+  assert(scores.EnsureSchema());
+  chart_goals::Goal goal;
+  goal.chart.SHA256 = std::string(64, 'd');
+  goal.chart.TotalLongNotes = 1; goal.longNoteMode = 2; goal.target.lamp = 300;
+  result_persistence::PendingChartScoreWrite pending;
+  pending.attemptId = "123e4567-e89b-42d3-a456-426614174047";
+  pending.replayId = 1; pending.createdAt = "2026-07-19 12:00:00.000";
+  pending.score.chartSha256 = goal.chart.SHA256;
+  pending.score.score = 160; pending.score.maxScore = 200;
+  pending.score.comboBreak = 1; pending.score.clearType = 300;
+  pending.score.longNoteMode = 1;
+  pending.score.provenance = ScoreProvenance::Legacy();
+  assert(scores.SaveProjectedScore(pending).status == result_persistence::ProjectionStatus::Inserted);
+  auto lamps = scores.LoadBestClearRanks();
+  assert(lamps.bestRankFor(goal.chart, 2) == 300 && lamps.fallbackModeFor(goal.chart, 2) == 1);
+  assert(!lamps.fallbackModeFor(goal.chart, 1));
+  std::string error;
+  assert(!scores.PreviewChartGoal(goal, error)->progress.bestClear);
+  assert(scores.SaveChartGoal(goal, error));
+  pending.attemptId.back() = '8'; pending.replayId = 2;
+  pending.score.longNoteMode = 2; pending.score.clearType = 0;
+  assert(scores.SaveProjectedScore(pending).status == result_persistence::ProjectionStatus::Inserted);
+  lamps = scores.LoadBestClearRanks();
+  assert(lamps.bestRankFor(goal.chart, 2) == 0 && !lamps.fallbackModeFor(goal.chart, 2));
+  assert(lamps.fallbackModeFor(goal.chart, 3) == 1);
+  const auto preview = scores.PreviewChartGoal(goal, error);
+  assert(preview->progress.bestClear->clearType == 0 && !preview->progress.achieved);
+  ScoreRankByLongNoteMode legacy;
+  assert(!legacy.fallbackModeFor(3));
+  legacy.ranks[0] = 50;
+  assert(legacy.fallbackModeFor(3) == 0 && legacy.bestRankForMode(3) == 50);
+}
+
 void testBatchedGoalIndexUsesTheSameLegacyEvidence() {
   const auto path = testRoot("batched-goals") / "score.db";
   static int statements;
@@ -1407,6 +1442,7 @@ void testFolderGoalPersistenceAndPlayCredit() {
 int main() {
   testLegacyGoalsAfterSelectorAttachesScores();
   testIndependentChartGoals();
+  testFallbackLampNeverSatisfiesAnExplicitCnGoal();
   testBatchedGoalIndexUsesTheSameLegacyEvidence();
   testFolderGoalPersistenceAndPlayCredit();
   testGaugeRecommendationSummaries();

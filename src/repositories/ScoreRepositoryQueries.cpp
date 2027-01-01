@@ -871,17 +871,20 @@ TransparentStringHash::operator()(std::string_view value) const noexcept {
   return std::hash<std::string_view>{}(value);
 }
 
-int ScoreRankByLongNoteMode::bestRankForMode(int lnMode) const {
+std::optional<int> ScoreRankByLongNoteMode::fallbackModeFor(int lnMode) const {
   const int mode = long_note_mode::normalizeValue(lnMode);
-  const int rank = ranks[static_cast<size_t>(mode)];
-  if (rank != kNoClearTypeRank || mode == long_note_mode::kUnknownValue) {
-    return rank;
-  }
-  const int classicLongNoteRank = ranks[long_note_mode::kLnValue];
-  if (classicLongNoteRank != kNoClearTypeRank) {
-    return classicLongNoteRank;
-  }
-  return ranks[0];
+  // Even FAILED belongs to the requested mode. Only an absent row can fall back.
+  if (mode == long_note_mode::kUnknownValue || ranks[mode] != kNoClearTypeRank)
+    return {};
+  if (ranks[long_note_mode::kLnValue] != kNoClearTypeRank)
+    return long_note_mode::kLnValue;
+  if (ranks[long_note_mode::kUnknownValue] != kNoClearTypeRank)
+    return long_note_mode::kUnknownValue;
+  return {};
+}
+
+int ScoreRankByLongNoteMode::bestRankForMode(int lnMode) const {
+  return ranks[fallbackModeFor(lnMode).value_or(long_note_mode::normalizeValue(lnMode))];
 }
 
 int CourseScoreRankByLongNoteMode::bestRankForMode(int lnMode) const {
@@ -912,6 +915,14 @@ int scoreLongNoteModeForClearLamp(int chartLongNoteMode, int totalLongNotes,
   return scoreLongNoteModeForClearLampValues(chartLongNoteMode, totalLongNotes,
                                              totalBackSpinNotes,
                                              selectedLongNoteMode);
+}
+
+std::optional<int> ScoreClearRankCache::fallbackModeFor(
+    const bms_parser::ChartMeta &chartMeta, int selectedLongNoteMode) const {
+  const auto it = rankBySha256.find(normalizedHash(chartMeta.SHA256));
+  if (it == rankBySha256.end()) return {};
+  return it->second.fallbackModeFor(
+      scoreLongNoteModeForClearLamp(chartMeta, selectedLongNoteMode));
 }
 
 int ScoreClearRankCache::bestRankFor(const bms_parser::ChartMeta &chartMeta,

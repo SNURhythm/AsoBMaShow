@@ -46,7 +46,8 @@ public:
   }
   void setChart(const ChartMetaRecord *record,
                 const std::optional<ScoreBestSnapshot> &best,
-                int clearRank, const std::string &total);
+                int clearRank, const std::string &total,
+                std::optional<int> fallbackMode = {});
 
 protected:
   void onLayout() override;

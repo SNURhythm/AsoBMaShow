@@ -217,14 +217,14 @@ struct MainMenuScene {
   void openChartGoals(std::optional<ChartMetaRecord>, std::optional<int>, bool recommended) { openedRecommendations = recommended; }
   void defer(std::function<bool()> callback, int, bool) { callback(); }
   struct Details { std::filesystem::path path;
-    void setChart(const ChartMetaRecord *record, const auto &, int, const std::string &) {
+    void setChart(const ChartMetaRecord *record, const auto &, int, const std::string &, std::optional<int>) {
       path=record ? record->meta.BmsPath : std::filesystem::path{};
     }
   } details;
   Details *chartDetailsView_=&details;
   struct { std::optional<int> bestFor(const auto &, int) { return {}; } } scoreBestScores;
   struct { int longNoteMode=1, ruleset=0; } profileSelections;
-  int scoreClearRanks=0;
+  struct { std::optional<int> fallbackModeFor(const auto &, int) { return {}; } } scoreClearRanks;
   struct {
     std::optional<int> clearMarkRank, scoreRank;
     struct { ChartRecordSortCriterion criterion=ChartRecordSortCriterion::Default; } sort;

@@ -11,6 +11,7 @@
 #include "UiTheme.h"
 #include "../ResultContracts.h"
 #include "../ScoreRankUtils.h"
+#include "../LongNoteModeUtils.h"
 
 #include <cmath>
 #include <iomanip>
@@ -516,7 +517,8 @@ void ChartDetailsView::refreshFavoriteButton() {
 
 void ChartDetailsView::setChart(const ChartMetaRecord *record,
                                const std::optional<ScoreBestSnapshot> &best,
-                               int clearRank, const std::string &total) {
+                               int clearRank, const std::string &total,
+                               std::optional<int> fallbackMode) {
   const bool chart = record && !record->randomSelect && !record->courseStart && !record->solidArchive &&
                      !record->unavailable && !record->meta.BmsPath.empty();
   currentRecord_ = chart ? std::optional(*record) : std::nullopt;
@@ -587,7 +589,12 @@ void ChartDetailsView::setChart(const ChartMetaRecord *record,
   visible(score_, best.has_value());
   bestLabel_->setLocalizedText(i18n::message(best && best->source == ScoreBestSource::ImportedIr
       ? "menu.details.best_ir.label" : "menu.details.best.label"));
-  clear_->setText(clearRank == kNoClearTypeRank ? "—" : clearTypeRankToLabel(clearRank));
+  std::string clearLabel = clearRank == kNoClearTypeRank ? "—" : clearTypeRankToLabel(clearRank);
+  if (clearRank != kNoClearTypeRank && fallbackMode) {
+    clearLabel += " · ";
+    clearLabel += long_note_mode::idFromValue(*fallbackMode, i18n::tr("goals.ui.shared_scope"));
+  }
+  clear_->setText(clearLabel);
   updateClearLamp(*clear_, clearRank);
   if (!best) {
     grade_->setText("—");

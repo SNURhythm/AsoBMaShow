@@ -198,6 +198,11 @@ std::string scoreTarget(const chart_goals::Target &target) {
 std::string scope(const chart_goals::Goal &goal) {
   return goal.longNoteMode == 0 ? i18n::tr("goals.ui.shared_scope") : long_note_mode::idFromValue(goal.longNoteMode);
 }
+void bestLamp(View *parent, const chart_goals::Goal &goal, const chart_goals::Progress &progress) {
+  const int rank = progress.bestClear ? progress.bestClear->clearType : kNoClearTypeRank;
+  lamp(parent, i18n::format("goals.ui.best_lamp",
+      {{"value", scope(goal) + " · " + kombo::lampLabel(rank)}}), rank);
+}
 void targets(View *parent, const chart_goals::Target &target, const chart_goals::Progress *progress = nullptr) {
   const bool combined = target.lamp >= 0 && target.scoreNumerator > 0;
   parent = goal_ui::targetPanel(parent);
@@ -225,9 +230,7 @@ void goalSummary(View *parent, const chart_goals::GoalProgress &entry) {
   status->setThemedColor(entry.progress.achieved ? app_theme::lime : app_theme::cyan);
   status->setThemedBackgroundColor(app_theme::insetSurface);
   if (entry.goal.target.lamp >= 0)
-    lamp(parent, i18n::format("goals.ui.best_lamp", {{"value", kombo::lampLabel(
-        entry.progress.bestClear ? entry.progress.bestClear->clearType : -1)}}),
-        entry.progress.bestClear ? entry.progress.bestClear->clearType : -1);
+    bestLamp(parent, entry.goal, entry.progress);
   if (entry.goal.target.scoreNumerator > 0) {
     label(parent, i18n::format("goals.ui.best_score", {{"value", bestScoreText(entry.progress.bestScore)}}), 18)->setThemedColor(app_theme::textSecondary);
     label(parent, entry.progress.remainingEx ? i18n::format("goals.ui.ex_remaining", {{"count", std::to_string(*entry.progress.remainingEx)}})
@@ -673,9 +676,7 @@ void ChartGoalsScene::build() {
       const auto current = context.scoreRepository.PreviewChartGoal(draft_, error);
       if (current) {
         const auto &progress = current->progress;
-        lamp(detail, i18n::format("goals.ui.best_lamp", {{"value", kombo::lampLabel(
-            progress.bestClear ? progress.bestClear->clearType : -1)}}),
-            progress.bestClear ? progress.bestClear->clearType : -1);
+        bestLamp(detail, draft_, progress);
         label(detail, i18n::format("goals.ui.best_score", {{"value", bestScoreText(progress.bestScore)}}), 18)->setThemedColor(app_theme::textSecondary);
       } else label(detail, i18n::tr("goals.ui.storage_error"));
       label(detail, i18n::tr("goals.ui.target_help"), 18);
@@ -708,9 +709,7 @@ void ChartGoalsScene::build() {
       const auto &progress = selected_->progress;
       label(detail, i18n::tr(progress.achieved ? "goals.ui.achieved" : "goals.ui.in_progress"), 25)
           ->setThemedColor(progress.achieved ? app_theme::lime : app_theme::textPrimary);
-      lamp(detail, i18n::format("goals.ui.best_lamp", {{"value", kombo::lampLabel(
-          progress.bestClear ? progress.bestClear->clearType : -1)}}),
-          progress.bestClear ? progress.bestClear->clearType : -1);
+      bestLamp(detail, draft_, progress);
       label(detail, i18n::format("goals.ui.best_score", {{"value", bestScoreText(progress.bestScore)}}), 18)->setThemedColor(app_theme::textSecondary);
       if (draft_.target.scoreNumerator > 0)
         label(detail, progress.remainingEx ? i18n::format("goals.ui.ex_remaining", {{"count", std::to_string(*progress.remainingEx)}})

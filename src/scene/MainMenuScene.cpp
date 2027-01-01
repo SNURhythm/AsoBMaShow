@@ -5127,7 +5127,9 @@ void MainMenuScene::refreshSelectedChartDetails() {
       : std::nullopt;
   chartDetailsView_->setChart(record, best,
       chart ? clearRankForChart(*record) : kNoClearTypeRank,
-      chart ? formatGaugeTotal(record->meta, profileSelections.ruleset) : "");
+      chart ? formatGaugeTotal(record->meta, profileSelections.ruleset) : "",
+      chart ? scoreClearRanks.fallbackModeFor(record->meta,
+          long_note_mode::valueFromId(profileSelections.longNoteMode)) : std::nullopt);
 }
 
 void MainMenuScene::refreshReadySettingsSummary() {

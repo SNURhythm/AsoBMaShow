@@ -530,6 +530,12 @@ int main() {
             "personal best rate and rank use the stored maximum");
     require(text(view, "chartDetailsClear") == "HARD CLEAR",
             "clear lamp is independent of the high-score attempt");
+    view.setChart(&record, best, kClearTypeHardClearRank, "320", 1);
+    require(text(view, "chartDetailsClear") == "HARD CLEAR · LN",
+            "a fallback lamp names the recorded mode without relabeling the score");
+    view.setChart(&record, best, kClearTypeHardClearRank, "320");
+    require(text(view, "chartDetailsClear") == "HARD CLEAR",
+            "an exact lamp clears the previous fallback label");
     require(text(view, "chartDetailsNext") == "MAX −249",
             "AAA progress targets MAX rather than a duplicate displayed AAA");
     record.meta.KeyMode = 7;
