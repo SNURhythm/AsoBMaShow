@@ -272,6 +272,9 @@ PreparationOutcome prepareSelectedCandidates(
 
 void Controller::replaceCandidates(
     std::vector<ir::IrUploadCandidateSummary> candidates) {
+  candidatesAvailable_ = true;
+  selectionChanged_ = false;
+  statusText_ = {};
   candidates_ = std::move(candidates);
   ir::detail::intersectIrUploadSelectionIndexed(selectedAttemptIds_,
                                                 candidates_);
@@ -298,11 +301,13 @@ void Controller::applyCandidateRefresh(
     std::optional<std::vector<ir::IrUploadCandidateSummary>> candidates) {
   if (candidates.has_value()) {
     replaceCandidates(std::move(*candidates));
+  } else {
+    candidatesAvailable_ = false;
   }
 }
 
 void Controller::toggle(const std::string &attemptId) {
-  if (preparing_) {
+  if (preparing_ || !candidatesAvailable_) {
     return;
   }
   const auto found = std::ranges::find_if(
@@ -312,29 +317,33 @@ void Controller::toggle(const std::string &attemptId) {
   if (found == candidates_.end()) {
     return;
   }
+  selectionChanged_ = true;
   if (!selectedAttemptIds_.erase(attemptId)) {
     selectedAttemptIds_.insert(attemptId);
   }
 }
 
 void Controller::selectAll() {
-  if (preparing_) {
+  if (preparing_ || !candidatesAvailable_) {
     return;
   }
+  const auto previous = selectedAttemptIds_.size();
   selectedAttemptIds_.reserve(candidates_.size());
   for (const auto &candidate : candidates_) {
     selectedAttemptIds_.insert(candidate.result.attemptId);
   }
+  selectionChanged_ |= selectedAttemptIds_.size() != previous;
 }
 
 void Controller::clearSelection() {
-  if (!preparing_) {
+  if (!preparing_ && candidatesAvailable_ && !selectedAttemptIds_.empty()) {
+    selectionChanged_ = true;
     selectedAttemptIds_.clear();
   }
 }
 
 std::vector<ir::IrUploadCandidateSummary> Controller::beginPreparation() {
-  if (preparing_ || selectedAttemptIds_.empty()) {
+  if (preparing_ || !candidatesAvailable_ || selectedAttemptIds_.empty()) {
     return {};
   }
   std::vector<ir::IrUploadCandidateSummary> snapshot;
@@ -372,9 +381,10 @@ void Controller::completePreparation(const PreparationOutcome &outcome) {
   if (!preparing_) {
     return;
   }
-  selectedAttemptIds_.clear();
-  selectedAttemptIds_.insert(outcome.failedAttemptIds.begin(),
-                             outcome.failedAttemptIds.end());
+  std::unordered_set<std::string> failedAttemptIds(
+      outcome.failedAttemptIds.begin(), outcome.failedAttemptIds.end());
+  selectionChanged_ |= selectedAttemptIds_ != failedAttemptIds;
+  selectedAttemptIds_ = std::move(failedAttemptIds);
   preparing_ = false;
   if (outcome.cancelled) {
     statusText_ = i18n::message("ir.upload.upload_cancelled.message");
@@ -387,13 +397,9 @@ void Controller::completePreparation(const PreparationOutcome &outcome) {
   for (const std::string &attemptId : queuedAttemptIds) {
     sessionFailureReasons_.erase(attemptId);
   }
-  std::unordered_set<std::string> failedAttemptIds;
-  failedAttemptIds.reserve(outcome.failedAttemptIds.size());
-  failedAttemptIds.insert(outcome.failedAttemptIds.begin(),
-                          outcome.failedAttemptIds.end());
   for (const auto &failure : outcome.failureReasons) {
     if (!failure.attemptId.empty() &&
-        failedAttemptIds.contains(failure.attemptId)) {
+        selectedAttemptIds_.contains(failure.attemptId)) {
       sessionFailureReasons_[failure.attemptId] = normalizedFailureReason(
           failure.diagnostic, i18n::tr("ir.upload.ir_upload_preparation_failed.message"));
     }

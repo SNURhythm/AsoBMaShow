@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <utility>
 
 namespace ir_uploads {
@@ -24,8 +25,14 @@ bool CandidateLoadTask::start(Reader reader) {
               : i18n::Text(ir::sanitizeDiagnostic(page.diagnostic));
           break;
         }
-        if (result.diagnostic.empty() && !page.diagnostic.empty())
-          result.diagnostic = page.diagnostic;
+        if (page.omittedRows >
+            std::numeric_limits<std::size_t>::max() - result.omittedRows) {
+          result.error = i18n::message("ir.upload.pagination_failed.message");
+          break;
+        }
+        result.omittedRows += page.omittedRows;
+        if (!page.omittedRows && result.diagnostic.empty() && !page.diagnostic.empty())
+          result.diagnostic = ir::sanitizeDiagnostic(page.diagnostic);
         const auto accepted = std::min(page.candidates.size(),
             ir::kMaximumIrUploadCandidateRows - result.candidates.size());
         result.candidates.insert(result.candidates.end(),
@@ -34,8 +41,7 @@ bool CandidateLoadTask::start(Reader reader) {
         if (accepted != page.candidates.size() ||
             (result.candidates.size() == ir::kMaximumIrUploadCandidateRows &&
              page.nextBeforeModernChartResultId)) {
-          if (result.diagnostic.empty())
-            result.diagnostic = i18n::message("ir.upload.only_newest_saved_ir_candidates_shown.message");
+          result.truncated = true;
           break;
         }
         if (page.nextBeforeModernChartResultId &&
@@ -46,6 +52,16 @@ bool CandidateLoadTask::start(Reader reader) {
         }
         before = page.nextBeforeModernChartResultId;
       } while (before);
+      if (result.omittedRows)
+        result.diagnostic = i18n::message("ir.upload.omitted.count",
+            {{"count", std::to_string(result.omittedRows)}});
+      if (result.truncated) {
+        auto limit = i18n::message("ir.upload.only_newest_saved_ir_candidates_shown.message");
+        result.diagnostic = result.diagnostic.empty()
+            ? limit
+            : i18n::message("ir.upload.warning_and_limit",
+                            {{"warning", result.diagnostic}, {"limit", limit}});
+      }
     } catch (...) {
       result.error = i18n::message("ir.upload.saved_results_failed_loaded.message");
     }

@@ -233,9 +233,7 @@ void IrUploadsScene::init() {
       context.irAccountEvidenceRevision.load(std::memory_order_acquire);
   observedAttemptStatusRevision =
       context.irSubmissionService != nullptr
-          ? context.irSubmissionService
-                ->status(ir::kTachiProviderId, std::string_view{})
-                .revision
+          ? context.irSubmissionService->outboxRevision()
           : 0;
   buildView();
   reloadCandidates();
@@ -537,6 +535,7 @@ std::string IrUploadsScene::serverOrigin() const {
 void IrUploadsScene::reloadCandidates() {
   if (candidateLoadTask.hasWorker() || controller.selectionLocked()) return;
   candidatesLoaded = false;
+  controller.applyCandidateRefresh(std::nullopt);
   observeRemoteRevisions();
   reloadRequested = false;
   loadError = {};
@@ -590,7 +589,8 @@ void IrUploadsScene::refreshUi() {
   const std::size_t candidateCount = controller.candidates().size();
   const std::size_t selectedCount = controller.selectedCount();
   const bool loading = candidateLoadTask.hasWorker();
-  const bool locked = controller.selectionLocked() || loading;
+  const bool busy = controller.selectionLocked() || loading;
+  const bool locked = busy || !loadError.empty() || !candidatesLoaded;
 
   if (candidateCountText != nullptr) {
     candidateCountText->setLocalizedText(i18n::message(
@@ -611,7 +611,7 @@ void IrUploadsScene::refreshUi() {
     progressText->setLocalizedText(status.empty() ? loadDiagnostic : status);
   }
   if (refreshButton != nullptr) {
-    refreshButton->setEnabled(!locked);
+    refreshButton->setEnabled(!busy);
   }
   if (selectAllButton != nullptr) {
     selectAllButton->setEnabled(!locked && candidateCount > 0);
@@ -623,9 +623,10 @@ void IrUploadsScene::refreshUi() {
     uploadButton->setEnabled(!locked && providerCanSubmit && selectedCount > 0);
   }
   if (candidateList != nullptr) {
-    candidateList->setSelectedAttemptIds(controller.selectedAttemptIds());
+    if (controller.takeSelectionChange())
+      candidateList->setSelectedAttemptIds(controller.selectedAttemptIds());
     candidateList->setSelectionLocked(locked);
-    candidateList->setVisible(!loading && loadError.empty() && candidateCount > 0);
+    candidateList->setVisible(candidatesLoaded && !loading && loadError.empty() && candidateCount > 0);
   }
   if (stateText != nullptr) {
     const bool visible = loading || !loadError.empty() || candidateCount == 0;
@@ -665,9 +666,7 @@ void IrUploadsScene::observeRemoteRevisions() {
   }
   if (context.irSubmissionService != nullptr) {
     const std::uint64_t attemptRevision =
-        context.irSubmissionService
-            ->status(ir::kTachiProviderId, std::string_view{})
-            .revision;
+        context.irSubmissionService->outboxRevision();
     if (attemptRevision != observedAttemptStatusRevision) {
       observedAttemptStatusRevision = attemptRevision;
       changed = true;
@@ -691,7 +690,7 @@ void IrUploadsScene::applyPreparationUpdates() {
 }
 
 void IrUploadsScene::startUpload() {
-  if (candidateLoadTask.hasWorker() || controller.selectionLocked()) {
+  if (candidateLoadTask.hasWorker() || !loadError.empty() || controller.selectionLocked()) {
     return;
   }
   refreshProviderState();

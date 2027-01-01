@@ -111,6 +111,8 @@ void testSelectionSnapshotLockAndFinalSummary() {
   expect(controller.selectedCount() == 2,
          "row toggles mutate replay-ID selection");
 
+  expect(controller.takeSelectionChange() && !controller.takeSelectionChange(),
+         "selection publishes once after a toolbar and row action");
   const auto snapshot = controller.beginPreparation();
   expect(
       snapshot.size() == 2 && snapshot[0].attemptId() == attemptId(1) &&
@@ -121,6 +123,11 @@ void testSelectionSnapshotLockAndFinalSummary() {
   expect(controller.selectedCount() == 2,
          "locked selection ignores toolbar mutations");
 
+  for (int i = 0; i < 128; ++i) {
+    controller.setPreparationProgress(i, 128);
+    expect(!controller.takeSelectionChange(),
+           "progress never republishes the selection");
+  }
   controller.setPreparationProgress(1, 2);
   expect(controller.statusText() == "Preparing 1 of 2...",
          "preparation progress has a bounded live label");
@@ -129,6 +136,7 @@ void testSelectionSnapshotLockAndFinalSummary() {
   outcome.queuedAttemptIds = attemptIds({1});
   outcome.failedAttemptIds = attemptIds({3});
   controller.completePreparation(outcome);
+  expect(controller.takeSelectionChange(), "failed row selection is published");
   expect(!controller.selectionLocked() && controller.selectedCount() == 1 &&
              controller.isSelected(attemptId(3)) &&
              !controller.isSelected(attemptId(1)),
@@ -137,6 +145,7 @@ void testSelectionSnapshotLockAndFinalSummary() {
          "completion publishes the exact queued/failed summary");
 
   controller.replaceCandidates({candidate(3), candidate(4)});
+  expect(controller.statusText().empty(), "a new list releases the old completion summary");
   expect(controller.isSelected(attemptId(3)) &&
              !controller.isSelected(attemptId(4)),
          "refresh intersects selection with the published candidate set");
@@ -479,6 +488,7 @@ void testCancellationPreservesExistingSessionFailureReason() {
   });
   controller.replaceCandidates({failed});
 
+  expect(controller.statusText().empty(), "a new list releases the old cancellation summary");
   expect(controller.candidates().front().failureReason ==
              "existing verification failure",
          "cancellation keeps the previously visible session reason");
@@ -551,6 +561,7 @@ void testProviderAvailabilityRejectsAuthenticatedHttpUploads() {
 int main() {
   testBackgroundCandidatesAndStaleScope();
   testCandidateCancellationAndPagination();
+  testMultipleOmissionPagesAndTruncation();
   testPreparationStatusFollowsLanguageChanges();
   testSceneSettingsRouteRetainsEmbeddedShell();
   testSceneReloadsSelectionBeforeEnqueue();

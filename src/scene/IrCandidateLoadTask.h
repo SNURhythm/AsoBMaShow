@@ -10,6 +10,8 @@ public:
   struct Result {
     std::vector<ir::IrUploadCandidateSummary> candidates;
     i18n::Text error, diagnostic;
+    std::size_t omittedRows = 0;
+    bool truncated = false;
   };
   using Reader = std::function<ir::IrUploadCandidateSummaryReadOutcome(std::optional<int>, std::size_t)>;
   ~CandidateLoadTask();

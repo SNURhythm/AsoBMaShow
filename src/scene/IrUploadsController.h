@@ -117,6 +117,13 @@ public:
   [[nodiscard]] bool isSelected(const std::string &attemptId) const noexcept {
     return selectedAttemptIds_.contains(attemptId);
   }
+  // The candidate list already receives the full selection on publication.
+  // Progress-only refreshes should never re-compare all selected IDs.
+  [[nodiscard]] bool takeSelectionChange() noexcept {
+    const bool changed = selectionChanged_;
+    selectionChanged_ = false;
+    return changed;
+  }
   [[nodiscard]] bool selectionLocked() const noexcept { return preparing_; }
   [[nodiscard]] std::string statusText() const {
     return statusText_.resolve();
@@ -131,6 +138,8 @@ private:
   std::vector<ir::IrUploadCandidateSummary> candidates_;
   std::unordered_set<std::string> selectedAttemptIds_;
   std::unordered_map<std::string, std::string> sessionFailureReasons_;
+  bool candidatesAvailable_ = false;
+  bool selectionChanged_ = false;
   bool preparing_ = false;
   i18n::Text statusText_;
 };
