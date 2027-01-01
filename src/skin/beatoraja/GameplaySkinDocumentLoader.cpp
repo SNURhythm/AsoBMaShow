@@ -275,7 +275,8 @@ DecodedGameplaySkinDocument decodeJson(GameplaySkinDocumentRequest &request,
   auto decoded = decoder.decode(bytes.bytes, request.entry,
                                 request.desiredSettings,
                                 gameplaySkinBuiltinCatalog(),
-                                request.safetyPolicy, request.stop);
+                                request.safetyPolicy, request.stop, {}, {},
+                                request.pinnedRuntimeSelection);
   if (configured && decoded.requiresLua && decoded.model &&
       decoded.configuration && decoded.reconciledSettings &&
       !decoded.cancelled && !hasErrors(decoded.diagnostics)) {
@@ -316,6 +317,7 @@ DecodedGameplaySkinDocument decodeJson(GameplaySkinDocumentRequest &request,
       return result;
     }
     JsonGameplaySkinDecodeResult scripted;
+    const auto selected = runtimeSkinConfigurationSelection(*decoded.configuration);
     const LuaConfiguredGameplayDocumentContinuation loadAndDecode = [&] {
       auto value = created.runtime->loadConfiguredProperties(*decoded.configuration);
       if (value.value && !cancellationRequested(request, result)) {
@@ -332,7 +334,7 @@ DecodedGameplaySkinDocument decodeJson(GameplaySkinDocumentRequest &request,
                             ? LuaCallbackScriptKind::Statement
                             : LuaCallbackScriptKind::ReturnExpression;
               return created.runtime->compileCallbackScript(script, scriptKind);
-            });
+            }, &selected);
       }
       return value;
     };
@@ -445,7 +447,7 @@ DecodedGameplaySkinDocument decodeLr2(GameplaySkinDocumentRequest &request,
 
   Lr2GameplaySkinDecoder gameplayDecoder;
   auto reconciled = reconcileLr2GameplaySkinConfiguration(
-      *result.header, &settings);
+      *result.header, &settings, request.pinnedRuntimeSelection);
   appendMoved(result.diagnostics, reconciled.diagnostics);
   if (reconciled.fatal || !reconciled.configuration) {
     result.fatal = true;
@@ -454,6 +456,7 @@ DecodedGameplaySkinDocument decodeLr2(GameplaySkinDocumentRequest &request,
   Lr2SkinParseOptions options{
       .includeExpansion = Lr2IncludeExpansionMode::ConditionAware,
       .optionStates = std::move(reconciled.configuration->optionStates)};
+  const auto selected = runtimeSkinConfigurationSelection(*reconciled.configuration);
   if (configured) {
     options.booleanProperty = std::move(request.lr2BooleanProperty);
   }
@@ -473,7 +476,7 @@ DecodedGameplaySkinDocument decodeLr2(GameplaySkinDocumentRequest &request,
   auto decoded = gameplayDecoder.decode(
       *result.header, parsed.commands, &settings,
       gameplaySkinBuiltinCatalog(), request.safetyPolicy, request.stop, {},
-      &options);
+      &options, &selected);
   if (decoded.configuration) {
     decoded.configuration->orderedFiles =
         std::move(files.configuration->orderedFiles);

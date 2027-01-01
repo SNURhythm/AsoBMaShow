@@ -43,7 +43,8 @@ public:
       SkinSafetyPolicy safetyPolicy = SkinSafetyPolicy{},
       std::stop_token stop = {},
       StaticSkinDecodeCheckpoint checkpoint = {},
-      JsonSkinScriptCompiler compileScript = {}) const;
+      JsonSkinScriptCompiler compileScript = {},
+      const RuntimeSkinConfigurationSelection *pinned = nullptr) const;
 };
 
 } // namespace skin

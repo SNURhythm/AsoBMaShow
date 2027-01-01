@@ -321,6 +321,61 @@ void testDecideFormatsAndLr2SceneConditions() {
          "options and SETOPTION taking precedence over MainState");
 }
 
+void testStaticRandomOptionsReusePinnedSelections() {
+  TempDirectory temp;
+  const auto package = *normalizePackageId("Options").package;
+  const auto source = temp.root() / "source";
+  writeText(source / "theme.lr2skin",
+            "#INFORMATION,6,Theme,fixture\n#CUSTOMOPTION,Mode,920,Day,Night\n"
+            "#ENDOFHEADER\n#IF,920\n#INCLUDE,day.csv\n#ELSE\n#INCLUDE,night.csv\n#ENDIF\n"
+            "#IF,920\n#FADEOUT,10\n#ELSE\n#FADEOUT,20\n#ENDIF\n");
+  writeText(source / "day.csv", "#SCENETIME,1000\n");
+  writeText(source / "night.csv", "#SCENETIME,2000\n");
+  writeText(source / "theme.json", R"json({
+    "type":6,"name":"Theme","w":640,"h":480,
+    "property":[{"name":"Mode","item":[{"name":"Day","op":920},{"name":"Night","op":921}]}]
+  })json");
+  NoAliases aliases;
+  SkinTreeSnapshotter snapshotter(rootsBelow(temp.root()), aliases);
+  auto snapshot = snapshotter.snapshot(source, package, {}, {});
+  if (!snapshot.prepared) {
+    expect(false, "runtime option fixture snapshots");
+    return;
+  }
+  EntryProfileSettings desired;
+  desired.options["Mode"] = -1;
+  for (const auto format : {GameplaySkinSourceFormat::Lr2, GameplaySkinSourceFormat::Json}) {
+    const bool lr2 = format == GameplaySkinSourceFormat::Lr2;
+    const auto entry = *normalizeEntryPath(package, lr2 ? "theme.lr2skin" : "theme.json").entry;
+    auto files = LuaSkinFileSystem::create(
+        {.revision = snapshot.prepared->readView(), .entry = entry});
+    RuntimeSkinConfigurationSelection pinned;
+    auto load = [&] {
+      return GameplaySkinDocumentLoader{}.load({
+          .sourceFormat = format, .entry = entry, .documentFileSystem = *files.fileSystem,
+          .desiredSettings = &desired, .pinnedRuntimeSelection = &pinned});
+    };
+    for (const int value : {920, 921}) {
+      pinned.orderedOptions = {{"Mode", value}};
+      const auto result = load();
+      expect(result.document &&
+                 result.document->configuration.orderedOptions.at(0).value == value &&
+                 result.document->configuration.enabledOptionIds.contains(value) &&
+                 result.document->reconciledSettings.options == desired.options &&
+                 result.configurationDigest == skinConfigurationDigest(desired),
+             "a pinned static option affects only runtime state");
+      if (lr2 && result.document) {
+        const auto &timing = result.document->model.model.timing;
+        expect(timing.sceneMillis == (value == 920 ? 1000 : 2000) &&
+                   timing.fadeoutMillis == (value == 920 ? 10 : 20),
+               "LR2 include expansion and body commands share a single runtime choice");
+      }
+    }
+    pinned.orderedOptions = {{"Mode", 999}};
+    expect(!load().document, "a stale pinned option cannot reroll during export");
+  }
+}
+
 void testLr2DecideUsesHeaderResolution() {
   // SkinHeader defaults to Resolution.SD. LR2DecideSkinLoader uses the
   // header even when destinations extend past the edge of that canvas.
@@ -830,6 +885,7 @@ int main() {
   testCatalogAcceptsMusicSelectBeatorajaSkinType();
   testCatalogAdmitsSupportedTargetHeadersAcrossStaticFormats();
   testDecideFormatsAndLr2SceneConditions();
+  testStaticRandomOptionsReusePinnedSelections();
   testLr2DecideUsesHeaderResolution();
   testLr2CallerBytePolicyIsSharedAcrossRootAndIncludes();
   testCatalogDefersGameplayBindingFailureToGameplayLoading();

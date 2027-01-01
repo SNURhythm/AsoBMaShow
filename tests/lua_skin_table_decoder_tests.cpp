@@ -1154,6 +1154,14 @@ void testPinnedRandomRuntimeSelectionReusesMaterializedChoices() {
              secondBackground != second.configuration->orderedFiles.end() &&
              secondBackground->selectedValue == firstBackground->selectedValue,
          "a course render reuses the preflight materialization behind persisted Random sentinels");
+  auto stale = pinned;
+  stale.orderedFiles.front().selectedValue = "removed.png";
+  expect(!reconcileSkinConfiguration(*decoded.header, &saved, *fileSystem, &stale).configuration,
+         "an unavailable pinned file cannot reroll during export");
+  stale = pinned;
+  stale.orderedOptions.front().value = 999999;
+  expect(!reconcileSkinConfiguration(*decoded.header, &saved, *fileSystem, &stale).configuration,
+         "an unavailable pinned option cannot reroll during export");
 }
 
 void testReconciliationRejectsEmptyConfigurationKeys() {

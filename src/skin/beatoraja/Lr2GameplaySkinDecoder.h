@@ -31,7 +31,8 @@ struct Lr2GameplaySkinConfigurationResult {
 
 [[nodiscard]] Lr2GameplaySkinConfigurationResult
 reconcileLr2GameplaySkinConfiguration(const BeatorajaSkinHeader &,
-                                      const EntryProfileSettings *);
+                                      const EntryProfileSettings *,
+                                      const RuntimeSkinConfigurationSelection *pinned = nullptr);
 
 class Lr2GameplaySkinDecoder final {
 public:
@@ -41,7 +42,8 @@ public:
       SkinSafetyPolicy safetyPolicy = SkinSafetyPolicy{},
       std::stop_token stop = {},
       StaticSkinDecodeCheckpoint checkpoint = {},
-      const Lr2SkinParseOptions *initialOptions = nullptr) const;
+      const Lr2SkinParseOptions *initialOptions = nullptr,
+      const RuntimeSkinConfigurationSelection *pinned = nullptr) const;
 };
 
 } // namespace skin

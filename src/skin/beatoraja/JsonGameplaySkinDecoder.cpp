@@ -3,6 +3,7 @@
 #include "../GameplaySkinTraits.h"
 #include "../SkinTargetTraits.h"
 #include "NumericGlyphAtlas.h"
+#include "SkinOptionSelection.h"
 #include "SkinCoverNormalization.h"
 #include "SkinGaugeNodeExpansion.h"
 #include "SkinNoteNormalization.h"
@@ -1329,7 +1330,7 @@ ConfigOffset sanitizeOffset(ConfigOffset value,
 void reconcileConfiguration(const BeatorajaSkinHeader &header,
                             const EntryProfileSettings *desired,
                             JsonGameplaySkinDecodeResult &result,
-                            DecodeContext &context) {
+                            DecodeContext &context, const RuntimeSkinConfigurationSelection *pinned) {
   BeatorajaSkinConfiguration configuration;
   EntryProfileSettings settings;
   if (desired != nullptr) {
@@ -1346,30 +1347,13 @@ void reconcileConfiguration(const BeatorajaSkinHeader &header,
                     "JSON skin option has an empty name");
       return;
     }
-    int runtimeValue = -1;
-    int persistedValue = -1;
-    if (!option.choices.empty()) {
-      runtimeValue = option.choices.front().value;
-      for (const auto &choice : option.choices) {
-        if (choice.label == option.defaultLabel) runtimeValue = choice.value;
-      }
-      persistedValue = runtimeValue;
-      if (desired != nullptr) {
-        if (const auto found = desired->options.find(option.name);
-            found != desired->options.end()) {
-          if (found->second == -1) {
-            persistedValue = -1;
-            runtimeValue = option.choices.front().value;
-          } else if (std::ranges::any_of(
-                         option.choices, [&](const auto &choice) {
-                           return choice.value == found->second;
-                         })) {
-            persistedValue = found->second;
-            runtimeValue = found->second;
-          }
-        }
-      }
+    const auto selection = selectSkinOption(
+        option, configuration.orderedOptions.size(), desired, pinned);
+    if (!selection) {
+      context.error("skin_json_pinned_option_invalid", "Pinned JSON option is no longer available");
+      return;
     }
+    const auto [persistedValue, runtimeValue] = *selection;
     configuration.orderedOptions.push_back(
         {.name = option.name, .value = runtimeValue});
     configuration.options.insert_or_assign(option.name, persistedValue);
@@ -3201,7 +3185,8 @@ JsonGameplaySkinDecodeResult JsonGameplaySkinDecoder::decode(
     const EntryProfileSettings *desired, SkinBuiltinBindingCatalogView builtins,
     SkinSafetyPolicy safetyPolicy, std::stop_token stop,
     StaticSkinDecodeCheckpoint checkpoint,
-    JsonSkinScriptCompiler compileScript) const {
+    JsonSkinScriptCompiler compileScript,
+    const RuntimeSkinConfigurationSelection *pinned) const {
   JsonGameplaySkinDecodeResult result;
   DecodeContext context{.entry = entry,
                         .builtins = builtins,
@@ -3275,8 +3260,8 @@ JsonGameplaySkinDecodeResult JsonGameplaySkinDecoder::decode(
     BeatorajaSkinHeader header = decodeHeader(root, context);
     if (result.cancelled) return result;
     result.header = header;
-    reconcileConfiguration(header, desired, result, context);
-    if (result.cancelled) return result;
+    reconcileConfiguration(header, desired, result, context, pinned);
+    if (result.cancelled || !result.configuration) return result;
     if (!skinTargetTraitForType(header.type)) {
       context.error("skin_json_model_type_unsupported",
                     "JSON document does not declare a supported skin type");

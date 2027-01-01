@@ -16,6 +16,7 @@
 #include "SkinJudgeNumberNormalization.h"
 #include "SkinNoteLineNormalization.h"
 #include "SkinObjectResolutionPrecedence.h"
+#include "SkinOptionSelection.h"
 #include "SkinNoteLaneGeometryNormalization.h"
 #include "SkinNoteLineNormalization.h"
 #include "SkinNoteNormalization.h"
@@ -40,7 +41,6 @@ extern "C" {
 #include <limits>
 #include <map>
 #include <optional>
-#include <random>
 #include <set>
 #include <string>
 #include <string_view>
@@ -804,21 +804,11 @@ std::string substitutePattern(std::string_view pattern,
   return result;
 }
 
-std::size_t chooseRandomIndex(std::size_t count) {
-  if (count == 0) {
-    return 0;
-  }
-  std::random_device entropy;
-  std::mt19937 generator(entropy());
-  std::uniform_int_distribution<std::size_t> distribution(0, count - 1);
-  return distribution(generator);
-}
-
 std::string chooseRandomFile(const std::vector<std::string> &choices) {
   if (choices.empty()) {
     return {};
   }
-  return choices[chooseRandomIndex(choices.size())];
+  return choices[randomSkinChoiceIndex(choices.size())];
 }
 
 struct RawSkinSource {
@@ -5881,65 +5871,17 @@ reconcileSkinConfiguration(const BeatorajaSkinHeader &header,
                      "Lua skin option has an empty name"));
       return result;
     }
-    // SkinHeader.CustomOption#getDefaultOption returns OPTION_RANDOM_VALUE
-    // (-1) when a declaration has no choices. It is still exported to Lua;
-    // persist the same effective sentinel so the activation configuration
-    // digest exactly represents what the configured Lua state will receive.
-    if (option.choices.empty()) {
-      configuration.orderedOptions.push_back(
-          {.name = option.name, .value = -1});
-      configuration.options.insert_or_assign(option.name, -1);
-      configuration.enabledOptionIds.insert(-1);
-      settings.options.insert_or_assign(option.name, -1);
-      continue;
+    const auto selection = selectSkinOption(option, optionIndex, saved, pinned);
+    if (!selection) {
+      result.diagnostics.push_back(diagnostic(
+          "skin_lua_pinned_option_invalid", "Pinned Lua option is no longer available"));
+      return result;
     }
-    const SkinHeaderOptionChoice *selected = &option.choices.front();
-    int persistedValue = selected->value;
-    for (const auto &choice : option.choices) {
-      if (choice.label == option.defaultLabel) {
-        selected = &choice;
-        persistedValue = choice.value;
-      }
-    }
-    if (saved != nullptr) {
-      const auto desired = saved->options.find(option.name);
-      if (desired != saved->options.end()) {
-        // SkinHeader#setSkinConfigProperty stores OPTION_RANDOM_VALUE (-1)
-        // but picks a fresh authored option for this configured execution.
-        // Preserve -1 in profile/digest state while exporting that actual
-        // selection through orderedOptions below.
-        if (desired->second == -1) {
-          const auto pinnedOption =
-              pinned != nullptr && optionIndex < pinned->orderedOptions.size() &&
-                      pinned->orderedOptions[optionIndex].name == option.name
-                  ? std::find_if(
-                        option.choices.begin(), option.choices.end(),
-                        [&](const SkinHeaderOptionChoice &choice) {
-                          return choice.value ==
-                                 pinned->orderedOptions[optionIndex].value;
-                        })
-                  : option.choices.end();
-          selected = pinnedOption != option.choices.end()
-                         ? &*pinnedOption
-                         : &option.choices[chooseRandomIndex(
-                               option.choices.size())];
-          persistedValue = -1;
-        } else {
-          for (const auto &choice : option.choices) {
-            if (choice.value == desired->second) {
-              selected = &choice;
-              persistedValue = choice.value;
-              break;
-            }
-          }
-        }
-      }
-    }
-    settings.options.insert_or_assign(option.name, persistedValue);
+    settings.options.insert_or_assign(option.name, selection->persisted);
     configuration.orderedOptions.push_back(
-        {.name = option.name, .value = selected->value});
-    configuration.options.insert_or_assign(option.name, persistedValue);
-    configuration.enabledOptionIds.insert(selected->value);
+        {.name = option.name, .value = selection->runtime});
+    configuration.options.insert_or_assign(option.name, selection->persisted);
+    configuration.enabledOptionIds.insert(selection->runtime);
   }
 
   for (std::size_t fileIndex = 0; fileIndex < header.files.size(); ++fileIndex) {
@@ -6011,16 +5953,24 @@ reconcileSkinConfiguration(const BeatorajaSkinHeader &header,
     std::string runtimeSelection;
     if (selected) {
       if (*selected == "Random") {
-        const auto pinnedFile =
-            pinned != nullptr && fileIndex < pinned->orderedFiles.size() &&
-                    pinned->orderedFiles[fileIndex].name == file.name &&
-                    pinned->orderedFiles[fileIndex].pattern == file.pattern
-                ? std::find(choices.begin(), choices.end(),
-                            pinned->orderedFiles[fileIndex].selectedValue)
-                : choices.end();
-        runtimeSelection = pinnedFile != choices.end()
-                               ? *pinnedFile
-                               : chooseRandomFile(choices);
+        if (pinned) {
+          if (fileIndex >= pinned->orderedFiles.size() ||
+              pinned->orderedFiles[fileIndex].name != file.name ||
+              pinned->orderedFiles[fileIndex].pattern != file.pattern) {
+            result.diagnostics.push_back(diagnostic(
+                "skin_pinned_file_invalid", "Pinned skin file declaration changed"));
+            return result;
+          }
+          runtimeSelection = pinned->orderedFiles[fileIndex].selectedValue;
+          if (!(choices.empty() && runtimeSelection.empty()) &&
+              std::ranges::find(choices, runtimeSelection) == choices.end()) {
+            result.diagnostics.push_back(diagnostic(
+                "skin_pinned_file_invalid", "Pinned skin file is no longer available"));
+            return result;
+          }
+        } else {
+          runtimeSelection = chooseRandomFile(choices);
+        }
       } else {
         runtimeSelection = *selected;
       }

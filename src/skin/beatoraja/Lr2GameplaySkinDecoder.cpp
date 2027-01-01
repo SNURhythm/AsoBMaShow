@@ -1,5 +1,6 @@
 #include "Lr2GameplaySkinDecoder.h"
 #include "Lr2IntegerParser.h"
+#include "SkinOptionSelection.h"
 
 #include "../GameplaySkinTraits.h"
 #include "../SkinTargetTraits.h"
@@ -134,7 +135,7 @@ ConfigOffset sanitizeOffset(ConfigOffset value,
 template <typename Result>
 bool reconcileConfiguration(const BeatorajaSkinHeader &header,
                             const EntryProfileSettings *desired,
-                            Result &result) {
+                            Result &result, const RuntimeSkinConfigurationSelection *pinned) {
   BeatorajaSkinConfiguration configuration;
   EntryProfileSettings settings;
   if (desired != nullptr) {
@@ -154,29 +155,15 @@ bool reconcileConfiguration(const BeatorajaSkinHeader &header,
       result.fatal = true;
       return false;
     }
-    int runtimeValue = -1;
-    int persistedValue = -1;
-    if (!option.choices.empty()) {
-      runtimeValue = option.choices.front().value;
-      for (const auto &choice : option.choices) {
-        if (choice.label == option.defaultLabel) runtimeValue = choice.value;
-      }
-      persistedValue = runtimeValue;
-      if (desired != nullptr) {
-        const auto found = desired->options.find(option.name);
-        if (found != desired->options.end()) {
-          if (found->second == -1) {
-            persistedValue = -1;
-            runtimeValue = option.choices.front().value;
-          } else if (std::ranges::any_of(
-                         option.choices, [&](const auto &choice) {
-                           return choice.value == found->second;
-                         })) {
-            runtimeValue = persistedValue = found->second;
-          }
-        }
-      }
+    const auto selection = selectSkinOption(
+        option, configuration.orderedOptions.size(), desired, pinned);
+    if (!selection) {
+      result.diagnostics.push_back(documentDiagnostic(
+          "skin_lr2_pinned_option_invalid", "Pinned LR2 option is no longer available"));
+      result.fatal = true;
+      return false;
     }
+    const auto [persistedValue, runtimeValue] = *selection;
     configuration.orderedOptions.push_back(
         {.name = option.name, .value = runtimeValue});
     configuration.options.insert_or_assign(option.name, persistedValue);
@@ -2373,9 +2360,10 @@ private:
 
 Lr2GameplaySkinConfigurationResult reconcileLr2GameplaySkinConfiguration(
     const BeatorajaSkinHeader &header,
-    const EntryProfileSettings *desired) {
+    const EntryProfileSettings *desired,
+    const RuntimeSkinConfigurationSelection *pinned) {
   Lr2GameplaySkinConfigurationResult result;
-  (void)reconcileConfiguration(header, desired, result);
+  (void)reconcileConfiguration(header, desired, result, pinned);
   return result;
 }
 
@@ -2386,7 +2374,8 @@ Lr2GameplaySkinDecodeResult Lr2GameplaySkinDecoder::decode(
     SkinBuiltinBindingCatalogView builtins,
     SkinSafetyPolicy safetyPolicy, std::stop_token stop,
     StaticSkinDecodeCheckpoint checkpoint,
-    const Lr2SkinParseOptions *initialOptions) const {
+    const Lr2SkinParseOptions *initialOptions,
+    const RuntimeSkinConfigurationSelection *pinned) const {
   Lr2GameplaySkinDecodeResult result;
   if (stop.stop_requested()) {
     result.cancelled = true;
@@ -2409,7 +2398,7 @@ Lr2GameplaySkinDecodeResult Lr2GameplaySkinDecoder::decode(
     return result;
   }
   try {
-    if (!reconcileConfiguration(header, desired, result) ||
+    if (!reconcileConfiguration(header, desired, result, pinned) ||
         !result.configuration) {
       return result;
     }
