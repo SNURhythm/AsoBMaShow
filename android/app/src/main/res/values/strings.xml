@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">AsoBMaShow</string>
     <string name="documents_disconnected">Storage disconnected. Reconnect it and reopen the app to use this profile.</string>
+    <string name="folder_permission_required">This location only allows temporary access. Copy the folder to local storage or choose a location that allows lasting access.</string>
 </resources>

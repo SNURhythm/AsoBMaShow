@@ -296,17 +296,30 @@ public final class AndroidFolderPickerActivityFixture {
             dispatch.run();
             Intent returned = new Intent("result");
             returned.setData(Uri.parse("content://tree"));
-            returned.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            boolean existing = scenario.contains("existing");
+            boolean missing = scenario.contains("missing");
+            boolean denied = scenario.contains("rejected");
+            activity.resolver.persisted = existing;
+            activity.resolver.reject = denied;
+            if (!missing && !existing)
+                returned.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             activity.onActivityResult(activity.lastCode, Activity.RESULT_OK, returned);
             worker.join(2000);
+            if (worker.isAlive()) throw new AssertionError("folder picker did not return");
             String displayName = multiline ? "Charts_Mix" : "Charts";
-            if (worker.isAlive() || !("content://tree\n" + displayName + "\n" + expected).equals(result.get())) {
+            if (denied || missing) {
+                if (!result.get().startsWith(PickerActivity.ERROR_PREFIX) || !activity.copyNotice
+                        || activity.resolver.persisted)
+                    throw new AssertionError("a temporary grant must offer copy and never register");
+            } else if (!("content://tree\n" + displayName + "\n" + expected).equals(result.get())) {
                 throw new AssertionError("Folder handoff lost SAF grant or returned wrong raw path");
             }
-            if (!activity.resolver.persisted
-                    || activity.resolver.persistedFlags != Intent.FLAG_GRANT_READ_URI_PERMISSION) {
-                throw new AssertionError("Add Folder must persist only the durable read grant");
+            int attempts = expected.isEmpty() && !existing && !missing ? 1 : 0;
+            if (activity.resolver.takeCount != attempts ||
+                    (attempts > 0 && activity.resolver.persistedFlags != Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    || activity.resolver.persisted != (existing || (attempts > 0 && !denied))) {
+                throw new AssertionError("Only new SAF paths may acquire a durable read grant");
             }
         } finally {
             worker.interrupt();
@@ -379,6 +392,8 @@ class PickerActivity extends FakeSdlActivity {
     final AtomicInteger archivePickerGrantFlags = new AtomicInteger();
     void completeDocumentSelectionLocked(DocumentHandoffOperation operation, Uri uri, String result) {}
     final Dummy resolver = new Dummy();
+    boolean copyNotice;
+    void showFolderPermissionNotice() { copyNotice = true; }
     Dummy getContentResolver() { return resolver; }
     final Map<String, Map<String, String>> chartIdsByTree = new HashMap<>();
     final Map<String, String> transientDocumentIdCache = new HashMap<>();
@@ -421,7 +436,17 @@ class Dummy {
         return new Cursor(this, children, columns);
     }
     void setActivityResumed(boolean resumed) {}
-    void takePersistableUriPermission(Uri uri, int flags) { persisted = true; persistedFlags = flags; }
+    int takeCount;
+    boolean reject;
+    void takePersistableUriPermission(Uri uri, int flags) {
+        ++takeCount;
+        persistedFlags = flags;
+        if (reject) throw new SecurityException("temporary provider");
+        persisted = true;
+    }
+    java.util.List<UriPermission> getPersistedUriPermissions() {
+        return persisted ? java.util.List.of(new UriPermission()) : java.util.List.of();
+    }
     void destroy() {}
     void activityDestroyed() {}
     void cancel(Object value) {}
@@ -489,9 +514,15 @@ class Settings {
     static final String ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION = "app-permission";
     static final String ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION = "permission";
 }
+class UriPermission {
+    boolean isReadPermission() { return true; }
+    Uri getUri() { return Uri.parse("content://tree"); }
+}
 class Uri {
     private String text;
     static Uri parse(String text) { Uri uri = new Uri(); uri.text = text; return uri; }
+    public boolean equals(Object other) { return other instanceof Uri && text.equals(other.toString()); }
+    public int hashCode() { return text.hashCode(); }
     String getAuthority() { return "com.android.externalstorage.documents"; }
     public String toString() { return text; }
 }

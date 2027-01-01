@@ -36,6 +36,7 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
                       "protected void onDestroy()", "public String pickChartFolder(",
                       "public String ensureManageExternalStorageAccess(",
                       "private boolean hasManageExternalStorageAccess()",
+                      "private boolean hasPersistedReadPermission(",
                       "private String directPathForTree(", "private String storagePathForTree(",
                       "private String displayNameForTree(", "private static final class ChartTreeEntry",
                       "String visitChartTree(", "static void requireChartFilesCursor(",
@@ -46,6 +47,7 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
             if optional in activity:
                 signatures.append(optional)
         methods = "\n".join(method(activity, signature) for signature in signatures)
+        methods = methods.replace("android.content.UriPermission", "UriPermission")
         fixture = (ROOT / "tests/java/AndroidFolderPickerActivityFixture.java").read_text()
         helper = JAVA_ROOT / "NativeFolderPickerRequests.java"
         fields = ""
@@ -137,7 +139,9 @@ class AndroidFolderPickerLifecycleTests(unittest.TestCase):
     def test_storage_tree_access_matches_actual_permission(self):
         for scenario in ("storage-28", "storage-29", "storage-30-denied",
                          "storage-30-granted", "storage-restricted-file-access",
-                         "storage-multiline-denied", "storage-multiline-granted"):
+                         "storage-multiline-denied", "storage-multiline-granted",
+                         "storage-missing", "storage-rejected", "storage-existing",
+                         "storage-existing-granted"):
             self.run_scenario(scenario)
 
 

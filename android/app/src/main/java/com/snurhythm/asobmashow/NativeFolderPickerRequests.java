@@ -15,6 +15,7 @@ final class NativeFolderPickerRequests {
         final BooleanSupplier cancelled;
         final CountDownLatch done = new CountDownLatch(1);
         String result = CANCELLED;
+        int grantFlags;
         boolean launched;
 
         Request(int code, boolean permission, BooleanSupplier cancelled) {
@@ -97,9 +98,14 @@ final class NativeFolderPickerRequests {
         return pending(code) && active.permission;
     }
 
-    synchronized void complete(int code, String result) {
+    void complete(int code, String result) {
+        complete(code, result, 0);
+    }
+
+    synchronized void complete(int code, String result, int grantFlags) {
         if (!pending(code)) return;
         active.result = result;
+        active.grantFlags = grantFlags;
         active.done.countDown();
     }
 

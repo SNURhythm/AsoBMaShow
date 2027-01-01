@@ -812,7 +812,38 @@ public class AsoBMaShowActivity extends SDLActivity {
                 folderPickerRequests.complete(request.code, ERROR_PREFIX + e.getMessage());
             }
         }));
-        return folderPickerRequests.await(request);
+        String result = folderPickerRequests.await(request);
+        if (result.equals(CANCELLED_RESULT) || result.startsWith(ERROR_PREFIX)) return result;
+        Uri treeUri = Uri.parse(result);
+        String directPath = directPathForTree(treeUri);
+        if (directPath.isEmpty()) {
+            int requiredFlags = Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            boolean durable = false;
+            try {
+                durable = hasPersistedReadPermission(treeUri);
+                if (!durable && (request.grantFlags & requiredFlags) == requiredFlags) {
+                    if (folderPickerRequests.cancelled(request.cancelled)) return CANCELLED_RESULT;
+                    getContentResolver().takePersistableUriPermission(
+                            treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    durable = hasPersistedReadPermission(treeUri);
+                }
+            } catch (RuntimeException ignored) {
+                // Never persist a registration or a sound-set path on a temporary grant.
+            }
+            if (!durable) {
+                if (folderPickerRequests.cancelled(request.cancelled)) return CANCELLED_RESULT;
+                showFolderPermissionNotice();
+                return ERROR_PREFIX + "This provider did not grant persistent folder access.";
+            }
+        }
+        String displayName = displayNameForTree(treeUri).replace('\n', '_');
+        return result + "\n" + displayName + "\n" + directPath;
+    }
+
+    private void showFolderPermissionNotice() {
+        runOnUiThread(() -> android.widget.Toast.makeText(this, R.string.folder_permission_required,
+                android.widget.Toast.LENGTH_LONG).show());
     }
 
     @Override
@@ -854,21 +885,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                     folderPickerRequests.complete(requestCode, ERROR_PREFIX + "Invalid folder URI.");
                     return;
                 }
-                int flags = data.getFlags();
-                int requiredFlags = Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_READ_URI_PERMISSION;
-                if ((flags & requiredFlags) == requiredFlags) {
-                    try {
-                        getContentResolver().takePersistableUriPermission(
-                                treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    } catch (Exception ignored) {
-                        // Some providers grant transient access only; keep using the URI for this run.
-                    }
-                }
-                String displayName = displayNameForTree(treeUri).replace('\n', '_');
-                String directPath = directPathForTree(treeUri);
-                folderPickerRequests.complete(requestCode,
-                        treeUri.toString() + "\n" + displayName + "\n" + directPath);
+                folderPickerRequests.complete(requestCode, treeUri.toString(), data.getFlags());
             } else {
                 folderPickerRequests.complete(requestCode, CANCELLED_RESULT);
             }
@@ -3577,7 +3594,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                 ? SUCCESS_RESULT : ERROR_PREFIX + "Could not release archive access.";
     }
 
-    private boolean hasArchivePermission(Uri uri) {
+    private boolean hasPersistedReadPermission(Uri uri) {
         for (android.content.UriPermission permission : getContentResolver().getPersistedUriPermissions()) {
             if (permission.isReadPermission() && uri.equals(permission.getUri())) return true;
         }
@@ -3603,7 +3620,7 @@ public class AsoBMaShowActivity extends SDLActivity {
                 return copyArchiveUriToInternalStorage(request.uri, request.displayName, control);
             }
             public boolean hasPermission() {
-                return directArchiveFile(request.uri) != null || hasArchivePermission(request.uri);
+                return directArchiveFile(request.uri) != null || hasPersistedReadPermission(request.uri);
             }
             public boolean canPersist() {
                 int required = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
