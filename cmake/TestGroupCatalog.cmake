@@ -299,6 +299,7 @@ asobmashow_label_tests(area_library
     android_native_storage_paths_tests
     android_temporary_storage_tests
     readme_translation_apple_tests
+    readme_translation_deployment_tests
     readme_translation_tests
     chart_readme_tests
     chart_library_operations_tests
@@ -672,6 +673,8 @@ asobmashow_label_tests(platform_ios guided_access_reminder_tests ipad_hardware_b
 
 # Most native tests are mapped by asobmashow_register_test or share their
 # target's name. These wrappers/shards have a different command or test name.
+asobmashow_test_build_targets(readme_translation_deployment_tests
+    readme_translation_tests asobmashow_readme_translation)
 foreach(test_name archive_bounded_reader_tests archive_reference_reader_tests
         archive_unicode_artwork_read_tests archive_unicode_artwork_missing_tests
         archive_unicode_artwork_extract_tests)

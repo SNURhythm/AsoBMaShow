@@ -5564,6 +5564,11 @@ if (ASOBMASHOW_BUILD_TESTS AND BUILD_TESTING)
     target_compile_features(readme_translation_tests PRIVATE cxx_std_20)
     target_include_directories(readme_translation_tests PRIVATE src)
     add_test(NAME readme_translation_tests COMMAND readme_translation_tests)
+    if(PLATFORM_MACOS AND NOT CMAKE_OSX_ARCHITECTURES MATCHES ";")
+        add_test(NAME readme_translation_deployment_tests COMMAND ${Python3_EXECUTABLE}
+            -B ${CMAKE_SOURCE_DIR}/tests/readme_translation_deployment_tests.py
+            $<TARGET_FILE:readme_translation_tests> $<TARGET_FILE:asobmashow_readme_translation>)
+    endif()
     add_executable(text_input_box_tests
         tests/text_input_box_tests.cpp
         src/view/FocusNavigation.cpp
