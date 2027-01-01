@@ -211,6 +211,7 @@ struct ConsumerHarness {
   std::optional<int> finalComboOverride;
   CourseJudgementConstraint expectedJudgement = CourseJudgementConstraint::None;
   std::optional<GaugeProfile> expectedCourseProfile;
+  std::optional<GaugeProfile> resolvedProfile;
 
   CourseReplayConsumer makeConsumer() {
     return CourseReplayConsumer({
@@ -317,9 +318,10 @@ struct ConsumerHarness {
             outcome.judgedResult->resultFingerprint =
                 result_persistence::modernResultFingerprint(*outcome.judgedResult);
           }
-          if (expectedCourseProfile) {
-            outcome.initialGaugeState->gaugeProfile = *expectedCourseProfile;
-            outcome.finalGaugeState->gaugeProfile = *expectedCourseProfile;
+          const auto profile = resolvedProfile ? resolvedProfile : expectedCourseProfile;
+          if (profile) {
+            outcome.initialGaugeState->gaugeProfile = *profile;
+            outcome.finalGaugeState->gaugeProfile = *profile;
           }
           return outcome;
         },
@@ -491,6 +493,25 @@ void testEndingEmptyPoorPreservesCourseLamp() {
   }
 }
 
+void testCourseRetainsDefaultGaugeRequest() {
+  ConsumerHarness harness;
+  auto &saved = harness.listed.result;
+  harness.resolvedProfile = GaugeProfile::CourseLR2;
+  saved.gaugeProfile = GaugeProfile::CourseDefault;
+  saved.constraintJson = "[]";
+  saved.resultFingerprint = result_persistence::modernResultFingerprint(saved);
+  harness.replay = document(saved);
+  auto consumer = harness.makeConsumer();
+  std::atomic_bool cancelled = false;
+  const auto loaded = consumer.load(harness.listed,
+      {"selected/stage-0.bms", "selected/stage-1.bms"}, cancelled);
+  expect(loaded.ready() && loaded.replayData &&
+             loaded.replayData->gaugeProfile == GaugeProfile::CourseDefault &&
+             loaded.materializedStages.back().finalGaugeState.gaugeProfile ==
+                 GaugeProfile::CourseLR2,
+         "the last resolved stage cannot replace the default course request");
+}
+
 void testHistoricalCourseRetainsCurrentConstraintPolicy() {
   ConsumerHarness harness;
   harness.expectedJudgement = CourseJudgementConstraint::NoGood;
@@ -580,6 +601,7 @@ int main() {
   testStageResultDriftProducesStaleCourseLaunchAdapters();
   testCompleteFullComboCourseRetainsDerivedClearRank();
   testEndingEmptyPoorPreservesCourseLamp();
+  testCourseRetainsDefaultGaugeRequest();
   testHistoricalCourseRetainsCurrentConstraintPolicy();
   testVerifiedLaunchAdaptersSeparateWatchFromRetrySame();
 #else

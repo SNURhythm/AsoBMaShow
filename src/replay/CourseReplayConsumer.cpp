@@ -478,7 +478,9 @@ CourseReplayConsumerOutcome CourseReplayConsumer::load(
     auto replayData =
         makeCompatibilityCourse(verified, std::move(compatibilityStages));
     replayData->staleResult = staleResult;
-    replayData->gaugeProfile = continuation->gauge.gaugeProfile;
+    if (verified.result.gaugeProfile != GaugeProfile::CourseDefault) {
+      replayData->gaugeProfile = continuation->gauge.gaugeProfile;
+    }
     replayData->finalScore = judgedCourse->finalScore;
     replayData->maxCombo = judgedCourse->maxCombo;
     replayData->finalGauge = judgedCourse->finalGauge;
