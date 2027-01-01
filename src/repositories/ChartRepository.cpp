@@ -875,6 +875,8 @@ bool migrateChartDatabaseSchema(sqlite3 *db) {
 }
 
 bool createChartScanCheckpointTable(sqlite3 *db) {
+  if (!execSql(db, "CREATE TABLE IF NOT EXISTS chart_scan_pending(path TEXT PRIMARY KEY)",
+               "creating pending scan roots")) return false;
   const char *query =
       "CREATE TABLE IF NOT EXISTS chart_scan_checkpoint ("
       "id INTEGER PRIMARY KEY CHECK(id = 1),"
@@ -1678,6 +1680,7 @@ static bool clearChartMeta(sqlite3 *db) {
     return false;
   }
   const int chartChanges = sqlite3_changes(db);
+  if (!execSql(db, "DELETE FROM chart_scan_pending", "clearing pending scan roots")) return false;
   bool changed = chartChanges > 0;
   if (!execSql(db, "DELETE FROM folder", "clearing folders")) {
     return false;

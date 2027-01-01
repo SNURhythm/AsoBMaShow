@@ -9,6 +9,7 @@
 #include "ChartScanWorkScheduler.h"
 #include "ThreadCompat.h"
 #include "path.h"
+#include "repositories/ChartMembershipActivity.h"
 #include "repositories/ChartStorageIdentity.h"
 #include "targets.h"
 #if TARGET_OS_ANDROID
@@ -563,6 +564,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     return {};
   }
   const bool reconcileExisting = reconcileMode != ReconcileMode::None;
+  const ChartMembershipActivity updating;
   const bool rebuild = reconcileMode == ReconcileMode::Rebuild;
   std::atomic_bool interrupted{false};
   auto pauseIfNeeded = [&]() {
@@ -1497,6 +1499,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   // An archive checkpoint can commit a prefix of the scan. Retire confirmed
   // empty replacements only in the final successful transaction.
   std::vector<std::filesystem::path> retiredCharts;
+  std::vector<std::filesystem::path> unresolvedArchives;
   std::filesystem::path lastIndividualPath;
   int ordinaryCount = 0;
   int deletedCount = 0;
@@ -2124,9 +2127,10 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     // scan, a successful checkpoint clear) may acknowledge, so a scan that
     // reports completed=false does not claim a flush completion.
     bool finalized = traversalHealthy && !shouldStop();
-    if (fullLibraryCoverage) {
-      finalized = finalized && session.ClearScanCheckpoint() &&
-                  session.ClearChartMetadataRebuildRequired();
+    if (finalized && reconcileExisting) {
+      finalized = ensureBatch() &&
+          (fullLibraryCoverage ? scanBatch->CommitLibraryRefresh() :
+           scanBatch->SetScanPending(roots, false) && scanBatch->Commit());
     }
     if (finalized) {
       acknowledgeFlushRequest(pendingFlushRequest());
@@ -2413,8 +2417,14 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
     return nextCheckpoint;
   };
 
+  bool pendingRecorded = false;
+  const auto recordPending = [&] {
+    if (!reconcileExisting || pendingRecorded) return true;
+    pendingRecorded = recordStorageResult(scanBatch->SetScanPending(roots, true));
+    return pendingRecorded;
+  };
   auto saveCheckpoint = [&](const ChartScanCheckpoint &nextCheckpoint) -> bool {
-    if (!storageHealthy || !recordStorageResult(
+    if (!storageHealthy || !recordPending() || !recordStorageResult(
             preserveCheckpoint ? scanBatch->CommitForProgress() :
                                  scanBatch->CheckpointAndContinue(nextCheckpoint))) {
       archive_file::appendDebugLogLine(
@@ -2571,7 +2581,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   if (!shouldStop() && resumePlan.valid && !archiveBatchOrder.empty() &&
       (ordinaryCount || deletedCount)) {
     if (const auto request = checkpointSaveRequest(false)) {
-      if (!recordStorageResult(scanBatch->CommitForProgress())) return {};
+      if (!recordPending() || !recordStorageResult(scanBatch->CommitForProgress())) return {};
       acknowledgeFlushRequest(*request);
     }
   }
@@ -3170,6 +3180,7 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
       }
       if (rebuild) traversalHealthy = false;
       if (!rebuild && !shouldStop()) {
+        unresolvedArchives.push_back(batch.archivePath);
         parseCurrent +=
             static_cast<int>(batch.innerPaths.size() - parsedInBatch);
         if (insertedCharts > 0 && !recordStorageResult(deletePendingCharts())) {
@@ -3296,8 +3307,16 @@ ChartScanResult ChartLibraryScanner::ScanImpl(
   }
   const int changedCount = scanBatch->ChangedCount();
   const bool completeLibrary = fullLibraryCoverage && !scanInterrupted;
+  if (storageHealthy && traversalHealthy && reconcileExisting && !completeLibrary) {
+    if (scanInterrupted) {
+      if (!recordPending()) return {};
+    } else if (!scanBatch->SetScanPending(roots, false) ||
+               (!unresolvedArchives.empty() && !scanBatch->SetScanPending(unresolvedArchives, true))) {
+      return {};
+    }
+  }
   const bool commitSucceeded = storageHealthy && traversalHealthy &&
-      (completeLibrary ? scanBatch->CommitLibraryRefresh() : scanBatch->Commit());
+      (completeLibrary ? scanBatch->CommitLibraryRefresh(unresolvedArchives) : scanBatch->Commit());
   if (!traversalHealthy) {
     archive_file::appendDebugLogLine(
         "Discarded chart scan batch after incomplete source traversal.");

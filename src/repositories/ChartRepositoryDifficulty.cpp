@@ -4,6 +4,7 @@
 #include "ChartRepositoryInternal.h"
 #include "../BmsMetadataText.h"
 #include "ChartMetaSql.h"
+#include "ChartMembershipActivity.h"
 #include "ChartSqlExpressions.h"
 #include "ChartStorageIdentity.h"
 #include "../LongNoteModeUtils.h"
@@ -893,6 +894,7 @@ int insertDifficultyCourse(sqlite3 *database, int tableId,
 bool replaceDifficultyTable(sqlite3 *database,
                             const difficulty_table::Document &document,
                             const std::string &fingerprint, bool automatic) {
+  const ChartMembershipActivity updating;
   if (!chart_repository_detail::EnsureDifficultySchema(database)) {
     return false;
   }
@@ -977,6 +979,7 @@ bool replaceDifficultyTable(sqlite3 *database,
 }
 
 bool deleteDifficultyTable(sqlite3 *db, int tableId) {
+  const ChartMembershipActivity updating;
   if (tableId <= 0 ||
       !chart_repository_detail::EnsureDifficultySchema(db)) {
     return false;

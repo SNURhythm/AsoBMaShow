@@ -1,4 +1,5 @@
 #include "ScoreRepositoryInternal.h"
+#include "ChartMembershipActivity.h"
 #include "../goals/ChartGoal.h"
 #include <algorithm>
 #include <limits>
@@ -18,6 +19,7 @@ folder_goals::Projector &ScoreRepository::Impl::folderProjector() {
 }
 folder_goals::PlaySnapshot ScoreRepository::Impl::folderGoalsBeforePlay(std::string_view hash) {
   folder_goals::PlaySnapshot out;
+  if (ChartMembershipActivity::active()) return out;
   auto &goals=out.goals;
   goals=folder_goals::load(sessionDatabase);
   if (goals.empty()) return out;
@@ -37,7 +39,7 @@ folder_goals::PlaySnapshot ScoreRepository::Impl::folderGoalsBeforePlay(std::str
 std::vector<folder_goals::Goal> ScoreRepository::Impl::folderGoalsAfterPlay(
     folder_goals::PlaySnapshot &before, std::string_view createdAt) {
   std::vector<folder_goals::Goal> out;
-  if (before.goals.empty()) return out;
+  if (before.goals.empty() || ChartMembershipActivity::active()) return out;
   folder_goals::refreshEvidence(sessionDatabase,before.evidence,before.hash);
   SqliteStatementHandle time;
   if (prepareSqliteStatement(sessionDatabase,
@@ -91,7 +93,7 @@ std::optional<std::vector<folder_goals::GoalProgress>> ScoreRepository::LoadFold
       for (std::size_t i=0;i<goals.size();++i) {
         auto &g=goals[i];
         auto progress=projected[i];
-        if (progress.achieved && !g.achievedAt) {
+        if (progress.achieved && !g.achievedAt && !ChartMembershipActivity::active()) {
           g.achievedAt=std::max(g.setAt,chart_goals::nowUnixMillis());
           folder_goals::save(impl_->sessionDatabase,g); // History only, never play credit.
         }

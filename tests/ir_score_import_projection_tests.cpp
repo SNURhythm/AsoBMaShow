@@ -1,5 +1,6 @@
 #include "goals/GoalPacemaker.h"
 #include "ir/IrRemoteScoreModels.h"
+#include "repositories/ChartMembershipActivity.h"
 #include "repositories/ReplayRepository.h"
 #include "repositories/ScoreRepository.h"
 #include "repositories/ScoreCacheQueries.h"
@@ -1295,6 +1296,53 @@ void testIndependentChartGoals() {
 
 }
 
+void testPendingScanDoesNotAwardFolderGoals() {
+  const auto root = testRoot("pending-scan-goals");
+  sqlite3 *db = nullptr;
+  assert(sqlite3_open((root / "chart.db").string().c_str(), &db) == SQLITE_OK);
+  const auto hash = std::string(64, 'a');
+  const auto setup = "CREATE TABLE chart_meta(path,sha256,ln_mode,total_long_notes,total_backspin_notes,total_notes);"
+      "CREATE TABLE chart_scan_pending(path TEXT PRIMARY KEY);"
+      "INSERT INTO chart_meta VALUES('/charts/a','" + hash + "',0,0,0,100),('/charts/b','b',0,0,0,100);";
+  assert(sqlite3_exec(db, setup.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+  ScoreRepository scores(root / "score.db");
+  scores.SetChartDatabasePath(root / "chart.db");
+  assert(scores.EnsureSchema());
+  folder_goals::Goal goal{.source={.kind=folder_goals::SourceKind::Directory,
+      .identity="/charts",.name="Pending"},.target={.type=folder_goals::Type::Lamp,.lamp=200,.percent=10000}};
+  std::string error;
+  assert(scores.SaveFolderGoal(goal,error));
+  assert(sqlite3_exec(db, "INSERT INTO chart_scan_pending VALUES('/charts');"
+                          "DELETE FROM chart_meta WHERE path='/charts/b';",
+                      nullptr, nullptr, nullptr) == SQLITE_OK);
+  result_persistence::PendingChartScoreWrite play;
+  play.attemptId="123e4567-e89b-42d3-a456-426614174069";
+  play.replayId=1; play.createdAt=scoreHistoryTime(goal.setAt+1000);
+  play.score.chartSha256=hash; play.score.chartMd5=std::string(32,'a');
+  play.score.chartPath="/charts/a"; play.score.score=100; play.score.maxScore=200;
+  play.score.clearType=200; play.score.comboBreak=1;
+  play.score.provenance=ScoreProvenance::Legacy();
+  assert(scores.SaveProjectedScore(play).status==result_persistence::ProjectionStatus::Inserted);
+  assert(scores.TakeFolderGoalAchievements(play.attemptId).empty());
+  const auto pending=scores.LoadFolderGoals(error);
+  assert(pending && pending->front().progress.available==1 && !pending->front().goal.achievedAt);
+  assert(sqlite3_exec(db,"DELETE FROM chart_scan_pending",nullptr,nullptr,nullptr)==SQLITE_OK);
+  {
+    ChartMembershipActivity activeScan;
+    const auto scanning=scores.LoadFolderGoals(error);
+    assert(scanning && scanning->front().progress.available==1 && !scanning->front().goal.achievedAt);
+  }
+  const auto confirmed=scores.LoadFolderGoals(error);
+  assert(confirmed && confirmed->front().progress.achieved && confirmed->front().goal.achievedAt>0);
+  assert(scores.TakeFolderGoalAchievements(play.attemptId).empty());
+  assert(sqlite3_exec(db,"INSERT INTO chart_meta VALUES('/charts/b','b',0,0,0,100);",
+      nullptr,nullptr,nullptr)==SQLITE_OK);
+  const auto restored=scores.LoadFolderGoals(error);
+  assert(restored && !restored->front().progress.achieved &&
+         restored->front().goal.achievedAt==confirmed->front().goal.achievedAt);
+  sqlite3_close(db);
+}
+
 void testFolderGoalPersistenceAndPlayCredit() {
   const auto root=testRoot("folder-goals");
   bms_parser::ChartMeta chart;
@@ -1476,6 +1524,7 @@ int main() {
   testFallbackLampNeverSatisfiesAnExplicitCnGoal();
   testBatchedGoalIndexUsesTheSameLegacyEvidence();
   testFolderGoalPersistenceAndPlayCredit();
+  testPendingScanDoesNotAwardFolderGoals();
   testGaugeRecommendationSummaries();
   testCannotSetAlreadyAchievedGoal();
   testGoalIgnoresReplacedChartAtSamePath();

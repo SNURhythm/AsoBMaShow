@@ -265,6 +265,15 @@ int main() {
   goal.target={.type=Type::Lamp,.lamp=200,.percent=10000};
   CHECK(!conflict.contains(goal.source,"resolved") && !conflict.contains(goal.source,"advertised"));
   CHECK(conflict.project(goal,evidence).missing==1 && !conflict.project(goal,evidence).achieved);
+  CHECK(sqlite3_exec(db,"CREATE TABLE chart_scan_pending(path TEXT PRIMARY KEY);"
+      "INSERT INTO chart_scan_pending VALUES('/charts/subfolder');",nullptr,nullptr,nullptr)==SQLITE_OK);
+  goal.source={.kind=SourceKind::Directory,.identity="/charts"};
+  Projector partial(db);
+  CHECK(!partial.project(goal,evidence).achieved);
+  CHECK(sqlite3_exec(db,"UPDATE chart_scan_pending SET path='/charts-other';",
+      nullptr,nullptr,nullptr)==SQLITE_OK);
+  Projector unrelated(db);
+  CHECK(unrelated.project(goal,evidence).achieved);
   goal.source={.kind=SourceKind::Table,.identity="gone",.name="Gone"};
   CHECK(!projector.project(goal,evidence).sourceAvailable);
   sqlite3_close(db);

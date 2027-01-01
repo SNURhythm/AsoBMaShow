@@ -409,6 +409,7 @@ bool upsertScanCheckpoint(sqlite3 *database,
 }
 
 bool clearScanCheckpoint(sqlite3 *database) {
+  // Discarding a stale resume cursor does not confirm the partial catalog.
   if (!executeSqliteLogged(database, "DELETE FROM chart_scan_checkpoint",
                            "clearing chart scan checkpoint", logSqlErrorText)) {
     return false;
@@ -1405,14 +1406,13 @@ bool ChartRepository::Session::ScanBatch::RecordCompletedArchive(
 bool ChartRepository::Session::ScanBatch::CheckpointAndContinue(
     const ChartScanCheckpoint &checkpoint) {
   if (impl_ == nullptr || !impl_->ready || impl_->committed ||
+      !upsertScanCheckpoint(impl_->database(), checkpoint) ||
       !impl_->commitTransaction()) {
     return false;
   }
-  const bool checkpointSaved =
-      upsertScanCheckpoint(impl_->database(), checkpoint);
   const bool transactionStarted = impl_->beginTransaction();
   impl_->ready = transactionStarted;
-  return checkpointSaved && transactionStarted;
+  return transactionStarted;
 }
 
 bool ChartRepository::Session::ScanBatch::SaveCheckpointInPlace(
@@ -1433,9 +1433,38 @@ bool ChartRepository::Session::ScanBatch::CommitForProgress() {
   return transactionStarted;
 }
 
-bool ChartRepository::Session::ScanBatch::CommitLibraryRefresh() {
+bool ChartRepository::Session::ScanBatch::SetScanPending(
+    std::span<const std::filesystem::path> roots, bool pending) {
+  if (!impl_ || !impl_->ready || impl_->committed) return false;
+  SqliteStatementHandle row;
+  const char *sql = pending
+      ? "INSERT OR IGNORE INTO chart_scan_pending(path) VALUES(?1)"
+      : "DELETE FROM chart_scan_pending WHERE path=?1 OR (path>=?2 AND path<?3)";
+  if (!prepareSqliteStatementLogged(impl_->database(), sql, row,
+                                     "updating pending scan roots", logSqlErrorText)) return false;
+  for (const auto &root : roots) {
+    auto key = chart_storage_identity::StoredFolderPathText(root);
+    if (key.empty()) continue;
+    sqlite3_reset(row.get());
+    if (!bindSqliteText(row.get(), 1, key)) return false;
+    if (!pending) {
+      if (key.back() != std::filesystem::path::preferred_separator)
+        key += std::filesystem::path::preferred_separator;
+      if (!bindSqliteText(row.get(), 2, key) ||
+          !bindSqliteText(row.get(), 3, sqliteLexicographicSuccessor(key))) return false;
+    }
+    if (sqlite3_step(row.get()) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
+bool ChartRepository::Session::ScanBatch::CommitLibraryRefresh(
+    std::span<const std::filesystem::path> unresolved) {
   if (!impl_ || !impl_->ready || impl_->committed ||
       !clearScanCheckpoint(impl_->database()) ||
+      !executeSqliteLogged(impl_->database(), "DELETE FROM chart_scan_pending",
+                           "clearing pending scan roots", logSqlErrorText) ||
+      (!unresolved.empty() && !SetScanPending(unresolved, true)) ||
       !clearMetadataRebuildRequired(impl_->database()) || !Commit())
     return false;
   ++score_migration::completedScans;

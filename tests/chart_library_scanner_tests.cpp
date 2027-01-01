@@ -2859,6 +2859,18 @@ void testMidArchiveCheckpointResumePreservesValidCacheCount() {
   assert(!resumed.checkpoint.has_value());
 }
 
+int pendingScanRootCount(const std::filesystem::path &databasePath) {
+  sqlite3 *db = nullptr;
+  assert(sqlite3_open(databasePath.string().c_str(), &db) == SQLITE_OK);
+  sqlite3_stmt *query = nullptr;
+  assert(sqlite3_prepare_v2(db, "SELECT count(*) FROM chart_scan_pending",
+                            -1, &query, nullptr) == SQLITE_OK);
+  assert(sqlite3_step(query) == SQLITE_ROW);
+  const int count = sqlite3_column_int(query, 0);
+  assert(sqlite3_finalize(query) == SQLITE_OK && sqlite3_close(db) == SQLITE_OK);
+  return count;
+}
+
 void testCheckpointPausePreservesMidArchiveResumeWithoutStopRequest() {
   TempDirectory temporary;
   const auto root = temporary.path() / "library";
@@ -2905,6 +2917,7 @@ void testCheckpointPausePreservesMidArchiveResumeWithoutStopRequest() {
   assert(interrupted.completedArchives.front().path == firstArchive);
   assert(interrupted.charts.size() == 51);
   assert(metadataRebuildRequired(repository.DatabasePath()));
+  assert(pendingScanRootCount(repository.DatabasePath()) == 2);
 
   paused.store(false);
   int resumedParsingStart = -1;
@@ -2922,6 +2935,7 @@ void testCheckpointPausePreservesMidArchiveResumeWithoutStopRequest() {
   const auto resumed = session->LoadScanSnapshot();
   assert(resumed.charts.size() == 106);
   assert(resumed.archiveCache.size() == 2);
+  assert(pendingScanRootCount(repository.DatabasePath()) == 0);
   assert(!resumed.checkpoint.has_value());
   assert(resumed.completedArchives.empty());
   assert(!metadataRebuildRequired(repository.DatabasePath()));
@@ -3007,6 +3021,14 @@ void testArchiveStreamFailurePreservesCheckpointPrefix() {
   assert(failed.archiveCache.empty());
   assert(!failed.checkpoint.has_value());
   assert(!metadataRebuildRequired(databasePath));
+  // A failed stream is still missing the tail of the archive. Dropping its
+  // stale cursor alone cannot certify folder goal membership.
+  assert(pendingScanRootCount(databasePath) == 1);
+  assert(session->ClearScanCheckpoint());
+  assert(pendingScanRootCount(databasePath) == 1);
+  writeZip(archivePath, files);
+  assert(scanner.ScanScopedWithResult(*session, {archivePath}).completed);
+  assert(pendingScanRootCount(databasePath) == 0);
 }
 
 void testUnmodifiedRescanAcknowledgesPendingFlushRequest() {

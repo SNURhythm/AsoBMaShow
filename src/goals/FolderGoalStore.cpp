@@ -13,6 +13,38 @@ namespace {
 void require(bool ok, sqlite3 *db) {
   if (!ok) throw std::runtime_error("Folder goal storage: " + sqliteDatabaseError(db));
 }
+
+bool pendingMembership(sqlite3 *db, const Source &source) {
+  bool exists = false;
+  require(!querySqliteTableExists(db, "chart_meta_rebuild_state", exists), db);
+  if (exists) {
+    SqliteStatementHandle state;
+    require(prepareSqliteStatement(db,
+        "SELECT 1 FROM chart_meta_rebuild_state WHERE required != 0 LIMIT 1", state) == SQLITE_OK, db);
+    const int rc = sqlite3_step(state);
+    require(rc == SQLITE_ROW || rc == SQLITE_DONE, db);
+    if (rc == SQLITE_ROW) return true;
+  }
+  require(!querySqliteTableExists(db, "chart_scan_pending", exists), db);
+  if (!exists) return false;
+  SqliteStatementHandle rows;
+  require(prepareSqliteStatement(db, "SELECT path FROM chart_scan_pending", rows) == SQLITE_OK, db);
+  const auto prefix = [](std::string path) {
+    std::replace(path.begin(), path.end(), '\\', '/');
+    if (!path.ends_with('/')) path += '/';
+    return path;
+  };
+  const auto folder = prefix(source.identity);
+  int rc;
+  while ((rc = sqlite3_step(rows)) == SQLITE_ROW) {
+    // A table entry can come from any registered root.
+    if (source.kind != SourceKind::Directory) return true;
+    const auto root = prefix(sqliteColumnString(rows, 0));
+    if (folder.starts_with(root) || root.starts_with(folder)) return true;
+  }
+  require(rc == SQLITE_DONE, db);
+  return false;
+}
 bool exists(sqlite3 *db) {
   SqliteStatementHandle q;
   require(prepareSqliteStatement(db, "SELECT 1 FROM sqlite_master WHERE name='folder_goals' AND type='table'", q)==SQLITE_OK, db);
@@ -163,6 +195,7 @@ const Projector::Membership &Projector::members(const Source &source) {
   auto id=sourceKey(source);
   if (auto it=cache_.find(id); it!=cache_.end()) return it->second;
   Membership result;
+  result.unresolvedIdentity = pendingMembership(charts_, source);
   SqliteStatementHandle q;
   std::string sql;
   if (source.kind==SourceKind::Directory) {

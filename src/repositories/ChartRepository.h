@@ -337,18 +337,16 @@ public:
                                   std::int64_t size, std::int64_t mtimeNs);
       bool CheckpointAndContinue(const ChartScanCheckpoint &checkpoint);
       // Upserts the checkpoint row into the current open scan transaction
-      // without committing it, so a state reset and the delete it accompanies
-      // are committed atomically at the next commit point. CheckpointAndContinue
-      // commits first, so a kill between a delete and the subsequent reset
-      // checkpoint could leave a stale checkpoint overstating durable rows;
-      // this path removes that window.
+      // without committing it. A reset and its associated delete then remain
+      // pending together until the next requested durability boundary.
       bool SaveCheckpointInPlace(const ChartScanCheckpoint &checkpoint);
       // Commits the current scan transaction and starts a fresh one, so
       // progress (e.g. regular-file parses) becomes durable without recording a
       // resume checkpoint. Safe to call repeatedly; used for periodic commits
       // that do not need a saved position.
       bool CommitForProgress();
-      bool CommitLibraryRefresh();
+      bool SetScanPending(std::span<const std::filesystem::path> roots, bool pending);
+      bool CommitLibraryRefresh(std::span<const std::filesystem::path> unresolved = {});
       bool Commit();
       int ChangedCount() const;
 
