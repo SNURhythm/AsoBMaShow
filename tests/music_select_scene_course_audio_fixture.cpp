@@ -1,4 +1,5 @@
 #include "REPOSITORY_ROOT/src/ChartLaneOptions.h"
+#include "REPOSITORY_ROOT/src/utils/Ascii.h"
 #include "REPOSITORY_ROOT/src/audio/AudioMix.h"
 #include "REPOSITORY_ROOT/tests/support/AllocationFailure.h"
 
@@ -43,13 +44,14 @@ bool parseSuccess = true, parsedDoublePlay = true;
 bool throwDuringParse = false;
 
 namespace bms_parser {
-struct ChartMeta { std::string BmsPath; bool IsDP = true; };
+struct ChartMeta { std::string BmsPath; bool IsDP = true; std::string SHA256; };
 struct Chart {
   inline static std::atomic_int alive = 0;
   ChartMeta Meta;
   int constraints = 0, longNoteMode = 0;
   bool requestedDoublePlayFlip = false;
-  explicit Chart(std::string path) : Meta{std::move(path), parsedDoublePlay} { ++alive; }
+  explicit Chart(std::string path)
+      : Meta{std::move(path), parsedDoublePlay, std::string(64, 'a')} { ++alive; }
   ~Chart() { --alive; }
 };
 }
@@ -133,6 +135,8 @@ std::shared_ptr<CoursePlaySession> buildCourseGameplaySession(
   return session;
 }
 namespace play_options {
+bool matchesSelectedChart(std::string_view expectedSha256,
+                          const bms_parser::Chart &parsed) MATCH_SELECTED_CHART
 struct PlayOptionReplayInfo {
   std::optional<std::string> option, option2;
   std::optional<long long> seed, seed2;
@@ -537,6 +541,13 @@ void testAsyncCourseOptionsAndParseRetry() {
   assert(!scene.launching_ && !scene.overlayVisible && scene.context.jukebox.loads == 0);
   assert(scene.previewAudio_->resumes == 2 && bms_parser::Chart::alive == 0);
   throwDuringParse = false;
+  course.courseCharts.front().meta.SHA256.assign(64, 'b');
+  scene.launchCourse(course, false);
+  scene.finish();
+  assert(!scene.launching_ && !scene.overlayVisible && scene.context.jukebox.loads == 0);
+  assert(scene.previewAudio_->resumes == 3 && bms_parser::Chart::alive == 0 &&
+         "a changed stage must return to selection before preparing audio");
+  course.courseCharts.front().meta.SHA256.assign(64, 'A');
   parseGate.reset();
   parseGate.block = true;
   scene.context.jukebox.success = true;

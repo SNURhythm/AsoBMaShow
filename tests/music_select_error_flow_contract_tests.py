@@ -347,6 +347,8 @@ int main() {
             signature + function_body(source, signature.split("(")[0] + "(")
             for signature in signatures)
         fixture = (ROOT / "tests/music_select_scene_course_audio_fixture.cpp").read_text()
+        fixture = fixture.replace("MATCH_SELECTED_CHART", function_body(
+            (ROOT / "src/PlayOptionUtils.h").read_text(), "inline bool matchesSelectedChart("))
         cleanup = function_body(source, "void MusicSelectScene::cleanupScene()")
         cleanup = cleanup[1:cleanup.index("stopPreloadWorker();")]
         self.compile_and_run(fixture.replace("REPOSITORY_ROOT", ROOT.as_posix())
