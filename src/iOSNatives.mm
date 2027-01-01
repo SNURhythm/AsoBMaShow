@@ -4685,7 +4685,7 @@ bool RevealIOSFileInFiles(const std::string &filePath,
     dispatch_async(dispatch_get_main_queue(), ^{
       if (!presentBlock()) {
         SDL_Log("Could not open the Files options menu for %s",
-                filePath.c_str());
+                path.UTF8String);
       }
     });
     return true;

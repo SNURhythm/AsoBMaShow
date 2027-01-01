@@ -1058,6 +1058,42 @@ int main() {
             "directory.URLByResolvingSymlinksInPath", implementation
         )
 
+    def test_ios_deferred_reveal_failure_owns_path(self):
+        source = IOS_NATIVES_SOURCE.read_text(encoding="utf-8")
+        start = source.index("bool RevealIOSFileInFiles(")
+        marker = "dispatch_async(dispatch_get_main_queue(), "
+        start = source.index(marker, start) + len(marker)
+        block = source[start:source.index("});", start) + 1]
+        harness = r"""
+#include <Foundation/Foundation.h>
+#include <string>
+using Report = void (^)(void);
+std::string logged;
+void SDL_Log(const char *, const char *path) { logged = path; }
+Report deferred(const std::string &filePath) {
+  NSString *path = [NSString stringWithUTF8String:filePath.c_str()];
+  BOOL (^presentBlock)(void) = ^BOOL { return NO; };
+  return IMPLEMENTATION;
+}
+int main() {
+  Report report;
+  std::string original = "/folder/楽曲.bms";
+  @autoreleasepool {
+    report = deferred(original);
+    original = "unrelated";
+  }
+  report();
+  return logged == "/folder/楽曲.bms" ? 0 : 1;
+}
+""".replace("IMPLEMENTATION", block)
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "reveal.mm"
+            fixture.write_text(harness)
+            binary = fixture.with_suffix("")
+            subprocess.run(["clang++", "-std=c++20", "-fobjc-arc", "-framework", "Foundation",
+                            str(fixture), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=15)
+
     def test_ios_folder_staging_reports_payload_progress(self):
         source = IOS_NATIVES_SOURCE.read_text(encoding="utf-8")
         methods = "".join(source[source.index(begin):source.index(end)] for begin, end in (
