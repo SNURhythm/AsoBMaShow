@@ -5449,7 +5449,8 @@ void MainMenuScene::startCourseDirect(
         clearSelectedChart();
         auto preparedChart = play_options::parseChart(
             session->currentMeta()->BmsPath, *cancelled, "course");
-        if (!preparedChart || cancelled->load()) {
+        if (!preparedChart || cancelled->load() ||
+            !play_options::matchesSelectedChart(session->currentMeta()->SHA256, *preparedChart)) {
           queueReplayLoadCompletion([this] {
             resetStartLoadingUi();
             if (startButtonText) {
@@ -5659,7 +5660,7 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record, LaunchMode m
   // Stop and join the preview on the worker. A deferred UI callback still
   // blocks every Decide frame while it parses the chart and loads audio.
   startReplayLoadWorker(
-      [this, path = record.meta.BmsPath, chartRandomInfo, playOption,
+      [this, path = record.meta.BmsPath, expectedSha = record.meta.SHA256, chartRandomInfo, playOption,
        options = std::move(options)](std::shared_ptr<std::atomic_bool> cancelled) mutable {
         if (previewWorker_) previewWorker_->stop();
         if (cancelled->load()) return;
@@ -5677,7 +5678,7 @@ void MainMenuScene::startChartDirect(const ChartMetaRecord &record, LaunchMode m
           chart = play_options::parseChart(path, chartRandomInfo.seed, chartRandomInfo.prng,
                                           chartRandomInfo.values, *cancelled);
         }
-        if (!chart || cancelled->load()) {
+        if (!chart || cancelled->load() || !play_options::matchesSelectedChart(expectedSha, *chart)) {
           queueReplayLoadCompletion(restoreSelection);
           return;
         }
@@ -7960,7 +7961,8 @@ bool MainMenuScene::prepareAutoPlayChartForRecord(
         "Autoplay parse exception: " + fspath_to_utf8(record.meta.BmsPath) +
         ": " + e.what());
   }
-  if (preparedChart == nullptr || parseCancelled) {
+  if (preparedChart == nullptr || parseCancelled ||
+      !play_options::matchesSelectedChart(record.meta.SHA256, *preparedChart)) {
     return false;
   }
 
@@ -8621,7 +8623,8 @@ void MainMenuScene::startAutoPlayVideoExport(
               "Autoplay export parse exception: " +
               fspath_to_utf8(record.meta.BmsPath) + ": " + error.what());
         }
-        if (chart == nullptr || cancelled) {
+        if (chart == nullptr || cancelled ||
+            !play_options::matchesSelectedChart(record.meta.SHA256, *chart)) {
           return {.success = false, .message = "No Chart"};
         }
         if (options.stop.stop_requested()) {

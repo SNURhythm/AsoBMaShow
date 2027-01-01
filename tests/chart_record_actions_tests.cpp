@@ -161,6 +161,17 @@ void testRetryRejectsReplacedSourceAndRecoversAnIndexedMove() {
   const auto moved = fixture.directory / "moved.bms";
   std::filesystem::rename(path, moved);
   std::ofstream(path) << "#BPM 130\n#00011:01\n";
+  std::string diagnostic;
+  require(!play_options::parseChart(source.chartMeta, cancelled, "selected chart", &diagnostic) &&
+              !diagnostic.empty(), "fresh launch rejects a replacement at the selected path");
+  auto legacy = source.chartMeta;
+  legacy.SHA256.clear();
+  require(play_options::parseChart(legacy, cancelled) != nullptr,
+          "a legacy row without a SHA can still parse its source");
+  auto relocated = source.chartMeta;
+  relocated.BmsPath = moved;
+  require(play_options::parseChart(relocated, cancelled) != nullptr,
+          "the original file remains playable at its new path");
   for (const bool same : {true, false}) {
     require(!play_options::parseChartForRetry(source, {}, cancelled, same),
             "a replacement at the original path cannot inherit a retry");

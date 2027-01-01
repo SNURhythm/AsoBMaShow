@@ -2813,7 +2813,8 @@ void MusicSelectScene::launchCourseStage(std::shared_ptr<CoursePlaySession> sess
           auto &cancelled = launchCancelled_;
           auto chart = play_options::parseChart(session->currentMeta()->BmsPath,
                                                 cancelled, "music-select course");
-          if (!chart || cancelled) {
+          if (!chart || cancelled ||
+              !play_options::matchesSelectedChart(session->currentMeta()->SHA256, *chart)) {
             resetLaunching();
             return;
           }

@@ -11,6 +11,7 @@
 #include "bms_parser.hpp"
 #include "path.h"
 #include "replay/ReplayOption.h"
+#include "utils/Ascii.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -651,13 +652,26 @@ parseChart(const std::filesystem::path &path, std::atomic_bool &cancelled,
                     logContext, diagnostic);
 }
 
+// A path can be reused between selection and launch. Legacy rows without
+// a full digest still need a fresh parse; saved plays verify their own facts.
+inline bool matchesSelectedChart(std::string_view expectedSha256,
+                                 const bms_parser::Chart &parsed) {
+  return expectedSha256.size() != 64 ||
+         asobmshow::ascii::equalsIgnoreCase(expectedSha256, parsed.Meta.SHA256);
+}
+
 inline std::unique_ptr<bms_parser::Chart>
 parseChart(const bms_parser::ChartMeta &meta, std::atomic_bool &cancelled,
            std::string_view logContext = "chart",
            std::string *diagnostic = nullptr) {
-  return parseChart(meta.BmsPath, meta.RandomSeed, meta.RandomPrng,
-                    randomValuesOrNull(meta.RandomValues), cancelled,
-                    logContext, diagnostic);
+  auto chart = parseChart(meta.BmsPath, meta.RandomSeed, meta.RandomPrng,
+                          randomValuesOrNull(meta.RandomValues), cancelled,
+                          logContext, diagnostic);
+  if (chart && !matchesSelectedChart(meta.SHA256, *chart)) {
+    if (diagnostic) *diagnostic = "The selected chart file has changed.";
+    return nullptr;
+  }
+  return chart;
 }
 
 inline bool usesBufferedPmsMapping(const std::filesystem::path &path,
