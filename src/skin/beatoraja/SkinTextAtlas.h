@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -24,6 +25,11 @@ namespace skin {
 
 struct SkinTextAtlasFontBytes {
   std::vector<std::byte> encoded;
+  // Session-owned bytes stay alive through the synchronous atlas build.
+  std::span<const std::byte> borrowed;
+  [[nodiscard]] std::span<const std::byte> bytes() const noexcept {
+    return borrowed.empty() ? std::span<const std::byte>(encoded) : borrowed;
+  }
 };
 
 // Optional per-glyph rasterization cache consulted during scalable atlas

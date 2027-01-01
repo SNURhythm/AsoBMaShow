@@ -3669,6 +3669,42 @@ void testBitmapFontPagesAreCachedAcrossDecodeRuns() {
       {.revision = lease->clone(), .entry = entry, .fileSystem = *leasedFs.fileSystem,
        .model = model, .configuration = configuration});
   expect(!changed.plan, "replacing a live font page invalidates the cached pixels");
+
+  const auto ttf = resources / "face.ttf";
+  fs::copy_file(fs::path(ASOBMASHOW_SOURCE_DIR) /
+                    "tests/fixtures/beatoraja_skin/resources/fixture.ttf", ttf);
+  auto scalable = singleFontModel("resources/face.ttf", true, "AV");
+  scalable.model.objects.push_back(
+      {.id = 2, .payload = skin::SkinTextObject{.font = 1, .literal = "AV", .pointSize = 17},
+       .critical = true});
+  const auto load = [&] {
+    return service.decodeAndPlan(
+        {.revision = lease->clone(), .entry = entry, .fileSystem = *leasedFs.fileSystem,
+         .model = scalable, .configuration = configuration});
+  };
+  const auto size = fs::file_size(ttf);
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    if (attempt == 2) service.dropTextAtlasCache();
+    skin::setSkinResourceAccountingLimitsForTesting(
+        size, std::numeric_limits<std::size_t>::max());
+    const auto before = leasedFs.fileSystem->activityCounters().readsPerformed;
+    const auto exact = load();
+    expect(exact.plan && exact.plan->atlases.size() == 2 &&
+               skin::skinResourceCommittedEncodedBytesForTesting() == size &&
+               leasedFs.fileSystem->activityCounters().readsPerformed == before + 1,
+           "two styles share one read and one source charge on cold, warm and cleared loads");
+    skin::setSkinResourceAccountingLimitsForTesting(
+        size - 1, std::numeric_limits<std::size_t>::max());
+    expect(!load().plan, "a cached scalable atlas never bypasses the source budget");
+  }
+  skin::resetSkinResourceAccountingLimitsForTesting();
+  std::ofstream(ttf, std::ios::binary | std::ios::app).put('\0');
+  std::get<skin::SkinTextObject>(scalable.model.objects.front().payload).literal = "AVA";
+  skin::resetSkinTextAtlasGlyphCacheHitsForTesting();
+  expect(load().plan && skin::skinTextAtlasGlyphCacheHitsForTesting() == 0,
+         "a valid byte change invalidates cached glyphs even for a partially repeated corpus");
+  std::ofstream(ttf) << "invalid replacement";
+  expect(!load().plan, "replacing a live scalable font invalidates both cached styles");
 }
 
 void testBitmapFontCachedPagesChargeEncodedBudgetConsistently() {

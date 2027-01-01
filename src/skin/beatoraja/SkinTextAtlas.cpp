@@ -194,11 +194,12 @@ SkinTextAtlasBuildResult buildSkinTextAtlas(
   std::vector<OpenFace> opened;
   opened.reserve(faces.size());
   for (const auto &face : faces) {
-    if (face.encoded.empty() || face.encoded.size() > INT_MAX) {
+    const auto bytes = face.bytes();
+    if (bytes.empty() || bytes.size() > INT_MAX) {
       result.error = "font bytes are invalid";
       return result;
     }
-    SDL_IOStream *rw = SDL_IOFromConstMem(face.encoded.data(), static_cast<int>(face.encoded.size()));
+    SDL_IOStream *rw = SDL_IOFromConstMem(bytes.data(), static_cast<int>(bytes.size()));
     if (!rw) { result.error = "font stream could not be opened"; return result; }
     OpenFace item;
     item.font = TTF_OpenFontIO(rw, 1, key.pointSize);

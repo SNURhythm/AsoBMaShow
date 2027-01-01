@@ -763,51 +763,69 @@ std::vector<FontAtlasRequest> collectFontAtlasRequests(
   return result;
 }
 
+struct ScalableFontSource {
+  std::vector<std::byte> encoded;
+  std::string digest;
+};
+using ScalableFontSources = std::map<std::string, ScalableFontSource, std::less<>>;
+
 std::optional<std::vector<SkinTextAtlasFontBytes>> readFontFaces(
     const FontAtlasRequest &request, const LuaSkinFileSystem &files,
     SkinResourceSessionAccounting &session,
     std::vector<SkinDiagnostic> &diagnostics,
     const std::function<bool()> &cancellationRequested,
-    const SkinSafetyPolicy &safetyPolicy) {
+    const SkinSafetyPolicy &safetyPolicy, const ScalableFontSources &committed,
+    ScalableFontSources &pending, SkinTextAtlasKey &cacheKey) {
   std::vector<SkinTextAtlasFontBytes> faces;
+  faces.reserve(request.resolvedFaces.size());
   for (const auto &face : request.resolvedFaces) {
     if (cancellationRequested()) return std::nullopt;
-    const bool practiceSystemFont =
-        face.path == kPracticeSystemFontVirtualPath;
-    if (cancellationRequested()) return std::nullopt;
-    std::vector<std::byte> encoded;
-    if (practiceSystemFont) {
-      auto read = readPlatformAsset(
-          kPracticeSystemFontPath,
-          skinResourceLimit(safetyPolicy,
-                            SkinResourcePolicy::maximumEncodedBytes));
-      if (!read) {
-        diagnostics.push_back(fontDiagnostic(
-            request.font, request.critical, "skin.resource.font_missing",
-            "practice system-font bytes are unavailable"));
-        return std::nullopt;
-      }
-      encoded = std::move(*read);
+    const ScalableFontSource *source = nullptr;
+    if (const auto used = committed.find(face.path); used != committed.end()) {
+      source = &used->second;
+    } else if (const auto seen = pending.find(face.path); seen != pending.end()) {
+      source = &seen->second;
     } else {
-      auto read = files.readResolvedResource(
-          face.path, skinResourceLimit(safetyPolicy,
-                                  SkinResourcePolicy::maximumEncodedBytes));
-      if (read.failure) {
-        diagnostics.push_back(fontDiagnostic(request.font, request.critical,
-                                              "skin.resource.font_missing",
-                                              "font bytes are unavailable"));
+      const auto limit = skinResourceLimit(safetyPolicy, SkinResourcePolicy::maximumEncodedBytes);
+      ScalableFontSource loaded;
+      const bool bundled = face.path == kPracticeSystemFontVirtualPath;
+      if (bundled) {
+        auto read = readPlatformAsset(kPracticeSystemFontPath, limit);
+        if (!read) {
+          diagnostics.push_back(fontDiagnostic(
+              request.font, request.critical, "skin.resource.font_missing",
+              "practice system-font bytes are unavailable"));
+          return std::nullopt;
+        }
+        loaded.encoded = std::move(*read);
+      } else {
+        auto read = files.readResolvedResource(face.path, limit);
+        if (read.failure) {
+          diagnostics.push_back(fontDiagnostic(
+              request.font, request.critical, "skin.resource.font_missing",
+              "font bytes are unavailable"));
+          return std::nullopt;
+        }
+        loaded.encoded = std::move(read.bytes);
+      }
+      if (cancellationRequested()) return std::nullopt;
+      if (!session.addImage(0, 0, loaded.encoded.size(), 0, 0)) {
+        diagnostics.push_back(fontDiagnostic(
+            request.font, request.critical, "skin.resource.encoded_limit",
+            "font encoded bytes exceed session policy"));
         return std::nullopt;
       }
-      encoded = std::move(read.bytes);
+      if (!bundled) {
+        file_checksum::Sha256 digest;
+        digest.update(loaded.encoded);
+        loaded.digest = digest.finalHex();
+      }
+      source = &pending.emplace(face.path, std::move(loaded)).first->second;
     }
-    if (cancellationRequested()) return std::nullopt;
-    if (!session.addImage(/*physicalResources=*/0, /*logicalResources=*/0,
-                          encoded.size(), /*decodedBytes=*/0,
-                          /*regions=*/0)) {
-      diagnostics.push_back(fontDiagnostic(request.font, request.critical, "skin.resource.encoded_limit", "font encoded bytes exceed session policy"));
-      return std::nullopt;
-    }
-    faces.push_back({.encoded=std::move(encoded)});
+    // Keep the authored atlas key stable for consumers. Only the raster and
+    // glyph caches need a fingerprint of every file in the fallback chain.
+    cacheKey.fallbackChainDigest.append(source->digest);
+    faces.push_back({.borrowed = source->encoded});
   }
   return faces;
 }
@@ -820,25 +838,28 @@ std::string lowercaseExtension(std::string_view path) {
   return extension;
 }
 
-struct BitmapFontPreparationCache {
+struct FontPreparationCache {
+  ScalableFontSources scalable;
   std::map<std::string, std::vector<std::byte>, std::less<>> descriptors;
   std::map<std::string, image_decode::DecodedImageData, std::less<>> pages;
   std::set<std::string, std::less<>> accountedDescriptors;
 };
 
-struct BitmapFontAccountingIdentities {
+struct FontRequestAccounting {
+  ScalableFontSources scalable;
   // Page ownership and accounting become visible to other styles only when
   // the entire request succeeds, including the outer atlas checks.
   std::set<std::string, std::less<>> descriptors;
   std::map<std::string, image_decode::DecodedImageData, std::less<>> pages;
 };
 
-void commitBitmapFontAccounting(
-    BitmapFontPreparationCache &cache,
-    BitmapFontAccountingIdentities &identities) {
+void commitFontAccounting(
+    FontPreparationCache &cache,
+    FontRequestAccounting &identities) {
   cache.accountedDescriptors.insert(identities.descriptors.begin(),
                                     identities.descriptors.end());
   cache.pages.merge(identities.pages);
+  cache.scalable.merge(identities.scalable);
 }
 
 std::size_t maximumImageDecodeBytes(const SkinSafetyPolicy &) noexcept;
@@ -849,8 +870,8 @@ std::optional<std::vector<SkinTextAtlasBitmapFace>> readBitmapFontFaces(
     std::vector<SkinDiagnostic> &diagnostics,
     const std::function<bool()> &cancellationRequested,
     const SkinSafetyPolicy &safetyPolicy, std::stop_token stop,
-    BitmapFontPreparationCache &cache,
-    BitmapFontAccountingIdentities &requestAccounting,
+    FontPreparationCache &cache,
+    FontRequestAccounting &requestAccounting,
     image_decode::ImageDecodeCoordinator &coordinator,
     SkinDecodeCache *decodeCache) {
   std::vector<SkinTextAtlasBitmapFace> result;
@@ -1137,8 +1158,8 @@ std::optional<SkinTextAtlasBuildResult> prepareFontAtlas(
     std::vector<SkinDiagnostic> &diagnostics,
     const std::function<bool()> &cancellationRequested,
     const SkinSafetyPolicy &safetyPolicy, std::stop_token stop,
-    BitmapFontPreparationCache &cache,
-    BitmapFontAccountingIdentities &requestAccounting,
+    FontPreparationCache &cache,
+    FontRequestAccounting &requestAccounting,
     std::size_t &remainingScalableFontPaintAttemptWork,
     image_decode::ImageDecodeCoordinator &coordinator,
     SkinDecodeCache *decodeCache,
@@ -1155,20 +1176,38 @@ std::optional<SkinTextAtlasBuildResult> prepareFontAtlas(
                                     request.codepoints, request.pairs,
                                     safetyPolicy, cancellationRequested);
   }
+  auto cacheKey = request.key;
+  const bool bundled = request.resolvedFaces.size() == 1 &&
+                       request.resolvedFaces.front().path == kPracticeSystemFontVirtualPath;
+  const auto loadFaces = [&] {
+    return readFontFaces(request, files, session, diagnostics, cancellationRequested,
+                         safetyPolicy, cache.scalable, requestAccounting.scalable, cacheKey);
+  };
+  std::optional<std::vector<SkinTextAtlasFontBytes>> faces;
+  if (!bundled) {
+    faces = loadFaces();
+    if (!faces) return std::nullopt;
+  }
   const std::string contentKey = scalableTextAtlasContentKey(
-      request.key, request.codepoints, request.pairs, safetyPolicy);
+      cacheKey, request.codepoints, request.pairs, safetyPolicy);
   if (textAtlasCacheOwner != nullptr && !metricsOnly) {
+    std::size_t platformFontBytes = 0;
     if (auto cached = textAtlasCacheOwner->findCachedTextAtlas(
-            files.revision().lowercaseSha256, contentKey);
+            files.revision().lowercaseSha256, contentKey, &platformFontBytes);
         cached) {
+      if (bundled && !session.addImage(0, 0, platformFontBytes, 0, 0)) {
+        diagnostics.push_back(fontDiagnostic(
+            request.font, request.critical, "skin.resource.encoded_limit",
+            "practice font encoded bytes exceed session policy"));
+        return std::nullopt;
+      }
       SkinTextAtlasBuildResult result;
       result.atlas = *cached;
       result.atlas->id = id;
       return result;
     }
   }
-  const auto faces = readFontFaces(request, files, session, diagnostics,
-                                   cancellationRequested, safetyPolicy);
+  if (!faces) faces = loadFaces();
   if (!faces) return std::nullopt;
   const auto reservePaintAttemptWork =
       [&remainingScalableFontPaintAttemptWork](std::size_t work) {
@@ -1179,7 +1218,7 @@ std::optional<SkinTextAtlasBuildResult> prepareFontAtlas(
   ScalableGlyphCacheAccessor glyphCache;
   if (textAtlasCacheOwner != nullptr) {
     const std::string revisionKey = files.revision().lowercaseSha256;
-    const SkinTextAtlasKey glyphKeyBase = request.key;
+    const SkinTextAtlasKey glyphKeyBase = cacheKey;
     const SkinSafetyPolicy glyphPolicy = safetyPolicy;
     glyphCache.find =
         [textAtlasCacheOwner, revisionKey, glyphKeyBase, glyphPolicy](
@@ -1208,7 +1247,8 @@ std::optional<SkinTextAtlasBuildResult> prepareFontAtlas(
                                   metricsOnly);
   if (built.atlas && textAtlasCacheOwner != nullptr && !metricsOnly) {
     textAtlasCacheOwner->storeCachedTextAtlas(
-        files.revision().lowercaseSha256, contentKey, *built.atlas);
+        files.revision().lowercaseSha256, contentKey, *built.atlas,
+        bundled ? faces->front().bytes().size() : 0);
   }
   return built;
 }
@@ -2764,7 +2804,8 @@ constexpr std::size_t kMaximumGlyphCacheBytes = 64U * 1024U * 1024U;
 
 std::shared_ptr<const SkinPreparedGlyphAtlas>
 SkinResourcePreparationService::findCachedTextAtlas(
-    std::string_view revisionKey, std::string_view contentKey) const {
+    std::string_view revisionKey, std::string_view contentKey,
+    std::size_t *platformFontBytes) const {
   std::shared_lock lock(textAtlasCacheMutex_);
   const auto foundRevision = textAtlasCache_.find(revisionKey);
   if (foundRevision == textAtlasCache_.end()) {
@@ -2774,26 +2815,28 @@ SkinResourcePreparationService::findCachedTextAtlas(
   if (found == foundRevision->second.end()) {
     return nullptr;
   }
-  return found->second;
+  if (platformFontBytes) *platformFontBytes = found->second.platformFontBytes;
+  return found->second.atlas;
 }
 
 void SkinResourcePreparationService::storeCachedTextAtlas(
     std::string revisionKey, std::string contentKey,
-    SkinPreparedGlyphAtlas atlas) {
+    SkinPreparedGlyphAtlas atlas, std::size_t platformFontBytes) {
   const std::size_t bytes = scalableAtlasByteSize(atlas);
   auto stored = std::make_shared<const SkinPreparedGlyphAtlas>(
       std::move(atlas));
   std::unique_lock lock(textAtlasCacheMutex_);
   auto &entries = textAtlasCache_[std::move(revisionKey)];
   const auto previous = entries.find(contentKey);
-  if (previous != entries.end() && previous->second) {
+  if (previous != entries.end() && previous->second.atlas) {
     const std::size_t previousBytes =
-        scalableAtlasByteSize(*previous->second);
+        scalableAtlasByteSize(*previous->second.atlas);
     textAtlasCacheBytes_ =
         textAtlasCacheBytes_ > previousBytes ? textAtlasCacheBytes_ - previousBytes
                                              : 0;
   }
-  entries.insert_or_assign(std::move(contentKey), std::move(stored));
+  entries.insert_or_assign(std::move(contentKey),
+                           CachedTextAtlas{std::move(stored), platformFontBytes});
   textAtlasCacheBytes_ += bytes;
   if (textAtlasCacheBytes_ > kMaximumTextAtlasCacheBytes) {
     textAtlasCache_.clear();
@@ -2960,7 +3003,7 @@ SkinResourceValidationResult SkinResourcePreparationService::validateResources(
       input.requiredRuntimeStrings, input.requiredRuntimeStringsByObject,
       result.diagnostics, input.safetyPolicy);
   SkinTextAtlasId atlasId = 1;
-  BitmapFontPreparationCache bitmapFontCache;
+  FontPreparationCache fontCache;
   std::set<std::string, std::less<>> accountedBitmapPages;
   std::size_t remainingScalableFontPaintAttemptWork =
       skinResourceLimit(
@@ -2969,11 +3012,11 @@ SkinResourceValidationResult SkinResourcePreparationService::validateResources(
   for (const auto &request : fontRequests) {
     if (cancellationRequested(input.stop)) { result.cancelled = true; return result; }
     SkinResourceSessionAccounting fontSession = session;
-    BitmapFontAccountingIdentities requestAccounting;
+    FontRequestAccounting requestAccounting;
     const auto built = prepareFontAtlas(
         atlasId, request, input.fileSystem, fontSession, result.diagnostics,
         [this, &input] { return cancellationRequested(input.stop); },
-        input.safetyPolicy, input.stop, bitmapFontCache, requestAccounting,
+        input.safetyPolicy, input.stop, fontCache, requestAccounting,
         remainingScalableFontPaintAttemptWork, coordinator_, nullptr,
         nullptr);
     if (cancellationRequested(input.stop)) { result.cancelled = true; return result; }
@@ -2990,7 +3033,7 @@ SkinResourceValidationResult SkinResourcePreparationService::validateResources(
       result.diagnostics.push_back(fontDiagnostic(request.font, request.critical, "skin.resource.atlas_limit", "font atlas session aggregate exceeds policy"));
     else {
       session = fontSession;
-      commitBitmapFontAccounting(bitmapFontCache, requestAccounting);
+      commitFontAccounting(fontCache, requestAccounting);
       accountedBitmapPages.insert(delta->bitmapPageKeys.begin(),
                                     delta->bitmapPageKeys.end());
       ++atlasId;
@@ -3600,7 +3643,7 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
       input.requiredRuntimeStrings, input.requiredRuntimeStringsByObject,
       result.diagnostics, input.safetyPolicy);
   SkinTextAtlasId atlasId = 1;
-  BitmapFontPreparationCache bitmapFontCache;
+  FontPreparationCache fontCache;
   std::set<std::string, std::less<>> accountedBitmapPages;
   std::size_t remainingScalableFontPaintAttemptWork =
       skinResourceLimit(
@@ -3609,11 +3652,11 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
   for (const auto &request : fontRequests) {
     if (cancellationRequested(input.stop)) { result.cancelled = true; return result; }
     SkinResourceSessionAccounting fontSession = session;
-    BitmapFontAccountingIdentities requestAccounting;
+    FontRequestAccounting requestAccounting;
     const auto built = prepareFontAtlas(
         atlasId, request, input.fileSystem, fontSession, result.diagnostics,
         [this, &input] { return cancellationRequested(input.stop); },
-        input.safetyPolicy, input.stop, bitmapFontCache, requestAccounting,
+        input.safetyPolicy, input.stop, fontCache, requestAccounting,
         remainingScalableFontPaintAttemptWork, coordinator_, &decodeCache_,
         this);
     if (cancellationRequested(input.stop)) { result.cancelled = true; return result; }
@@ -3634,7 +3677,7 @@ const auto prepareChartBuiltinImages = [&]() -> bool {
       continue;
     }
     session = fontSession;
-    commitBitmapFontAccounting(bitmapFontCache, requestAccounting);
+    commitFontAccounting(fontCache, requestAccounting);
     accountedBitmapPages.insert(delta->bitmapPageKeys.begin(),
                                   delta->bitmapPageKeys.end());
     plan.decodedBytes = session.decodedBytes();
@@ -3689,7 +3732,7 @@ SkinResourcePreparationService::prepareTextAtlasUpdates(
       input.safetyPolicy, input.requiredKerningPairsByObject);
   SkinTextAtlasUpdatePlan plan;
   SkinResourceSessionAccounting session(input.safetyPolicy);
-  BitmapFontPreparationCache bitmapFontCache;
+  FontPreparationCache fontCache;
   std::set<std::string, std::less<>> accountedBitmapPages;
   std::size_t remainingScalableFontPaintAttemptWork = skinResourceLimit(
       input.safetyPolicy,
@@ -3706,7 +3749,7 @@ SkinResourcePreparationService::prepareTextAtlasUpdates(
       continue;
     }
     SkinResourceSessionAccounting fontSession = session;
-    BitmapFontAccountingIdentities requestAccounting;
+    FontRequestAccounting requestAccounting;
     const auto resident = input.residentGlyphsByKey.find(request.key);
     const bool metricsOnly = resident != input.residentGlyphsByKey.end() &&
         std::ranges::all_of(request.codepoints, [&](char32_t codepoint) {
@@ -3718,7 +3761,7 @@ SkinResourcePreparationService::prepareTextAtlasUpdates(
     const auto built = prepareFontAtlas(
         atlasId, request, input.fileSystem, fontSession, result.diagnostics,
         [this, &input] { return cancellationRequested(input.stop); },
-        input.safetyPolicy, input.stop, bitmapFontCache, requestAccounting,
+        input.safetyPolicy, input.stop, fontCache, requestAccounting,
         remainingScalableFontPaintAttemptWork, coordinator_, &decodeCache_,
         this, metricsOnly);
     if (cancellationRequested(input.stop)) {
@@ -3747,7 +3790,7 @@ SkinResourcePreparationService::prepareTextAtlasUpdates(
       continue;
     }
     session = fontSession;
-    commitBitmapFontAccounting(bitmapFontCache, requestAccounting);
+    commitFontAccounting(fontCache, requestAccounting);
     accountedBitmapPages.insert(delta->bitmapPageKeys.begin(),
                                 delta->bitmapPageKeys.end());
     std::vector<SkinObjectId> objects;

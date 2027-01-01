@@ -414,9 +414,10 @@ public:
   // FreeType rasterization entirely. Shared_ptr values copy out cheaply.
   [[nodiscard]] std::shared_ptr<const SkinPreparedGlyphAtlas>
   findCachedTextAtlas(std::string_view revisionKey,
-                      std::string_view contentKey) const;
+                      std::string_view contentKey,
+                      std::size_t *platformFontBytes = nullptr) const;
   void storeCachedTextAtlas(std::string revisionKey, std::string contentKey,
-                            SkinPreparedGlyphAtlas atlas);
+                            SkinPreparedGlyphAtlas atlas, std::size_t platformFontBytes = 0);
   void dropTextAtlasCache() noexcept;
   [[nodiscard]] std::optional<SkinPreparedGlyphBitmap>
   findCachedGlyph(std::string_view revisionKey,
@@ -435,9 +436,12 @@ private:
   image_decode::ImageDecodeCoordinator coordinator_;
   SkinDecodeCache decodeCache_;
   mutable std::shared_mutex textAtlasCacheMutex_;
+  struct CachedTextAtlas {
+    std::shared_ptr<const SkinPreparedGlyphAtlas> atlas;
+    std::size_t platformFontBytes = 0;
+  };
   std::map<std::string,
-           std::map<std::string, std::shared_ptr<const SkinPreparedGlyphAtlas>,
-                    std::less<>>,
+           std::map<std::string, CachedTextAtlas, std::less<>>,
            std::less<>>
       textAtlasCache_;
   std::size_t textAtlasCacheBytes_ = 0;
