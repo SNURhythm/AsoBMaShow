@@ -142,6 +142,12 @@ GyroscopeTurntable::observe(const GyroscopeMotionSample &sample,
 
 std::optional<float>
 GyroscopeTurntable::advance(std::uint64_t monotonicNowMicros) {
+  if (takeExpiredRelease(monotonicNowMicros)) return 0.0F;
+  return std::nullopt;
+}
+
+std::optional<std::uint64_t>
+GyroscopeTurntable::takeExpiredRelease(std::uint64_t monotonicNowMicros) {
   if (value_ == 0.0F || !lastCompletedStepMicros_.has_value() ||
       monotonicNowMicros < *lastCompletedStepMicros_) {
     return std::nullopt;
@@ -152,10 +158,11 @@ GyroscopeTurntable::advance(std::uint64_t monotonicNowMicros) {
     return std::nullopt;
   }
 
+  const auto deadline = *lastCompletedStepMicros_ + releaseDelayMicros;
   value_ = 0.0F;
   accumulatedDegrees_ = 0.0;
   lastCompletedStepMicros_.reset();
-  return 0.0F;
+  return deadline;
 }
 
 std::optional<float>

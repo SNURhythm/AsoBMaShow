@@ -70,6 +70,39 @@ void activateClockwise(Harness &harness, std::uint64_t firstNowMicros = 1000) {
           "fixture activates clockwise output");
 }
 
+void testSameDirectionAfterDeadlineIsANewPress() {
+  for (const std::uint64_t now : {67'999, 68'000, 72'000}) {
+    for (bool extraPump : {false, true}) {
+      Harness harness;
+      harness.core.configure({.stepAngleDegrees = 3, .releaseDelayMs = 60}, 0);
+      startRunning(harness);
+      harness.core.observe(motion(0, 750, 0), 0);
+      harness.core.observe(motion(3, 0, .008), 8'000);
+      for (int ms = 16; ms <= 64; ms += 8) {
+        harness.core.observe(motion(3, 0, ms / 1000.0), ms * 1000);
+      }
+      if (extraPump) harness.core.pump(now - 1);
+      harness.core.observe(motion(6, 750, .072), now);
+      harness.core.pump(now + 60'010);
+      const auto &events = harness.inputs;
+      const bool expired = now >= 68'000;
+      require(events.size() == (expired ? 4U : 2U) && events.front().normalizedValue == 1 &&
+                  events.front().timestampMicros == 8'000 && events.back().normalizedValue == 0 &&
+                  events.back().timestampMicros == now + 60'000,
+              "each completed step renews the deadline without hiding an expired release");
+      if (expired) {
+        require(events[1].normalizedValue == 0 && events[1].timestampMicros == 68'000 &&
+                    events[2].normalizedValue == 1 && events[2].timestampMicros == now,
+                "presses on or after expiry follow the release at the original deadline");
+      }
+      require(harness.devices.size() == 2 &&
+                  harness.devices.front().status == input::InputDeviceStatus::Calibrating &&
+                  harness.devices.back().status == input::InputDeviceStatus::Ready,
+              "unchanged samples never republish device information");
+    }
+  }
+}
+
 void testUnusedSensorRemainsDormant() {
   Harness harness(false);
   harness.core.start(true, 0);
@@ -497,6 +530,7 @@ void testNativeRuntimeFailureReleasesWithoutWaitingForPump() {
 
 int main() {
   try {
+    testSameDirectionAfterDeadlineIsANewPress();
     testUnusedSensorRemainsDormant();
     testDemandReleaseCancelsSamplingAndRetries();
     testUnsupportedAndConnectedBeforeInput();

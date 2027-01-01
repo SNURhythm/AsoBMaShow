@@ -11,16 +11,6 @@ namespace {
 constexpr std::uint64_t kSensorWatchdogMicros = 1000000;
 constexpr std::uint64_t kSensorRetryDelayMicros = 2000000;
 
-bool sameSnapshot(const InputDeviceSnapshot &left,
-                  const InputDeviceSnapshot &right) {
-  return left.stableId == right.stableId &&
-         left.displayName == right.displayName &&
-         left.deviceClass == right.deviceClass &&
-         left.connected == right.connected && left.status == right.status &&
-         left.buttons == right.buttons && left.axes == right.axes &&
-         left.hats == right.hats;
-}
-
 } // namespace
 
 GyroscopeInputBackendCore::GyroscopeInputBackendCore(InputBackendSink sink)
@@ -102,7 +92,7 @@ void GyroscopeInputBackendCore::suspend(std::uint64_t nowMicros) {
   retryAtMicros_.reset();
   lastFreshAtMicros_.reset();
   lastSensorTimestampSeconds_.reset();
-  if (wasRunning && deviceEverPublished_) {
+  if (wasRunning && lastSnapshot_) {
     publishSnapshot(true, InputDeviceStatus::Calibrating);
   }
 }
@@ -158,6 +148,11 @@ void GyroscopeInputBackendCore::observe(const GyroscopeMotionSample &sample,
     }
   }
 
+  // The next sample can itself complete another step. Retire the previous
+  // hold first, using the same steady-clock deadline as a frame pump.
+  if (const auto release = turntable_.takeExpiredRelease(nowMicros)) {
+    publishTransition(0.0F, *release);
+  }
   const bool freshTimestamp = validTimestamp;
   const auto transition = turntable_.observe(sample, nowMicros);
   if (transition.has_value() && *transition == 0.0F) {
@@ -185,7 +180,9 @@ void GyroscopeInputBackendCore::pump(std::uint64_t nowMicros) {
   if (!backendStarted_) {
     return;
   }
-  publishTransition(turntable_.advance(nowMicros), nowMicros);
+  if (const auto release = turntable_.takeExpiredRelease(nowMicros)) {
+    publishTransition(0.0F, *release);
+  }
   if (phase_ == SensorPhase::Running && watchdogExpired(nowMicros)) {
     enterCooldown(nowMicros);
     return;
@@ -193,7 +190,7 @@ void GyroscopeInputBackendCore::pump(std::uint64_t nowMicros) {
   if (phase_ == SensorPhase::Cooldown && foreground_ && supported_ &&
       retryAtMicros_.has_value() && nowMicros >= *retryAtMicros_) {
     retryAtMicros_.reset();
-    if (deviceEverPublished_) {
+    if (lastSnapshot_) {
       publishSnapshot(false, InputDeviceStatus::Retrying);
     }
     requestStart();
@@ -251,7 +248,7 @@ void GyroscopeInputBackendCore::enterCooldown(std::uint64_t nowMicros) {
   retryAtMicros_ = nowMicros + kSensorRetryDelayMicros;
   lastFreshAtMicros_.reset();
   lastSensorTimestampSeconds_.reset();
-  if (deviceEverPublished_) {
+  if (lastSnapshot_) {
     publishSnapshot(false, InputDeviceStatus::Disconnected);
   }
 }
@@ -274,7 +271,11 @@ void GyroscopeInputBackendCore::publishTransition(
 
 void GyroscopeInputBackendCore::publishSnapshot(bool connected,
                                                 InputDeviceStatus status) {
-  InputDeviceSnapshot snapshot{
+  const auto state = std::pair{connected, status};
+  if (lastSnapshot_ == state) return;
+  lastSnapshot_ = state;
+  if (!sink_.enqueueDevice) return;
+  sink_.enqueueDevice({
       .stableId = std::string(kGyroscopeTurntableStableId),
       .displayName = std::string(kGyroscopeTurntableDisplayName),
       .deviceClass = DeviceClass::Gyroscope,
@@ -283,15 +284,7 @@ void GyroscopeInputBackendCore::publishSnapshot(bool connected,
       .buttons = 0,
       .axes = 1,
       .hats = 0,
-  };
-  if (lastSnapshot_.has_value() && sameSnapshot(*lastSnapshot_, snapshot)) {
-    return;
-  }
-  lastSnapshot_ = snapshot;
-  deviceEverPublished_ = true;
-  if (sink_.enqueueDevice) {
-    sink_.enqueueDevice(std::move(snapshot));
-  }
+  });
 }
 
 bool GyroscopeInputBackendCore::watchdogExpired(std::uint64_t nowMicros) const {

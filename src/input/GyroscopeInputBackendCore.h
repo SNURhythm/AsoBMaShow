@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <utility>
 
 namespace input {
 
@@ -45,7 +46,7 @@ private:
   InputBackendSink sink_;
   GyroscopeTurntable turntable_;
   std::deque<GyroscopeSensorCommand> commands_;
-  std::optional<InputDeviceSnapshot> lastSnapshot_;
+  std::optional<std::pair<bool, InputDeviceStatus>> lastSnapshot_;
   std::optional<std::uint64_t> retryAtMicros_;
   std::optional<std::uint64_t> lastFreshAtMicros_;
   std::optional<double> lastSensorTimestampSeconds_;
@@ -56,7 +57,6 @@ private:
   bool foreground_ = true;
   bool enabled_ = false;
   bool nativeStartIssued_ = false;
-  bool deviceEverPublished_ = false;
 };
 
 } // namespace input

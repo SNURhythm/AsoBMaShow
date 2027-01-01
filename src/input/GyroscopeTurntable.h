@@ -47,6 +47,7 @@ public:
   std::optional<float> observe(const GyroscopeMotionSample &sample,
                                std::uint64_t monotonicNowMicros);
   std::optional<float> advance(std::uint64_t monotonicNowMicros);
+  std::optional<std::uint64_t> takeExpiredRelease(std::uint64_t monotonicNowMicros);
   std::optional<float> configure(GyroscopeTurntableConfig config);
   std::optional<float> reset();
 
