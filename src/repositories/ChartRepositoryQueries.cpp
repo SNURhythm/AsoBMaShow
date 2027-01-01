@@ -3884,8 +3884,8 @@ std::map<int, int> ChartRepository::Session::GoalRecommendationCounts(int tableI
   auto *db = impl_->database();
   const bool hasGoals = recommendationGoalsExist(db);
   SqliteStatementHandle query;
-  if (prepareSqliteStatement(db, chart_goals::recommendationCandidatesSql(hasGoals, lnMode) +
-      " SELECT target, COUNT(DISTINCT sha256) FROM candidates AS candidate WHERE 1=1" + std::string(chartSha256.empty() ? "" : " AND candidate.sha256=?1") + chart_goals::tableFilter("candidate.sha256", tableId) + " GROUP BY target", query) != SQLITE_OK ||
+  if (prepareSqliteStatement(db, chart_goals::recommendationCandidatesSql(hasGoals, lnMode, chartSha256.empty() ? 0 : 1) +
+      " SELECT target, COUNT(DISTINCT sha256) FROM candidates AS candidate WHERE 1=1" + chart_goals::tableFilter("candidate.sha256", tableId) + " GROUP BY target", query) != SQLITE_OK ||
       (!chartSha256.empty() && sqlite3_bind_text(query, 1, chartSha256.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK))
     throw std::runtime_error(sqliteDatabaseError(db));
   std::map<int, int> counts;

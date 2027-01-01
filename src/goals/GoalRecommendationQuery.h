@@ -9,7 +9,8 @@ inline std::string recommendationModeFilter(std::string_view column, int lnMode)
 }
 // One pass over best records, never play history. The correlated library lookup
 // uses the SHA256 index, avoids duplicate chart installations, and checks LN scope.
-inline std::string recommendationCandidatesSql(bool hasGoals = false, int lnMode = 0) {
+inline std::string recommendationCandidatesSql(bool hasGoals = false, int lnMode = 0,
+                                               int chartParameter = 0) {
   return std::string(R"sql(WITH ranked AS MATERIALIZED (
     SELECT chart_sha256 AS sha256, ln_mode, score, max_score,
       CASE WHEN score*27 < max_score*6 THEN 6
@@ -21,7 +22,8 @@ inline std::string recommendationCandidatesSql(bool hasGoals = false, int lnMode
            WHEN score*27 < max_score*24 THEN 24
            WHEN score*27 < max_score*26 THEN 26 ELSE 27 END AS target
     FROM score_db.score_sha256_best_score_cache
-    WHERE max_score>0 AND score>=0 AND score<max_score
+    WHERE max_score>0 AND score>=0 AND score<max_score)sql") +
+      (chartParameter ? " AND chart_sha256=?" + std::to_string(chartParameter) : "") + R"sql(
   ), candidates AS (
     SELECT r.*, (max_score*target+26)/27-score AS remaining
     FROM ranked r
@@ -30,7 +32,7 @@ inline std::string recommendationCandidatesSql(bool hasGoals = false, int lnMode
         AND r.ln_mode=CASE WHEN COALESCE(c.total_long_notes,0)+COALESCE(c.total_backspin_notes,0)=0 THEN 0
           WHEN c.ln_mode BETWEEN 1 AND 3 THEN c.ln_mode ELSE r.ln_mode END
         AND (COALESCE(c.total_long_notes,0)+COALESCE(c.total_backspin_notes,0)=0 OR r.ln_mode BETWEEN 1 AND 3))
-  )sql") + recommendationModeFilter("r.ln_mode", lnMode) + (hasGoals ? R"sql( AND NOT EXISTS (
+  )sql" + recommendationModeFilter("r.ln_mode", lnMode) + (hasGoals ? R"sql( AND NOT EXISTS (
         SELECT 1 FROM score_db.chart_goals g WHERE g.sha256=r.sha256 AND g.ln_mode=r.ln_mode
         AND CASE WHEN json_valid(g.body) THEN
           json_extract(g.body,'$.numerator')*27 >= r.target*json_extract(g.body,'$.denominator')
@@ -48,10 +50,10 @@ inline std::string tableFilter(std::string_view hash, int tableId) {
   return tableId == 0 ? "" : " AND " + tableOrder(hash, tableId) + " IS NOT NULL";
 }
 inline std::string recommendationPageSql(int tableId = 0, bool sortTable = false, bool hasGoals = false, bool filterChart = false, int lnMode = 0) {
-  return recommendationCandidatesSql(hasGoals, lnMode) +
+  return recommendationCandidatesSql(hasGoals, lnMode, filterChart ? 3 : 0) +
       " SELECT sha256,ln_mode,target,score,max_score,remaining FROM ("
       "SELECT *,ROW_NUMBER() OVER(PARTITION BY sha256 ORDER BY remaining,1.0*remaining/max_score,ln_mode) AS mode_choice "
-      "FROM candidates AS candidate WHERE target=?1" + std::string(filterChart ? " AND candidate.sha256=?3" : "") + tableFilter("candidate.sha256", tableId) + ") AS ranked WHERE mode_choice=1"
+      "FROM candidates AS candidate WHERE target=?1" + tableFilter("candidate.sha256", tableId) + ") AS ranked WHERE mode_choice=1"
       " ORDER BY " + (sortTable && tableId ? tableOrder("ranked.sha256", tableId) + ", " : "") +
       "remaining, 1.0*remaining/max_score, sha256 LIMIT 20 OFFSET ?2";
 }

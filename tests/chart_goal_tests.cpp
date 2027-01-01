@@ -55,6 +55,7 @@ int main() {
     CHECK(sqlite3_exec(recommendations,
         "ATTACH ':memory:' AS score_db;"
         "CREATE TABLE score_db.score_sha256_best_score_cache(chart_sha256 TEXT,ln_mode INTEGER,score INTEGER,max_score INTEGER);"
+        "CREATE INDEX score_db.chart_recommendation_key ON score_sha256_best_score_cache(chart_sha256,ln_mode);"
         "CREATE TABLE chart_meta(sha256 TEXT,path TEXT,ln_mode INTEGER,total_long_notes INTEGER,total_backspin_notes INTEGER);"
         "CREATE INDEX chart_hash ON chart_meta(sha256);"
         "INSERT INTO chart_meta VALUES('near','a',0,0,0),('near','duplicate',0,0,0),('met','b',0,0,0),('far','c',0,0,0);"
@@ -148,6 +149,7 @@ int main() {
       CHECK(sqlite3_step(query)==SQLITE_ROW);
       CHECK(sqliteColumnString(query,0)==(gauge ? "closest" : "farther"));
       CHECK(sqlite3_step(query)==SQLITE_DONE);
+      if (!gauge) CHECK(sqlite3_stmt_status(query, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0) < 5);
       query.reset();
     }
     CHECK(sqlite3_exec(recommendations,
