@@ -28,12 +28,14 @@ void require(bool condition, std::string_view message) {
 }
 
 #if HAS_CHART_RECORD_ACTIONS
+enum class HeaderVariant { Ordinary, PriorBom, RevisedBom };
+
 struct Fixture {
   std::filesystem::path directory;
   ChartMetaRecord record;
   result_persistence::ModernChartResult result;
 
-  explicit Fixture(bool mirror = false) {
+  explicit Fixture(bool mirror = false, HeaderVariant headers = HeaderVariant::Ordinary) {
     directory = std::filesystem::temp_directory_path() /
         ("asobmashow-chart-record-actions-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -41,14 +43,18 @@ struct Fixture {
     const auto path = directory / "current-location.bms";
     {
       std::ofstream output(path);
+      if (headers != HeaderVariant::Ordinary) output << "\xef\xbb\xbf#00112:01\n";
       output << "#PLAYER 1\n#TITLE Current title\n#ARTIST Current artist\n"
                 "#BPM 120\n#PLAYLEVEL 1\n#RANK 2\n#TOTAL 200\n"
                 "#WAV01 test.wav\n#00111:01010101\n#00119:01\n";
     }
     std::atomic_bool cancelled{false};
-    auto chart = play_options::parseChart(path, cancelled, "chart records test");
-    require(chart && chart->Meta.TotalNotes == 5 && chart->Meta.KeyMode == 7,
-            "disk fixture contains five playable seven-key notes");
+    auto chart = play_options::parseChart(path, {}, {}, {}, cancelled, "chart records test",
+                                          nullptr, headers == HeaderVariant::PriorBom);
+    const int noteCount = headers == HeaderVariant::RevisedBom ? 6 : 5;
+    require(chart && chart->Meta.TotalNotes == noteCount && chart->Meta.KeyMode == 7 &&
+                chart->Meta.UsesRevisedBmsHeaders == (headers == HeaderVariant::RevisedBom),
+            "seven-key fixture uses the requested header interpretation");
     record.meta = chart->Meta;
     result.attemptId = "123e4567-e89b-42d3-a456-426614174000";
     result.score.chartPath = (directory / "old-location.bms").string();
@@ -58,12 +64,12 @@ struct Fixture {
     result.score.chartArtist = "Saved artist";
     result.score.longNoteMode = 0;
     result.score.score = 7;
-    result.score.maxScore = 10;
+    result.score.maxScore = 2 * noteCount;
     result.score.maxCombo = 4;
     result.score.comboBreak = 1;
     result.score.pGreat = 3;
     result.score.great = 1;
-    result.score.good = 1;
+    result.score.good = noteCount - 4;
     result.score.finalGauge = 76.0F;
     result.score.clearType = kClearTypeHardClearRank;
     ScoreProvenanceBuildInput provenance;
@@ -75,7 +81,7 @@ struct Fixture {
         {Good, {-75'000, 75'000}}, {Bad, {-200'000, 200'000}},
         {Kpoor, {-1'000'000, 0}},
     };
-    provenance.totalNotes = 5;
+    provenance.totalNotes = noteCount;
     provenance.authoredGaugeTotal = 200.0;
     provenance.effectiveGaugeTotal = 200.0;
     provenance.gaugeType = GaugeType::Hard;
@@ -303,8 +309,10 @@ void testHistoricalPmsMappingUsesVerifiedSavedKeyMode() {
           "cancelled buffered parsing returns no chart");
 }
 
-void testPreparedReplayReuseAndOwnership(bool mismatchingReplay = false) {
-  Fixture fixture(true);
+void testPreparedReplayReuseAndOwnership(bool mismatchingReplay = false,
+                                         HeaderVariant headers = HeaderVariant::Ordinary) {
+  Fixture fixture(true, headers);
+  const int noteCount = headers == HeaderVariant::RevisedBom ? 6 : 5;
   ReplayRepository repository(fixture.directory / "replay.db");
   require(repository.EnsureSchema(), "repository schema initializes");
   std::string diagnostic;
@@ -353,8 +361,8 @@ void testPreparedReplayReuseAndOwnership(bool mismatchingReplay = false) {
           "real gameplay judges the MIRROR replay fixture: " + judged.diagnostic);
   fixture.result = *judged.judgedResult;
   const int expectedScore = fixture.result.score.score;
-  require(expectedScore == 10 && fixture.result.score.pGreat == 5,
-          "MIRROR input genuinely judges all five chart notes");
+  require(expectedScore == 2 * noteCount && fixture.result.score.pGreat == noteCount,
+          "MIRROR input genuinely judges every chart note");
   require(replay::ReplayPlaybackMaterializer::materializeForConsumers(
               document, fixture.result, *chart).matched(),
           "generated saved facts match the genuine replay before persistence");
@@ -383,6 +391,21 @@ void testPreparedReplayReuseAndOwnership(bool mismatchingReplay = false) {
       .identity = reserved.reservation->identity,
       .metadata = installed.file->metadata,
   });
+  repository.Shutdown();
+  require(repository.EnsureSchema(), "reopen the result and its installed replay");
+  const auto reopened = repository.LoadModernChartResultByAttempt(fixture.result.attemptId);
+  require(reopened.record &&
+              reopened.record->result.resultFingerprint == fixture.result.resultFingerprint &&
+              reopened.record->result.score.provenance == fixture.result.score.provenance &&
+              reopened.record->result.score.provenance.wireSchemaVersion() ==
+                  (headers == HeaderVariant::RevisedBom ? 7 : 6),
+          "prior and revised header generations retain their saved wire format and facts");
+  // Simulate upgrading with a catalogue that has already refreshed, or the
+  // reverse ordering. Playback must use the stage that owns the score.
+  if (headers != HeaderVariant::Ordinary) {
+    fixture.record.meta.UsesRevisedBmsHeaders = headers == HeaderVariant::PriorBom;
+    fixture.record.meta.TotalNotes = headers == HeaderVariant::PriorBom ? 6 : 5;
+  }
   auto prepared = chart_records::prepareChartResult(repository, fixture.record,
                                                      fixture.result.attemptId, cancelled);
   if (mismatchingReplay) {
@@ -414,7 +437,8 @@ void testPreparedReplayReuseAndOwnership(bool mismatchingReplay = false) {
   std::filesystem::remove(replayPath);
   prepared = {};
   require(completion->retryData->provenance == fixture.result.score.provenance &&
-              completion->view.chart->Meta.TotalNotes == 5,
+              !completion->retryData->staleResult &&
+              completion->view.chart->Meta.TotalNotes == noteCount,
           "replay and chart ownership survives worker outcome destruction and replay deletion");
   auto fallback = chart_records::prepareChartResult(repository, fixture.record,
                                                      fixture.result.attemptId, cancelled);
@@ -457,6 +481,8 @@ int main() {
     testResultOnlyFallbackAndLifetime();
     testPreparedReplayReuseAndOwnership();
     testPreparedReplayReuseAndOwnership(true);
+    testPreparedReplayReuseAndOwnership(false, HeaderVariant::PriorBom);
+    testPreparedReplayReuseAndOwnership(false, HeaderVariant::RevisedBom);
     testFailuresAndCancellation();
 #else
     require(false, "shared chart record actions are not implemented");
