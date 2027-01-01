@@ -108,12 +108,18 @@ Documents list(const std::filesystem::path &chart, std::stop_token stop) {
   } else
 #endif
   if (archive_file::splitVirtualPath(chart, archive, inner)) {
-    const bool listed = archive_file::visitIndexEntries(archive, [&](const auto &entry) {
-      if (stop.stop_requested()) return false;
-      return entry.directory || entry.path.parent_path() != inner.parent_path() ||
-             append(archive_file::makeVirtualPath(archive, entry.path));
-    }, &result.detail, [&] { return !stop.stop_requested(); });
-    if (!listed && result.error == Error::None) result.error = Error::Unavailable;
+    // Discovery immediately opens the first document. Share the browsing
+    // index with its bounded read, including after a cold disk restore.
+    const auto index = archive_file::indexedEntries(archive, &result.detail, [&] { return !stop.stop_requested(); });
+    if (!index) result.error = Error::Unavailable;
+    else {
+      const auto parent = inner.parent_path();
+      for (const auto &entry : *index) {
+        if (stop.stop_requested()) break;
+        if (!entry.directory && entry.path.parent_path() == parent &&
+            !append(archive_file::makeVirtualPath(archive, entry.path))) break;
+      }
+    }
   } else {
     std::error_code error;
     auto folder = chart.parent_path();

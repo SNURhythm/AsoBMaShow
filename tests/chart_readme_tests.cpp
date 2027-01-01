@@ -55,16 +55,31 @@ void testDiscoveryAndReading() {
   dir.write("empty.txt", "");
   require(chart_readme::read(dir.root / "empty.txt").error == chart_readme::Error::None, "empty file is readable");
 
+  const auto cache = dir.root / "cache";
+  archive_file::setArchiveIndexCacheDirectory(cache);
   writeZip(dir.root / "charts.zip");
   std::vector<archive_file::Entry> entries;
   require(archive_file::listEntries(dir.root / "charts.zip", entries), "prime archive index");
+  archive_file::clearArchiveIndexCacheForTesting();
+  archive_file::setArchiveIndexCacheDirectory(cache);
+  const auto restores = [&] {
+    const auto lines = archive_file::debugLogLines();
+    return std::ranges::count_if(lines, [&](const auto &line) {
+      return line.find("Loaded archive index from disk cache: " + (dir.root / "charts.zip").string()) != std::string::npos;
+    });
+  };
   const auto opens = archive_file::zipStreamingOpenCountForTesting();
   const auto archived = chart_readme::list(archive_file::makeVirtualPath(dir.root / "charts.zip", "song/chart.bms"));
   require(archived.error == chart_readme::Error::None && archived.paths.size() == 1, "archive discovery stays in chart inner folder");
   require(archive_file::zipStreamingOpenCountForTesting() == opens, "archive discovery reads metadata without payload extraction");
+  require(restores() == 1, "cold discovery restores the browsing index");
   require(chart_readme::read(archived.paths[0]).text == "notes", "selected archived document is readable");
   require(chart_readme::read(archive_file::makeVirtualPath(dir.root / "charts.zip", "large/too-big.txt")).error == chart_readme::Error::TooLarge,
           "archive size limit has a specific user-facing error");
+  const auto noDocs = chart_readme::list(archive_file::makeVirtualPath(dir.root / "charts.zip", "empty/chart.bms"));
+  require(noDocs.paths.empty() && noDocs.error == chart_readme::Error::None && restores() == 1,
+          "first document and empty folder reuse the restored index");
+  archive_file::clearArchiveIndexCacheForTesting();
 }
 void testLatestLoaderRequestWins() {
   storage_test::TempDirectory dir;
