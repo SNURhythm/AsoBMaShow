@@ -6,6 +6,7 @@
 #include "archive/TemporaryCache.h"
 #include "archive/UnzipOutput.h"
 #include "archive/IndexBuildCoordinator.h"
+#include "archive/MediaLookup.h"
 #include "ArchiveSourceIdentity.h"
 #include "archive/ArchiveSourceAccess.h"
 #include "FileExtensionResolver.h"
@@ -11211,6 +11212,18 @@ findFileWithExtensions(const std::filesystem::path &basePath,
         }
         return std::nullopt;
       });
+}
+
+EntryLookup openEntryLookup(const std::filesystem::path &archivePath, std::string *errorMessage,
+                            const std::atomic_bool *cancelled) {
+  const auto checkpoint = [cancelled] { return !cancelled || !cancelled->load(std::memory_order_relaxed); };
+  if (!pauseIfNeeded(checkpoint, errorMessage)) return {};
+  const auto index = cachedIndexForArchive(archivePath, errorMessage, checkpoint);
+  if (!index) return {};
+  return [index](const std::filesystem::path &candidate) -> std::optional<std::filesystem::path> {
+    const auto *entry = findIndexedEntry(*index, candidate);
+    return entry && !entry->directory ? std::optional{entry->path} : std::nullopt;
+  };
 }
 
 bool resolveArchiveEntriesWithExtensions(

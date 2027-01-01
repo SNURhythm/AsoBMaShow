@@ -10,6 +10,8 @@
 #include <unistd.h>
 #endif
 #include "../ArchiveFile.h"
+#include "../archive/MediaLookup.h"
+#include "../FileExtensionResolver.h"
 #include "../RAII.h"
 #include "../StbImageRAII.h"
 #include <SDL3/SDL.h>
@@ -741,95 +743,12 @@ bool addArchiveChartAssetTarget(
   return true;
 }
 
-std::string lowerAsciiCopy(std::string value) {
-  std::transform(
-      value.begin(), value.end(), value.begin(),
-      [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return value;
-}
-
-std::string normalizeArchiveLookupPath(const std::filesystem::path &path) {
-  const auto normalized = path.lexically_normal().generic_u8string();
-  std::string value(normalized.begin(), normalized.end());
-  while (!value.empty() && value.front() == '/') {
-    value.erase(value.begin());
-  }
-  if (value == ".") {
-    value.clear();
-  }
-  return value;
-}
-
-class ArchiveEntryLookup {
-public:
-  bool load(const std::filesystem::path &archivePath,
-            std::string *errorMessage) {
-    exact.clear();
-    lower.clear();
-    const auto entries = archive_file::indexedEntries(archivePath, errorMessage);
-    if (!entries) {
-      return false;
-    }
-    for (const auto &entry : *entries) {
-      if (entry.directory) {
-        continue;
-      }
-      const std::string normalized = normalizeArchiveLookupPath(entry.path);
-      if (normalized.empty()) {
-        continue;
-      }
-      exact.emplace(normalized, entry.path);
-      lower.emplace(lowerAsciiCopy(normalized), entry.path);
-    }
-    return true;
-  }
-
-  std::optional<std::filesystem::path>
-  find(const std::filesystem::path &innerPath,
-       const std::vector<std::string_view> &extensions) const {
-    if (const auto resolved = findExactOrLower(innerPath)) {
-      return resolved;
-    }
-    for (std::string_view ext : extensions) {
-      std::filesystem::path candidate = innerPath;
-      candidate.replace_extension(std::string(ext));
-      if (const auto resolved = findExactOrLower(candidate)) {
-        return resolved;
-      }
-    }
-    return std::nullopt;
-  }
-
-  std::optional<std::filesystem::path>
-  findReplacedExtensions(const std::filesystem::path &innerPath,
-                         std::span<const std::string_view> extensions) const {
-    return asobmshow::chart_assets::FindWithReplacedExtensions(innerPath, extensions,
-        [this](const std::filesystem::path &path) { return findExactOrLower(path); });
-  }
-
-private:
-  std::optional<std::filesystem::path>
-  findExactOrLower(const std::filesystem::path &innerPath) const {
-    const std::string normalized = normalizeArchiveLookupPath(innerPath);
-    const auto exactIt = exact.find(normalized);
-    if (exactIt != exact.end()) {
-      return exactIt->second;
-    }
-
-    const auto lowerIt = lower.find(lowerAsciiCopy(normalized));
-    if (lowerIt != lower.end()) {
-      return lowerIt->second;
-    }
-    return std::nullopt;
-  }
-
-  std::unordered_map<std::string, std::filesystem::path> exact;
-  std::unordered_map<std::string, std::filesystem::path> lower;
-};
+using ArchiveEntryLookup = archive_file::EntryLookup;
 
 ArchiveEntryLookup *getArchiveLookup(
     const std::filesystem::path &archivePath,
-    std::unordered_map<path_t, ArchiveEntryLookup> &lookups) {
+    std::unordered_map<path_t, ArchiveEntryLookup> &lookups,
+    const std::atomic_bool &cancelled) {
   const path_t archiveKey = fspath_to_path_t(archivePath);
   auto [it, inserted] = lookups.emplace(archiveKey, ArchiveEntryLookup{});
   if (!inserted) {
@@ -837,7 +756,8 @@ ArchiveEntryLookup *getArchiveLookup(
   }
 
   std::string errorMessage;
-  if (!it->second.load(archivePath, &errorMessage)) {
+  it->second = archive_file::openEntryLookup(archivePath, &errorMessage, &cancelled);
+  if (!it->second) {
     SDL_Log("Failed to index archive %s: %s",
             path_t_to_utf8(archiveKey).c_str(), errorMessage.c_str());
     archive_file::appendDebugLogLine("Failed to index archive for assets: " +
@@ -2389,9 +2309,9 @@ bool Jukebox::loadArchivedSounds(bms_parser::Chart &chart,
     std::filesystem::path innerPath;
     std::optional<std::filesystem::path> resolvedPath;
     if (archive_file::splitVirtualPath(basePath, archivePath, innerPath)) {
-      if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups)) {
+      if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups, isCancelled)) {
         if (const auto resolvedInner =
-                lookup->find(innerPath, audioExtensionViews)) {
+                file_extension_resolver::find(innerPath, audioExtensionViews, *lookup)) {
           resolvedPath =
               archive_file::makeVirtualPath(archivePath, *resolvedInner);
         }
@@ -2568,7 +2488,6 @@ bool Jukebox::loadArchivedBMPs(bms_parser::Chart &chart,
     return false;
   }
 
-  const std::vector<std::string_view> noExtensions;
   const auto &imageExtensionViews = asobmshow::chart_assets::kImageExtensions;
   std::unordered_map<path_t, ArchiveAssetBatch> imageBatches;
   std::unordered_map<path_t, ArchiveAssetBatch> videoBatches;
@@ -2591,9 +2510,9 @@ bool Jukebox::loadArchivedBMPs(bms_parser::Chart &chart,
         archive_file::splitVirtualPath(basePath, archivePath, innerPath);
     std::optional<std::filesystem::path> resolvedVideoPath;
     if (baseIsVirtual) {
-      if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups)) {
-        if (const auto resolvedInner = lookup->findReplacedExtensions(
-                innerPath, asobmshow::chart_assets::kVideoExtensions)) {
+      if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups, isCancelled)) {
+        if (const auto resolvedInner = asobmshow::chart_assets::FindWithReplacedExtensions(
+                innerPath, asobmshow::chart_assets::kVideoExtensions, *lookup)) {
           resolvedVideoPath =
               archive_file::makeVirtualPath(archivePath, *resolvedInner);
         }
@@ -2619,11 +2538,11 @@ bool Jukebox::loadArchivedBMPs(bms_parser::Chart &chart,
       path.replace_extension(std::string(ext));
       std::optional<std::filesystem::path> resolvedImagePath;
       if (baseIsVirtual) {
-        if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups)) {
+        if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups, isCancelled)) {
           std::filesystem::path candidateInner = innerPath;
           candidateInner.replace_extension(std::string(ext));
           if (const auto resolvedInner =
-                  lookup->find(candidateInner, noExtensions)) {
+                  (*lookup)(candidateInner)) {
             resolvedImagePath =
                 archive_file::makeVirtualPath(archivePath, *resolvedInner);
           }
@@ -2831,7 +2750,6 @@ Jukebox::resolveVisualAssets(bms_parser::Chart &chart,
                              const ChartResourceTable &bmpTable,
                              std::atomic_bool &isCancelled) {
   const auto &imageExtensionViews = asobmshow::chart_assets::kImageExtensions;
-  const std::vector<std::string_view> noExtensions;
   std::unordered_map<path_t, ArchiveEntryLookup> lookups;
   std::vector<ResolvedVisualAsset> assets;
   assets.reserve(bmpTable.size());
@@ -2850,9 +2768,9 @@ Jukebox::resolveVisualAssets(bms_parser::Chart &chart,
 
     std::optional<std::filesystem::path> resolvedVideoPath;
     if (baseIsVirtual) {
-      if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups)) {
-        if (const auto resolvedInner = lookup->findReplacedExtensions(
-                innerPath, asobmshow::chart_assets::kVideoExtensions)) {
+      if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups, isCancelled)) {
+        if (const auto resolvedInner = asobmshow::chart_assets::FindWithReplacedExtensions(
+                innerPath, asobmshow::chart_assets::kVideoExtensions, *lookup)) {
           resolvedVideoPath =
               archive_file::makeVirtualPath(archivePath, *resolvedInner);
         }
@@ -2880,11 +2798,11 @@ Jukebox::resolveVisualAssets(bms_parser::Chart &chart,
       path.replace_extension(std::string(ext));
       std::optional<std::filesystem::path> resolvedImagePath;
       if (baseIsVirtual) {
-        if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups)) {
+        if (ArchiveEntryLookup *lookup = getArchiveLookup(archivePath, lookups, isCancelled)) {
           std::filesystem::path candidateInner = innerPath;
           candidateInner.replace_extension(std::string(ext));
           if (const auto resolvedInner =
-                  lookup->find(candidateInner, noExtensions)) {
+                  (*lookup)(candidateInner)) {
             resolvedImagePath =
                 archive_file::makeVirtualPath(archivePath, *resolvedInner);
           }

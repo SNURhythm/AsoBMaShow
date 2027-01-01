@@ -1,3 +1,5 @@
+#include "archive/MediaLookup.h"
+#include "audio/ChartVisualAssetResolver.h"
 #include "../src/ArchiveFile.h"
 #include "../src/ArchiveRAII.h"
 #include "../src/ArchiveSourceIdentity.h"
@@ -1265,6 +1267,25 @@ void testZipBoundedReadAcceptsEmptyStoredEntry() {
       &error));
   assert(bytes.empty());
   assert(error.empty());
+}
+
+void testSharedVisualLookup() {
+  TempDirectory temporary;
+  const auto zip = temporary.path() / "visuals.zip";
+  writeStoredZip(zip, {"one/bga.MP4", "one/bga.png", "one/BGA.mp4", "two/bga.TGA", "two/BGA.jpg"});
+  const auto before = archive_file::indexLookupBuildCountForTesting();
+  for (const auto *song : {"one", "two"}) {
+    const auto lookup = archive_file::openEntryLookup(zip);
+    assert(lookup);
+    const auto visual = asobmshow::chart_assets::ResolveVisualAsset(std::filesystem::path(song) / "BGA.png", lookup);
+    assert(visual && visual->path == std::filesystem::path(song) /
+        (std::string_view(song) == "one" ? "BGA.mp4" : "BGA.jpg"));
+    assert(visual->video == (std::string_view(song) == "one"));
+    assert(!lookup("absent.jpg"));
+    assert(archive_file::indexLookupBuildCountForTesting() == before + 1);
+  }
+  std::atomic_bool cancelled = true;
+  assert(!archive_file::openEntryLookup(zip, nullptr, &cancelled));
 }
 
 void testBoundedReadFallsBackToAlternativeAudioExtension() {
@@ -4867,6 +4888,7 @@ int main(int argc, char **argv) {
   }
   testZipBoundedReadAcceptsEmptyStoredEntry();
   testZipBoundedReadRejectsCorruptStoredPayloadWithUnchangedCrc();
+  testSharedVisualLookup();
   testBoundedReadFallsBackToAlternativeAudioExtension();
   testLooseResourceCaseFallback();
   testFileExtensionResolutionSharesPriorityAcrossStorage(false);
