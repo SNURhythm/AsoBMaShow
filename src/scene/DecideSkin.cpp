@@ -262,7 +262,7 @@ public:
       }
     }
     if (changed) {
-      (void)context.audioDeviceManager.apply(audio);
+      (void)context.audioDeviceManager.applyMixer(audio);
       (void)context.saveSettings();
     }
   }

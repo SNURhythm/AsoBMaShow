@@ -66,6 +66,8 @@ public:
   [[nodiscard]] const player_settings::AudioSettings &
   lastWorkingSettings() const;
   [[nodiscard]] const ApplyResult &lastApplyResult() const;
+  // Mixer-only edits never validate or retry the profile's stream preference.
+  ApplyResult applyMixer(const player_settings::AudioSettings &candidate);
   ApplyResult apply(const player_settings::AudioSettings &candidate);
 
 private:

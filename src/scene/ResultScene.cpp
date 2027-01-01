@@ -4666,7 +4666,7 @@ void ResultScene::consumeResultSkinBuiltinEvents() {
   if (audioSettingsChanged) {
     // FloatPropertyFactory's result-state writers mutate the application
     // AudioConfig. Apply and persist the same three fields that gameplay does.
-    (void)context.audioDeviceManager.apply(context.settings.audioVideo.audio);
+    (void)context.audioDeviceManager.applyMixer(context.settings.audioVideo.audio);
     if (!context.saveSettings()) {
       SDL_Log("Failed to save result skin audio settings");
     }

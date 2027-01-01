@@ -390,7 +390,7 @@ audio::ApplyResult SettingsAudioVideoSession::applyVolumes(float master,
   candidate.keysoundVolume = sanitizeVolume(keysound);
   candidate.menuSfxVolume = sanitizeVolume(menuSfx);
   candidate.gameplaySfxVolume = sanitizeVolume(gameplaySfx);
-  audio::ApplyResult result = audioManager_.apply(candidate);
+  audio::ApplyResult result = audioManager_.applyMixer(candidate);
 
   auto &persisted = settings_.audioVideo.audio;
   persisted.masterVolume = candidate.masterVolume;
@@ -405,7 +405,7 @@ audio::ApplyResult SettingsAudioVideoSession::applyVolumes(float master,
 audio::ApplyResult SettingsAudioVideoSession::applyMonoAudio(bool enabled) {
   auto candidate = audioManager_.lastWorkingSettings();
   candidate.monoAudio = enabled;
-  const auto result = audioManager_.apply(candidate);
+  const auto result = audioManager_.applyMixer(candidate);
   settings_.audioVideo.audio.monoAudio = enabled;
   persist();
   return result;

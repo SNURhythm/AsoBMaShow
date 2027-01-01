@@ -228,6 +228,31 @@ void testRejectsEmptySelectableCapabilitySetBeforeSuspension() {
           "missing output device is detected before suspension");
 }
 
+void testMixerChangeAfterStartupFailureLeavesStreamAndWarningAlone() {
+  FakeRuntime runtime;
+  FakePlayback playback;
+  audio::AudioDeviceManager manager(runtime, playback, baseSettings());
+  auto saved = baseSettings();
+  saved.outputDeviceId = "usb";
+  saved.requestedSampleRate = 48000;
+  runtime.restartResults = {false, true};
+  const auto failed = manager.apply(saved);
+  require(failed.status == audio::ApplyStatus::FailedRolledBack,
+          "startup remains on the original output");
+  for (int i = 1; i < 10; ++i) {
+    saved.masterVolume = static_cast<float>(i) / 10;
+    require(manager.applyMixer(saved).status == audio::ApplyStatus::Applied,
+            "skin volume changes apply independently");
+  }
+  require(playback.suspendCount == 1 && manager.lastApplyResult() == failed &&
+              manager.lastWorkingSettings().outputDeviceId == "default" &&
+              runtime.volumes.master == saved.masterVolume && saved.outputDeviceId == "usb",
+          "mixer changes preserve both the working stream and the startup warning");
+  require(manager.apply(saved).status == audio::ApplyStatus::Applied &&
+              manager.lastApplyResult().status == audio::ApplyStatus::Applied,
+          "explicit retry replaces the stale stream failure");
+}
+
 void testVolumeOnlyApplyDoesNotRestart() {
   FakeRuntime runtime;
   FakePlayback playback;
@@ -484,6 +509,7 @@ int main() {
   testRejectsUnsupportedRequestBeforeSuspension();
   testValidatesDeviceSpecificRateAndBuffer();
   testRejectsEmptySelectableCapabilitySetBeforeSuspension();
+  testMixerChangeAfterStartupFailureLeavesStreamAndWarningAlone();
   testVolumeOnlyApplyDoesNotRestart();
   testSuccessfulRestartRestoresPlaybackInOrder();
   testOpenFailureRollsBackAndResumesPreviousPlayback();

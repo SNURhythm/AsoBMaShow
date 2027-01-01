@@ -82,9 +82,7 @@ ApplyResult AudioDeviceManager::remember(ApplyResult result) {
 }
 
 ApplyResult
-AudioDeviceManager::apply(const player_settings::AudioSettings &candidate) {
-  const RuntimeState previousRuntime = runtime_.runtimeState();
-  const StreamRequest request = requestFrom(candidate);
+AudioDeviceManager::applyMixer(const player_settings::AudioSettings &candidate) {
   const Volumes candidateVolumes = volumesFrom(candidate);
   if (!sameVolumes(candidateVolumes, appliedVolumes_)) {
     runtime_.setVolumes(candidateVolumes);
@@ -95,6 +93,13 @@ AudioDeviceManager::apply(const player_settings::AudioSettings &candidate) {
     lastWorkingSettings_.monoAudio = candidate.monoAudio;
   }
   updateVolumeFields(lastWorkingSettings_, candidateVolumes);
+  return {.status = ApplyStatus::Applied, .effective = runtime_.runtimeState()};
+}
+
+ApplyResult
+AudioDeviceManager::apply(const player_settings::AudioSettings &candidate) {
+  const RuntimeState previousRuntime = applyMixer(candidate).effective;
+  const StreamRequest request = requestFrom(candidate);
   i18n::Text validationMessage;
   if (!validateRequest(request, runtime_.capabilities(), validationMessage)) {
     return remember({.status = ApplyStatus::Unsupported,

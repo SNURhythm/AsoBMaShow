@@ -3045,7 +3045,7 @@ void MusicSelectScene::consumeActions() {
   bool audioSettingsChanged = false;
   const auto commitAudioSettings = [&] {
     if (!audioSettingsChanged) return;
-    (void)context.audioDeviceManager.apply(context.settings.audioVideo.audio);
+    (void)context.audioDeviceManager.applyMixer(context.settings.audioVideo.audio);
     if (!context.saveSettings()) {
       SDL_Log("Failed to save music-select skin audio settings");
     }

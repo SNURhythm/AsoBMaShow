@@ -203,7 +203,7 @@ struct Context {
   struct {
     std::vector<AudioSettings> applied;
     std::vector<std::string> *events;
-    void apply(const AudioSettings &settings) {
+    void applyMixer(const AudioSettings &settings) {
       applied.push_back(settings);
       events->push_back("apply");
     }

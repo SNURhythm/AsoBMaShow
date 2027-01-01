@@ -2132,7 +2132,7 @@ void GamePlayScene::applySkinAudioVolume(
   // FloatPropertyFactory mutates Config.AudioConfig directly. Aso routes the
   // resulting three-field configuration through its live audio boundary,
   // without introducing a skin-specific range policy.
-  (void)context.audioDeviceManager.apply(context.settings.audioVideo.audio);
+  (void)context.audioDeviceManager.applyMixer(context.settings.audioVideo.audio);
   if (playfieldVisualStateStore != nullptr) {
     playfieldVisualStateStore->setConfiguration(
         playfieldPresentationConfiguration);
