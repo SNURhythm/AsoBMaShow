@@ -190,11 +190,22 @@ int main() {
       "INSERT INTO chart_meta(path,sha256,md5,ln_mode,total_long_notes,total_backspin_notes,total_notes) VALUES('/charts/a','a','',0,0,0,100),('/charts/a2','a','',0,0,0,100),('/charts/b','b','',0,1,0,500);"
       "CREATE TABLE score_sha256_clear_rank_cache(chart_sha256 TEXT,ln_mode INTEGER,rank INTEGER);"
       "CREATE TABLE score_sha256_best_score_cache(chart_sha256 TEXT,ln_mode INTEGER,score INTEGER,max_score INTEGER);"
+      "CREATE INDEX lamps ON score_sha256_clear_rank_cache(chart_sha256,ln_mode);"
+      "CREATE INDEX bests ON score_sha256_best_score_cache(chart_sha256,ln_mode);"
+      "WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<10000)"
+      " INSERT INTO score_sha256_clear_rank_cache SELECT 'other'||i,1,300 FROM x;"
+      "INSERT INTO score_sha256_best_score_cache SELECT chart_sha256,1,100,200 FROM score_sha256_clear_rank_cache;"
       "INSERT INTO score_sha256_clear_rank_cache VALUES('a',0,200),('b',1,300),('b',2,0);"
       "INSERT INTO score_sha256_best_score_cache VALUES('a',0,100,200),('b',1,900,1000);",
       nullptr,nullptr,nullptr)==SQLITE_OK);
   Projector projector(db); projector.refresh();
-  auto evidence=loadEvidence(db);
+  int work=0;
+  sqlite3_progress_handler(db,100,[](void *counter) {
+    ++*static_cast<int *>(counter); return 0;
+  },&work);
+  auto evidence=projector.evidenceFor(db,std::span(&goal,1));
+  sqlite3_progress_handler(db,0,nullptr,nullptr);
+  CHECK(work<40 && evidence.size()==2);
   p=projector.project(goal,evidence);
   CHECK(p.sourceAvailable && p.available==2 && p.missing==1 && p.achieved);
   goal.longNoteMode=2;
@@ -213,7 +224,12 @@ int main() {
   CHECK(projected[1].achieved && projected[1].percent==70);
   CHECK(projected[2].qualifying==1 && projected[2].achieved);
   CHECK(projected[0].qualifying==0 && !projected[0].achieved);
-  auto improved=evidence; improved["a"][0].score=200;
+  auto improved=evidence;
+  CHECK(sqlite3_exec(db,"UPDATE score_sha256_best_score_cache SET score=200 WHERE chart_sha256='a';"
+      "DELETE FROM score_sha256_best_score_cache WHERE chart_sha256='b';",nullptr,nullptr,nullptr)==SQLITE_OK);
+  refreshEvidence(db,improved,"a"); // A single play preserves other members of the original snapshot.
+  CHECK(improved.size()==2 && improved["b"][1].score==900);
+  CHECK(!loadEvidence(db)["b"][1].hasScore);
   projected=projector.projectAll(batch,improved);
   CHECK(projected[1].percent==95 && projected[2].qualifying==2);
   CHECK(projector.projectAll(batch,evidence)[2].qualifying==1);

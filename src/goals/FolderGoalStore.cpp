@@ -6,6 +6,7 @@
 #include <limits>
 #include <algorithm>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace folder_goals {
 namespace {
@@ -93,24 +94,63 @@ void remove(sqlite3 *db,const Goal &g) {
   require(prepareSqliteStatement(db,"DELETE FROM folder_goals WHERE id=?",q)==SQLITE_OK,db);
   require(bindSqliteText(q,1,key(g)) && sqlite3_step(q)==SQLITE_DONE,db);
 }
-Evidence loadEvidence(sqlite3 *db) {
-  Evidence out;
+namespace {
+void readEvidence(sqlite3 *db, Evidence &out, std::span<const std::string_view> hashes) {
+  std::string filter;
+  if (!hashes.empty()) {
+    filter=" WHERE chart_sha256 IN (?1";
+    for (std::size_t i=1;i<hashes.size();++i) filter+=",?"+std::to_string(i+1);
+    filter+=")";
+  }
   SqliteStatementHandle q;
-  require(prepareSqliteStatement(db,"SELECT chart_sha256,ln_mode,rank FROM score_sha256_clear_rank_cache",q)==SQLITE_OK,db);
+  require(prepareSqliteStatement(db,
+      "SELECT chart_sha256,ln_mode,rank,NULL,NULL FROM score_sha256_clear_rank_cache"+filter+
+      " UNION ALL SELECT chart_sha256,ln_mode,NULL,score,max_score FROM score_sha256_best_score_cache"+filter,q)==SQLITE_OK,db);
+  int param=1;
+  for (auto hash:hashes)
+    require(sqlite3_bind_text(q,param++,hash.data(),static_cast<int>(hash.size()),SQLITE_TRANSIENT)==SQLITE_OK,db);
   int rc;
   while ((rc=sqlite3_step(q))==SQLITE_ROW) {
-    int mode=sqlite3_column_int(q,1);
-    if (mode>=0 && mode<=3) out[sqliteColumnString(q,0)][mode].lamp=normalizeClearLamp(sqlite3_column_int(q,2));
-  }
-  require(rc==SQLITE_DONE,db); q.reset();
-  require(prepareSqliteStatement(db,"SELECT chart_sha256,ln_mode,score,max_score FROM score_sha256_best_score_cache",q)==SQLITE_OK,db);
-  while ((rc=sqlite3_step(q))==SQLITE_ROW) {
-    int mode=sqlite3_column_int(q,1);
+    const int mode=sqlite3_column_int(q,1);
     if (mode<0 || mode>3) continue;
-    auto &e=out[sqliteColumnString(q,0)][mode];
-    e.hasScore=true; e.score=sqlite3_column_int(q,2); e.maxScore=sqlite3_column_int(q,3);
+    auto &row=out[sqliteColumnString(q,0)][mode];
+    if (sqlite3_column_type(q,2)!=SQLITE_NULL) row.lamp=normalizeClearLamp(sqlite3_column_int(q,2));
+    else {
+      row.hasScore=true; row.score=sqlite3_column_int(q,3); row.maxScore=sqlite3_column_int(q,4);
+    }
   }
   require(rc==SQLITE_DONE,db);
+}
+}
+Evidence loadEvidence(sqlite3 *db) {
+  Evidence out;
+  readEvidence(db,out,{});
+  return out;
+}
+void refreshEvidence(sqlite3 *db, Evidence &out, const std::string &hash) {
+  out.erase(hash);
+  const std::string_view key=hash;
+  readEvidence(db,out,std::span(&key,1));
+}
+Evidence Projector::evidenceFor(sqlite3 *db, std::span<const Goal> goals) {
+  // Membership is stable until refresh(). Avoid repeated directory walks when
+  // several targets, modes or overlapping folders refer to the same charts.
+  std::unordered_set<std::string> sources;
+  std::unordered_set<std::string_view> unique;
+  std::vector<std::string_view> hashes;
+  Evidence out;
+  for (const auto &goal:goals) {
+    if (!sources.insert(sourceKey(goal.source)).second) continue;
+    for (const auto &chart:members(goal.source).charts) {
+      if (!chart.available || !unique.insert(chart.hash).second) continue;
+      hashes.push_back(chart.hash);
+      if (hashes.size()==400) {
+        readEvidence(db,out,hashes);
+        hashes.clear();
+      }
+    }
+  }
+  if (!hashes.empty()) readEvidence(db,out,hashes);
   return out;
 }
 void Projector::refresh() {

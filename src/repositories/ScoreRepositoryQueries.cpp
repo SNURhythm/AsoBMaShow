@@ -1141,7 +1141,7 @@ result_persistence::ProjectionOutcome ScoreRepository::SaveProjectedScore(
   if (!transaction.active())
     return {.status = ProjectionStatus::StorageFailure, .diagnostic = transactionError};
 
-  std::vector<folder_goals::GoalProgress> folderGoalsBefore;
+  folder_goals::PlaySnapshot folderGoalsBefore;
   try { folderGoalsBefore=impl_->folderGoalsBeforePlay(pending.score.chartSha256); }
   catch (const std::exception &error) {
     return {.status=ProjectionStatus::StorageFailure,.diagnostic=error.what()};

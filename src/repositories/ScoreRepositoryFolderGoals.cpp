@@ -16,9 +16,10 @@ folder_goals::Projector &ScoreRepository::Impl::folderProjector() {
   folderGoalProjector->refresh();
   return *folderGoalProjector;
 }
-std::vector<folder_goals::GoalProgress> ScoreRepository::Impl::folderGoalsBeforePlay(std::string_view hash) {
-  auto goals=folder_goals::load(sessionDatabase);
-  std::vector<folder_goals::GoalProgress> out;
+folder_goals::PlaySnapshot ScoreRepository::Impl::folderGoalsBeforePlay(std::string_view hash) {
+  folder_goals::PlaySnapshot out;
+  auto &goals=out.goals;
+  goals=folder_goals::load(sessionDatabase);
   if (goals.empty()) return out;
   auto &projection=folderProjector();
   std::map<std::string,bool> contains;
@@ -28,15 +29,16 @@ std::vector<folder_goals::GoalProgress> ScoreRepository::Impl::folderGoalsBefore
     return !it->second;
   });
   if (goals.empty()) return out;
-  const auto progress=projection.projectAll(goals,folder_goals::loadEvidence(sessionDatabase));
-  for (std::size_t i=0;i<goals.size();++i) out.push_back({std::move(goals[i]),progress[i]});
+  out.hash=hash;
+  out.evidence=projection.evidenceFor(sessionDatabase,goals);
+  out.progress=projection.projectAll(goals,out.evidence);
   return out;
 }
 std::vector<folder_goals::Goal> ScoreRepository::Impl::folderGoalsAfterPlay(
-    const std::vector<folder_goals::GoalProgress> &before, std::string_view createdAt) {
+    folder_goals::PlaySnapshot &before, std::string_view createdAt) {
   std::vector<folder_goals::Goal> out;
-  if (before.empty()) return out;
-  const auto evidence=folder_goals::loadEvidence(sessionDatabase);
+  if (before.goals.empty()) return out;
+  folder_goals::refreshEvidence(sessionDatabase,before.evidence,before.hash);
   SqliteStatementHandle time;
   if (prepareSqliteStatement(sessionDatabase,
       "SELECT CAST(strftime('%s',?1) AS INTEGER)*1000+CAST(substr(strftime('%f',?1),4,3) AS INTEGER)",time)!=SQLITE_OK ||
@@ -44,18 +46,15 @@ std::vector<folder_goals::Goal> ScoreRepository::Impl::folderGoalsAfterPlay(
     throw std::runtime_error("Cannot read folder goal achievement time.");
   const auto timestamp=sqlite3_column_int64(time,0);
   // Use the same membership snapshot on both sides of this score write.
-  std::vector<folder_goals::Goal> goals;
-  for (const auto &entry:before) goals.push_back(entry.goal);
-  const auto progress=folderGoalProjector->projectAll(goals,evidence);
-  for (std::size_t i=0;i<before.size();++i) {
-    const auto &entry=before[i];
-    if (!entry.progress.achieved && !progress[i].achieved) continue;
-    auto goal=entry.goal;
+  const auto progress=folderGoalProjector->projectAll(before.goals,before.evidence);
+  for (std::size_t i=0;i<before.goals.size();++i) {
+    if (!before.progress[i].achieved && !progress[i].achieved) continue;
+    auto goal=before.goals[i];
     if (!goal.achievedAt) {
       goal.achievedAt=std::max<std::int64_t>(goal.setAt,timestamp);
       folder_goals::save(sessionDatabase,goal);
     }
-    if (!entry.progress.achieved) out.push_back(std::move(goal));
+    if (!before.progress[i].achieved) out.push_back(std::move(goal));
   }
   return out;
 }
@@ -69,7 +68,8 @@ std::optional<folder_goals::GoalProgress> ScoreRepository::PreviewFolderGoal(
     folder_goals::validate(goal);
     SqliteTransactionHandle tx(impl_->sessionDatabase,"BEGIN",error);
     if (!tx.active()) return {};
-    auto progress=impl_->folderProjector().project(goal,folder_goals::loadEvidence(impl_->sessionDatabase));
+    auto &projection=impl_->folderProjector();
+    auto progress=projection.project(goal,projection.evidenceFor(impl_->sessionDatabase,std::span(&goal,1)));
     if (!tx.commit(error)) return {};
     return folder_goals::GoalProgress{goal,progress};
   } catch (const std::exception &e) { error=e.what(); return {}; }
@@ -86,7 +86,7 @@ std::optional<std::vector<folder_goals::GoalProgress>> ScoreRepository::LoadFold
     std::vector<folder_goals::GoalProgress> out;
     if (!goals.empty()) {
       auto &projection=impl_->folderProjector();
-      const auto evidence=folder_goals::loadEvidence(impl_->sessionDatabase);
+      const auto evidence=projection.evidenceFor(impl_->sessionDatabase,goals);
       const auto projected=projection.projectAll(goals,evidence);
       for (std::size_t i=0;i<goals.size();++i) {
         auto &g=goals[i];
@@ -120,7 +120,8 @@ bool ScoreRepository::SaveFolderGoal(folder_goals::Goal &input,std::string &erro
     const bool unchanged=previous!=goals.end() && previous->target==goal.target;
     if (previous!=goals.end() && !unchanged && previous->revision==std::numeric_limits<std::int64_t>::max())
       throw std::runtime_error("Folder goal revision limit reached.");
-    auto progress=impl_->folderProjector().project(goal,folder_goals::loadEvidence(impl_->sessionDatabase));
+    auto &projection=impl_->folderProjector();
+    auto progress=projection.project(goal,projection.evidenceFor(impl_->sessionDatabase,std::span(&goal,1)));
     if (!progress.sourceAvailable || !progress.available) throw std::runtime_error("This folder has no available charts.");
     if (!unchanged && progress.achieved) throw std::runtime_error("Choose a target above your current progress.");
     goal.revision=previous==goals.end() ? 1 : previous->revision+(unchanged ? 0 : 1);
@@ -170,7 +171,8 @@ bool ScoreRepository::RemoveAchievedFolderGoals(std::span<const folder_goals::Go
     });
     bool changed=false;
     if (!goals.empty()) {
-      const auto progress=impl_->folderProjector().projectAll(goals,folder_goals::loadEvidence(impl_->sessionDatabase));
+      auto &projection=impl_->folderProjector();
+      const auto progress=projection.projectAll(goals,projection.evidenceFor(impl_->sessionDatabase,goals));
       for (std::size_t i=0;i<goals.size();++i) if (progress[i].achieved) {
         folder_goals::remove(impl_->sessionDatabase,goals[i]);
         changed=true;

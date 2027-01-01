@@ -12,10 +12,18 @@ void remove(sqlite3 *, const Goal &);
 struct EvidenceRow { int lamp = -1, score = 0, maxScore = 0; bool hasScore = false; };
 using Evidence = std::unordered_map<std::string, std::array<EvidenceRow, 4>>;
 Evidence loadEvidence(sqlite3 *);
+void refreshEvidence(sqlite3 *, Evidence &, const std::string &hash);
+struct PlaySnapshot {
+  std::string hash;
+  std::vector<Goal> goals;
+  std::vector<Progress> progress;
+  Evidence evidence;
+};
 class Projector {
 public:
   explicit Projector(sqlite3 *charts) : charts_(charts) {}
   void refresh();
+  Evidence evidenceFor(sqlite3 *, std::span<const Goal>);
   Progress project(const Goal &, const Evidence &);
   std::vector<Progress> projectAll(std::span<const Goal>, const Evidence &);
   bool contains(const Source &, std::string_view hash);
