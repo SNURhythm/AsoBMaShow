@@ -3,6 +3,7 @@
 #include "../i18n/Localization.h"
 #include "ChartViewerScene.h"
 #include "play/StartLaneIndicatorGeometry.h"
+#include "ChartViewerLayout.h"
 #include "ChartViewerNoteGeometry.h"
 #include "ChartViewerNotes.h"
 #include "ChartViewerTiming.h"
@@ -736,21 +737,8 @@ protected:
 private:
   enum class MarkerType { Bpm, Stop, Scroll };
 
-  struct MeasureLayout {
-    int measureIndex = 0;
-    int column = 0;
-    float x = 0.0f;
-    float y = 0.0f;
-    float height = 0.0f;
-    double beatStart = 0.0;
-    double scale = 1.0;
-  };
-
-  struct ColumnLayout {
-    float x = 0.0f;
-    float yTop = 0.0f;
-    float yBottom = 0.0f;
-  };
+  using MeasureLayout = chart_viewer_layout::MeasureLayout;
+  using ColumnLayout = chart_viewer_layout::ColumnLayout;
 
   struct ZoomFocusAnchor {
     std::vector<int> measureIndices;
@@ -906,66 +894,21 @@ private:
         std::max(280.0f, static_cast<float>(getHeight()) -
                              kChartContentTopPadding -
                              kChartContentBottomPadding);
-    const float baseMeasureHeight = 272.0f * zoom;
-    totalBeatLength = 0.0;
-    for (const auto *measure : chart->Measures) {
-      totalBeatLength += measure == nullptr ? 1.0 : measure->Scale;
-    }
-
-    std::vector<float> measureHeights;
-    measureHeights.reserve(chart->Measures.size());
-    for (const auto *measure : chart->Measures) {
-      const double scale = measure == nullptr ? 1.0 : measure->Scale;
-      measureHeights.push_back(
-          std::max(22.0f, baseMeasureHeight * static_cast<float>(
-                                           std::max(0.05, scale))));
-    }
-
-    int column = 0;
-    size_t groupStart = 0;
-    while (groupStart < measureHeights.size()) {
-      float groupHeight = 0.0f;
-      size_t groupEnd = groupStart;
-      while (groupEnd < measureHeights.size()) {
-        const float nextHeight = measureHeights[groupEnd];
-        if (groupEnd > groupStart && groupHeight + nextHeight > maxColumnHeight) {
-          break;
-        }
-        groupHeight += nextHeight;
-        ++groupEnd;
-      }
-
-      const float columnX = contentLeftMargin +
-                            static_cast<float>(column) * columnWidth;
-      const float columnBottom = kChartContentTopPadding + maxColumnHeight;
-      float cursorY = columnBottom;
-      ColumnLayout columnLayout{columnX, columnBottom,
-                                kChartContentTopPadding};
-      double beatStart = 0.0;
-      for (size_t i = 0; i < groupStart; ++i) {
-        const auto *measure = chart->Measures[i];
-        beatStart += measure == nullptr ? 1.0 : measure->Scale;
-      }
-
-      for (size_t i = groupStart; i < groupEnd; ++i) {
-        const auto *measure = chart->Measures[i];
-        const double scale = measure == nullptr ? 1.0 : measure->Scale;
-        const float height = measureHeights[i];
-        cursorY -= height;
-        measureLayouts.push_back({static_cast<int>(i), column, columnX,
-                                  cursorY, height, beatStart, scale});
-        columnLayout.yTop = std::min(columnLayout.yTop, cursorY);
-        columnLayout.yBottom = std::max(columnLayout.yBottom, cursorY + height);
-        beatStart += scale;
-      }
-
-      columnLayouts.push_back(columnLayout);
-      groupStart = groupEnd;
-      ++column;
-    }
-
-    contentHeight =
-        kChartContentTopPadding + maxColumnHeight + kChartContentBottomPadding;
+    const auto extent = chart_viewer_layout::layoutColumns(
+        {.left = contentLeftMargin,
+         .width = columnWidth,
+         .availableHeight = maxColumnHeight,
+         .baseMeasureHeight = 272.0f * zoom,
+         .topPadding = kChartContentTopPadding,
+         .bottomPadding = kChartContentBottomPadding},
+        chart->Measures.size(),
+        [this](size_t index) {
+          const auto *measure = chart->Measures[index];
+          return measure == nullptr ? 1.0 : measure->Scale;
+        },
+        measureLayouts, columnLayouts);
+    totalBeatLength = extent.totalBeats;
+    contentHeight = extent.height;
     contentWidth =
         columnLayouts.empty()
             ? 0.0f
@@ -993,12 +936,7 @@ private:
         if (timeline == nullptr) {
           continue;
         }
-        const double localBeat = std::clamp(
-            (timeline->BeatPosition - layout.beatStart) / layout.scale, 0.0,
-            1.0);
-        const float y =
-            layout.y + layout.height - static_cast<float>(localBeat) *
-                                            layout.height;
+        const float y = layout.yAtBeat(timeline->BeatPosition);
         orderedTimelines.push_back(timeline);
         timelineY[timeline] = y;
         timelineMeasure[timeline] = layoutIndex;
@@ -1318,11 +1256,7 @@ private:
         continue;
       }
 
-      const double local =
-          std::clamp(static_cast<double>(layout.y + layout.height - contentY) /
-                         static_cast<double>(layout.height),
-                     0.0, 1.0);
-      selectBeatPosition(layout.beatStart + layout.scale * local);
+      selectBeatPosition(layout.beatAtY(contentY));
       return;
     }
 
@@ -1509,16 +1443,10 @@ private:
 
   CursorDrawPosition cursorPositionForLayout(const MeasureLayout &layout,
                                              double beatPosition) const {
-    const double local =
-        layout.scale <= 0.0
-            ? 0.0
-            : std::clamp((beatPosition - layout.beatStart) / layout.scale, 0.0,
-                         1.0);
     CursorDrawPosition position;
     position.column = layout.column;
     position.x = layout.x;
-    position.y = layout.y + layout.height -
-                 static_cast<float>(local) * layout.height;
+    position.y = layout.yAtBeat(beatPosition);
     return position;
   }
 
