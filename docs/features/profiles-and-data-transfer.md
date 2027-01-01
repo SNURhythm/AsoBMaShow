@@ -27,7 +27,17 @@ non-overwrite import stage their work and report the filesystem-derived
 transaction outcome. Overwrite/import validation uses checksums, SQLite backup
 or integrity checks, and atomic replacement so active data remains recoverable.
 Profile switching rebuilds runtime services through explicit reapply hooks;
-scenes do not retain stale profile-owned resources.
+scenes do not retain stale profile-owned resources. The coordinator copies the
+selected profile ID before callbacks can change the selection. It checks that
+both repositories still belong to the target after refreshing caches and
+activating the profile. If rollback cannot restore the original bindings and
+caches, the session stays suspended until recovery succeeds.
+
+When upgrading a pre-v14 replay database, the migration keeps the original
+events, touch samples, lane-cover changes and course stages in the same database
+under the `legacy_raw_` prefix. The original IDs link them to the Records
+summaries. Profile transfer preserves these tables when present. If an older
+release already discarded the inputs, only the remaining facts can be shown.
 
 Profile validation rejects links to metadata, settings, input bindings,
 databases, credentials and the IR cache. If startup finds an interrupted
