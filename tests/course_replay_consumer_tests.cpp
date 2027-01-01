@@ -523,6 +523,10 @@ void testVerifiedLaunchAdaptersSeparateWatchFromRetrySame() {
   std::atomic_bool cancelled = false;
   auto watchLoaded =
       watchConsumer.load(watchHarness.listed, paths, cancelled);
+  expect(watchLoaded.ready() &&
+             watchLoaded.context.verified->result.stages[0].score.chartPath ==
+                 watchHarness.listed.result.stages[0].score.chartPath,
+         "resolving a moved chart preserves the authenticated result path");
   auto watch = makeCourseReplayLaunchSession(
       std::move(watchLoaded), CourseReplayLaunchMode::Watch, true, true);
   expect(watch && watch->courseReplayPlayback && watch->courseReplayData &&
@@ -536,6 +540,10 @@ void testVerifiedLaunchAdaptersSeparateWatchFromRetrySame() {
              watch->replayTouchVisualizationEnabled == true &&
              watch->replayGhostRenderingEnabled == true,
          "Watch adapter retains verified playback and prepared charts");
+  expect(watch && watch->entries[0].meta.BmsPath == paths[0] &&
+             watch->entries[1].meta.BmsPath == paths[1] &&
+             watch->courseReplayData->stages[1].replay.chartMeta.BmsPath == paths[1],
+         "Watch reopens moved charts from their verified current paths");
   expect(watch && watch->modernCourseAttemptId == watchHarness.listed.result.attemptId &&
              watch->modernCoursePlayedAtUnixMillis == watchHarness.listed.result.playedAtUnixMillis,
          "Watch adapter retains the saved history boundary");
@@ -552,6 +560,9 @@ void testVerifiedLaunchAdaptersSeparateWatchFromRetrySame() {
              retry->courseRetrySameStageSetup(0) != nullptr &&
              retry->preparedCourseCharts.size() == 2,
          "Retry Same adapter keeps validated setup without replay playback");
+  expect(retry && retry->entries[0].meta.BmsPath == paths[0] &&
+             retry->entries[1].meta.BmsPath == paths[1],
+         "Retry Same reopens moved charts from their verified current paths");
   expect(retry && retry->modernCourseAttemptId.empty() &&
              retry->modernCoursePlayedAtUnixMillis == 0,
          "Retry Same starts a new attempt without inheriting the watched history boundary");

@@ -436,6 +436,9 @@ CourseReplayConsumerOutcome CourseReplayConsumer::load(
            .finalGaugeState = *materialized.finalGaugeState,
            .judgedResult = *materialized.judgedResult,
            .endingCombo = materialized.endingCombo});
+      // Reopening a prepared chart must follow the verified selection.
+      // The original path remains part of the authenticated result.
+      materialized.replayData->chartMeta.BmsPath = completedChartPaths[index];
       compatibilityStages.push_back(
           {.replay = std::move(*materialized.replayData),
            .restMicrosAfterStage =
