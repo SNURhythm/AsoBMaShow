@@ -3669,6 +3669,20 @@ void ResultScene::startRetry(bool samePattern) {
     retrySource.randomSeed = local->meta.RandomSeed;
     retrySource.randomPrng = local->meta.RandomPrng;
     retrySource.randomValues = local->meta.RandomValues;
+    if (local->modernReplayAttemptId) {
+      // A result without a BRD has an unmodified display chart. Restore
+      // the saved setup before applying it to a fresh copy for play.
+      const auto &saved = local->attemptProvenance;
+      retrySource.provenance = saved;
+      retrySource.playOption = saved.player1.option;
+      retrySource.playOptionSeed = saved.player1.seed;
+      retrySource.playOption2 = saved.player2.option;
+      retrySource.playOption2Seed = saved.player2.seed;
+      retrySource.initialGaugeType = saved.gaugeType;
+      retrySource.gaugeAutoShift = saved.gaugeAutoShift;
+      retrySource.gaugeAutoShiftLowerBound = saved.gaugeAutoShiftLowerBound;
+      retrySource.assistOption = saved.assistOption;
+    }
   }
   if (local->practiceOptions.enabled) {
     retrySource.playOption = local->practiceOptions.playOption;
@@ -3684,7 +3698,6 @@ void ResultScene::startRetry(bool samePattern) {
         local->practiceOptions.gaugeAutoShiftLowerBound;
   }
 
-  context.jukebox.stop();
   defer(
       [this, retrySource, samePattern, practiceConfiguration, retryPlayback,
        retryPracticeSession]() {
@@ -3698,18 +3711,17 @@ void ResultScene::startRetry(bool samePattern) {
         // must always receive a pristine chart rather than the completed,
         // already-mutated attempt.
         const bool sessionBackedPracticeRetry = retryPracticeSession != nullptr;
+        const bool recalled = local->modernReplayAttemptId.has_value();
         const bool reuseCurrentPattern =
             samePattern && !sessionBackedPracticeRetry &&
+            (!recalled || local->retryData.has_value()) &&
             local->reusableRetryChart != nullptr;
+        const bool mediaReady = reuseCurrentPattern && !recalled;
         std::unique_ptr<bms_parser::Chart> ownedRetryChart;
         bms_parser::Chart *retryChart = nullptr;
         if (reuseCurrentPattern) {
-          if (local->ownedReusableRetryChart != nullptr) {
-            ownedRetryChart = std::move(local->ownedReusableRetryChart);
-            retryChart = ownedRetryChart.get();
-          } else {
-            retryChart = local->reusableRetryChart;
-          }
+          // The result and its graph continue to own this chart on failure.
+          retryChart = local->reusableRetryChart;
         } else {
           ownedRetryChart = play_options::parseChartForRetry(
               retrySource, local->meta, parseCancelled, samePattern,
@@ -3717,6 +3729,7 @@ void ResultScene::startRetry(bool samePattern) {
           retryChart = ownedRetryChart.get();
         }
         if (retryChart == nullptr || parseCancelled) {
+          showRetryFailure(true);
           return true;
         }
 
@@ -3749,7 +3762,7 @@ void ResultScene::startRetry(bool samePattern) {
             retrySource.chartMeta, local->attemptProvenance);
         options.assistOption = resultRetryAssistOption(retrySource.assistOption);
         options.clubMode = local->attemptProvenance.clubMode;
-        options.doublePlayFlip = local->attemptProvenance.doublePlayFlip;
+        options.doublePlayFlip = retryChart->Meta.IsDP && local->attemptProvenance.doublePlayFlip;
         options.pacemakerTarget =
             local->practiceOptions.enabled
                 ? pacemaker::kTargetOff
@@ -3843,12 +3856,18 @@ void ResultScene::startRetry(bool samePattern) {
         }
 
         context.jukebox.stop();
-        if (!reuseCurrentPattern) {
-          context.jukebox.reloadChartResources(*retryChart, true,
-                                               parseCancelled);
-          if (parseCancelled) {
+        if (!mediaReady) {
+          const auto media = recalled
+              ? context.jukebox.loadChart(*retryChart, true, parseCancelled)
+              : context.jukebox.reloadChartResources(*retryChart, true, parseCancelled);
+          if (!media.success || parseCancelled) {
+            showRetryFailure(false);
             return true;
           }
+        }
+        if (reuseCurrentPattern && local->ownedReusableRetryChart) {
+          ownedRetryChart = std::move(local->ownedReusableRetryChart);
+          local->reusableRetryChart = nullptr;
         }
 
         if (ownedRetryChart != nullptr) {

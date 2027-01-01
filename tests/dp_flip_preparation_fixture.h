@@ -15,7 +15,13 @@ bool prepareResultDpRetry(bms_parser::Chart &, const ReplayData &, const ScorePr
 
 class PreparedSelectorFixture {
 public:
-  struct { AppSettings settings; } context;
+  struct {
+    AppSettings settings;
+    struct { std::uint64_t GetLibraryRevision() const { return 0; } } chartRepository;
+  } context;
+  std::uint64_t libraryRevision_ = 0;
+  std::uint64_t preloadedRevision_ = 0;
+  bool canReusePreloadLocked(const PreparationChartRecord &) const;
   std::mutex preloadMutex_;
   std::filesystem::path preloadedPath_;
   std::unique_ptr<bms_parser::Chart> preloadedChart_;
@@ -36,6 +42,49 @@ struct CourseMediaFixture {
   Load loadChart(bms_parser::Chart &, bool, std::atomic_bool &) {
     return {!std::exchange(failNext, false)};
   }
+};
+
+class SavedRetryFixture {
+public:
+  struct {
+    bms_parser::ChartMeta meta;
+    ScoreProvenance attemptProvenance;
+    bool guidedAccessReminderSkipped = false;
+    std::optional<std::string> modernReplayAttemptId = "saved";
+    std::optional<ReplayData> retryData;
+    std::unique_ptr<bms_parser::Chart> ownedReusableRetryChart;
+    bms_parser::Chart *reusableRetryChart = nullptr;
+  } result;
+  struct {
+    struct {
+      auto *OpenSession() { return this; }
+      std::vector<bms_parser::ChartMeta> SelectChartMetaByHash(
+          const std::string &, const std::string &) { return {}; }
+    } chartRepository;
+    struct {
+      bool failNext = false;
+      int stops = 0;
+      int loads = 0;
+      std::unordered_map<int, std::string> sounds;
+      void stop() { ++stops; }
+      CourseMediaFixture::Load loadChart(
+          bms_parser::Chart &chart, bool, std::atomic_bool &) {
+        ++loads;
+        if (std::exchange(failNext, false)) return {false};
+        sounds = chart.ReferencedWavTable;
+        return {true};
+      }
+      CourseMediaFixture::Load reloadChartResources(
+          bms_parser::Chart &chart, bool notes, std::atomic_bool &cancelled) {
+        return loadChart(chart, notes, cancelled);
+      }
+    } jukebox;
+  } context;
+  std::optional<bool> sourceFailure;
+  std::unique_ptr<bms_parser::Chart> launched;
+  StartOptions options;
+  void showRetryFailure(bool source) { sourceFailure = source; }
+  bool prepare(bool samePattern);
 };
 
 class RetrySameResultFixture {
@@ -366,7 +415,65 @@ void testPartialCourseRetrySameRestoresSavedOptions(std::string_view scenario = 
   std::cout << "T3-R1 actual verified partial/full course Retry Same tests passed\n";
 }
 
+void testSavedRetryMediaAndLanePreparation() {
+  AbortTemporaryDirectory temporary;
+  const auto path = temporary.path / "retry.bms";
+  std::ofstream(path) << "#PLAYER 3\n#BPM 120\n#WAV01 first.wav\n#WAV02 second.wav\n"
+                         "#RANDOM 2\n#IF 1\n#00011:01\n#00029:01\n#ENDIF\n"
+                         "#IF 2\n#00012:02\n#00028:02\n#ENDIF\n#ENDRANDOM\n";
+  std::atomic_bool cancelled{false};
+  const auto preview = play_options::parseChart(path, {}, {}, std::vector{2}, cancelled);
+  require(preview && preview->ReferencedWavTable.contains(2), "preview uses WAV02");
+  for (const bool brd : {true, false}) {
+    for (const bool previewReady : {true, false}) {
+      SavedRetryFixture scene;
+      auto &result = scene.result;
+      auto &media = scene.context.jukebox;
+      if (previewReady) media.sounds = preview->ReferencedWavTable;
+      result.ownedReusableRetryChart = play_options::parseChart(
+          path, {}, {}, std::vector{1}, cancelled);
+      result.reusableRetryChart = result.ownedReusableRetryChart.get();
+      result.meta = result.reusableRetryChart->Meta;
+      result.attemptProvenance.doublePlayFlip = true;
+      result.attemptProvenance.player1.option = "MIRROR";
+      ReplayData setup;
+      setup.chartMeta = result.meta;
+      setup.provenance = result.attemptProvenance;
+      setup.playOption = "MIRROR";
+      if (brd) {
+        result.retryData = setup;
+        require(play_options::applyReplayPlayOptions(*result.reusableRetryChart, setup),
+                "saved BRD has already applied both sides");
+      }
+      media.failNext = true;
+      require(!scene.prepare(true) && scene.sourceFailure == false &&
+                  result.ownedReusableRetryChart.get() == result.reusableRetryChart,
+              "media failure keeps ownership and the result retry action");
+      require(scene.prepare(true) && scene.launched && media.loads == 2 &&
+                  media.sounds.contains(1) && !media.sounds.contains(2),
+              "saved result retry always prepares the original branch sounds");
+      auto replay = play_options::parseChart(path, {}, {}, std::vector{1}, cancelled);
+      setup.provenance.doublePlayFlip = scene.options.doublePlayFlip;
+      setup.playOption = scene.options.playOption;
+      require(play_options::applyReplayPlayOptions(*replay, setup) &&
+                  setup.provenance.doublePlayFlip && setup.playOption == "MIRROR" &&
+                  preparedLaneFacts(*replay) == preparedLaneFacts(*scene.launched),
+              "replaying the retried setup matches both lanes with or without BRD");
+    }
+  }
+  SavedRetryFixture missing;
+  missing.result.meta = preview->Meta;
+  const auto moved = temporary.path / "moved.bms";
+  std::filesystem::rename(path, moved);
+  require(!missing.prepare(false) && missing.sourceFailure == true &&
+              missing.context.jukebox.stops == 0,
+          "missing retry source leaves result audio running and shows an error");
+  std::filesystem::rename(moved, path);
+  require(missing.prepare(false), "retry can be repeated after restoring the source");
+}
+
 void testActualDoublePlayFlipPreparation(std::string_view pathToTest) {
+  if (pathToTest == "result-retry") testSavedRetryMediaAndLanePreparation();
   AbortTemporaryDirectory temporary;
   const auto path = temporary.path / "asymmetric-dp.bms";
   {

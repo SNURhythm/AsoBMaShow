@@ -224,7 +224,8 @@ std::unique_ptr<bms_parser::Chart> PreparedViewerFixture::freshLaunchChart(bool 
 }
 '''
     selector_source = (args.root / "src/scene/MusicSelectScene.cpp").read_text()
-    flip_methods = extract(selector_source, 'std::unique_ptr<bms_parser::Chart> MusicSelectScene::takePreloadedChart(')
+    flip_methods = extract(selector_source, 'bool MusicSelectScene::canReusePreloadLocked(') + '\n'
+    flip_methods += extract(selector_source, 'std::unique_ptr<bms_parser::Chart> MusicSelectScene::takePreloadedChart(')
     flip_methods = (flip_methods.replace('MusicSelectScene::', 'PreparedSelectorFixture::')
                    .replace('ChartMetaRecord', 'PreparationChartRecord'))
     flip_methods += '\n' + extract(result_source, 'void ResultScene::startModernCourseRetrySame()').replace(
@@ -329,6 +330,27 @@ bool prepareResultDpRetry(bms_parser::Chart &chart, const ReplayData &retrySourc
   const auto *local = &fixture;
   auto *retryChart = &chart;
 ''' + option_lines + '\n' + retry_method[retry_start:retry_end].replace('return true;', 'return false;') + '\nreturn true;\n}\n'
+    # Exercise source selection, lane preparation and audio together, omitting
+    # practice-only and presentation settings and the final scene switch.
+    retry_source = retry_method[retry_method.index('  ReplayData retrySource;'):
+                                retry_method.index('  if (local->practiceOptions.enabled)')]
+    before_defer = retry_method[:retry_method.index('  defer(')]
+    stop_before = '  context.jukebox.stop();' if '  context.jukebox.stop();' in before_defer else ''
+    parse_start = retry_method.index('        std::atomic_bool parseCancelled = false;')
+    parse_end = retry_method.index('        StartOptions options;', parse_start)
+    launch = retry_method.index('        if (ownedRetryChart != nullptr)', retry_end)
+    flip_methods += '''
+bool SavedRetryFixture::prepare(bool samePattern) {
+  auto *local = &result;
+  const auto retryPracticeSession = nullptr;
+''' + retry_source + stop_before + '''
+  return ![&]() {
+''' + retry_method[parse_start:parse_end] + option_lines + '\n' + retry_method[retry_start:launch] + '''
+    launched = std::move(ownedRetryChart);
+    return false;
+  }();
+}
+'''
     export_source = (args.root / "src/ReplayVideoExporter.cpp").read_text()
     export_method = extract(export_source, "ReplayVideoExportResult\nReplayVideoExporter::Export(")
     export_prefix = export_method[:export_method.index("  reportReplayExportProgress")]
