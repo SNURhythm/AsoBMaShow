@@ -168,6 +168,7 @@ void PlayRecapScene::reload() {
       if (snapshot.error.empty()) {
         filterRecap(snapshot,*charts,levels,includeNew);
         loadChartMetadata(snapshot,*charts);
+        recap::sortDisplayedLamps(snapshot);
       }
       return snapshot;
     });

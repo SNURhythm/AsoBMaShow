@@ -67,6 +67,16 @@ int main() {
   assert(recap::chartMetadata(meta,"",true).jacket.empty());
   recap::applyChartMetadata(identity,{});
   assert(identity.title=="Song [ANOTHER]" && identity.jacket.empty()); // Missing library metadata retains the saved title.
+  recap::Snapshot display;
+  auto &upgrades = display.sections[0];
+  upgrades = {{.hash="a",.title="Old",.after=300}, {.hash="b",.title="Old",.after=300},
+              {.hash="c",.title="deleted",.after=300}, {.hash="d",.title="ZZ",.after=400}};
+  recap::applyChartMetadata(upgrades[0],{.title="Song [Z]"});
+  recap::applyChartMetadata(upgrades[1],{.title="Song [A]"});
+  recap::applyChartMetadata(upgrades[2],{});
+  recap::sortDisplayedLamps(display);
+  assert(upgrades[0].hash=="d" && upgrades[1].hash=="c" &&
+         upgrades[2].hash=="b" && upgrades[3].hash=="a");
   sqlite3 *db = nullptr;
   assert(sqlite3_open(":memory:", &db) == SQLITE_OK);
   auto sql = [&](const std::string &query) { assert(sqlite3_exec(db, query.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK); };
