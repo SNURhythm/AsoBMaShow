@@ -118,7 +118,11 @@ void preflightRequiresExplicitChoiceAndDispatchesCallbacksOnlyOnUpdate(bool dele
     ChartRepository repository(root / "library.db");
     auto session = repository.OpenSession();
     assert(session && session->EnsureSchema());
-    View parent(0, 0, rendering::window_width, rendering::window_height);
+    struct CountingView : View {
+      using View::View;
+      int layouts = 0;
+      void onLayout() override { ++layouts; }
+    } parent(0, 0, rendering::window_width, rendering::window_height);
     int changed = 0;
     int finished = 0;
     const auto uiThread = std::this_thread::get_id();
@@ -169,6 +173,12 @@ void preflightRequiresExplicitChoiceAndDispatchesCallbacksOnlyOnUpdate(bool dele
     assert(changed == 0 && finished == 0);
     click(*modal, "Cancel");
     assert(!modal->isVisible() && !modal->inProgress());
+    parent.layouts = 0;
+    for (int i = 0; i < 100; ++i) {
+      modal->resize(480, 900);
+      modal->update();
+    }
+    assert(parent.layouts == 0);
     assert(modal->startAll());
     modal->cancelAndWait();
     assert(!modal->isVisible() && !modal->inProgress());
@@ -252,6 +262,16 @@ void preflightRequiresExplicitChoiceAndDispatchesCallbacksOnlyOnUpdate(bool dele
     i18n::setLanguage(i18n::Language::English);
     modal->root()->propagateLanguageChange();
     assert(summary->getText() == englishSummary);
+    auto *track = modal->root()->getChildren().front()->getChildren()[2];
+    auto *fill = track->getChildren().front();
+    for (const auto width : {480, rendering::window_width}) {
+      parent.setSize(width, rendering::window_height);
+      modal->resize(width, rendering::window_height);
+      assert(std::abs(fill->getWidth() - (track->getWidth() - 4)) <= 1);
+      parent.layouts = 0;
+      for (int n = 0; n < 100; ++n) modal->resize(width, rendering::window_height);
+      assert(parent.layouts == 0);
+    }
     assert(std::filesystem::exists(archivePath) == !deleteAfter);
     assert(std::filesystem::exists(secondArchivePath) == !deleteAfter);
     assert(findButton(modal->root(), "Close"));
@@ -394,6 +414,8 @@ void singleDeleteDoesNotBlockInputWhileLibraryIsBusy() {
     assert(!std::filesystem::exists(archivePath));
     assert(session->CountSolidArchives() == 0 && session->CountAllChartMeta() == 1);
     assert(changed == 2 && finished == 1);
+    auto *detail = dynamic_cast<TextView *>(modal->root()->getChildren().front()->getChildren()[4]);
+    assert(detail && detail->getText().empty());
     assert(sqlite3_cancel_auto_extension(reinterpret_cast<void (*)(void)>(installArchiveDeleteTrace)) == 1);
     deleteTraceGate = nullptr;
     assert(findButton(modal->root(), "Close"));

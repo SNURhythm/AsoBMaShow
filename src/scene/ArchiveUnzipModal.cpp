@@ -203,8 +203,8 @@ bool ArchiveUnzipModal::start(const ChartMetaRecord &record) {
   cancelButton_->setEnabled(true);
   setAllChoiceVisible(false);
   message_->setMinHeight(32);
-  resize(rendering::window_width, rendering::window_height);
   root_->setVisible(true);
+  resize(rendering::window_width, rendering::window_height);
   title_->setLocalizedText(i18n::message("library.archive.unzip.label"));
   cancelText_->setLocalizedText(i18n::message("library.archive.cancel.label"));
   setDeleteVisible(false);
@@ -223,8 +223,8 @@ bool ArchiveUnzipModal::startAll() {
   cancelButton_->setEnabled(true);
   cancelling_ = false;
   estimatedSize_ = 0;
-  resize(rendering::window_width, rendering::window_height);
   root_->setVisible(true);
+  resize(rendering::window_width, rendering::window_height);
   title_->setLocalizedText(i18n::message("library.archive.unzip_all.label"));
   message_->setLocalizedText(i18n::message("library.archive.originals.disposition_help"));
   message_->setMinHeight(64);
@@ -284,7 +284,7 @@ void ArchiveUnzipModal::update() {
                                             : i18n::message("library.archive.unzip_all_finished_errors.label"));
       message_->setMinHeight(128);
     }
-    updateProgress(result->success ? 1.0 : 0.0, result->message);
+    updateProgress(result->success ? 1.0 : fraction_, result->message, 0, 0, true);
     const bool canDelete = operation_.canDeleteArchive();
     setDeleteVisible(canDelete);
     cancelText_->setLocalizedText(canDelete ? i18n::message("library.archive.keep_archive.label") : i18n::message("library.archive.close.label"));
@@ -303,7 +303,7 @@ void ArchiveUnzipModal::update() {
     title_->setLocalizedText(deletion->deleted ? i18n::message("library.archive.archive_deleted.label") : i18n::message("library.archive.delete_failed.label"));
     setDeleteVisible(deletion->canRetry);
     cancelText_->setLocalizedText(deletion->canRetry ? i18n::message("library.archive.keep_archive.label") : i18n::message("library.archive.close.label"));
-    updateProgress(1.0, deletion->message);
+    updateProgress(1.0, deletion->message, 0, 0, true);
   }
   const bool operationChanged =
       !operation_.inProgress() && operation_.takeLibraryChanged();
@@ -319,9 +319,13 @@ void ArchiveUnzipModal::update() {
 }
 
 void ArchiveUnzipModal::resize(int width, int height) {
-  if (root_ == nullptr) return;
-  View::LayoutBatchScope layoutBatch;
+  if (!isVisible()) return;
   const auto safe = rendering::uiSafeAreaInsets();
+  const std::array<int, 9> layout{width, height, safe.left, safe.top, safe.right, safe.bottom,
+      rendering::compactMenuCanvasActive, keepButton_->getVisible(), deleteButton_->getVisible()};
+  if (layout == layout_) return;
+  layout_ = layout;
+  View::LayoutBatchScope layoutBatch;
   root_->setSize(width, height);
   root_->setPadding(Edge::Top, safe.top)->setPadding(Edge::Bottom, safe.bottom);
   root_->setPadding(Edge::Left, safe.left)->setPadding(Edge::Right, safe.right);
@@ -332,6 +336,8 @@ void ArchiveUnzipModal::resize(int width, int height) {
   YGNodeStyleSetMaxHeight(panel->getNode(), std::max(0, height - safe.top - safe.bottom - 24));
   panel->applyYogaLayout();
   track_->setWidth(contentWidth);
+  trackWidth_ = std::max(0.0f, contentWidth - 4.0f);
+  fill_->setWidth(trackWidth_ * static_cast<float>(fraction_));
   auto *footer = root_->findViewByName("archiveUnzipFooter");
   footer->setFlexWrap(YGWrapWrap)->setHeight(YGUndefined)->setFlexShrink(0);
   const float actionHeight = rendering::compactMenuCanvasActive ? rendering::compactTouchTarget : 58;
@@ -388,7 +394,7 @@ void ArchiveUnzipModal::cancelOrClose() {
   if (operation_.inProgress()) {
     cancelling_ = true;
     operation_.requestCancel();
-    updateProgress(0.0, batchMode_ ? i18n::message("library.archive.stopping_extraction_then_indexing_completed_folders.progress")
+    updateProgress(fraction_, batchMode_ ? i18n::message("library.archive.stopping_extraction_then_indexing_completed_folders.progress")
                                     : i18n::message("library.archive.cancelling.progress"));
   } else {
     hide();
@@ -409,16 +415,12 @@ void ArchiveUnzipModal::deleteArchive() {
 
 void ArchiveUnzipModal::setDeleteVisible(bool visible) {
   deleteButton_->setVisible(visible);
-  deleteButton_->setWidth(visible ? 210.0f : 0.0f);
-  deleteButton_->setHeight(visible ? 58.0f : 0.0f);
   resize(rendering::window_width, rendering::window_height);
 }
 
 void ArchiveUnzipModal::setAllChoiceVisible(bool visible) {
   detail_->setMinHeight(visible ? 80.0f : 54.0f);
   keepButton_->setVisible(visible);
-  keepButton_->setWidth(visible ? 180.0f : 0.0f);
-  keepButton_->setHeight(visible ? 58.0f : 0.0f);
   deleteText_->setLocalizedText(visible ? i18n::message("library.archive.delete_after_unzip.label") : i18n::message("library.archive.delete_archive.label"));
   setDeleteVisible(visible);
   track_->setVisible(!visible);
@@ -431,16 +433,20 @@ void ArchiveUnzipModal::setAllChoiceVisible(bool visible) {
 void ArchiveUnzipModal::updateProgress(double fraction,
                                       const i18n::Text &message,
                                       std::uint64_t current,
-                                      std::uint64_t total) {
-  fraction = std::clamp(fraction, 0.0, 1.0);
+                                      std::uint64_t total, bool finished) {
+  fraction_ = std::clamp(fraction, 0.0, 1.0);
   message_->setLocalizedText(message);
   resize(rendering::window_width, rendering::window_height);
-  fill_->setWidth(std::max(0.0f, (track_->getWidth() - 4.0f) *
-                                   static_cast<float>(fraction)));
+  fill_->setWidth(trackWidth_ * static_cast<float>(fraction_));
   std::ostringstream text;
-  text << std::fixed << std::setprecision(0) << (fraction * 100.0) << "%";
+  text << std::fixed << std::setprecision(0) << (fraction_ * 100.0) << "%";
   percent_->setLocalizedText(archive_unzip_presentation::progressCount(
       text.str(), current, total, batchMode_ && !indexing_));
+  if (finished) {
+    detail_->setLocalizedText({});
+    if (isVisible()) root_->applyYogaLayout();
+    return;
+  }
   i18n::Text detail = batchMode_ ? i18n::message("library.archive.processing_archives_concurrently_within_device_budget.message")
                                  : total > 0 ? i18n::message("library.archive.processing_files.label") : i18n::message("library.archive.working_on_archive.label");
   if (indexing_) {

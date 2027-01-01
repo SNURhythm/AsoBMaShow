@@ -4,6 +4,7 @@
 #include "../i18n/Localization.h"
 
 #include <SDL3/SDL.h>
+#include <array>
 #include <functional>
 #include <memory>
 
@@ -46,7 +47,8 @@ private:
   void setAllChoiceVisible(bool visible);
   void setDeleteVisible(bool visible);
   void updateProgress(double fraction, const i18n::Text &message,
-                      std::uint64_t current = 0, std::uint64_t total = 0);
+                      std::uint64_t current = 0, std::uint64_t total = 0,
+                      bool finished = false);
 
   ArchiveUnzipOperation operation_;
   ArchiveUnzipModalCallbacks callbacks_;
@@ -62,6 +64,9 @@ private:
   Button *keepButton_ = nullptr;
   Button *cancelButton_ = nullptr;
   TextView *cancelText_ = nullptr;
+  std::array<int, 9> layout_{};
+  float trackWidth_ = 0;
+  double fraction_ = 0;
   std::uint64_t estimatedSize_ = 0;
   bool cancelling_ = false;
   bool choosingAll_ = false;

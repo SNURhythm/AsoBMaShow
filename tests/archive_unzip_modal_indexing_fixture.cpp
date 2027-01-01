@@ -64,8 +64,10 @@ public:
   } callbacks_;
   std::string displayedProgress;
   std::uint64_t displayedCurrent = 0;
-  void updateProgress(double, const i18n::Text &value,
-                      std::uint64_t current = 0, std::uint64_t = 0) {
+  double fraction_ = 0;
+  void updateProgress(double fraction, const i18n::Text &value,
+                      std::uint64_t current = 0, std::uint64_t = 0, bool = false) {
+    fraction_ = fraction;
     displayedProgress = value.resolve();
     displayedCurrent = current;
   }
