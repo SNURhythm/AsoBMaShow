@@ -701,37 +701,38 @@ int upsertDifficultyTable(sqlite3 *database,
              : 0;
 }
 
-bool insertDifficultyTableEntry(sqlite3 *database, int tableId,
-                                const difficulty_table::Chart &chart,
-                                int sortOrder) {
-  const char *query =
-      "INSERT INTO difficulty_table_entries "
-      "(table_id, level, md5, sha256, title, subtitle, artist, subartist, "
-      "url, url_diff, org_md5, sort_order) "
-      "VALUES (@table_id, @level, @md5, @sha256, @title, @subtitle, "
-      "@artist, @subartist, @url, @url_diff, @org_md5, @sort_order)";
-  SqliteStatementHandle statement;
-  if (prepareSqliteStatement(database, query, statement) != SQLITE_OK) {
-    return false;
+bool insertDifficultyEntry(sqlite3 *database, SqliteStatementHandle &statement,
+                           bool course, int parentId,
+                           const difficulty_table::Chart &chart, int sortOrder) {
+  if (!statement.get()) {
+    const char *query = course
+        ? "INSERT INTO difficulty_course_entries "
+          "(course_id, level, md5, sha256, title, subtitle, artist, subartist, "
+          "url, url_diff, org_md5, sort_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+        : "INSERT INTO difficulty_table_entries "
+          "(table_id, level, md5, sha256, title, subtitle, artist, subartist, "
+          "url, url_diff, org_md5, sort_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)";
+    if (prepareSqliteStatement(database, query, statement) != SQLITE_OK) {
+      return false;
+    }
   }
-  sqlite3_bind_int(statement.get(), 1, tableId);
-  bindSqliteText(statement.get(), 2, chart.level);
-  bindSqliteText(statement.get(), 3, normalizedHash(chart.md5));
-  bindSqliteText(statement.get(), 4, normalizedHash(chart.sha256));
-  bindSqliteText(statement.get(), 5, chart.title);
-  bindSqliteText(statement.get(), 6, chart.subtitle);
-  bindSqliteText(statement.get(), 7, chart.artist);
-  bindSqliteText(statement.get(), 8, chart.subartist);
-  bindSqliteText(statement.get(), 9, chart.url);
-  bindSqliteText(statement.get(), 10, chart.urlDiff);
-  if (chart.originalMd5s) {
-    bindSqliteText(statement.get(), 11,
-                   nlohmann::json(*chart.originalMd5s).dump());
-  } else {
-    sqlite3_bind_null(statement.get(), 11);
-  }
-  sqlite3_bind_int(statement.get(), 12, sortOrder);
-  return sqlite3_step(statement.get()) == SQLITE_DONE;
+  sqlite3_stmt *stmt = statement.get();
+  return sqlite3_reset(stmt) == SQLITE_OK &&
+         sqlite3_bind_int(stmt, 1, parentId) == SQLITE_OK &&
+         bindSqliteText(stmt, 2, chart.level) &&
+         bindSqliteText(stmt, 3, normalizedHash(chart.md5)) &&
+         bindSqliteText(stmt, 4, normalizedHash(chart.sha256)) &&
+         bindSqliteText(stmt, 5, chart.title) &&
+         bindSqliteText(stmt, 6, chart.subtitle) &&
+         bindSqliteText(stmt, 7, chart.artist) &&
+         bindSqliteText(stmt, 8, chart.subartist) &&
+         bindSqliteText(stmt, 9, chart.url) &&
+         bindSqliteText(stmt, 10, chart.urlDiff) &&
+         (chart.originalMd5s
+              ? bindSqliteText(stmt, 11, nlohmann::json(*chart.originalMd5s).dump())
+              : sqlite3_bind_null(stmt, 11) == SQLITE_OK) &&
+         sqlite3_bind_int(stmt, 12, sortOrder) == SQLITE_OK &&
+         sqlite3_step(stmt) == SQLITE_DONE;
 }
 
 int insertDifficultyCourse(sqlite3 *database, int tableId,
@@ -774,39 +775,6 @@ int insertDifficultyCourse(sqlite3 *database, int tableId,
                   : static_cast<int>(sqlite3_last_insert_rowid(database));
 }
 
-bool insertDifficultyCourseEntry(sqlite3 *database, int courseId,
-                                 const difficulty_table::Chart &chart,
-                                 int sortOrder) {
-  const char *query =
-      "INSERT INTO difficulty_course_entries "
-      "(course_id, level, md5, sha256, title, subtitle, artist, subartist, "
-      "url, url_diff, org_md5, sort_order) "
-      "VALUES (@course_id, @level, @md5, @sha256, @title, @subtitle, "
-      "@artist, @subartist, @url, @url_diff, @org_md5, @sort_order)";
-  SqliteStatementHandle statement;
-  if (prepareSqliteStatement(database, query, statement) != SQLITE_OK) {
-    return false;
-  }
-  sqlite3_bind_int(statement.get(), 1, courseId);
-  bindSqliteText(statement.get(), 2, chart.level);
-  bindSqliteText(statement.get(), 3, normalizedHash(chart.md5));
-  bindSqliteText(statement.get(), 4, normalizedHash(chart.sha256));
-  bindSqliteText(statement.get(), 5, chart.title);
-  bindSqliteText(statement.get(), 6, chart.subtitle);
-  bindSqliteText(statement.get(), 7, chart.artist);
-  bindSqliteText(statement.get(), 8, chart.subartist);
-  bindSqliteText(statement.get(), 9, chart.url);
-  bindSqliteText(statement.get(), 10, chart.urlDiff);
-  if (chart.originalMd5s) {
-    bindSqliteText(statement.get(), 11,
-                   nlohmann::json(*chart.originalMd5s).dump());
-  } else {
-    sqlite3_bind_null(statement.get(), 11);
-  }
-  sqlite3_bind_int(statement.get(), 12, sortOrder);
-  return sqlite3_step(statement.get()) == SQLITE_DONE;
-}
-
 bool replaceDifficultyTable(sqlite3 *database,
                             const difficulty_table::Document &document) {
   if (!chart_repository_detail::EnsureDifficultySchema(database)) {
@@ -830,9 +798,11 @@ bool replaceDifficultyTable(sqlite3 *database,
   if (tableId <= 0) {
     return false;
   }
+  SqliteStatementHandle tableEntries, courseEntries;
   int sortOrder = 0;
   for (const auto &chart : document.charts) {
-    if (!insertDifficultyTableEntry(database, tableId, chart, sortOrder++)) {
+    if (!insertDifficultyEntry(database, tableEntries, false, tableId, chart,
+                               sortOrder++)) {
       return false;
     }
   }
@@ -862,8 +832,8 @@ bool replaceDifficultyTable(sqlite3 *database,
     }
     int chartSortOrder = 0;
     for (const auto &chart : course.charts) {
-      if (!insertDifficultyCourseEntry(database, courseId, chart,
-                                       chartSortOrder++)) {
+      if (!insertDifficultyEntry(database, courseEntries, true, courseId, chart,
+                                 chartSortOrder++)) {
         return false;
       }
     }

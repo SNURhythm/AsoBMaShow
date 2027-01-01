@@ -115,13 +115,21 @@ snapshotDifficultyTables(const std::filesystem::path &databasePath) {
 }
 
 std::atomic_bool denyCourseEntryInsert{false};
+std::atomic_int preparedTableEntries{0};
+std::atomic_int preparedCourseEntries{0};
 
 int denyCourseEntryInsertAuthorizer(void *, int action, const char *first,
                                     const char *, const char *, const char *) {
-  if (denyCourseEntryInsert.load(std::memory_order_relaxed) &&
-      action == SQLITE_INSERT && first != nullptr &&
-      std::string(first) == "difficulty_course_entries") {
-    return SQLITE_DENY;
+  if (action == SQLITE_INSERT && first != nullptr) {
+    if (std::string(first) == "difficulty_table_entries") {
+      ++preparedTableEntries;
+    }
+    if (std::string(first) == "difficulty_course_entries") {
+      ++preparedCourseEntries;
+      if (denyCourseEntryInsert.load(std::memory_order_relaxed)) {
+        return SQLITE_DENY;
+      }
+    }
   }
   return SQLITE_OK;
 }
@@ -385,6 +393,25 @@ void testParseAndReplacementRollback() {
   assert(!session->ReplaceDifficultyTable(changed));
   denyCourseEntryInsert.store(false, std::memory_order_relaxed);
   assert(snapshotDifficultyTables(databasePath) == before);
+
+  changed.charts.resize(512, changed.charts.front());
+  changed.charts[1].originalMd5s.reset();
+  changed.courses.resize(4, changed.courses.front());
+  for (auto &course : changed.courses) {
+    course.charts.resize(6, course.charts.front());
+  }
+  preparedTableEntries = preparedCourseEntries = 0;
+  assert(session->ReplaceDifficultyTable(changed));
+  assert(preparedTableEntries == 1);
+  assert(preparedCourseEntries == 1);
+  assert(!snapshotTable(databasePath,
+                        "difficulty_table_entries WHERE sort_order = 1 "
+                        "AND org_md5 IS NULL").empty());
+  const auto definitions = session->SelectDifficultyCourseDefinitions();
+  assert(definitions.size() == 4);
+  for (const auto &definition : definitions) {
+    assert(definition.charts.size() == 6);
+  }
 }
 
 void testGenocideLegacyUrlsImportAndUpdateMirrorTables() {
