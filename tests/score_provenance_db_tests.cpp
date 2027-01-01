@@ -2904,8 +2904,14 @@ void testCourseRecallUsesHistoricalScoreAndLamp(const std::filesystem::path &roo
       scores, *course.courseReplayData);
   assert(exported.score && exported.score->score == 200);
   assert(exported.lamp && exported.lamp->clearType == kClearTypeHardClearRank);
+  course.autoKeySound = true;
+  course.replayTouchVisualizationEnabled = false;
+  course.replayGhostRenderingEnabled = false;
   scene.startCourseReplay();
   assert(scene.restartedSession && scene.restartedSession->modernCourseAttemptId == "current");
+  assert(scene.restartedSession->autoKeySound &&
+         scene.restartedSession->replayTouchVisualizationEnabled == false &&
+         scene.restartedSession->replayGhostRenderingEnabled == false);
   assert(scene.restartedSession->modernCoursePlayedAtUnixMillis == 1'700'000'000'123LL);
   assert(scene.restartedSession->entries.size() == 3);
   assert(scene.restartedSession->entries[0].meta.TotalNotes == 100 &&
