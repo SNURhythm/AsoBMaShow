@@ -182,7 +182,9 @@ void testConcurrentCommitAndCancellation() {
           "both workers settle shared journal storage before recovery");
 }
 void testRecoveryAfterContainerRelocation() {
-  for (const std::string_view point : {"copying", "retired", "committed", "foreign", "traversal"}) {
+  for (bool reuse : {false, true})
+  for (const std::string_view point : {"copying", "prepared", "retired-before-journal", "retired", "committed", "foreign", "traversal"}) {
+    if (reuse && point == "copying") continue;
     storage_test::TempDirectory temp;
     const auto oldRoot = temp.root / "old-container", newRoot = temp.root / "new-container";
     temp.write("old-container/Documents/library/asset.mpg", std::string(1024, 's'));
@@ -192,19 +194,26 @@ void testRecoveryAfterContainerRelocation() {
     AssetCandidate candidate{.source = oldRoot / "Documents/library/asset.mpg",
         .destination = oldRoot / "Documents/library/asset.mp4", .operation = AssetOperation::CompressH264};
     candidate.identity = *ReadFileIdentity(candidate.source, error);
+    if (reuse) {
+      temp.write(candidate.destination, std::string(128, 'v'));
+      candidate.existingDestinationIdentity = ReadFileIdentity(candidate.destination, error);
+      candidate.existingDestinationHash = *HashStorageFile(candidate.destination, {}, error);
+    }
     FileTransactionDependencies dependencies;
     dependencies.faultPoint = [&](std::string_view reached) {
       if (reached == (point == "foreign" || point == "traversal" ? "retired" : point)) throw Crash{};
     };
     try {
-      StorageFileTransaction(paths, dependencies).Replace(candidate,
+      if (reuse) StorageFileTransaction(paths, dependencies).ReuseExisting(candidate);
+      else StorageFileTransaction(paths, dependencies).Replace(candidate,
           {.outcome = FileOutcome::Converted, .outputPath = oldRoot / "Library/encoded.mp4"});
       require(false, "relocation fixture reaches an interrupted transaction");
     } catch (const Crash &) {}
-    if (point == "traversal") {
+    if (!reuse || point == "traversal") {
       const auto journal = fs::directory_iterator(paths.journalRoot)->path();
       auto record = nlohmann::json::parse(read(journal));
-      record["source"] = (oldRoot / "Documents/library/../library/asset.mpg").string();
+      if (!reuse) record.erase("reuse"); // Original v1 writers had no reuse flag.
+      if (point == "traversal") record["source"] = (oldRoot / "Documents/library/../library/asset.mpg").string();
       std::ofstream(journal) << record;
     }
     fs::rename(oldRoot, newRoot);
@@ -217,6 +226,8 @@ void testRecoveryAfterContainerRelocation() {
     const auto destination = newRoot / "Documents/library/asset.mp4";
     if (point == "foreign") temp.write("new-container/Documents/library/asset.mpg", "foreign source");
     const auto recovered = StorageFileTransaction(paths).Recover();
+    if (reuse) require(ReadFileIdentity(destination, error) == candidate.existingDestinationIdentity &&
+        read(destination) == std::string(128, 'v'), "v2 recovery keeps the exact retained destination");
     if (point == "foreign") {
       require(recovered.recoveryRequired && read(source) == "foreign source" && !fs::is_empty(paths.journalRoot),
           "relocation never overwrites a foreign file at the restored source path");
@@ -230,9 +241,10 @@ void testRecoveryAfterContainerRelocation() {
     require(!recovered.recoveryRequired && fs::is_empty(paths.journalRoot),
         "recovery resolves journals after the containing directory moves");
     require(point == "committed" ? !fs::exists(source) && read(destination) == std::string(128, 'v') :
-        read(source) == std::string(1024, 's') && !fs::exists(destination),
+        read(source) == std::string(1024, 's') && fs::exists(destination) == reuse,
         "relocated recovery preserves the durable commit or restores the source");
-    require(std::distance(fs::directory_iterator(source.parent_path()), fs::directory_iterator{}) == 1,
+    require(std::distance(fs::directory_iterator(source.parent_path()), fs::directory_iterator{}) ==
+        (reuse && point != "committed" ? 2 : 1),
         "relocated recovery removes owned backups and installation files");
   }
 }
