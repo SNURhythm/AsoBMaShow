@@ -14,8 +14,6 @@
 
 namespace gameplay {
 namespace {
-constexpr std::int64_t kHellChargeGaugeTickMicros = 200'000;
-
 std::int64_t atTimingDeadline(const NoteDefinition &note) noexcept {
   // Resolve mines after every input edge stamped at their authored time.
   return chart_timing::add(note.timingMicros, note.kind == NoteKind::Landmine ? 1 : 0);
@@ -355,6 +353,10 @@ bool GameplaySimulation::recordReplay(GameplayReplayEvent &event) {
   return true;
 }
 
+void GameplaySimulation::setAutomaticResultSink(AutomaticResultSink sink) {
+  automaticResultSink_ = std::move(sink);
+}
+
 bool GameplaySimulation::recordAutomaticResult(
     const GameplayInputResult &result) {
   if (automaticResults_.size() >= config_.attempt.automaticResultCapacity) {
@@ -363,6 +365,11 @@ bool GameplaySimulation::recordAutomaticResult(
     return false;
   }
   automaticResults_.push_back(result);
+  if (automaticResultSink_ &&
+      automaticResults_.size() == config_.attempt.automaticResultCapacity) {
+    automaticResultSink_(automaticResults_);
+    automaticResults_.clear();
+  }
   return true;
 }
 

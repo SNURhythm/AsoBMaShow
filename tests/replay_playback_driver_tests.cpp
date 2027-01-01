@@ -195,6 +195,9 @@ void testConcreteMaterializerBuildsConsumerTrackDespiteResultDisagreement() {
              matched.replayData->resultPassedNotes == 1 &&
              matched.replayData->provenance == saved.score.provenance,
          "verified replay yields one in-memory judged track for consumers");
+  expect(matched.replayData && matched.replayData->audioUpdates.size() == 1 &&
+             matched.replayData->audioUpdates.front().lane < 0,
+         "a track with no gain changes retains just one authoritative audio marker");
   expect(matched.replayData && matched.replayData->touchSamples.size() == 1 &&
              matched.replayData->laneCoverEvents.size() == 1,
          "consumer track preserves BRD-owned touch and lane-cover streams");
@@ -795,6 +798,87 @@ void testRawScratchHcnReconstructsAggregateHeldAudio() {
              audio[1].setVoiceGain && audio[1].gain == 0 && audio[1].songTimeMicros == 1'500'000 &&
              audio[0].voiceId == audio[1].voiceId,
          "raw scratch reconstruction mutes the original voice only when both directions are lifted");
+  }
+}
+
+void testConcurrentLongHcnPlaybackBudget() {
+  for (const auto length : {116'800'000LL, 117'000'000LL, 120'000'000LL}) {
+    auto chart = oneNoteChart();
+    chart.Meta.LnMode = 3;
+    chart.Meta.TotalNotes = 14;
+    chart.Meta.TotalLongNotes = 7;
+    chart.Meta.Total = 40;
+    auto *first = chart.Measures.front()->TimeLines.front();
+    delete first->Notes[0];
+    auto *last = new bms_parser::TimeLine(8, false);
+    last->Timing = first->Timing + length;
+    chart.Measures.front()->TimeLines.push_back(last);
+    for (int lane = 0; lane < 7; ++lane) {
+      auto *head = new bms_parser::LongNote(1, bms_parser::LongNoteType::HellChargeNote);
+      auto *tail = new bms_parser::LongNote(2, bms_parser::LongNoteType::HellChargeNote);
+      head->Tail = tail;
+      tail->Head = head;
+      first->SetNote(lane, head);
+      last->SetNote(lane, tail);
+    }
+
+    constexpr auto ruleset = GameplayRuleset::Beatoraja;
+    const auto policy = gameplay::buildGameplayRulesetPolicy(chart.Meta, {.ruleset = ruleset});
+    expect(policy.built(), "long HCN replay policy builds");
+    if (!policy.built()) continue;
+    const auto definition = gameplay::buildGameplayDefinition(chart, 3);
+    gameplay::GameplaySimulation live(definition,
+        {.judge = policy.policy->judge, .gaugeRules = policy.policy->gauge,
+         .attempt = {.replayCapacity = 5000, .gaugeHistoryCapacity = 5000}});
+    auto replay = document();
+    replay.timeBounds = {.completionSongTimeMicros = last->Timing + 5'001'000};
+    replay.playback.input.clear();
+    for (const bool pressed : {true, false}) {
+      const auto time = pressed ? first->Timing : last->Timing;
+      if (!pressed) {
+        for (auto t = first->Timing; t < last->Timing; t += 100'000)
+          live.advanceTo(t, t);
+      }
+      for (int lane = 0; lane < 7; ++lane) {
+        replay.playback.input.push_back({.songTimeMicros = time,
+            .control = {.kind = LogicalControlKind::Lane, .lane = lane}, .pressed = pressed});
+        if (pressed) live.applyPressAt(lane, lane, {.songTimeMicros = time});
+        else live.applyReleaseAt(lane, {.songTimeMicros = time});
+      }
+    }
+    live.advanceTo(replay.timeBounds.completionSongTimeMicros, 0);
+    ScoreProvenanceBuildInput input;
+    input.chartMeta = chart.Meta;
+    input.ruleset = RulesetDescriptor::For(ruleset);
+    input.longNoteMode = 3;
+    input.sourceJudgeRank = chart.Meta.Rank;
+    input.effectiveJudgeContexts = policy.policy->judge.rules().contexts;
+    input.candidateSelection = policy.policy->judge.rules().candidateSelection;
+    input.totalNotes = 14;
+    input.authoredGaugeTotal = input.effectiveGaugeTotal = 40;
+    input.inputDevices = {InputDeviceCategory::Keyboard};
+    const auto provenance = makeScoreProvenance(input);
+    replay.playback.setup.ruleset = provenance.ruleset;
+    replay.playback.setup.longNoteMode = 3;
+    replay.playback.setup.candidateSelection = input.candidateSelection;
+    RhythmState state(&chart, false, ruleset);
+    static_cast<GameplayScoreState &>(state) = live.scoreState();
+    std::string diagnostic;
+    const auto saved = result_persistence::captureModernChartResult(
+        "123e4567-e89b-42d3-a456-426614174000", chart.Meta, state,
+        provenance, 3, 1'700'000'000'123LL, diagnostic);
+    const auto count = static_cast<std::size_t>(7 * (length / 200'000 + 1));
+    expect(saved && saved->adoptedGaugeHistory.size() == count && saved->score.score == 28,
+           "live holds retain every simultaneous tick");
+    if (!saved) continue;
+    const auto loaded = ReplayPlaybackMaterializer::materializeForConsumers(replay, *saved, chart);
+    expect(loaded.matched() && loaded.replayData && loaded.replayData->events.size() == count &&
+               loaded.judgedResult->adoptedGaugeHistory == saved->adoptedGaugeHistory,
+           "sparse input with more than one chunk of HCN ticks matches live playback");
+    const auto capped = ReplayPlaybackMaterializer::materializeForConsumers(replay, *saved, chart, 4096);
+    expect(count <= 4096 ? capped.matched()
+                        : capped.state == ReplayPlaybackMaterializationState::WorkLimitExceeded,
+           "HCN processing respects the caller's cumulative event budget");
   }
 }
 
@@ -1823,6 +1907,7 @@ int main() {
   testRawScratchCompletionAudioOrdering();
   testRawScratchHcnReconstructsAggregateHeldAudio();
   testClassicReplayCompletionPreservesOtherLaneMineInput();
+  testConcurrentLongHcnPlaybackBudget();
   testRawMissedHcnPreviewReconstructsAudio();
   testHeldClassicReplayMatchesLiveJudgementAndBestGhost();
   testConcreteMaterializerSettlesExactTimeMineInput();

@@ -206,11 +206,27 @@ ReplayPlaybackMaterializer::materializeForConsumers(
     return {.state = ReplayPlaybackMaterializationState::JudgingFailed,
             .diagnostic = "Replay chart note count is invalid."};
   }
-  const std::size_t capacity = std::min<std::size_t>(
-      eventBudget,
-      std::max<std::size_t>(4096, definition.noteCount() * 4 +
-                                      document.playback.input.size() * 2 +
-                                      1024));
+  constexpr std::size_t chunkSize = 4096;
+  std::size_t capacity = std::min<std::size_t>(eventBudget, 1024);
+  const auto allow = [&](std::uint64_t count, std::size_t multiplier = 1) {
+    const auto remaining = eventBudget - capacity;
+    capacity += count > remaining / multiplier ? remaining
+                                               : static_cast<std::size_t>(count) * multiplier;
+  };
+  allow(definition.noteCount(), 4);
+  allow(document.playback.input.size(), 2);
+  // Concurrent HCN holds each generate their own gauge events, even when
+  // there are no input edges for the full duration of the authored interval.
+  for (const auto id : definition.hellChargeHeads()) {
+    const auto &head = definition.note(id);
+    if (head.pairId >= definition.noteCount()) continue;
+    const auto end = std::min(document.timeBounds.completionSongTimeMicros,
+                              definition.note(head.pairId).timingMicros);
+    const auto length = chart_timing::subtract(end, head.timingMicros);
+    if (length > 0)
+      allow(length / gameplay::GameplaySimulation::kHellChargeGaugeTickMicros + 1);
+  }
+  capacity = std::max(capacity, std::min(eventBudget, chunkSize));
   const AssistClearMark assistClearMark =
       clear_policy::assistClearMarkRequired(
           setup.assistOption, chart.Meta.MinBpm, chart.Meta.MaxBpm,
@@ -240,7 +256,7 @@ ReplayPlaybackMaterializer::materializeForConsumers(
                 assistClearMark == AssistClearMark::LightAssistedEasy,
             .autoPlay = false,
             .replayCapacity = capacity,
-            .automaticResultCapacity = capacity,
+            .automaticResultCapacity = std::min(chunkSize, capacity),
             .gaugeHistoryCapacity = capacity}});
   const GaugeStateSnapshot initialGaugeState =
       simulation.scoreState().gaugeSnapshot();
@@ -264,10 +280,16 @@ ReplayPlaybackMaterializer::materializeForConsumers(
       }
       if (transaction.hasReplayEvent) ++eventIndex;
     }
-    audioUpdates.push_back({.beforeEventIndex = eventIndex, .songTimeMicros = time});
+    // An empty stream means the source has no audio metadata. Preserve the
+    // first silent boundary (including pre-roll) but no per-update markers.
+    if (audioUpdates.empty())
+      audioUpdates.push_back({.beforeEventIndex = eventIndex, .songTimeMicros = time});
   };
 
   std::int64_t currentSongTime = kReplayLimits.minimumSongTimeMicros;
+  simulation.setAutomaticResultSink([&](auto chunk) {
+    retainAudioUpdate(currentSongTime, chunk);
+  });
   struct GameplayEdge {
     int lane;
     std::int64_t delayMicros;
@@ -441,6 +463,7 @@ ReplayPlaybackMaterializer::materializeForConsumers(
     }
     acceptedReplayEventCount = simulation.replayEvents().size();
     if (document.timeBounds.aborted.value_or(false)) {
+      simulation.setAutomaticResultSink([](auto) {});
       simulation.finalizeAbortedAttempt(document.timeBounds.completionSongTimeMicros);
     }
     if (simulation.replayOverflowed() ||
@@ -486,6 +509,11 @@ ReplayPlaybackMaterializer::materializeForConsumers(
   };
 
   auto outcome = materialize(document, savedResult, judge, eventBudget);
+  if (simulation.replayOverflowed() || simulation.automaticResultOverflowed() ||
+      simulation.scoreState().gaugeHistoryOverflowed()) {
+    outcome.state = ReplayPlaybackMaterializationState::WorkLimitExceeded;
+    outcome.diagnostic = "Replay judging exceeded its bounded capacity.";
+  }
   outcome.initialGaugeState = initialGaugeState;
   outcome.finalGaugeState = simulation.scoreState().gaugeSnapshot();
   outcome.endingCombo = simulation.scoreState().combo;

@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -217,8 +218,16 @@ struct GameplayLaneInputState {
 
 class GameplaySimulation {
 public:
+  static constexpr std::int64_t kHellChargeGaugeTickMicros = 200'000;
+
   GameplaySimulation(const GameplayDefinition &definition,
                      GameplaySimulationConfig config);
+
+  // Offline replay can span minutes in one update. Drain full chunks without
+  // advancing the clock or splitting a judgement transaction. The remaining
+  // results are returned by advanceTo as usual. Live workers keep the hard cap.
+  using AutomaticResultSink = std::function<void(std::span<const GameplayInputResult>)>;
+  void setAutomaticResultSink(AutomaticResultSink sink);
 
   GameplayInputBatch pressLane(int lane, const GameplayInputContext &context);
   GameplayInputBatch pressLane(int mainLane, int compensateLane,
@@ -396,6 +405,7 @@ private:
   std::vector<LaneRuntimeState> laneStates_;
   std::vector<GameplayReplayEvent> replayEvents_;
   std::vector<GameplayInputResult> automaticResults_;
+  AutomaticResultSink automaticResultSink_;
   std::vector<GameplayInputResult> inputTransactions_;
   std::vector<JudgeCandidateDescriptor> pressCandidates_;
   std::vector<std::size_t> multiBadSourceIndices_;
