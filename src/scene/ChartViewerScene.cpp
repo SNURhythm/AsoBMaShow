@@ -3093,19 +3093,17 @@ void ChartViewerScene::parseAndRefresh(
     return;
   }
 
+  const int fixedLongNoteMode = normalizeChartLongNoteModeValue(parsed->Meta.LnMode);
   if (!applyViewerPlayOptions(*parsed, "chart viewer")) {
     if (statusText != nullptr)
       statusText->setText(i18n::tr("chart_viewer.play_option_failed.label"));
     return;
   }
 
-  int effectiveLongNoteMode =
-      normalizeChartLongNoteModeValue(parsed->Meta.LnMode);
-  if (effectiveLongNoteMode == 0) {
-    effectiveLongNoteMode = long_note_mode::valueFromId(
-        context.settings.selectedLnMode, long_note_mode::kLnValue);
-  }
-  applyEffectiveLongNoteModeToChart(*parsed, effectiveLongNoteMode);
+  authoredLongNoteMode = fixedLongNoteMode;
+  viewerLongNoteMode = fixedLongNoteMode > 0 ? fixedLongNoteMode
+      : long_note_mode::valueFromId(context.settings.selectedLnMode, long_note_mode::kLnValue);
+  applyEffectiveLongNoteModeToChart(*parsed, viewerLongNoteMode);
 
   retainLoadedListenResourcesForChartChange();
   if (canvasView != nullptr) {
@@ -3128,6 +3126,7 @@ void ChartViewerScene::parseAndRefresh(
   }
   loadPracticeConfiguration();
   refreshHeaderText();
+  refreshOptionsDrawer();
   updateSelectionText();
   rebuildRandomDrawer();
 }
@@ -3782,7 +3781,7 @@ void ChartViewerScene::setViewerAssistOption(const std::string &option) {
 }
 
 void ChartViewerScene::setViewerLongNoteMode(const std::string &mode) {
-  if (normalizeChartLongNoteModeValue(record.meta.LnMode) > 0) {
+  if (authoredLongNoteMode > 0) {
     return;
   }
   context.settings.selectedLnMode =
@@ -3824,12 +3823,10 @@ void ChartViewerScene::refreshViewerOptionControls() {
   if (viewerPlayOptionsPanel == nullptr) {
     return;
   }
-  const int fixedLongNoteMode =
-      normalizeChartLongNoteModeValue(record.meta.LnMode);
-  const bool longNoteModeLocked = fixedLongNoteMode > 0;
+  const bool longNoteModeLocked = authoredLongNoteMode > 0;
   const std::string selectedLongNoteMode =
-      longNoteModeLocked
-          ? long_note_mode::idFromValue(fixedLongNoteMode,
+      viewerLongNoteMode > 0
+          ? long_note_mode::idFromValue(viewerLongNoteMode,
                                         AppSettings::kDefaultLnMode)
           : long_note_mode::parseId(context.settings.selectedLnMode,
                                     AppSettings::kDefaultLnMode);
@@ -3928,12 +3925,6 @@ void ChartViewerScene::setViewerPlayOptions(
 
 bool ChartViewerScene::applyViewerPlayOptions(bms_parser::Chart &target,
                                               const char *logContext) {
-  viewerLaneOrderSummary.reset();
-  if (!target.Meta.IsDP) {
-    viewerPlayOption2.reset();
-    viewerPlayOption2Seed.reset();
-  }
-
   const bool shouldSummarizeLaneOrder =
       isLaneOrderSummaryOption(viewerPlayOption) &&
       (!target.Meta.IsDP || isLaneOrderSummaryOption(viewerPlayOption2));
@@ -3969,17 +3960,16 @@ bool ChartViewerScene::applyViewerPlayOptions(bms_parser::Chart &target,
     return true;
   }
 
+  // Preserve both players' settings until all active lanes accept the branch.
+  std::optional<std::string> firstOption;
+  std::optional<long long> firstSeed;
   if (viewerPlayOption.has_value()) {
-    std::optional<std::string> appliedOption;
-    std::optional<long long> appliedSeed;
     std::vector<int> appliedLaneOrder;
     if (!play_options::applyPlayOptionModifier(
-            target, *viewerPlayOption, viewerPlayOptionSeed, 0, appliedOption,
-            appliedSeed, logContext, &appliedLaneOrder)) {
+            target, *viewerPlayOption, viewerPlayOptionSeed, 0, firstOption,
+            firstSeed, logContext, &appliedLaneOrder)) {
       return false;
     }
-    viewerPlayOption = appliedOption;
-    viewerPlayOptionSeed = appliedSeed;
     if (shouldSummarizeLaneOrder) {
       mergeLaneOrder(appliedLaneOrder);
     }
@@ -4001,6 +3991,9 @@ bool ChartViewerScene::applyViewerPlayOptions(bms_parser::Chart &target,
     }
   }
 
+  viewerPlayOption = std::move(firstOption);
+  viewerPlayOptionSeed = firstSeed;
+  viewerLaneOrderSummary.reset();
   if (shouldSummarizeLaneOrder) {
     viewerLaneOrderSummary = play_options::formatLaneOrderSummary(
         target.Meta, combinedLaneOrder);
@@ -4570,11 +4563,7 @@ void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
       .autoShift = launchConfiguration.gaugeAutoShift};
   const bool autoKeySound = autoPlay || !context.settings.inputKeysoundEnabled;
   const std::string assistOption = viewerAssistOption;
-  const int selectedLongNoteMode =
-      normalizeChartLongNoteModeValue(record.meta.LnMode) > 0
-          ? normalizeChartLongNoteModeValue(record.meta.LnMode)
-          : long_note_mode::valueFromId(context.settings.selectedLnMode,
-                                        long_note_mode::kLnValue);
+  const int selectedLongNoteMode = viewerLongNoteMode;
   const bool canReuseJukeboxResources =
       listenAudioLoaded || retainedListenResourcesForReload;
 
@@ -4660,8 +4649,8 @@ void ChartViewerScene::startPracticeFromSelection(bool autoPlay) {
                         launchConfiguration.gaugeAutoShiftLowerBound,
                     .playOption = viewerPlayOption,
                     .playOptionSeed = viewerPlayOptionSeed,
-                    .playOption2 = viewerPlayOption2,
-                    .playOption2Seed = viewerPlayOption2Seed,
+                    .playOption2 = chart->Meta.IsDP ? viewerPlayOption2 : std::nullopt,
+                    .playOption2Seed = chart->Meta.IsDP ? viewerPlayOption2Seed : std::nullopt,
                     .longNoteMode = selectedLongNoteMode,
                     .assistOption = assistOption,
                     .pacemakerTarget = pacemaker::kTargetOff,
@@ -4717,9 +4706,11 @@ std::string ChartViewerScene::randomSummary() const {
 }
 
 std::string ChartViewerScene::viewerPlayOptionLabel() const {
+  const bool doublePlay = chart != nullptr ? chart->Meta.IsDP : record.meta.IsDP;
   const std::string label = play_options::formatPlayOptionLabel(
-      viewerPlayOption, viewerPlayOptionSeed, viewerPlayOption2,
-      viewerPlayOption2Seed);
+      viewerPlayOption, viewerPlayOptionSeed,
+      doublePlay ? viewerPlayOption2 : std::nullopt,
+      doublePlay ? viewerPlayOption2Seed : std::nullopt);
   std::string result = label.empty() ? "NORMAL" : label;
   if (viewerLaneOrderSummary.has_value()) {
     result = i18n::format("chart_viewer.option.lane_order",

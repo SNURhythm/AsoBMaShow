@@ -204,6 +204,8 @@ def main():
     preparation_methods += '\n' + '\n\n'.join(extract(viewer_source, signature) for signature in [
         'bool isLaneOrderSummaryOption(',
         'bool ChartViewerScene::applyViewerPlayOptions(',
+        'void ChartViewerScene::parseAndRefresh(',
+        'void ChartViewerScene::setRandomValue(',
     ]).replace('ChartViewerScene::', 'PreparedViewerFixture::')
     viewer_start = viewer_source.index('        std::atomic_bool parseCancelled = false;',
                                         viewer_source.index('chart_viewer.preparing_auto_play.progress'))

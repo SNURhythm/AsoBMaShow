@@ -156,6 +156,8 @@ private:
   std::optional<long long> viewerPlayOptionSeed;
   std::optional<std::string> viewerPlayOption2;
   std::optional<long long> viewerPlayOption2Seed;
+  int authoredLongNoteMode = 0;
+  int viewerLongNoteMode = 0;
   std::optional<std::string> viewerLaneOrderSummary;
   std::string viewerAssistOption = assist_options::kOff;
 

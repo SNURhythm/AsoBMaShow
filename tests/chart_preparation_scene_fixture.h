@@ -1,5 +1,8 @@
 #pragma once
 
+#include "LongNoteModeUtils.h"
+#include "scene/ChartSourceDocument.h"
+
 struct PreparationContext {
   InputProfile inputProfile;
   int chartRepository = 0;
@@ -88,6 +91,35 @@ struct PreparedViewerFixture {
   struct { bms_parser::ChartMeta meta; } record;
   struct Status { void setText(std::string_view) {} };
   Status *statusText = nullptr;
+  struct {
+    struct { std::string selectedLnMode = "HCN"; } settings;
+  } context;
+  struct Canvas {
+    void clearGhostReplay() {}
+    void setChart(bms_parser::Chart *) {}
+  };
+  Canvas *canvasView = nullptr;
+  static constexpr int kNoGhostReplayId = -1;
+  int loadedGhostReplayId = kNoGhostReplayId;
+  int authoredLongNoteMode = 0;
+  int viewerLongNoteMode = 0;
+  std::optional<unsigned int> randomSeed = 1;
+  std::optional<std::string> randomPrng;
+  std::vector<int> selectedRandomValues;
+  std::vector<chart_source::RandomOption> randomOptions;
+  std::unique_ptr<bms_parser::Chart> chart;
+  std::vector<unsigned char> chartSourceBytes;
+  std::vector<std::vector<int>> practiceRefreshes;
+  void loadPracticeConfiguration() { practiceRefreshes.push_back(selectedRandomValues); }
+  void retainLoadedListenResourcesForChartChange() {}
+  void updatePracticeGhostReplayButton() {}
+  void updateGhostControls() {}
+  void refreshHeaderText() {}
+  void refreshOptionsDrawer() {}
+  void updateSelectionText() {}
+  void rebuildRandomDrawer() {}
+  void parseAndRefresh(std::optional<std::vector<int>>);
+  void setRandomValue(size_t, int);
   std::optional<std::string> viewerPlayOption = "NORMAL";
   std::optional<long long> viewerPlayOptionSeed = 123;
   std::optional<std::string> viewerPlayOption2;
@@ -96,6 +128,74 @@ struct PreparedViewerFixture {
   bool applyViewerPlayOptions(bms_parser::Chart &, const char *);
   std::unique_ptr<bms_parser::Chart> freshLaunchChart(bool autoPlay);
 };
+
+void testViewerBranchChanges() {
+  const auto makeViewer = [](std::string_view source, std::vector<int> values) {
+    PreparedViewerFixture viewer;
+    viewer.record.meta.BmsPath = "cached-branch.bms";
+    viewer.chartSourceBytes.assign(source.begin(), source.end());
+    viewer.parseAndRefresh(std::move(values));
+    require(viewer.chart != nullptr, "Viewer branches use the cached source bytes");
+    return viewer;
+  };
+  auto viewer = makeViewer(
+      "#BPM 120\n#RANDOM 3\n#IF 1\n#LNMODE 1\n#00051:0101\n#00019:01\n#ENDIF\n"
+      "#IF 2\n#LNMODE 2\n#00051:0101\n#00012:01\n#ENDIF\n"
+      "#IF 3\n#00051:0101\n#00012:01\n#ENDIF\n#ENDRANDOM\n", {1});
+  const auto *first = viewer.chart.get();
+  const auto source = viewer.chartSourceBytes;
+  viewer.record.meta = first->Meta;
+  viewer.viewerPlayOption = play_options::makeLaneAssignOption(
+      play_options::defaultLaneAssignNotation(first->Meta));
+  const auto originalOrder = viewer.viewerLaneOrderSummary;
+  viewer.setRandomValue(0, 2);
+  require(viewer.chart.get() == first && viewer.chartSourceBytes == source &&
+              viewer.viewerLaneOrderSummary == originalOrder &&
+              viewer.selectedRandomValues == std::vector{1} &&
+              viewer.randomOptions.at(0).selectedValue == 1 &&
+              viewer.practiceRefreshes.size() == 1,
+          "Rejected 7K to 5K lane assignment keeps the current branch and controls");
+  viewer.viewerPlayOption.reset();
+  viewer.setRandomValue(0, 3);
+  require(viewer.authoredLongNoteMode == 0 && viewer.viewerLongNoteMode == 3 &&
+              viewer.chart->Meta.TotalNotes == 3 && viewer.chart->Meta.LnMode == 3,
+          "Unspecified branch follows HCN for both viewer and practice");
+  viewer.setRandomValue(0, 1);
+  require(viewer.authoredLongNoteMode == 1 && viewer.viewerLongNoteMode == 1 &&
+              viewer.chart->Meta.TotalNotes == 2 && viewer.context.settings.selectedLnMode == "HCN",
+          "Fixed LN branch leaves the user's HCN preference untouched");
+
+  auto independent = makeViewer(
+      "#BPM 120\n#RANDOM 2\n#IF 1\n#00011:01\n#ENDIF\n#IF 2\n#00012:01\n#ENDIF\n#ENDRANDOM\n"
+      "#RANDOM 2\n#IF 1\n#00111:01\n#ENDIF\n#IF 2\n#00112:01\n#ENDIF\n#ENDRANDOM\n",
+      {1, 2});
+  independent.setRandomValue(0, 2);
+  require(independent.practiceRefreshes == std::vector<std::vector<int>>{{1, 2}, {2, 2}},
+          "A changed RANDOM prepares only the final branch and keeps independent values");
+
+  auto sides = makeViewer(
+      "#BPM 120\n#RANDOM 2\n#IF 1\n#00011:01\n#00029:0001\n#ENDIF\n"
+      "#IF 2\n#00011:01\n#00019:0001\n#ENDIF\n#ENDRANDOM\n", {1});
+  sides.viewerPlayOption = "MIRROR";
+  sides.viewerPlayOption2 = "MIRROR";
+  sides.setRandomValue(0, 2);
+  require(!sides.chart->Meta.IsDP && sides.viewerPlayOption2 == "MIRROR",
+          "SP leaves the dormant second-player option intact");
+  sides.setRandomValue(0, 1);
+  std::vector<int> lanes;
+  for (const auto *timeline : sides.chart->Measures.front()->TimeLines)
+    for (const auto *note : timeline->Notes)
+      if (note) lanes.push_back(note->Lane);
+  require(sides.chart->Meta.IsDP && lanes == std::vector{6, 8},
+          "DP restores MIRROR independently to both sides");
+  sides.viewerPlayOption2 = "RANDOM";
+  sides.viewerPlayOption2Seed = 54321;
+  sides.setRandomValue(0, 2);
+  sides.setRandomValue(0, 1);
+  require(sides.viewerPlayOption == "MIRROR" && sides.viewerPlayOption2 == "RANDOM" &&
+              sides.viewerPlayOption2Seed == 54321,
+          "An independent second-player option and seed survive SP");
+}
 
 std::unique_ptr<bms_parser::Chart> parsePreparationFixture(const std::filesystem::path &path) {
   std::atomic_bool cancelled = false;
@@ -132,6 +232,7 @@ void requirePreparedPolicy(const PreparedGamePlayScene &scene, int expectedNotes
 }
 
 void testActualChartPreparationOrdering(std::string_view pathToTest) {
+  if (pathToTest == "viewer") testViewerBranchChanges();
   AbortTemporaryDirectory temporary;
   const auto path = temporary.path / "undefined-ln.bms";
   {
