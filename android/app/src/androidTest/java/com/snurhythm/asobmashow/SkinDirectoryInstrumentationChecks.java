@@ -9,7 +9,6 @@ import android.provider.DocumentsContract;
 import java.nio.file.*;
 import java.util.Arrays;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 final class SkinDirectoryInstrumentationChecks {
     static void run(Context context, Instrumentation instrumentation) throws Exception {
@@ -18,25 +17,22 @@ final class SkinDirectoryInstrumentationChecks {
         String name = "SkinDirectoryTest-" + UUID.randomUUID();
         Path fixture = Files.createDirectory(documents.resolve(name));
         Path sentinel = Files.createTempFile(context.getCacheDir().toPath(), "skin-outside-", ".bin");
-        AtomicReference<AsoBMaShowActivity> instance = new AtomicReference<>();
         Uri tree = DocumentsContract.buildTreeDocumentUri(BuildConfig.APPLICATION_ID + ".documents", "documents:" + name);
-        instrumentation.runOnMainSync(() -> {
-            class PickerActivity extends AsoBMaShowActivity {
-                PickerActivity() { attachBaseContext(context); }
-                @Override public void startActivityForResult(Intent intent, int code) {
-                    require(Intent.ACTION_OPEN_DOCUMENT_TREE.equals(intent.getAction()), "Not a tree picker");
-                    require((intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0, "No read grant");
-                    onActivityResult(code, Activity.RESULT_OK, new Intent().setData(tree));
-                }
+        // The real Activity accepts picker callbacks only after SDL and storage
+        // have initialized. Supply just the system picker's result.
+        Instrumentation.ActivityMonitor picker = new Instrumentation.ActivityMonitor() {
+            @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                if (!Intent.ACTION_OPEN_DOCUMENT_TREE.equals(intent.getAction())) return null;
+                require((intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0, "No read grant");
+                return new Instrumentation.ActivityResult(Activity.RESULT_OK, new Intent().setData(tree));
             }
-            instance.set(new PickerActivity());
-        });
-        AsoBMaShowActivity activity = instance.get();
-        // The fixture constructs an Activity without onCreate; progress now
-        // crosses JNI even though this test does not launch the game loop.
-        activity.loadLibraries();
+        };
+        AsoBMaShowActivity activity = null;
         String path = null;
+        instrumentation.addMonitor(picker);
         try {
+            activity = (AsoBMaShowActivity) instrumentation.startActivitySync(
+                    new Intent(context, AsoBMaShowActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Files.createDirectory(fixture.resolve("이미지"));
             Files.write(fixture.resolve("이미지/note.png"), new byte[]{1, 2, 3});
             Files.write(fixture.resolve("skin.lua"), new byte[]{4, 5, 6});
@@ -96,6 +92,7 @@ final class SkinDirectoryInstrumentationChecks {
                 whileMutationBlocked(() -> { provider.deleteDocument(renamed); return null; });
             }
         } finally {
+            instrumentation.removeMonitor(picker);
             if (path != null) activity.cleanupDirectoryHandoffImport(path);
             SkinDirectoryImport.removeTree(fixture);
             Files.deleteIfExists(sentinel);
