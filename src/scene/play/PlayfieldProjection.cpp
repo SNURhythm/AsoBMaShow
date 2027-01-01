@@ -552,6 +552,23 @@ void PlayfieldProjection::rebuildIndex(const PlayfieldChartVisualModel &model) {
                    });
   for (const auto *note : index_.orderedNotes) {
     index_.notesByTimeline[note->timelineId].push_back(note);
+    if (note->kind != ChartVisualNoteKind::LongHead ||
+        effectiveSource(*note) != ChartVisualNoteSource::Playable) continue;
+    const auto head = index_.timelinesById.find(note->timelineId);
+    const auto tail = index_.notesById.find(note->pairId);
+    if (head == index_.timelinesById.end() || tail == index_.notesById.end() ||
+        head->second->retainedOrdinal == kNoRetainedTimelineOrdinal) continue;
+    const auto end = index_.timelinesById.find(tail->second->timelineId);
+    if (end == index_.timelinesById.end()) continue;
+    index_.longHeadsByLane[note->lane].push_back(
+        {note, head->second->retainedOrdinal, end->second->timeMicros, end->second->timeMicros});
+  }
+  for (auto &[lane, heads] : index_.longHeadsByLane) {
+    std::ranges::stable_sort(heads, {}, &CachedModelIndex::LongHead::ordinal);
+    for (std::size_t i = 1; i < heads.size(); ++i) {
+      heads[i].latestTailThroughHead =
+          std::max(heads[i].tailTime, heads[i - 1].latestTailThroughHead);
+    }
   }
 }
 
@@ -676,12 +693,31 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
       };
   const auto forEachProjectionNote =
       [&forEachProjectionTimeline, &orderedNotes = index_.orderedNotes,
-       &notesByTimeline, &request](auto &&visit) {
+       &notesByTimeline, &request, &headsByLane = index_.longHeadsByLane, timeMicros](auto &&visit) {
         if (!request.builtInTraversal) {
           for (const auto *note : orderedNotes) {
             visit(note);
           }
           return;
+        }
+        // Carry only spanning heads from before the row cursor. A long hold
+        // in one lane must not force every intervening tap back into the walk.
+        const auto cursor = request.builtInTraversal->startRetainedOrdinal;
+        if (cursor != 0) {
+          std::vector<const CachedModelIndex::LongHead *> carried;
+          for (const auto &[lane, heads] : headsByLane) {
+            auto head = std::ranges::lower_bound(heads, cursor, {},
+                                                 &CachedModelIndex::LongHead::ordinal);
+            while (head != heads.begin()) {
+              --head;
+              if (head->latestTailThroughHead < timeMicros) break;
+              if (head->tailTime >= timeMicros) carried.push_back(&*head);
+            }
+          }
+          std::ranges::sort(carried, {}, [](const auto *head) {
+            return std::tuple{head->ordinal, head->note->authoredOrdinal, head->note->id};
+          });
+          for (const auto *head : carried) visit(head->note);
         }
         forEachProjectionTimeline([&notesByTimeline, &visit](
                                       const ChartVisualTimeline *timeline) {
@@ -704,10 +740,11 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
     }
     const auto rendered =
         timelinePositionWalk.renderIndexByTimelineId.find(timeline.id);
+    const auto &traversal = *request.builtInTraversal;
     if (rendered == timelinePositionWalk.renderIndexByTimelineId.end()) {
+      if (timeline.retainedOrdinal < traversal.startRetainedOrdinal) return absoluteDelta;
       return std::nullopt;
     }
-    const auto &traversal = *request.builtInTraversal;
     const float y = timelinePositionWalk.renderYs[rendered->second];
     if (!std::isfinite(y)) {
       return std::nullopt;
@@ -908,7 +945,6 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
           candidateLongHeads.push_back(head);
         }
       };
-  std::optional<std::uint32_t> retainedCursorLongNoteBlocker;
   const auto atNoteLimit = [&result, &request]() {
     return request.maxNotes != 0 &&
            result.notes.size() + result.longNotes.size() >= request.maxNotes;
@@ -979,15 +1015,6 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
           timeline->timeMicros <= tailTimelineIt->second->timeMicros;
       if (validPair) {
         const auto *tailTimeline = tailTimelineIt->second;
-        if (request.builtInTraversal &&
-            timeline->timeMicros < timeMicros &&
-            tailTimeline->timeMicros >= timeMicros) {
-          retainedCursorLongNoteBlocker =
-              !retainedCursorLongNoteBlocker
-                  ? timeline->retainedOrdinal
-                  : std::min(*retainedCursorLongNoteBlocker,
-                             timeline->retainedOrdinal);
-        }
         auto tailScrollDelta = positionedScrollDelta(*tailTimeline);
         if (!tailScrollDelta && request.builtInTraversal &&
             tailTimeline->timeMicros >= timeMicros) {
@@ -1244,12 +1271,6 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
              .submissionOrdinal = order.next()});
       }
     }
-  }
-
-  if (retainedCursorLongNoteBlocker) {
-    result.builtInPlan.nextStartRetainedOrdinal = std::min(
-        result.builtInPlan.nextStartRetainedOrdinal,
-        *retainedCursorLongNoteBlocker);
   }
 
   if (!request.buildBuiltInPlan) {

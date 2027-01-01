@@ -1047,6 +1047,49 @@ bool testPracticeCountInKeepsNotesAtOrAfterStart() {
   return true;
 }
 
+bool testSpanningLongNotesDoNotPinTheRowCursor() {
+  PlayfieldChartVisualModel model;
+  model.laneOrder = {0, 1, 2};
+  for (std::uint32_t row = 0; row < 4096; ++row) {
+    model.timelines.push_back({.id = row + 1, .timeMicros = row * 1'000LL,
+        .beat = row * 0.01, .scrollPosition = row * 0.01, .bpm = 120.0,
+        .retainedForProjection = true, .authoredOrdinal = row, .retainedOrdinal = row});
+    model.notes.push_back({.id = row + 1, .timelineId = row + 1, .lane = 2,
+                           .authoredOrdinal = row});
+  }
+  model.notes.push_back({.id = 5001, .timelineId = 1, .pairId = 5002, .lane = 0,
+                         .kind = ChartVisualNoteKind::LongHead});
+  model.notes.push_back({.id = 5002, .timelineId = 3021, .pairId = 5001, .lane = 0,
+                         .kind = ChartVisualNoteKind::LongTail});
+  model.notes.push_back({.id = 5003, .timelineId = 101, .pairId = 5004, .lane = 1,
+                         .kind = ChartVisualNoteKind::LongHead});
+  model.notes.push_back({.id = 5004, .timelineId = 4001, .pairId = 5003, .lane = 1,
+                         .kind = ChartVisualNoteKind::LongTail});
+  PlayfieldVisualState state;
+  state.clock.visualTimeMicros = 3'000'000;
+  PlayfieldProjectionRequest request{
+      .latePoorTimingMicros = 10'000, .buildBuiltInPlan = false,
+      .builtInTraversal = BuiltInRendererTraversal{.judgeY = 0, .upperBound = 100,
+                                                   .rxhs = 200, .hispeed = 2}};
+  PlayfieldProjection projection;
+  const auto initial = projection.project(model, state, request);
+  request.builtInTraversal->startRetainedOrdinal = initial.builtInPlan.nextStartRetainedOrdinal;
+  if (request.builtInTraversal->startRetainedOrdinal != 2989 ||
+      initial.longNotes.size() != 2) return false;
+  for (bool builtIn : {false, true, false}) {
+    request.buildBuiltInPlan = builtIn;
+    const auto frame = projection.project(model, state, request);
+    if (frame.longNotes.size() != 2 || frame.longNotes[0].headId != 5001 ||
+        !closeTo(frame.longNotes[0].tailScrollDelta, 0.2) ||
+        frame.longNotes[1].headId != 5003 || !closeTo(frame.longNotes[1].tailScrollDelta, 0.5) ||
+        projection.lastWorkStatsForTesting().timelineRowsExamined > 150 ||
+        (builtIn && frame.builtInPlan.longNotes.size() != 2)) return false;
+  }
+  state.clock.visualTimeMicros = 3'021'000;
+  const auto afterLift = projection.project(model, state, request);
+  return afterLift.longNotes.size() == 1 && afterLift.longNotes.front().headId == 5003;
+}
+
 bool testReplayProjectionDoesNotRescanOffscreenChartRowsEachFrame() {
   // Replay watch and video export both call this same projection boundary.
   // LaneRenderer advances a retained cursor and stops at the upper lane edge;
@@ -1271,6 +1314,10 @@ int main() {
     return EXIT_FAILURE;
   }
   if (!testPracticeCountInKeepsNotesAtOrAfterStart()) {
+    return EXIT_FAILURE;
+  }
+  if (!testSpanningLongNotesDoNotPinTheRowCursor()) {
+    std::cerr << "active long notes must keep both endpoints without rewinding other lanes\n";
     return EXIT_FAILURE;
   }
   if (!testReplayProjectionDoesNotRescanOffscreenChartRowsEachFrame()) {

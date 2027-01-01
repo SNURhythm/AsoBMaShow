@@ -293,6 +293,13 @@ private:
     std::vector<const ChartVisualTimeline *> orderedTimelines;
     std::vector<const ChartVisualTimeline *> retainedTimelines;
     std::vector<const ChartVisualNote *> orderedNotes;
+    struct LongHead {
+      const ChartVisualNote *note;
+      std::uint32_t ordinal;
+      long long tailTime;
+      long long latestTailThroughHead;
+    };
+    std::unordered_map<int, std::vector<LongHead>> longHeadsByLane;
     std::vector<double> pmsTravel;
     std::vector<const ChartVisualTimeline *> pmsNormalTimelines;
     std::vector<gameplay_scroll_geometry::ScrollPositionTimeline>
