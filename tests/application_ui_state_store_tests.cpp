@@ -180,6 +180,52 @@ void testLegacyTableSeedFlagsMigrateToRevision() {
 
 }
 
+void testPartialToolbarRecoveryPreservesApplicationStateAndBackup() {
+  TempDirectory temp;
+  const auto path = applicationUiStatePath(temp.path());
+  auto backup = path;
+  backup += ".bak";
+  ApplicationUiState previous;
+  previous.language = "en";
+  std::string diagnostic;
+  expect(ApplicationUiStateStore::SaveAtomic(backup, previous, diagnostic),
+         "valid backup is created");
+  for (const std::string field : {"toolbar", "mode", "x", "y", "range", "position"}) {
+    nlohmann::json document = {
+        {"language", "ko"}, {"newcomerTutorialCompleted", true},
+        {"defaultDifficultyTablesSeeded", true}, {"aeryDifficultyTablesSeeded", true},
+        {"reminders", {{"daily", true}, {"comeback", false}, {"hour", 7}, {"minute", 35}}},
+        {"musicSelectToolbar", {{"mode", "hidden"}, {"x", 16}, {"y", 42},
+                                {"hasPosition", true}}}};
+    auto &toolbar = document["musicSelectToolbar"];
+    if (field == "toolbar") document.erase("musicSelectToolbar");
+    else if (field == "mode") toolbar["mode"] = "invalid";
+    else if (field == "range") toolbar["x"] = 1e100;
+    else if (field == "position") toolbar["hasPosition"] = "true";
+    else toolbar.erase(field);
+    { std::ofstream output(path); output << document; }
+    const auto loaded = ApplicationUiStateStore::Load(path);
+    const auto &state = loaded.state;
+    const auto &position = state.musicSelectToolbar;
+    expect(state.language == "ko" && state.newcomerTutorialCompleted &&
+               state.reminders.daily && state.reminders.hour == 7 &&
+               state.reminders.minute == 35 && state.onlineDifficultyTablesRevision == 1 &&
+               state.bundledDifficultyTablesRevision == 2,
+           "partial toolbar retains all other settings for " + field);
+    expect(position.mode == ((field == "mode" || field == "toolbar")
+                                 ? MusicSelectToolbarMode::Expanded
+                                 : MusicSelectToolbarMode::Hidden) &&
+               position.hasPosition == (field == "mode") &&
+               position.x == ((field == "toolbar" || field == "x" || field == "range") ? 0 : 16) &&
+               position.y == ((field == "toolbar" || field == "y") ? 0 : 42),
+           "valid toolbar fields survive " + field);
+    expect(ApplicationUiStateStore::SaveAtomic(path, state, diagnostic) &&
+               ApplicationUiStateStore::Load(path).state == state &&
+               ApplicationUiStateStore::Load(backup).state == previous,
+           "repair preserves the last good backup for " + field);
+  }
+}
+
 void testFutureSchemaIsNeverOverwritten() {
   TempDirectory temp;
   const auto path = applicationUiStatePath(temp.path());
@@ -266,6 +312,7 @@ int main() {
   testDifficultyTableSeedStateSurvivesRestart();
   testLegacyTableSeedFlagsMigrateToRevision();
   testFutureSchemaIsNeverOverwritten();
+  testPartialToolbarRecoveryPreservesApplicationStateAndBackup();
   if (failures != 0) {
     std::cerr << failures << " application UI state test(s) failed\n";
     return 1;

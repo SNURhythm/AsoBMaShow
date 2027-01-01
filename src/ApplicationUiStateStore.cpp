@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <string_view>
 
@@ -142,36 +143,40 @@ ApplicationUiStateStore::Load(const std::filesystem::path &path) {
     }
   }
   if (toolbar == loaded.document.end() || !toolbar->is_object()) {
-    result.status = ApplicationUiStateLoadStatus::Invalid;
     result.diagnostics.emplace_back(
         "musicSelectToolbar must be an object");
     return result;
   }
   const auto mode = toolbar->find("mode");
-  const auto x = toolbar->find("x");
-  const auto y = toolbar->find("y");
-  const auto hasPosition = toolbar->find("hasPosition");
-  if (mode == toolbar->end() ||
-      !decodeMode(*mode, result.state.musicSelectToolbar.mode) ||
-      x == toolbar->end() || !x->is_number() || y == toolbar->end() ||
-      !y->is_number() || hasPosition == toolbar->end() ||
-      !hasPosition->is_boolean()) {
-    result.status = ApplicationUiStateLoadStatus::Invalid;
-    result.diagnostics.emplace_back(
-        "musicSelectToolbar has invalid mode, position, or position state");
-    result.state = {};
-    return result;
+  auto &state = result.state.musicSelectToolbar;
+  if (mode == toolbar->end() || !decodeMode(*mode, state.mode)) {
+    result.diagnostics.emplace_back("Invalid toolbar mode");
   }
-  result.state.musicSelectToolbar.x = x->get<float>();
-  result.state.musicSelectToolbar.y = y->get<float>();
-  result.state.musicSelectToolbar.hasPosition = hasPosition->get<bool>();
+  const auto coordinate = [&](const char *key, float &target) {
+    const auto value = toolbar->find(key);
+    if (value == toolbar->end() || !value->is_number()) return false;
+    const auto number = value->get<double>();
+    if (!std::isfinite(number) ||
+        std::abs(number) > std::numeric_limits<float>::max()) return false;
+    target = static_cast<float>(number);
+    return true;
+  };
+  const bool validX = coordinate("x", state.x);
+  const bool validY = coordinate("y", state.y);
+  const auto hasPosition = toolbar->find("hasPosition");
+  if (validX && validY && hasPosition != toolbar->end() && hasPosition->is_boolean()) {
+    state.hasPosition = hasPosition->get<bool>();
+  } else {
+    result.diagnostics.emplace_back("Invalid toolbar position");
+  }
   return result;
 }
 
 bool ApplicationUiStateStore::SaveAtomic(const std::filesystem::path &path,
                                          const ApplicationUiState &state,
                                          std::string &diagnostic) {
-  if (Load(path).status == ApplicationUiStateLoadStatus::FutureVersion) {
+  const auto previous = Load(path);
+  if (previous.status == ApplicationUiStateLoadStatus::FutureVersion) {
     diagnostic = "application state was written by a newer version";
     return false;
   }
@@ -195,5 +200,11 @@ bool ApplicationUiStateStore::SaveAtomic(const std::filesystem::path &path,
         {"y", toolbar.y},
         {"hasPosition", toolbar.hasPosition}}},
   };
+  if (previous.status == ApplicationUiStateLoadStatus::Loaded &&
+      !previous.diagnostics.empty()) {
+    const auto encoded = document.dump(2) + "\n";
+    return atomic_file::writePreservingBackup(
+        path, std::as_bytes(std::span(encoded)), diagnostic);
+  }
   return versioned_json::saveAtomic(path, document, diagnostic);
 }

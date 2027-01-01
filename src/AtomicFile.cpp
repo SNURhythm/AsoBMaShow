@@ -626,10 +626,11 @@ bool writeWithBackup(const std::filesystem::path &path,
   return true;
 }
 
-bool writeWithoutBackup(const std::filesystem::path &path,
-                        std::span<const std::byte> contents,
-                        std::string &errorMessage,
-                        const Operations *operations) {
+static bool replacePrimary(const std::filesystem::path &path,
+                           std::span<const std::byte> contents,
+                           std::string &errorMessage,
+                           const Operations *operations,
+                           bool preserveBackup) {
   errorMessage.clear();
   const Operations defaults = defaultOperations();
   const Operations &ops = operations == nullptr ? defaults : *operations;
@@ -664,7 +665,15 @@ bool writeWithoutBackup(const std::filesystem::path &path,
   }
 
   const std::filesystem::path temporary = withAsciiSuffix(path, ".tmp");
-  if (!removeBackupArtifacts(path, errorMessage, &ops)) {
+  if (preserveBackup) {
+    const auto status = std::filesystem::symlink_status(path, ec);
+    if (ec || !std::filesystem::is_regular_file(status)) {
+      errorMessage = "repair requires an existing regular file";
+      return false;
+    }
+    bool removed = false;
+    if (!removeAndVerify(temporary, ops, removed, errorMessage)) return false;
+  } else if (!removeBackupArtifacts(path, errorMessage, &ops)) {
     return false;
   }
   if (!ops.writeAndSync(temporary, contents, errorMessage)) {
@@ -679,5 +688,18 @@ bool writeWithoutBackup(const std::filesystem::path &path,
     return false;
   }
   return syncDirectoryMetadata(path, metadataSyncRoot, errorMessage);
+}
+
+bool writePreservingBackup(const std::filesystem::path &path,
+                           std::span<const std::byte> contents,
+                           std::string &errorMessage) {
+  return replacePrimary(path, contents, errorMessage, nullptr, true);
+}
+
+bool writeWithoutBackup(const std::filesystem::path &path,
+                        std::span<const std::byte> contents,
+                        std::string &errorMessage,
+                        const Operations *operations) {
+  return replacePrimary(path, contents, errorMessage, operations, false);
 }
 } // namespace atomic_file

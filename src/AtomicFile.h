@@ -57,6 +57,12 @@ bool removeBackupArtifacts(const std::filesystem::path &path,
                            std::string &errorMessage,
                            const Operations *operations = nullptr);
 
+// For repair of a partially damaged primary. Do not overwrite or discard
+// any previous generation while installing the repaired document.
+bool writePreservingBackup(const std::filesystem::path &path,
+                           std::span<const std::byte> contents,
+                           std::string &errorMessage);
+
 bool writeWithoutBackup(const std::filesystem::path &path,
                         std::span<const std::byte> contents,
                         std::string &errorMessage,
