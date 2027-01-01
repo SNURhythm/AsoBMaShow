@@ -119,9 +119,12 @@ void SkinSystemSoundService::playDecide() {
 void SkinSystemSoundService::play(MusicSelectSystemSound sound) {
   // Resolve and warn on a missing asset even when no playback boundary is
   // injected, so callers always see why nothing plays.
+  if (const auto cached = resolved_.find(sound); cached != resolved_.end()) {
+    if (!playback_(cached->second)) resolved_.erase(cached);
+    return;
+  }
   const auto path = pathFor(sound);
-  if (!path) return;
-  if (playback_) playback_(*path);
+  if (path && playback_ && playback_(*path)) resolved_.emplace(sound, *path);
 }
 
 std::optional<std::filesystem::path>

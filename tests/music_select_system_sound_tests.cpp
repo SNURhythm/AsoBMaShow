@@ -299,6 +299,35 @@ void testRelativeSetSearchesExtensionsAndFallsBackPerSound() {
          "an arbitrary missing relative root is not treated as bundled");
 }
 
+void testSuccessfulPathsAreReusedUntilFailureOrRefresh() {
+  const std::vector<std::filesystem::path> roots{"set", "assets"};
+  int probes = 0, plays = 0;
+  std::string available = "scratch.mp3";
+  std::filesystem::path last;
+  bool working = true;
+  SkinSystemSoundService service(roots, [&](const auto &path) {
+    ++plays;
+    last = path;
+    return working;
+  }, {}, [&](const auto &path) {
+    ++probes;
+    return path == roots.front() / available;
+  });
+  for (int i = 0; i < 100; ++i) service.playScratch();
+  expect(probes == 4 && plays == 100 && last == "set/scratch.mp3",
+         "scrolling only resolves a successfully played sound once");
+  working = false;
+  service.playScratch();
+  available = "scratch.flac";
+  working = true;
+  service.playScratch();
+  expect(probes == 6 && last == "set/scratch.flac", "playback failure discards a stale path");
+  available = "scratch.wav";
+  service.refreshPaths();
+  service.playScratch();
+  expect(probes == 7 && last == "set/scratch.wav", "refresh restores the preferred extension");
+}
+
 void testProviderRelativeSetUsesExistenceAndExtensionOrder() {
   const std::filesystem::path providerRoot("@androidtree@/sound-set");
   const std::vector<std::filesystem::path> roots{providerRoot, "assets"};
@@ -344,6 +373,7 @@ int main(int argc, char **argv) {
   testMissingRelativeSetFallsBackToBundled();
   testRelativeSetSearchesExtensionsAndFallsBackPerSound();
   testProviderRelativeSetUsesExistenceAndExtensionOrder();
+  testSuccessfulPathsAreReusedUntilFailureOrRefresh();
   return music_select_skin_ledger_evidence::finish(
       argc, argv, "music_select_system_sound_tests", failures,
       {"select.sound.effect.option-change", "select.sound.effect.scratch",

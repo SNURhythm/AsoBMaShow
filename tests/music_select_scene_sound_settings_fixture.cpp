@@ -50,6 +50,8 @@ std::optional<std::filesystem::path> musicSelectSystemSoundPath(
   return roots.front() / "select.wav";
 }
 struct SkinSystemSoundService {
+  int refreshes = 0;
+  void refreshPaths() { ++refreshes; }
   std::vector<std::filesystem::path> roots;
   SkinSystemSoundService(const std::vector<std::filesystem::path> &value, int) : roots(value) {
     ++systemAlive;
@@ -107,6 +109,7 @@ int main() {
   assert(scene.systemSound_->roots.front() == "first");
   scene.configureSoundServices();
   assert(previewCreated == 1 && "unchanged settings must preserve the services");
+  assert(scene.systemSound_->refreshes == 1);
   scene.context.jukebox.rate.percent = 200;
   scene.configureSoundServices();
   assert(scene.context.jukebox.rate.percent == 200 && scene.context.jukebox.stops == 0 &&

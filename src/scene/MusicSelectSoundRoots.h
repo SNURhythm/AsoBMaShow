@@ -17,5 +17,5 @@ struct MusicSelectSoundRoots {
 [[nodiscard]] MusicSelectSoundRoots openMusicSelectSoundRoots(
     const std::string &configured, const std::string &bookmark);
 
-[[nodiscard]] std::function<void(const std::filesystem::path &)>
+[[nodiscard]] std::function<bool(const std::filesystem::path &)>
 musicSelectSkinSoundPlayback(AudioWrapper &audio);

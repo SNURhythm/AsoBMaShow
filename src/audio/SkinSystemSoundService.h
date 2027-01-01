@@ -3,6 +3,9 @@
 #include <array>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <type_traits>
+#include <utility>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -57,7 +60,7 @@ musicSelectSystemSoundPath(std::span<const std::filesystem::path> searchRoots,
 // worker thread is needed.
 class SkinSystemSoundService final {
 public:
-  using Playback = std::function<void(const std::filesystem::path &)>;
+  using Playback = std::function<bool(const std::filesystem::path &)>;
   using Warning = std::function<void(std::string_view)>;
 
   // searchRoots are resolved per sound in order (configured sound-set folder
@@ -68,6 +71,17 @@ public:
                          Playback playback, Warning warning = {},
                          MusicSelectSoundFileExists fileExists = {});
 
+  // Fire-and-forget playback boundaries cannot report a stale handle.
+  template <class Play>
+    requires std::is_void_v<std::invoke_result_t<Play &, const std::filesystem::path &>>
+  SkinSystemSoundService(std::span<const std::filesystem::path> roots, Play play,
+                         Warning warning = {}, MusicSelectSoundFileExists exists = {})
+      : SkinSystemSoundService(roots, [play = std::move(play)](const auto &path) mutable {
+          play(path);
+          return true;
+        }, std::move(warning), std::move(exists)) {}
+
+  void refreshPaths() { resolved_.clear(); }
   void playOptionChange();
   void playOptionOpen();
   void playOptionClose();
@@ -88,6 +102,7 @@ private:
   Playback playback_;
   Warning warning_;
   MusicSelectSoundFileExists fileExists_;
+  std::map<MusicSelectSystemSound, std::filesystem::path> resolved_;
 };
 
 } // namespace skin

@@ -119,23 +119,27 @@ public:
     }
   }
 
-  void operator()(const std::filesystem::path &path) {
-    if (!audio_) return;
+  bool operator()(const std::filesystem::path &path) {
+    if (!audio_) return false;
     const auto key = fspath_to_path_t(path);
     if (const auto found = handles_.find(key); found != handles_.end()) {
-      audio_->playSkinSound(audio::SkinSoundHandle{found->second}, 1.0F, false, audio::Bus::MenuSfx);
-      return;
+      const audio::SkinSoundHandle handle{found->second};
+      if (audio_->playSkinSound(handle, 1.0F, false, audio::Bus::MenuSfx)) return true;
+      audio_->disposeSkinSound(handle);
+      handles_.erase(found);
+      return false;
     }
     std::atomic<bool> cancelled{false};
     const auto loaded = audio_->loadSkinSound(
         key, cancelled, std::numeric_limits<std::size_t>::max(),
         std::numeric_limits<std::size_t>::max());
-    if (!loaded.handle) return;
+    if (!loaded.handle) return false;
     if (!audio_->playSkinSound(*loaded.handle, 1.0F, false, audio::Bus::MenuSfx)) {
       audio_->disposeSkinSound(*loaded.handle);
-      return;
+      return false;
     }
     handles_.emplace(key, loaded.handle->value);
+    return true;
   }
 
 private:
@@ -310,7 +314,7 @@ previewSelection(const MusicSelectBarManagerReadView &snapshot,
 skin::SkinSystemSoundService::Playback
 musicSelectSkinSoundPlayback(AudioWrapper &audio) {
   auto player = std::make_shared<MusicSelectSkinSoundPlayer>(&audio);
-  return [player](const std::filesystem::path &path) { (*player)(path); };
+  return [player](const std::filesystem::path &path) { return (*player)(path); };
 }
 
 MusicSelectScene::MusicSelectScene(
@@ -364,6 +368,7 @@ void MusicSelectScene::configureSoundServices() {
   if (previewAudio_ && systemSound_ &&
       soundSetPath_ == context.settings.skinSelectSoundSetPath &&
       soundSetBookmark_ == context.settings.skinSelectSoundSetBookmark) {
+    systemSound_->refreshPaths();
     return;
   }
   previewController_.reset();
