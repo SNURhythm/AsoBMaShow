@@ -158,11 +158,10 @@ StorageArchive::StorageArchive(const fs::path &path, const fs::path &manifest,
     require(q.step() && (q.integer(0) >= 1 && q.integer(0) <= 3) && q.integer(1) <= 1, "Unknown archive recovery format");
     format_ = static_cast<StorageArchiveFormat>(q.integer(1)); comment = q.bytes(2); return;
   }
-  db->exec("CREATE TABLE entries(id INTEGER PRIMARY KEY, offset INTEGER NOT NULL UNIQUE, span INTEGER NOT NULL,"
+  db->exec("BEGIN; CREATE TABLE entries(id INTEGER PRIMARY KEY, offset INTEGER NOT NULL UNIQUE, span INTEGER NOT NULL,"
       " data_offset INTEGER NOT NULL, packed INTEGER NOT NULL, bytes INTEGER NOT NULL, crc INTEGER NOT NULL,"
       " method INTEGER NOT NULL, flags INTEGER NOT NULL, directory INTEGER NOT NULL, name TEXT NOT NULL COLLATE NOCASE UNIQUE,"
-      " raw_name BLOB NOT NULL, metadata BLOB NOT NULL, stem TEXT NOT NULL, media INTEGER NOT NULL);"
-      "BEGIN;");
+      " raw_name BLOB NOT NULL, metadata BLOB NOT NULL, stem TEXT NOT NULL, media INTEGER NOT NULL);");
   try {
     require(identity.bytes >= 4, "Archive is too short");
     const auto signature = io.Read(0, 4);
@@ -507,7 +506,8 @@ void StorageArchive::Extract(const StorageArchiveEntry &entry, const fs::path &o
   auto write = [&](std::string_view bytes) {
     require(bytes.size() <= entry.bytes - produced, "ZIP output exceeds declared size", StorageReason::ValidationFailed);
     require(std::fwrite(bytes.data(), 1, bytes.size(), raw) == bytes.size(), "Cannot stage archive payload", StorageReason::IoError);
-    produced += bytes.size(); crc = crc32(crc, reinterpret_cast<const Bytef *>(bytes.data()), bytes.size());
+    produced += bytes.size();
+    if (format_ == StorageArchiveFormat::Zip) crc = crc32(crc, reinterpret_cast<const Bytef *>(bytes.data()), bytes.size());
   };
   while (position < entry.packed) {
     active(check); const auto amount = std::min<std::uint64_t>(decodedBytes.size(), entry.packed - position);

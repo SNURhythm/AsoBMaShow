@@ -14,6 +14,7 @@ struct StorageArchiveMetrics {
   // journal includes batch SQLite commits; sync measures the batch archive fsync.
   std::uint64_t totalNanoseconds = 0, preparationNanoseconds = 0;
   std::uint64_t readNanoseconds = 0, hashNanoseconds = 0, redoNanoseconds = 0;
+  std::uint64_t encodedBytesRead = 0;
   std::uint64_t journalNanoseconds = 0, writeNanoseconds = 0, syncNanoseconds = 0;
 };
 struct StorageArchiveDependencies {

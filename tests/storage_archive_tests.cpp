@@ -694,29 +694,33 @@ void reviewAndApplyPreserveSystemEntries() {
       files.at("song/chart.bms") == "chart", "Apply changes exactly the reviewed media, preserving excluded system entries");
 }
 void explicitArchiveDirectoriesSurviveRepeatedUpdates() {
-  for (bool recover : {false, true}) {
+  for (bool tar : {false, true}) for (bool recover : {false, true}) {
     storage_test::TempDirectory temp;
-    const auto path = temp.root / "directories.zip";
+    const auto path = temp.root / (tar ? "directories.tar" : "directories.zip");
     writeArchive(path, {{"song/", ""}, {"song/audio.wav", std::string(2000, 'a')},
-        {"other.wav", std::string(2000, 'b')}, {"song/chart.bms", "chart"}});
+        {"other.wav", std::string(2000, 'b')}, {"song/chart.bms", "chart"}}, false, tar);
     InventoryRequest request{.groups = {{"song", path / "song", false, false, StorageSourceKind::Archive}},
         .policy = {.audio = AudioAction::LosslessFlac}, .scanScratchRoot = temp.root / "scan"};
     const auto review = BuildStoragePreflight(request);
     require(review.complete && review.eligibleCount == 1 && review.archives.size() == 1,
-        "explicit ZIP directories permit review of one selected song");
+        "explicit archive directories permit review of one selected song");
     const auto paths = MakeStoragePlatformPaths(temp.root / "private", {temp.root});
+    StorageArchiveMetrics metrics;
     StorageArchiveDependencies deps{.encode = [](const auto &, const auto &, const auto &output, auto, auto) {
       std::ofstream(output, std::ios::binary) << "converted";
       return EncodeResult{FileOutcome::Converted, output};
     }, .faultPoint = [&](std::string_view point) {
       if (recover && point == "archive-entry-ready") throw std::runtime_error("interrupt directory archive update");
-    }};
+    }, .metrics = &metrics};
     const auto result = UpdateStorageArchive(review.archives.front(), request.policy, paths, deps);
+    require(metrics.encodedBytesRead == (tar ? 9 : 18), "only ZIP needs a payload CRC pass over the encoded output");
     if (recover) {
       require(result.recoveryRequired, "explicit directories allow conversion to reach the durable recovery point");
       const auto recovered = RecoverStorageArchives(paths);
       require(!recovered.failed && !recovered.recoveryRequired && recovered.converted == 1,
-          "recover conversion in a ZIP with explicit directory entries");
+          "recover conversion with explicit directory entries");
+      const auto again = RecoverStorageArchives(paths);
+      require(!again.failed && !again.recoveryRequired && !again.converted, "recovery is idempotent");
     } else require(!result.failed && !result.recoveryRequired && result.converted == 1,
         "explicit directory spelling matches the physical manifest during Apply");
     auto files = readArchive(path);
@@ -773,8 +777,13 @@ void unchangedArchivePrefixAvoidsFrequentCheckpoints() {
       .policy = {.bga = BgaAction::Delete}, .scanScratchRoot = temp.root / "scan"};
   const auto review = BuildStoragePreflight(request);
   StorageArchiveMetrics metrics;
+  unsigned notifications = 0;
+  StorageProgress last;
   const auto report = UpdateStorageArchive(review.archives.front(), request.policy,
-      MakeStoragePlatformPaths(temp.root / "private", {temp.root}), {.metrics = &metrics});
+      MakeStoragePlatformPaths(temp.root / "private", {temp.root}), {.metrics = &metrics}, {},
+      [&](const auto &progress) { ++notifications; last = progress; });
+  require(notifications <= 10 && last.filesDone == 1 && last.archiveBytesDone > 0,
+      "preserved prefix entries share batch progress while final deletion stays visible");
   require(report.deleted == 1 && !report.failed && metrics.durableBatches <= 3,
       "unchanged prefix metadata does not force frequent durable checkpoints");
   const auto actual = readArchive(path);

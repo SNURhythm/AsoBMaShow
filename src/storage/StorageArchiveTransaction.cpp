@@ -208,6 +208,8 @@ public:
     q.bind(6, kind); q.bind(7, destination); q.bind(8, kind == 2 ? bytes : std::string_view{}); q.step();
   }
   void Initialize(Checkpoint check) {
+    // No source write is allowed until this complete v3 manifest is durable.
+    SqlTransaction transaction(db);
     db.exec("CREATE TABLE control(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER,path TEXT,device INTEGER,file_id INTEGER,"
         "original_size INTEGER,format INTEGER,comment BLOB,ready INTEGER DEFAULT 0,started INTEGER DEFAULT 0,"
         "phase INTEGER DEFAULT 0,cursor INTEGER DEFAULT 0,stage_entry INTEGER DEFAULT 0,final_size INTEGER DEFAULT 0,source_stamp TEXT,working_size INTEGER,source_size INTEGER);"
@@ -224,7 +226,6 @@ public:
         "ALTER TABLE entries ADD COLUMN relocated_offset INTEGER DEFAULT 0;"
         "CREATE INDEX entries_relocated ON entries(offset) WHERE action=3;"
         "UPDATE entries SET original_bytes=bytes,original_span=span,original_name=name;");
-    SqlTransaction transaction(db);
     Statement state(db.value, "INSERT INTO control(id,version,path,device,file_id,original_size,format,comment) VALUES(1,3,?,?,?,?,?,?)");
     state.text(1, pathText(archive.io.path)); state.bind(2, archive.identity.device); state.bind(3, archive.identity.fileId);
     state.bind(4, archive.identity.bytes); state.bind(5, static_cast<unsigned>(archive.Format())); state.bind(6, archive.comment); state.step();
@@ -631,6 +632,7 @@ public:
       const bool cancelled = check && !check(); report.cancelled |= cancelled;
       if (cancelled && !started) return;
       bool deleted = false;
+      const auto before = progress.filesDone;
       if (summary && !report.cancelled && !action && !selected.Ancestors(pathFromText(entry->name).parent_path()).empty()) {
         StorageDiagnostic reason; const auto candidate = archiveCandidate(*entry, policy, reason, collisions);
         if (candidate) {
@@ -661,8 +663,13 @@ public:
           ++progress.filesDone;
         }
       }
-      progress.currentPath = archive.io.path / pathFromText(entry->name);
-      progress.phase = StoragePhase::Commit; if (notify) notify(progress);
+      // Flush publishes batch byte progress. Unchanged entries need no
+      // individual path allocation or scheduler lock.
+      if (progress.phase != StoragePhase::Commit || before != progress.filesDone) {
+        progress.currentPath = archive.io.path / pathFromText(entry->name);
+        progress.phase = StoragePhase::Commit;
+        if (notify) notify(progress);
+      }
       if (action == 3) AppendReplacement(*entry);
       CopyRecord(*entry, action, state[1], deleted);
       RemoveEncoding(entry->id);
@@ -995,9 +1002,11 @@ void Update::Prepare(StorageArchiveEntry &entry, const AssetCandidate &candidate
     RecordSkip(entry, FileOutcome::Skipped, {StorageReason::NotSmaller, "Encoded archive media is not smaller"}); return;
   }
   active(check); StorageArchiveIO encodedFile(output, accessRoots, false); auto crc = crc32(0, nullptr, 0);
-  for (std::uint64_t position = 0; position < encodedIdentity->bytes;) {
-    active(check); auto bytes = encodedFile.Read(position, std::min(chunkSize, encodedIdentity->bytes - position));
-    crc = crc32(crc, reinterpret_cast<const Bytef *>(bytes.data()), bytes.size()); position += bytes.size();
+  if (archive.Format() == StorageArchiveFormat::Zip) {
+    for (std::uint64_t position = 0; position < encodedIdentity->bytes;) {
+      active(check); auto bytes = encodedFile.Read(position, std::min(chunkSize, encodedIdentity->bytes - position));
+      crc = crc32(crc, reinterpret_cast<const Bytef *>(bytes.data()), bytes.size()); position += bytes.size();
+    }
   }
   auto replacement = entry; std::string header;
   try { header = archive.Replacement(replacement, candidate.destination.extension().string(), encodedIdentity->bytes, crc); }
@@ -1020,6 +1029,7 @@ void Update::Prepare(StorageArchiveEntry &entry, const AssetCandidate &candidate
   for (std::uint64_t position = 0; position < encodedIdentity->bytes;) {
     active(check); const auto bytes = encodedFile.Read(position, std::min(chunkSize, encodedIdentity->bytes - position)); file.Write(bytes); position += bytes.size();
   }
+  if (deps.metrics) deps.metrics->encodedBytesRead += encodedFile.BytesRead();
   const auto padding = replacement.span - header.size() - encodedIdentity->bytes; require(padding < 512, "Invalid archive replacement padding");
   file.Write(std::string(padding, '\0')); file.Close(); syncFile(prepared); syncDirectory(journal);
   require(ReadFileIdentity(output, error, accessRoots) == encodedIdentity, "Encoded archive media changed before installation", StorageReason::StaleInput);
