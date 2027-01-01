@@ -105,6 +105,7 @@ void testRoundTripAndMutations() {
   expect(loaded.status == versioned_json::LoadStatus::Loaded,
          "saved chart data reloads");
   expect(loaded.data.lastUsed.startMicros == 1'000'000 &&
+             loaded.data.lastUsed.endMicros == 9'000'000 &&
              loaded.data.lastUsed.chartSha256 == kNormalizedHash &&
              loaded.data.lastUsed.countInBeats == 8 &&
              loaded.data.lastUsed.gaugeType == GaugeType::ExHard &&
@@ -140,6 +141,95 @@ void testRoundTripAndMutations() {
   expect(std::filesystem::exists(temp.path() /
                                  (std::string(kNormalizedHash) + ".json")),
          "only the normalized hash is used as the preset filename");
+}
+
+void testSaveAsPreservesExistingRangesAndChecksUtf8Bytes() {
+  TempDirectory temp;
+  practice::PresetStore store(temp.path());
+  std::string error;
+  auto finish = configuration(60'000'000, 90'000'000);
+  const auto id = store.saveNamed(kHash, "Finish", finish, error);
+  std::string name;
+  for (int i = 0; i < 42; ++i) name += "곡";
+  expect(id && store.saveNamed(kHash, name, configuration(40'000'000, 70'000'000), error) &&
+             store.saveNamed(kHash, name + "ab", configuration(1'000'000, 5'000'000), error),
+         "overlapping and earlier presets accept names through 128 UTF-8 bytes");
+  expect(!store.saveNamed(kHash, name + "곡", finish, error) &&
+             error.contains("128") && error.contains("bytes"),
+         "43 Korean characters exceed the preset byte limit");
+  name = name.substr(0, 123) + "🎵a";
+  expect(id && store.renameNamed(kHash, *id, name, error) &&
+             !store.renameNamed(kHash, *id, name + "b", error) &&
+             error.contains("bytes"),
+         "rename enforces the same UTF-8 byte limit for mixed names");
+  finish.chartSha256 = kNormalizedHash;
+  const auto loaded = store.load(kHash, 120'000'000);
+  expect(loaded.usable() && loaded.data.lastUsed == finish &&
+             loaded.data.named.size() == 3 && loaded.data.named[0].id == id &&
+             loaded.data.named[0].name == name &&
+             loaded.data.named[0].configuration == finish &&
+             loaded.data.named[1].configuration.endMicros == 70'000'000,
+         "Save As preserves the last-used range and all earlier preset IDs and ranges");
+}
+
+void testEncodedSizeLimitProtectsPrimaryAndBackup() {
+  TempDirectory temp;
+  practice::PresetStore store(temp.path());
+  const auto path = temp.path() / (std::string(kNormalizedHash) + ".json");
+  auto read = [](const auto &file) {
+    std::ifstream input(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input), {});
+  };
+  std::string error;
+  const auto range = configuration(1'000'000, 5'000'000);
+  const auto id = store.saveNamed(kHash, "A", range, error);
+  if (!id) {
+    expect(false, "size fixture saves a preset");
+    return;
+  }
+  auto document = nlohmann::json::parse(read(path));
+  auto preset = document.at("named").front();
+  // Compact input fits. The formatted version must also fit, including LF.
+  const auto initialSize = document.dump(2).size();
+  document["named"].push_back(preset);
+  const auto entrySize = document.dump(2).size() - initialSize;
+  document["named"].erase(1);
+  std::size_t remaining = practice::kMaximumPracticeFileBytes - initialSize;
+  while (remaining >= entrySize) {
+    preset["id"] = std::to_string(1'000'000 + document["named"].size()) +
+                   std::string(25, 'c');
+    document["named"].push_back(preset);
+    remaining -= entrySize;
+  }
+  for (auto &entry : document["named"]) {
+    const auto extra = std::min(remaining, std::size_t{127});
+    entry["name"] = std::string(1 + extra, 'a');
+    remaining -= extra;
+    if (!remaining) break;
+  }
+  const std::string compact = document.dump();
+  expect(compact.size() < practice::kMaximumPracticeFileBytes &&
+             document.dump(2).size() == practice::kMaximumPracticeFileBytes,
+         "size fixture crosses the limit only with the trailing newline");
+  std::ofstream(path, std::ios::binary) << compact;
+  expect(!store.saveLastUsed(kHash, range, error) && error.contains("1 MiB") &&
+             read(path) == compact,
+         "oversized encoded data never replaces the existing file");
+  const auto shorterName = document["named"].front()["name"].get<std::string>();
+  expect(shorterName.size() > 1 &&
+             store.renameNamed(kHash, *id, shorterName.substr(1), error) &&
+             std::filesystem::file_size(path) == practice::kMaximumPracticeFileBytes,
+         "exactly 1 MiB including LF can be committed");
+  const auto exact = read(path);
+  expect(store.load(kHash, 8'000'000).usable(), "exactly 1 MiB remains readable");
+  for (const auto &file : {path.string(), path.string() + ".bak"}) {
+    std::ofstream(path, std::ios::binary) << exact;
+    std::ofstream(file, std::ios::binary) << exact << ' ';
+    const auto loaded = store.load(kHash, 8'000'000);
+    expect(!store.deleteNamed(kHash, *id, error) && error.contains("1 MiB") &&
+               read(file) == exact + " " && loaded.notice().has_value(),
+           "oversized primary or backup is preserved with a recovery notice");
+  }
 }
 
 void testLegacyPresetDefaultsGaugeAutoShiftOff() {
@@ -574,6 +664,8 @@ void testLoadResultUsabilityAndNotices() {
 
 int main() {
   testRoundTripAndMutations();
+  testSaveAsPreservesExistingRangesAndChecksUtf8Bytes();
+  testEncodedSizeLimitProtectsPrimaryAndBackup();
   testLegacyPresetDefaultsGaugeAutoShiftOff();
   testGradeGaugePresetUsesDocumentedNormalFallback();
   testHashMismatchIsRejected();

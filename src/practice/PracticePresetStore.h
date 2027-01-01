@@ -3,6 +3,7 @@
 #include "PracticeConfiguration.h"
 #include "../VersionedJson.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -11,6 +12,7 @@
 
 namespace practice {
 inline constexpr int kPresetSchemaVersion = 1;
+inline constexpr std::uintmax_t kMaximumPracticeFileBytes = 1024U * 1024U;
 
 enum class PresetFileKind { Invalid, Primary, AtomicSidecar };
 

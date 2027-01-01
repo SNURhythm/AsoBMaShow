@@ -15,6 +15,39 @@
 namespace practice {
 namespace {
 using Json = nlohmann::json;
+constexpr std::array<std::string_view, 4> kSidecarSuffixes = {
+    ".tmp", ".bak", ".bak.pending", ".bak.previous"};
+constexpr auto kNameError = "Enter a preset name of 1 to 128 UTF-8 bytes.";
+
+bool checkPresetSize(const std::filesystem::path &path, std::string &error) {
+  std::error_code ec;
+  const auto status = std::filesystem::symlink_status(path, ec);
+  if (status.type() == std::filesystem::file_type::not_found) return true;
+  if (ec || !std::filesystem::is_regular_file(status)) {
+    error = "Unable to access practice preset file.";
+    return false;
+  }
+  const auto size = std::filesystem::file_size(path, ec);
+  if (ec) {
+    error = "Unable to check practice preset file size.";
+    return false;
+  }
+  if (size > kMaximumPracticeFileBytes) {
+    error = "Practice presets need recovery. File exceeds 1 MiB: " +
+            path.filename().string();
+    return false;
+  }
+  return true;
+}
+
+bool checkPresetSidecars(const std::filesystem::path &path, std::string &error) {
+  for (const auto suffix : kSidecarSuffixes) {
+    auto sidecar = path;
+    sidecar += suffix;
+    if (!checkPresetSize(sidecar, error)) return false;
+  }
+  return true;
+}
 
 std::optional<std::string> normalizedSha256(std::string_view value) {
   std::string normalized(value);
@@ -286,10 +319,17 @@ PresetLoadResult loadData(const std::filesystem::path &directory,
     return result;
   }
   PresetLoadResult result{.data = neutralData(*hash, chartEndMicros)};
+  const auto path = pathFor(directory, *hash);
+  std::string sizeError;
+  if (!checkPresetSize(path, sizeError)) {
+    result.status = versioned_json::LoadStatus::IoError;
+    result.diagnostics.push_back(std::move(sizeError));
+    return result;
+  }
   const std::array<versioned_json::Migration, 1> migrations = {
       [](Json &, std::string &) { return true; }};
   auto loaded = versioned_json::loadAndMigrate(
-      pathFor(directory, *hash), kPresetSchemaVersion, migrations);
+      path, kPresetSchemaVersion, migrations);
   result.status = loaded.status;
   result.diagnostics = std::move(loaded.diagnostics);
   if (loaded.status == versioned_json::LoadStatus::Missing) {
@@ -386,11 +426,10 @@ bool loadForMutation(const std::filesystem::path &directory,
                      const std::string &hash, PresetData &data,
                      std::string &error,
                      const Configuration *missingLastUsed = nullptr) {
-  auto loaded =
-      loadData(directory, hash,
-               missingLastUsed == nullptr
-                   ? std::numeric_limits<long long>::max()
-                   : missingLastUsed->endMicros);
+  if (!checkPresetSidecars(pathFor(directory, hash), error)) return false;
+  // The new range can end before any of the existing presets. Only the
+  // caller loading a chart knows its playback duration.
+  auto loaded = loadData(directory, hash, std::numeric_limits<long long>::max());
   if (loaded.status != versioned_json::LoadStatus::Loaded &&
       loaded.status != versioned_json::LoadStatus::Missing) {
     error = loaded.diagnostics.empty() ? "unable to load practice preset file"
@@ -404,6 +443,19 @@ bool loadForMutation(const std::filesystem::path &directory,
     data.lastUsed.chartSha256 = hash;
   }
   return true;
+}
+
+bool saveData(const std::filesystem::path &directory, const std::string &hash,
+              const PresetData &data, std::string &error,
+              const atomic_file::Operations *operations) {
+  const auto encoded = presetDataJson(hash, data).dump(2) + "\n";
+  if (encoded.size() > kMaximumPracticeFileBytes) {
+    error = "Practice presets for this chart would exceed 1 MiB.";
+    return false;
+  }
+  return atomic_file::writeWithBackup(pathFor(directory, hash),
+                                      std::as_bytes(std::span(encoded)), error,
+                                      operations);
 }
 
 void normalizeConfigurationHash(Configuration &configuration,
@@ -434,11 +486,9 @@ std::string generatePresetId(const PresetData &data) {
 
 PresetFileKind classifyPresetFilename(std::string_view filename) noexcept {
   constexpr std::string_view primarySuffix = ".json";
-  constexpr std::array<std::string_view, 4> sidecarSuffixes = {
-      ".tmp", ".bak", ".bak.pending", ".bak.previous"};
   std::string_view primary = filename;
   bool sidecar = false;
-  for (const std::string_view suffix : sidecarSuffixes) {
+  for (const std::string_view suffix : kSidecarSuffixes) {
     if (filename.ends_with(suffix)) {
       primary.remove_suffix(suffix.size());
       sidecar = true;
@@ -475,6 +525,12 @@ PresetFileValidationResult validatePresetFile(const std::filesystem::path &path,
     return result;
   }
 
+  std::string sizeError;
+  if (!checkPresetSize(path, sizeError)) {
+    result.status = versioned_json::LoadStatus::IoError;
+    result.diagnostics.push_back(std::move(sizeError));
+    return result;
+  }
   Json document;
   std::ifstream input(path, std::ios::binary);
   if (!input) {
@@ -588,7 +644,17 @@ PresetStore::PresetStore(std::filesystem::path practiceDirectory,
 
 PresetLoadResult PresetStore::load(std::string_view chartSha256,
                                    long long chartEndMicros) const {
-  return loadData(practiceDirectory_, chartSha256, chartEndMicros);
+  auto result = loadData(practiceDirectory_, chartSha256, chartEndMicros);
+  std::string error;
+  if (result.usable() &&
+      !checkPresetSidecars(pathFor(practiceDirectory_, result.data.lastUsed.chartSha256),
+                           error)) {
+    if (result.status == versioned_json::LoadStatus::Missing) {
+      result.status = versioned_json::LoadStatus::IoError;
+    }
+    result.diagnostics.insert(result.diagnostics.begin(), std::move(error));
+  }
+  return result;
 }
 
 bool installPresetLoadState(PresetLoadResult loaded, bool applyLastUsed,
@@ -625,9 +691,7 @@ bool PresetStore::saveLastUsed(std::string_view chartSha256,
   }
   data.lastUsed = configuration;
   normalizeConfigurationHash(data.lastUsed, *hash);
-  return versioned_json::saveAtomic(pathFor(practiceDirectory_, *hash),
-                                    presetDataJson(*hash, data), error,
-                                    operations_);
+  return saveData(practiceDirectory_, *hash, data, error, operations_);
 }
 
 std::optional<std::string>
@@ -640,7 +704,7 @@ PresetStore::saveNamed(std::string_view chartSha256, std::string name,
     if (!hash) {
       error = "chart SHA-256 must contain 64 hex digits";
     } else if (!normalized) {
-      error = "practice preset name must contain 1 through 128 characters";
+      error = kNameError;
     }
     return std::nullopt;
   }
@@ -655,9 +719,7 @@ PresetStore::saveNamed(std::string_view chartSha256, std::string name,
   normalizeConfigurationHash(preset.configuration, *hash);
   const std::string id = preset.id;
   data.named.push_back(std::move(preset));
-  if (!versioned_json::saveAtomic(pathFor(practiceDirectory_, *hash),
-                                  presetDataJson(*hash, data), error,
-                                  operations_)) {
+  if (!saveData(practiceDirectory_, *hash, data, error, operations_)) {
     return std::nullopt;
   }
   return id;
@@ -686,9 +748,7 @@ bool PresetStore::updateNamed(std::string_view chartSha256,
   }
   found->configuration = configuration;
   normalizeConfigurationHash(found->configuration, *hash);
-  return versioned_json::saveAtomic(pathFor(practiceDirectory_, *hash),
-                                    presetDataJson(*hash, data), error,
-                                    operations_);
+  return saveData(practiceDirectory_, *hash, data, error, operations_);
 }
 
 bool PresetStore::renameNamed(std::string_view chartSha256,
@@ -697,9 +757,7 @@ bool PresetStore::renameNamed(std::string_view chartSha256,
   const auto hash = normalizedSha256(chartSha256);
   const auto normalized = normalizedName(std::move(name));
   if (!hash || !normalized) {
-    error = !hash
-                ? "chart SHA-256 must contain 64 hex digits"
-                : "practice preset name must contain 1 through 128 characters";
+    error = !hash ? "chart SHA-256 must contain 64 hex digits" : kNameError;
     return false;
   }
   PresetData data;
@@ -712,9 +770,7 @@ bool PresetStore::renameNamed(std::string_view chartSha256,
     return false;
   }
   found->name = *normalized;
-  return versioned_json::saveAtomic(pathFor(practiceDirectory_, *hash),
-                                    presetDataJson(*hash, data), error,
-                                    operations_);
+  return saveData(practiceDirectory_, *hash, data, error, operations_);
 }
 
 bool PresetStore::deleteNamed(std::string_view chartSha256,
@@ -735,8 +791,6 @@ bool PresetStore::deleteNamed(std::string_view chartSha256,
     error = "practice preset was not found";
     return false;
   }
-  return versioned_json::saveAtomic(pathFor(practiceDirectory_, *hash),
-                                    presetDataJson(*hash, data), error,
-                                    operations_);
+  return saveData(practiceDirectory_, *hash, data, error, operations_);
 }
 } // namespace practice

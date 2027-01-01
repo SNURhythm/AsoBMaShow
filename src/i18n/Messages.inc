@@ -1250,7 +1250,7 @@
 {"practice.controls.last_used.label", "Last Used", "최근 사용", "前回使用", "上次使用", "上次使用"},
 {"practice.controls.loop.label", "Loop", "반복", "ループ", "循环", "循環"},
 {"practice.controls.mode.label", "Mode", "모드", "モード", "模式", "模式"},
-{"practice.controls.name.label", "Name", "이름", "名前", "名称", "名稱"},
+{"practice.controls.name.label", "Name (up to 128 UTF-8 bytes)", "이름 (UTF-8 최대 128바이트)", "名前（UTF-8で最大128バイト）", "名称（UTF-8 最多 128 字节）", "名稱（UTF-8 最多 128 位元組）"},
 {"practice.controls.off.label", "Off", "꺼짐", "オフ", "关闭", "關閉"},
 {"practice.controls.on.label", "On", "켜짐", "オン", "开启", "開啟"},
 {"practice.controls.pitch_shift.label", "Pitch Shift", "피치 시프트", "ピッチシフト", "音高偏移", "音高偏移"},
