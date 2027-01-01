@@ -513,7 +513,6 @@ void PlayfieldProjection::rebuildIndex(const PlayfieldChartVisualModel &model) {
   index_.model = &model;
   index_.timelinesById.reserve(model.timelines.size());
   index_.previousTimelinesById.reserve(model.timelines.size());
-  index_.retainedTimelinesByOrdinal.reserve(model.timelines.size());
   index_.orderedTimelines.reserve(model.timelines.size());
   for (const auto &timeline : model.timelines) {
     index_.timelinesById.emplace(timeline.id, &timeline);
@@ -540,8 +539,6 @@ void PlayfieldProjection::rebuildIndex(const PlayfieldChartVisualModel &model) {
           timeline->scrollPosition < index_.retainedTimelines.back()->scrollPosition)
         index_.nondecreasingScroll = false;
       index_.retainedTimelines.push_back(timeline);
-      index_.retainedTimelinesByOrdinal.emplace(timeline->retainedOrdinal,
-                                                timeline);
     }
   }
   index_.scrollTimelines =
@@ -1378,13 +1375,8 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
                         ? builtInTimelineY.at(timeline.id)
                         : std::numeric_limits<float>::quiet_NaN()});
   };
-  for (const auto &planTimeline : builtInPlan.timelines) {
-    const auto timelineIt =
-        index_.retainedTimelinesByOrdinal.find(planTimeline.retainedOrdinal);
-    if (timelineIt == index_.retainedTimelinesByOrdinal.end()) {
-      continue;
-    }
-    const auto *timeline = timelineIt->second;
+  for (std::size_t offset = 0; offset < builtInPlan.timelines.size(); ++offset) {
+    const auto *timeline = retainedTimelines[timelinePositionWalk.startIndex + offset];
     if (timeline->sectionLine && timeline->timeMicros >= timeMicros) {
       if (request.builtInTraversal.has_value()) {
         const auto y = builtInTimelineY.find(timeline->id);
@@ -1678,9 +1670,9 @@ PlayfieldProjection::project(const PlayfieldChartVisualModel &model,
             ? model.laneOrder[static_cast<std::size_t>(projectedLane)]
             : projectedLane;
     const auto &laneOrder =
-        request.builtInTraversal.has_value() &&
-                !request.builtInTraversal->playableLaneOrder.empty()
-            ? request.builtInTraversal->playableLaneOrder
+        request.builtInTraversal && request.builtInTraversal->playableLaneOrder &&
+                !request.builtInTraversal->playableLaneOrder->empty()
+            ? *request.builtInTraversal->playableLaneOrder
             : model.laneOrder;
     const auto found = std::ranges::find(laneOrder, rawLane);
     return std::pair{

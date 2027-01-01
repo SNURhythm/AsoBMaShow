@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -54,7 +55,7 @@ struct BuiltInRendererTraversal {
   float hispeed = 0.0F;
   float noteVisibleUpperBound = 0.0F;
   // Raw parser lane IDs in the exact white, blue, scratch traversal order.
-  std::vector<int> playableLaneOrder;
+  std::shared_ptr<const std::vector<int>> playableLaneOrder;
   // BMSRendererState::currentTimelineIndex, expressed in the stable retained
   // model order. This is presentation state, not parser/gameplay state.
   std::uint32_t startRetainedOrdinal = 0;
@@ -284,8 +285,6 @@ private:
         timelinesById;
     std::unordered_map<ChartVisualId, const ChartVisualTimeline *>
         previousTimelinesById;
-    std::unordered_map<std::uint32_t, const ChartVisualTimeline *>
-        retainedTimelinesByOrdinal;
     std::unordered_map<ChartVisualId, const ChartVisualNote *> notesById;
     std::unordered_map<ChartVisualId,
                        std::vector<const ChartVisualNote *>>

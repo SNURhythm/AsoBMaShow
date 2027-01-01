@@ -1093,6 +1093,42 @@ bool testConstantStopsAtFadeButRetainsLongTails() {
   return true;
 }
 
+bool testSkinTransitionsKeepSharedLaneOrderAndCursor() {
+  PlayfieldChartVisualModel model;
+  model.laneOrder = {1, 0};
+  for (std::uint32_t i = 0; i < 4; ++i) {
+    model.timelines.push_back({.id = i + 1, .timeMicros = i * 100'000LL,
+        .beat = i * 0.05, .scrollPosition = i * 0.05, .bpm = 120.0,
+        .retainedForProjection = true, .authoredOrdinal = i, .retainedOrdinal = i});
+  }
+  model.notes = {{.id = 5, .timelineId = 4, .lane = 1},
+                 {.id = 6, .timelineId = 4, .lane = 0}};
+  const auto order = std::make_shared<const std::vector<int>>(std::vector<int>{0, 1});
+  PlayfieldProjectionRequest request{
+      .latePoorTimingMicros = 10'000,
+      .builtInTraversal = BuiltInRendererTraversal{.judgeY = 0, .upperBound = 100,
+          .rxhs = 200, .hispeed = 2, .playableLaneOrder = order}};
+  PlayfieldVisualState state;
+  state.clock.visualTimeMicros = 250'000;
+  PlayfieldProjection projection;
+  for (bool builtIn : {false, true, false, true}) {
+    request.buildBuiltInPlan = builtIn;
+    const auto frame = projection.project(model, state, request);
+    const auto &plan = frame.builtInPlan;
+    if (!frame.builtInTraversal || frame.builtInTraversal->playableLaneOrder != order ||
+        plan.nextStartRetainedOrdinal != 2 || frame.notes.size() != 2 ||
+        frame.notes.front().noteId != 5) return false;
+    if (builtIn) {
+      if (plan.entries.size() != 2 ||
+          plan.notes[plan.entries.front().descriptorIndex].noteId != 6) return false;
+    } else if (!plan.entries.empty() || !plan.timelines.empty()) {
+      return false;
+    }
+    request.builtInTraversal->startRetainedOrdinal = plan.nextStartRetainedOrdinal;
+  }
+  return true;
+}
+
 bool testSpanningLongNotesDoNotPinTheRowCursor() {
   PlayfieldChartVisualModel model;
   model.laneOrder = {0, 1, 2};
@@ -1364,6 +1400,10 @@ int main() {
   }
   if (!testConstantStopsAtFadeButRetainsLongTails()) {
     std::cerr << "Constant must bound flat scroll work without clipping visible long tails\n";
+    return EXIT_FAILURE;
+  }
+  if (!testSkinTransitionsKeepSharedLaneOrderAndCursor()) {
+    std::cerr << "skin transitions must reuse lane order and retained cursor\n";
     return EXIT_FAILURE;
   }
   if (!testSpanningLongNotesDoNotPinTheRowCursor()) {

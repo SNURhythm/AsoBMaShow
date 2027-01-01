@@ -559,7 +559,10 @@ BMSRenderer::BMSRenderer(
   laneToOrderIndex.reserve(laneOrder.size());
   laneStateSnapshot.reserve(laneOrder.size());
   longHoldEffectsByOrder.resize(laneOrder.size());
-  whiteKeyLaneIndices.reserve(laneOrder.size());
+  auto groupedLanes = std::make_shared<std::vector<int>>();
+  groupedLanes->reserve(laneOrder.size());
+  std::vector<int> blueKeyLaneIndices;
+  std::vector<int> scratchLaneIndices;
   blueKeyLaneIndices.reserve(laneOrder.size());
   scratchLaneIndices.reserve(scratchLaneCount);
   startLaneIndicatorColorRoles.reserve(laneOrder.size());
@@ -571,9 +574,8 @@ BMSRenderer::BMSRenderer(
     if (lane < 0) {
       continue;
     }
-    const size_t laneIndex = static_cast<size_t>(lane);
     if (isScratch(lane)) {
-      scratchLaneIndices.push_back(laneIndex);
+      scratchLaneIndices.push_back(lane);
       startLaneIndicatorColorRoles.emplace(
           lane, start_lane_indicator::colorRoleForScratch());
     } else {
@@ -589,13 +591,15 @@ BMSRenderer::BMSRenderer(
         start_lane_indicator::colorRoleForKey(keyPosition, keyLanes.size());
     const bool usesBlue = colorRole == start_lane_indicator::ColorRole::Blue;
     startLaneIndicatorColorRoles.emplace(lane, colorRole);
-    const size_t laneIndex = static_cast<size_t>(lane);
     if (usesBlue) {
-      blueKeyLaneIndices.push_back(laneIndex);
+      blueKeyLaneIndices.push_back(lane);
     } else {
-      whiteKeyLaneIndices.push_back(laneIndex);
+      groupedLanes->push_back(lane);
     }
   }
+  groupedLanes->insert(groupedLanes->end(), blueKeyLaneIndices.begin(), blueKeyLaneIndices.end());
+  groupedLanes->insert(groupedLanes->end(), scratchLaneIndices.begin(), scratchLaneIndices.end());
+  playableLaneOrder = std::move(groupedLanes);
   state.orphanLongNotes.reserve(laneOrder.size() * 2);
   longNoteLookaheadScratch.reserve(laneOrder.size() * 2);
   longNoteLookaheadFreeNodes.reserve(laneOrder.size() * 2);
@@ -643,19 +647,13 @@ BMSRenderer::BMSRenderer(
     for (const auto &timeLine : measure->TimeLines) {
       std::vector<bms_parser::Note *> timelineNotes;
       timelineNotes.reserve(laneOrder.size());
-      auto appendLaneGroup = [&](const std::vector<size_t> &laneGroup) {
-        for (size_t laneIndex : laneGroup) {
-          if (laneIndex >= timeLine->Notes.size()) {
-            continue;
-          }
-          if (auto *note = timeLine->Notes[laneIndex]; note != nullptr) {
-            timelineNotes.push_back(note);
-          }
+      for (const int lane : *playableLaneOrder) {
+        const auto laneIndex = static_cast<std::size_t>(lane);
+        if (laneIndex >= timeLine->Notes.size()) continue;
+        if (auto *note = timeLine->Notes[laneIndex]; note != nullptr) {
+          timelineNotes.push_back(note);
         }
-      };
-      appendLaneGroup(whiteKeyLaneIndices);
-      appendLaneGroup(blueKeyLaneIndices);
-      appendLaneGroup(scratchLaneIndices);
+      }
 
       const bool hasPlayableNote =
           std::any_of(timeLine->Notes.begin(), timeLine->Notes.end(),
@@ -2257,18 +2255,8 @@ BuiltInRendererTraversal BMSRenderer::builtInProjectionTraversal() const {
       .configuredHispeed = configuredHispeed,
       .baseHispeed = hispeed,
       .hispeed = hispeed * speedMultiplier,
-      .noteVisibleUpperBound = visibleUpper};
-  traversal.playableLaneOrder.reserve(laneOrder.size());
-  const auto appendGroup = [this, &traversal](const auto &group) {
-    for (const std::size_t laneIndex : group) {
-      if (laneIndex <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        traversal.playableLaneOrder.push_back(static_cast<int>(laneIndex));
-      }
-    }
-  };
-  appendGroup(whiteKeyLaneIndices);
-  appendGroup(blueKeyLaneIndices);
-  appendGroup(scratchLaneIndices);
+      .noteVisibleUpperBound = visibleUpper,
+      .playableLaneOrder = playableLaneOrder};
   traversal.startRetainedOrdinal =
       static_cast<std::uint32_t>(std::min(
           state.currentTimelineIndex,
@@ -3508,10 +3496,7 @@ void BMSRenderer::renderFrame(
     // this cursor mirrors the legacy render loop without mutating chart or
     // gameplay/parser state, so the next immutable request starts correctly.
     if (!projection->builtInPlan.traversedTimelineOrdinals.empty()) {
-      const std::size_t nextCursor = std::min<std::size_t>(
-          projection->builtInPlan.nextStartRetainedOrdinal, timelines.size());
-      state.currentTimelineIndex =
-          std::max(state.currentTimelineIndex, nextCursor);
+      advanceRetainedTimelineCursor(projection->builtInPlan.nextStartRetainedOrdinal);
     }
   } else {
   gameplay_note_submission_order::Allocator submissionOrder;
@@ -3557,6 +3542,23 @@ void BMSRenderer::renderFrame(
           it->second.order = orderProvider();
         }
       };
+  // Immutable frames advance the cursor without reading parser note state.
+  // On fallback catch up the skipped long endpoints once, including holds
+  // whose tails still lie beyond the renderer's forward walk.
+  for (size_t i = state.orphanTimelineIndex; i < state.currentTimelineIndex; ++i) {
+    for (auto *note : groupedTimelineNotes[i]) {
+      if (!note->IsLongNote()) continue;
+      auto *longNote = static_cast<bms_parser::LongNote *>(note);
+      if (longNote->IsTail()) {
+        state.orphanLongNotes.erase(longNote->Head);
+      } else if ((!longNote->IsDead || shouldKeepDeadLongNoteBody(longNote)) &&
+                 longNote->Tail && longNote->Tail->Timeline &&
+                 !longNote->Tail->IsDead &&
+                 longNote->Tail->Timeline->Timing >= chart_timing::subtract(chartTimeMicros, latePoorTiming)) {
+        state.orphanLongNotes.insert(longNote);
+      }
+    }
+  }
   for (auto *orphanLongNote : state.orphanLongNotes) {
     rememberLongNoteHead(orphanLongNote, offscreenLongHeadY,
                          [&]() { return pastLongNoteOrder; });
@@ -3789,6 +3791,7 @@ void BMSRenderer::renderFrame(
     }
   }
 
+  state.orphanTimelineIndex = state.currentTimelineIndex;
   // render leftover long notes
   for (const auto &pair : longNoteLookahead) {
     const auto *tail = pair.first->Tail;
@@ -5559,6 +5562,7 @@ void BMSRenderer::flushOrderedNoteBatches() {
 void BMSRendererState::reset() {
   orphanLongNotes.clear();
   currentTimelineIndex = 0;
+  orphanTimelineIndex = 0;
 }
 
 BMSRenderer::~BMSRenderer() = default;

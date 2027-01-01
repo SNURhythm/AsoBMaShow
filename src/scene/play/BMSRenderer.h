@@ -56,6 +56,7 @@ public:
   std::unordered_set<bms_parser::LongNote *>
       orphanLongNotes; // long note whose head is dead but tail is alive
   size_t currentTimelineIndex = 0;
+  size_t orphanTimelineIndex = 0;
   void reset();
 };
 
@@ -255,9 +256,7 @@ private:
   std::vector<bool> longHoldEffectsByOrder; // Render-side only, reused every frame.
   void markLongHoldEffect(int lane, bool active, long long tailMicros);
   std::vector<float> laneXLookup;
-  std::vector<size_t> whiteKeyLaneIndices;
-  std::vector<size_t> blueKeyLaneIndices;
-  std::vector<size_t> scratchLaneIndices;
+  std::shared_ptr<const std::vector<int>> playableLaneOrder;
   std::vector<int> startLaneIndicatorLanes;
   std::vector<int> startLaneIndicatorSourceLanes;
   std::unordered_map<int, start_lane_indicator::ColorRole>

@@ -1273,6 +1273,39 @@ void verifyCapturedTouchSnapshotRendering(const RenderTarget &target) {
          "captured release/cancel markers preserve fading and expiration");
 }
 
+void verifySkinFallbackKeepsSpanningHolds(const RenderTarget &target) {
+  configureGeometryAndViews(target.framebuffer);
+  PresentationStateFixture fixture;
+  const auto input = fixture.input(1);
+  fixture.renderer.configure(input.state.configuration);
+  applyAuthority(fixture.renderer, input.state.authority);
+  PlayfieldProjection projector;
+  const auto skin = projector.project(fixture.model, input.state, {
+      .latePoorTimingMicros = fixture.renderer.projectionLatePoorTimingMicros(),
+      .buildBuiltInPlan = false,
+      .builtInTraversal = fixture.renderer.projectionTraversal()});
+  expect(skin.builtInPlan.nextStartRetainedOrdinal > 3 && skin.longNotes.size() == 3,
+         "skin traversal passed the first hold while its tail is still off screen");
+  fixture.renderer.advanceRetainedTimelineCursor(skin.builtInPlan.nextStartRetainedOrdinal);
+  rendering::UiBatchRenderer batch;
+  for (int frame = 0; frame < 2; ++frame) {
+    bgfx::touch(rendering::clear_view);
+    fixture.recorder = {};
+    batch.beginFrame();
+    RenderContext context(batch);
+    {
+      RenderContext::UiBatchScope scope(context);
+      fixture.renderer.render(context, kPastInvisibleRenderMicros, kPastInvisibleRenderMicros);
+    }
+    expect(std::ranges::count_if(fixture.recorder.submissions, [](const auto &submission) {
+             return submission.kind == characterization::SubmissionKind::LongBody &&
+                    submission.lane == 3;
+           }) == 1,
+           "a fallback to parser traversal keeps one copy of the offscreen hold");
+    bgfx::frame();
+  }
+}
+
 void verifyTimelineMembershipDoesNotAllocatePerRow(const RenderTarget &target) {
   PresentationStateFixture fixture;
   fixture.renderer.setCharacterizationRecorder(nullptr);
@@ -1847,6 +1880,18 @@ void verifyRenderDoesNotRewindPreparedTraversal(const RenderTarget &target) {
 void verifySerialOrderingAndReset() {
   PresentationStateFixture fixture;
   const PresentationInput newest = fixture.input(31);
+  const auto order = fixture.renderer.projectionTraversal().playableLaneOrder;
+  expect(order && *order == std::vector<int>({0, 2, 4, 6, 1, 3, 5, 7}) &&
+             newest.projection.builtInTraversal &&
+             newest.projection.builtInTraversal->playableLaneOrder == order,
+         "frame snapshots share the renderer's white, blue, scratch lane order");
+  std::size_t traversalAllocations = 0;
+  {
+    test_support::AllocationSizeObserver allocations;
+    for (int i = 0; i < 100; ++i) (void)fixture.renderer.projectionTraversal();
+    traversalAllocations = allocations.count();
+  }
+  expect(traversalAllocations == 0, "capturing lane order must not allocate per frame");
   expect(fixture.renderer.prepareFrame(newest.state, newest.projection) ==
              PresentationFrameOutcome::Ready,
          "the first serial in an epoch prepares successfully");
@@ -1884,6 +1929,7 @@ void verifySerialOrderingAndReset() {
 
   fixture.renderer.reset();
   expect(fixture.renderer.projectionTraversal().startRetainedOrdinal == 0 &&
+             fixture.renderer.projectionTraversal().playableLaneOrder == order &&
              !fixture.renderer.lastFailure().has_value(),
          "reset clears traversal and presentation failure state");
   const PresentationInput reopened = fixture.input(31);
@@ -5309,6 +5355,7 @@ int main() {
       verifyPreparedFrameUsesSavedBestGhostForBuiltInBestPacemaker();
       verifyPreparedFrameKeepsLinearBestPacemakerWithoutSavedGhost();
       verifyPreparedFrameKeepsPacemakerOffWithSavedBestGhost();
+      verifySkinFallbackKeepsSpanningHolds(target);
       verifyTimelineMembershipDoesNotAllocatePerRow(target);
       const auto legacyRightScratch = renderScenario(
           target, kAfterCoverPercent, true, ScenarioRenderPath::Legacy,
