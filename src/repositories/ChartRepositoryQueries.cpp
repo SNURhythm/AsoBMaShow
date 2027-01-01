@@ -3,6 +3,7 @@
 #include "ChartRepository.h"
 #include "../goals/GoalRecommendationQuery.h"
 #include "../BeatorajaClearType.h"
+#include "../music_select/MusicSelectLampOrder.h"
 #include "ChartRepositoryInternal.h"
 #include "../BmsMetadataText.h"
 #include "ChartMetaSql.h"
@@ -1833,7 +1834,7 @@ private:
       } else {
         const int rank = query.clears ? query.clears->bestRankForHash(hash, mode)
                                      : score->clearType;
-        sqlite3_result_int(context, beatorajaSongClearType(rank));
+        sqlite3_result_int(context, musicSelectLampOrder(beatorajaSongClearType(rank)));
       }
     } catch (const std::exception &error) {
       sqlite3_result_error(context, error.what(), -1);

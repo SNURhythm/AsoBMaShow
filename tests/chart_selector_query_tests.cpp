@@ -3,6 +3,7 @@
 #include "../src/repositories/SqliteRAII.h"
 #include "../src/music_select/MusicSelectRepositoryProjection.h"
 #include "../src/music_select/MusicSelectSongIndex.h"
+#include "../src/scene/play/GameplayGaugeTypes.h"
 #include "RepositorySqliteTestSupport.h"
 
 #include <array>
@@ -574,6 +575,12 @@ void differentialQueries() {
   all.rawSongData = true;
   std::vector<ChartMetaRecord> records;
   fixture.session->QueryChartMeta(all, records);
+  constexpr std::array clearTypes{
+      kNoClearTypeRank, kClearTypeFailedRank, kClearTypeLightAssistedEasyClearRank,
+      kLegacyLightAssistedEasyClearRank, kClearTypeAssistedEasyClearRank,
+      kClearTypeEasyClearRank, kClearTypeNormalClearRank, kClearTypeHardClearRank,
+      kClearTypeExHardClearRank, kClearTypeFullComboRank, kClearTypePerfectRank,
+      kClearTypeMaxRank};
   for (std::size_t index = 0; index < records.size(); index += 3) {
     for (int mode = 0; mode < 4; ++mode) {
       ScoreBestSnapshot score;
@@ -582,12 +589,12 @@ void differentialQueries() {
       if (index % 7 != 0) score.averageJudgeMicros = static_cast<int>(index % 13) - 6;
       if (index % 11 != 0) score.badPoints = index % 17;
       score.lastPlayedUnixSeconds = index % 19;
-      score.clearType = static_cast<int>(index % 10) - 1;
+      score.clearType = clearTypes[(index / 3) % clearTypes.size()];
       if (!(mode == 2 && index % 5 == 0) && !(mode == 1 && index % 7 == 0)) {
         best->scoreBySha256[records[index].meta.SHA256].snapshots[mode] = score;
       }
       if (!(mode == 2 && index % 7 == 0)) {
-        clears->rankBySha256[records[index].meta.SHA256].ranks[mode] = static_cast<int>(index % 10) - 1;
+        clears->rankBySha256[records[index].meta.SHA256].ranks[mode] = score.clearType;
       }
     }
   }
