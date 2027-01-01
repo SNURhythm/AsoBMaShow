@@ -1,6 +1,8 @@
 #pragma once
 #include "../PlatformOpen.h"
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cctype>
 #include <string>
 #include <string_view>
@@ -23,6 +25,24 @@ inline bool delimiter(std::string_view text) {
     if (text.starts_with(end)) return true;
   return false;
 }
+inline bool hasBareHost(std::string_view candidate) {
+  if (candidate.size() <= 4) return false;
+  const auto suffix = candidate.substr(4);
+  const auto host = suffix.substr(0, suffix.find_first_of(":/?#"));
+  bool labelStart = true;
+  char previous = 0;
+  for (const unsigned char c : host) {
+    if (c == '.') {
+      if (labelStart || previous == '-') return false;
+      labelStart = true;
+    } else {
+      if (c < 0x80 && !std::isalnum(c) && (c != '-' || labelStart)) return false;
+      labelStart = false;
+    }
+    previous = static_cast<char>(c);
+  }
+  return !labelStart && previous != '-';
+}
 inline std::vector<Link> find(std::string_view text) {
   std::vector<Link> result;
   for (std::size_t begin = 0; begin < text.size();) {
@@ -31,22 +51,33 @@ inline std::vector<Link> find(std::string_view text) {
     if (!bare && !startsWith(tail, "https://") && !startsWith(tail, "http://")) { ++begin; continue; }
     // Do not interpret a scheme embedded in an identifier or another protocol.
     if (begin && (std::isalnum(static_cast<unsigned char>(text[begin - 1])) ||
-                  std::string_view("_/@").find(text[begin - 1]) != std::string_view::npos)) { ++begin; continue; }
+                  std::string_view("_/@:").find(text[begin - 1]) != std::string_view::npos)) { ++begin; continue; }
+    constexpr std::string_view openings = "([{", closings = ")]}";
+    std::array<std::ptrdiff_t, 3> excess{};
     auto end = begin;
-    while (end < text.size() && !delimiter(text.substr(end))) ++end;
+    while (end < text.size() && !delimiter(text.substr(end))) {
+      const char c = text[end++];
+      if (const auto open = openings.find(c); open != std::string_view::npos) --excess[open];
+      if (const auto close = closings.find(c); close != std::string_view::npos) ++excess[close];
+    }
     const auto scannedEnd = end;
     while (end > begin) {
       const char c = text[end - 1];
       if (std::string_view(".,;:!?").find(c) != std::string_view::npos) { --end; continue; }
-      const auto closing = std::string_view(")]}").find(c);
-      if (closing != std::string_view::npos) {
-        const auto part = text.substr(begin, end - begin);
-        if (std::count(part.begin(), part.end(), c) >
-            std::count(part.begin(), part.end(), std::string_view("([{")[closing])) { --end; continue; }
+      const auto closing = closings.find(c);
+      if (closing != std::string_view::npos && excess[closing] > 0) {
+        --excess[closing];
+        --end;
+        continue;
       }
       break;
     }
-    const std::string url = (bare ? "https://" : "") + std::string(text.substr(begin, end - begin));
+    const auto candidate = text.substr(begin, end - begin);
+    if (bare && !hasBareHost(candidate)) {
+      begin = scannedEnd;
+      continue;
+    }
+    const std::string url = (bare ? "https://" : "") + std::string(candidate);
     if (platform_open::isWebUrl(url)) result.push_back({begin, end, url});
     begin = std::max(begin + 1, scannedEnd);
   }

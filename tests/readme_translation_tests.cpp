@@ -1,9 +1,19 @@
 #include "support/FixtureCheck.h"
 #include "library/ReadmeTranslation.h"
+#include "library/DocumentLinks.h"
 #include <cassert>
 #include <string>
 int main() {
   using namespace readme_translation;
+  for (const auto *invalid : {"www.", "www...", "www./path", "www..example.org",
+                              "mailto:www.example.org", "custom:https://example.org"})
+    CHECK_FIXTURE(document_links::find(invalid).empty());
+  const auto valid = document_links::find(
+      "한글（WWW.example.org/음악）。 [https://[::1]/a_(b)] https://a.test/{c[d]}]}");
+  CHECK_FIXTURE(valid.size() == 3 && valid[0].url == "https://WWW.example.org/음악" &&
+                valid[1].url == "https://[::1]/a_(b)" && valid[2].url == "https://a.test/{c[d]}");
+  const auto longTail = document_links::find("https://example.org/" + std::string(65536, ')'));
+  CHECK_FIXTURE(longTail.size() == 1 && longTail[0].url == "https://example.org/");
   const std::string linked = "Read this: https://example.com/a?q=1&x=2\n다음 www.example.org/path.\n";
   const auto parts = standardParts(linked);
   std::string restored;
