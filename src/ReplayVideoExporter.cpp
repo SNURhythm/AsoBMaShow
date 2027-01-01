@@ -1587,9 +1587,11 @@ RhythmState courseResultStateForReplayVideo(
     const CourseReplayData &replay,
     const std::vector<CourseReplayVideoStage> &stages) {
   RhythmState aggregate(nullptr, false);
+  const auto finalProfile = stages.empty()
+                                ? replay.gaugeProfile
+                                : stages.back().resultState.gaugeProfile;
   aggregate.configureGauge(replay.initialGaugeType, replay.gaugeAutoShift,
-                           replay.gaugeProfile,
-                           replay.gaugeAutoShiftLowerBound);
+                           finalProfile, replay.gaugeAutoShiftLowerBound);
   aggregate.resetJudgeCounts();
   aggregate.comboBreak = 0;
   aggregate.maxCombo = 0;
@@ -4597,17 +4599,22 @@ ReplayVideoExportResult exportCourseReplayImpl(
     } else if (materializedStages == nullptr && carriedGauge.has_value()) {
       carriedGaugeState = &*carriedGauge;
     }
+    // Default course gauges can resolve differently for each key mode.
+    const auto stageProfile =
+        materializedStages != nullptr
+            ? (*materializedStages)[i].initialGaugeState.gaugeProfile
+            : replay.gaugeProfile;
     const auto failureMicros = replay_result::FindGaugeFailureMicros(
-        *chart, configuredStageReplay, replay.gaugeProfile,
+        *chart, configuredStageReplay, stageProfile,
         carriedGaugeState);
     ReplayData exportStageReplay =
         replayThroughFailure(configuredStageReplay, failureMicros);
     const RhythmState initialGaugeState =
         replay_result::BuildInitialGaugeState(
-            *chart, exportStageReplay, replay.gaugeProfile,
+            *chart, exportStageReplay, stageProfile,
             carriedGaugeState);
     RhythmState resultState = replay_result::BuildResultState(
-        *chart, exportStageReplay, replay.gaugeProfile,
+        *chart, exportStageReplay, stageProfile,
         carriedGaugeState);
     SkinGameplayGraphState gameplayGraph =
         replay_result::BuildSkinGameplayGraphState(*chart, exportStageReplay,
