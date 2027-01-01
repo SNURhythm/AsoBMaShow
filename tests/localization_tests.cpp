@@ -45,6 +45,23 @@ int main() {
   assert(oneChart == plural("kombo.ui.chart_count", 1));
   assert(oneChart != plural("kombo.ui.chart_count", 2));
   assert(oneChart != message("kombo.ui.chart_count", {{"count", "1"}}));
+  const auto musicSummary = [](int lists, int tracks) {
+    return message("music_player.playlist_group.summary",
+                   {{"name", "music_player.club_beat.label"},
+                    {"lists", plural("music_player.playlist_group.list_count", lists)},
+                    {"tracks", plural("music_player.playlist.track_count", tracks)}});
+  };
+  assert(musicSummary(0, 0).resolve() == "music_player.club_beat.label · 0 lists · 0 tracks");
+  const auto oneList = musicSummary(1, 2);
+  assert(oneList.resolve() == "music_player.club_beat.label · 1 list · 2 tracks");
+  assert(musicSummary(2, 1).resolve() == "music_player.club_beat.label · 2 lists · 1 track");
+  assert(plural("music_player.queue.track_count", 0).resolve() == "0 tracks");
+  assert(plural("music_player.queue.track_count", 1).resolve() == "1 track");
+  assert(plural("music_player.queue.track_count", 2).resolve() == "2 tracks");
+  const auto club = message("music_player.club_beat.label");
+  const auto pitch = message("music_player.pitch_shift.label");
+  const auto stretch = message("music_player.time_stretch.label");
+  assert(club.resolve() == "Club Beat" && pitch.resolve() == "Pitch Shift" && stretch.resolve() == "Time Stretch");
   const auto originalRevision = revision();
   setLanguage(Language::English);
   assert(revision() == originalRevision);
@@ -62,6 +79,8 @@ int main() {
       {{"name", message("settings.navigation.settings.label")}});
   setLanguage(Language::Korean);
   assert(revision() > originalRevision);
+  assert(club.resolve() == "클럽 비트" && pitch.resolve() == "피치 시프트" && stretch.resolve() == "타임 스트레치");
+  assert(oneList.resolve() == "music_player.club_beat.label · 재생 목록 1개 · 2곡");
   assert(oneChart.resolve() == "채보 1개");
   assert(gameplayRetry.resolve() == "재도전");
   assert(irRetry.resolve() == "다시 시도");

@@ -408,8 +408,7 @@ public:
 
   void setPlaylist(const MusicPlaylistInfo &playlist, bool selected) {
     title->setText(playlist.name.empty() ? i18n::tr("music_player.playlist.untitled_playlist.label") : playlist.name);
-    detail->setText(i18n::format("music_player.playlist.track_count",
-                                 {{"count", std::to_string(playlist.trackCount)}}));
+    detail->setLocalizedText(i18n::plural("music_player.playlist.track_count", playlist.trackCount));
     if (selected) {
       onSelected();
     } else {
@@ -1900,7 +1899,9 @@ void MusicPlayerScene::buildPlayerPage(View *page) {
   playbackRateValueText->setVAlign(TextView::MIDDLE);
   playbackRateValueText->setThemedColor(app_theme::textPrimary);
 
-  clubModeButtonContent = new CheckboxButtonContent(i18n::tr("music_player.club_beat.label"), 17, 16);
+  const auto clubLabel = i18n::message("music_player.club_beat.label");
+  clubModeButtonContent = new CheckboxButtonContent(clubLabel.resolve(), 17, 16);
+  clubModeButtonContent->labelView()->setLocalizedText(clubLabel);
   clubModeButtonContent->setPadding(Edge::Left, 12)->setPadding(Edge::Right, 12);
   clubModeButtonContent->iconView()->setFlexShrink(0);
   clubModeButtonContent->labelView()->setFlex(1)->setMinWidth(0);
@@ -2589,17 +2590,16 @@ void MusicPlayerScene::refreshUi() {
     favoritesSubtitleText->setText(text);
   }
   if (playlistSubtitleText != nullptr) {
-    playlistSubtitleText->setText(
-        i18n::format("music_player.playlist_group.summary",
-                     {{"name", selectedPlaylistName()},
-                      {"lists", std::to_string(playlists.size())},
-                      {"tracks", std::to_string(playlistTracks.size())}}));
+    playlistSubtitleText->setLocalizedText(i18n::message(
+        "music_player.playlist_group.summary",
+        {{"name", selectedPlaylistName()},
+         {"lists", i18n::plural("music_player.playlist_group.list_count", playlists.size())},
+         {"tracks", i18n::plural("music_player.playlist.track_count", playlistTracks.size())}}));
   }
   if (playerSubtitleText != nullptr) {
     playerSubtitleText->setText(
         queueDisplayName(displayedQueueName) + " · " +
-        i18n::format("music_player.queue.track_count",
-                     {{"count", std::to_string(queueTracks.size())}}) + " · " +
+        i18n::plural("music_player.queue.track_count", queueTracks.size()).resolve() + " · " +
         repeatModeLabel(displayedRepeatMode) + " · " +
         std::to_string(context.musicPlayer.PlaybackRate().percent) + "% " +
         playbackModeLabel(context.musicPlayer.PlaybackRate().mode) +
@@ -4084,10 +4084,10 @@ void MusicPlayerScene::refreshPlaybackRateControl() {
   }
   const audio::PlaybackRate rate = context.musicPlayer.PlaybackRate();
   playbackModeDropdown->refresh({
-      .label = i18n::tr("music_player.mode.label"),
+      .label = i18n::message("music_player.mode.label"),
       .selectedId = playbackModeId(rate.mode),
-      .options = {{.id = "pitch-shift", .label = i18n::tr("music_player.pitch_shift.label")},
-                  {.id = "time-stretch", .label = i18n::tr("music_player.time_stretch.label")}},
+      .options = {{.id = "pitch-shift", .label = i18n::message("music_player.pitch_shift.label")},
+                  {.id = "time-stretch", .label = i18n::message("music_player.time_stretch.label")}},
       .open = playbackModeDropdownOpen,
       .enabled = true,
   });
