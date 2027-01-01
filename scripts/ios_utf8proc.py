@@ -521,36 +521,41 @@ def publish_output(
 
     target_framework.parent.mkdir(parents=True, exist_ok=True)
     target_header.parent.mkdir(parents=True, exist_ok=True)
-    staged_framework = Path(
-        tempfile.mkdtemp(prefix=".libutf8proc-", dir=target_framework.parent)
-    ) / "libutf8proc.xcframework"
-    staged_header = target_header.with_name(f".{target_header.name}.staging")
-    backup_framework = target_framework.with_name(
-        f".{target_framework.name}.previous"
-    )
+    staging = Path(tempfile.mkdtemp(prefix=".utf8proc-", dir=output_root))
+    staged_framework = staging / target_framework.name
+    staged_header = staging / target_header.name
+    undo: list[tuple[Path, Path]] = []
+    keep_backups = False
+
+    def move(source: Path, destination: Path) -> None:
+        os.replace(source, destination)
+        undo.append((destination, source))
+
     try:
         shutil.copytree(cached_framework, staged_framework)
         shutil.copy2(cached_header, staged_header)
-        if backup_framework.exists():
-            shutil.rmtree(backup_framework)
-        if target_framework.exists():
-            os.replace(target_framework, backup_framework)
-        os.replace(staged_framework, target_framework)
-        os.replace(staged_header, target_header)
+        verify_artifacts(staged_framework, staged_header, license_path)
+        verify_manifest(manifest, staged_framework, staged_header, key, identity)
+        for staged, target in ((staged_framework, target_framework), (staged_header, target_header)):
+            if target.exists() or target.is_symlink():
+                move(target, staging / f"{target.name}.previous")
+            move(staged, target)
         verify_artifacts(target_framework, target_header, license_path)
-        verify_manifest(
-            manifest, target_framework, target_header, key, identity
-        )
-        shutil.rmtree(backup_framework, ignore_errors=True)
-    except Exception:
-        if target_framework.exists():
-            shutil.rmtree(target_framework)
-        if backup_framework.exists():
-            os.replace(backup_framework, target_framework)
+        verify_manifest(manifest, target_framework, target_header, key, identity)
+    except BaseException:
+        # Reverse only successful renames. Never delete a live output when a
+        # copy or the first backup failed, or discard an unrestored backup.
+        for source, destination in reversed(undo):
+            try:
+                os.replace(source, destination)
+            except OSError:
+                keep_backups = True
+        if keep_backups:
+            raise ArtifactError(f"utf8proc rollback failed; recovery files remain in {staging}")
         raise
     finally:
-        shutil.rmtree(staged_framework.parent, ignore_errors=True)
-        staged_header.unlink(missing_ok=True)
+        if not keep_backups:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def prune_cache(cache_parent: Path, current: Path) -> None:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import hashlib
+import importlib.util
 import json
 import os
 import plistlib
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1426,6 +1428,77 @@ int main() {
         self.assertTrue(UTF8PROC_LICENSE.is_file())
         self.assertIn("libutf8proc.xcframework", self.project)
         self.assertIn("libutf8proc.xcframework in Frameworks", self.project)
+
+
+@unittest.skipUnless(os.name == "posix", "utf8proc preparation uses fcntl")
+class IOSUtf8procPublicationTests(unittest.TestCase):
+    def test_failure_at_each_publication_step_restores_both_previous_outputs(self):
+        spec = importlib.util.spec_from_file_location("ios_utf8proc", IOS_UTF8PROC_PREPARE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        framework = Path("lib/libutf8proc.xcframework/version")
+        header = Path("include/utf8proc.h")
+        for phase in ("framework-copy", "header-copy", "stage-check", 1, 2, 3, 4,
+                      "published-check", "published-check-fresh", "success"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                cache = root / "cache"
+                output = root / "output"
+                for folder, version in ((cache, "new"), (output, "old")):
+                    if folder == output and phase == "published-check-fresh":
+                        continue
+                    for relative in (framework, header):
+                        path = folder / relative
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(version)
+
+                replace = os.replace
+                moves = 0
+
+                def checked_replace(source, target):
+                    nonlocal moves
+                    moves += 1
+                    if phase == moves:
+                        raise OSError("move failed")
+                    replace(source, target)
+
+                checks = 0
+
+                def verify_artifacts(folder, include, _license):
+                    nonlocal checks
+                    checks += 1
+                    if checks == 1:
+                        raise module.ArtifactError("stale")
+                    self.assertEqual("new", (folder / "version").read_text())
+                    self.assertEqual("new", include.read_text())
+                    if phase == "stage-check" and checks == 2:
+                        raise module.ArtifactError("invalid stage")
+
+                def verify_manifest(_manifest, folder, *_):
+                    if phase in ("published-check", "published-check-fresh") and folder == output / framework.parent:
+                        raise module.ArtifactError("invalid digest")
+
+                with mock.patch.object(module, "verify_artifacts", side_effect=verify_artifacts), \
+                        mock.patch.object(module, "verify_manifest", side_effect=verify_manifest), \
+                        mock.patch.object(module.os, "replace", side_effect=checked_replace), \
+                        mock.patch.object(module.shutil, "copytree", wraps=shutil.copytree) as tree, \
+                        mock.patch.object(module.shutil, "copy2", wraps=shutil.copy2) as copy:
+                    if phase == "framework-copy":
+                        tree.side_effect = OSError("disk full")
+                    if phase == "header-copy":
+                        copy.side_effect = OSError("disk full")
+                    if phase == "success":
+                        module.publish_output(cache, output, root / "license", "key", {})
+                        self.assertEqual(3, checks)
+                    else:
+                        with self.assertRaises((OSError, module.ArtifactError)):
+                            module.publish_output(cache, output, root / "license", "key", {})
+                for relative in (framework, header):
+                    if phase == "published-check-fresh":
+                        self.assertFalse((output / relative).exists())
+                    else:
+                        self.assertEqual("new" if phase == "success" else "old", (output / relative).read_text())
+                self.assertFalse(list(output.rglob(".*")))
 
 
 class IOSUtf8procSetupTests(unittest.TestCase):
