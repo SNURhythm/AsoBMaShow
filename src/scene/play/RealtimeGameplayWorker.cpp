@@ -1015,6 +1015,7 @@ bool RealtimeGameplayWorker::advanceAutomatic() {
 
 bool RealtimeGameplayWorker::advanceScoringClock(std::int64_t songTimeMicros) {
   const auto before = simulation_.snapshot();
+  const auto remainingTicks = simulation_.quickRetryProjection().hellChargeTicks;
   const std::size_t gaugeSamplesBefore =
       simulation_.skinGameplayGraphState().gaugeHistories.front().size();
   const std::size_t replayCountBefore = simulation_.replayEvents().size();
@@ -1045,6 +1046,8 @@ bool RealtimeGameplayWorker::advanceScoringClock(std::int64_t songTimeMicros) {
          before.comboBreak != after.comboBreak || before.score != after.score ||
          before.gauge != after.gauge || before.gaugeType != after.gaugeType ||
          before.clearTypeRank != after.clearTypeRank ||
+         (config_.publishQuickRetryProjection &&
+          remainingTicks != simulation_.quickRetryProjection().hellChargeTicks) ||
          gaugeSamplesBefore != gaugeSamplesAfter ||
          replayCountBefore != simulation_.replayEvents().size() ||
          terminalBefore != simulation_.terminalReason();
@@ -1118,10 +1121,36 @@ void RealtimeGameplayWorker::publishSnapshot() {
     if (config_.publishQuickRetryProjection)
       snapshot.quickRetryProjection = simulation_.quickRetryProjection();
     const auto &graph = simulation_.skinGameplayGraphState();
-    if (firstPublication ||
-        snapshot.skinGameplayGraph.judgementRevision != graph.judgementRevision ||
-        snapshot.skinGameplayGraph.gaugeRevision != graph.gaugeRevision) {
-      snapshot.skinGameplayGraph = graph;
+    auto &published = snapshot.skinGameplayGraph;
+    if (firstPublication) {
+      published = graph;
+      for (std::size_t i = 0; i < published.gaugeHistories.size(); ++i)
+        published.gaugeHistories[i].reserve(graph.gaugeHistories[i].capacity());
+    } else {
+      if (published.judgementRevision != graph.judgementRevision) {
+        published.judgementDistribution = graph.judgementDistribution;
+        published.earlyLateDistribution = graph.earlyLateDistribution;
+        published.recentJudgeTimingsMillis = graph.recentJudgeTimingsMillis;
+        published.recentJudgeTimingIndex = graph.recentJudgeTimingIndex;
+        published.judgementRevision = graph.judgementRevision;
+      }
+      if (published.gaugeRevision != graph.gaugeRevision) {
+        published.gaugeType = graph.gaugeType;
+        published.gaugeMinimum = graph.gaugeMinimum;
+        published.gaugeMaximum = graph.gaugeMaximum;
+        published.gaugeBorder = graph.gaugeBorder;
+        published.gaugeSupported = graph.gaugeSupported;
+        published.gaugeHistoryOmitted = graph.gaugeHistoryOmitted;
+        // A worker owns a single attempt. Samples append until the graph is
+        // omitted, and each rotating buffer can have a different prefix.
+        for (std::size_t i = 0; i < graph.gaugeHistories.size(); ++i) {
+          auto &history = published.gaugeHistories[i];
+          const auto &source = graph.gaugeHistories[i];
+          if (source.size() < history.size()) history.clear();
+          history.insert(history.end(), source.begin() + history.size(), source.end());
+        }
+        published.gaugeRevision = graph.gaugeRevision;
+      }
     }
     const auto &scoreState = simulation_.scoreState();
     snapshot.gaugeState = scoreState.gaugeSnapshot();

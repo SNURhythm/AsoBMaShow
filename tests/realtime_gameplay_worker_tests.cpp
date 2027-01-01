@@ -1435,6 +1435,9 @@ void testRealtimeSnapshotPublishesFlatGaugeSamplesWithoutInput() {
                                            makeConfig(clock, audio));
   require(worker.start(), "flat gauge sampling worker starts");
   const auto initial = worker.acquireLatestSnapshot();
+  for (const auto &history : initial->skinGameplayGraph.gaugeHistories)
+    require(history.capacity() >= kSkinMaximumGaugeGraphSamples,
+            "snapshot buffers reserve the entire admitted gauge series before play");
   const auto initialGeneration = initial ? initial->generation : 0;
 
   clock.nowMicros.store(1'100'000, std::memory_order_release);
@@ -3958,6 +3961,44 @@ static_assert(std::is_same_v<decltype(std::declval<const gameplay::GameplaySimul
                              const quick_retry::Projection &>,
               "snapshot publication reads an already maintained projection");
 
+void testWorkerPublishesOnlyChangedRecoveryAndTerminalState() {
+  for (const auto ruleset : {GameplayRuleset::LR2, GameplayRuleset::Beatoraja}) {
+    auto chart = bmsonReleaseFixture(3, 1, false, 221);
+    FakeClock clock;
+    FakeAudio audio;
+    auto config = makeConfig(clock, audio);
+    std::atomic<int> samples{0};
+    config.inputMaintenance = {.context = &samples, .run = [](void *ctx, std::int64_t) {
+      ++*static_cast<std::atomic<int> *>(ctx);
+    }};
+    config.publishQuickRetryProjection = true;
+    config.simulation.judge = gameplay::CompiledGameplayJudge::from(
+        gameplay::compileGameplayJudgeRules(ruleset, 2));
+    gameplay::RealtimeGameplayWorker worker(gameplay::buildGameplayDefinition(*chart, 3), config);
+    clock.nowMicros = 1'211'000;
+    require(worker.start() && waitUntil([&] {
+      return worker.acquireLatestSnapshot()->quickRetryProjection.hellChargeTicks == 1;
+    }), "the missed HCN retains one recovery opportunity");
+    const auto before = worker.acquireLatestSnapshot()->attempt;
+    clock.nowMicros = 1'270'000;
+    require(waitUntil([&] {
+      const auto snapshot = worker.acquireLatestSnapshot();
+      return snapshot->quickRetryProjection.hellChargeTicks == 0 &&
+             sameAttemptSnapshot(before, snapshot->attempt);
+    }), "the last HCN opportunity expires without a new gauge event");
+    clock.nowMicros = 3'000'000;
+    require(waitUntil([&] {
+      return worker.acquireLatestSnapshot()->terminalReason == gameplay::GameplayTerminalReason::ChartComplete;
+    }), "the worker finishes the chart");
+    const auto generation = worker.acquireLatestSnapshot()->generation;
+    const int target = samples.load() + 6;
+    require(waitUntil([&] { return samples.load() >= target; }) &&
+                worker.acquireLatestSnapshot()->generation == generation,
+            "terminal ticks cannot republish work from the previous advance");
+    worker.stop();
+  }
+}
+
 void testQuickRetrySnapshotKeepsLongNoteBoundsWithScore() {
   for (int type : {1, 3}) {
     auto chart = bmsonReleaseFixture(type, 1, false);
@@ -4172,6 +4213,7 @@ int main() {
   testWorkerScratchHcnRetainsAudioUntilFinalLift();
   testWorkerMissedHcnControlsPreviewVoice();
   testLiveReplayLongNoteAudioAfterMissAndHeldCompletion();
+  testWorkerPublishesOnlyChangedRecoveryAndTerminalState();
   testQuickRetrySnapshotKeepsLongNoteBoundsWithScore();
   testWorkerLongHeadVoiceControl();
   testWorkerBmsonReleaseAudio();
