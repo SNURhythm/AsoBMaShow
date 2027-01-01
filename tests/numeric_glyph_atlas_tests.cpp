@@ -97,8 +97,11 @@ void numberLayoutsPreserveRowMajorFrames() {
            "11-glyph number forces alternate-zero padding");
   }
   {
+    auto input = request(NumericGlyphAtlasKind::Number, 48);
+    input.source.timer = SkinTimerPropertyId{19};
+    input.source.authoredNoteSlot = 5;
     const auto atlas = mustSucceed(
-        partitionNumericGlyphAtlas(request(NumericGlyphAtlasKind::Number, 48)),
+        partitionNumericGlyphAtlas(input),
         "24-glyph number atlas partitions");
     expect(atlas.digits.negative.has_value(),
            "24-glyph number atlas has negative set");
@@ -110,6 +113,16 @@ void numberLayoutsPreserveRowMajorFrames() {
     expect(atlas.digits.positive.frames[12].x == 24 &&
                atlas.digits.negative->frames[12].x == 36,
            "24-glyph number partitions each row-major animation frame");
+    for (const auto *set : {&atlas.digits.positive, &*atlas.digits.negative}) {
+      expect(set->resource == 41 && set->cycleMillis == 250 &&
+                 set->timer == input.source.timer && set->authoredNoteSlot == 5,
+             "each partition keeps the complete sprite metadata");
+    }
+    expect(atlas.digits.positive.frames.front().x == 0 &&
+               atlas.digits.positive.frames.back().x == 35 &&
+               atlas.digits.negative->frames.front().x == 12 &&
+               atlas.digits.negative->frames.back().x == 47,
+           "each sign keeps its first and last cell");
   }
   {
     auto input = request(NumericGlyphAtlasKind::Number, 120);

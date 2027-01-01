@@ -64,9 +64,11 @@ std::size_t maxOffsetsFor(NumericGlyphAtlasKind kind) noexcept {
 
 SkinSpriteFrames makeSprite(const SkinSpriteFrames &source,
                             std::vector<SkinSourceRect> frames) {
-  SkinSpriteFrames result = source;
-  result.frames = std::move(frames);
-  return result;
+  return {.resource = source.resource,
+          .frames = std::move(frames),
+          .cycleMillis = source.cycleMillis,
+          .timer = source.timer,
+          .authoredNoteSlot = source.authoredNoteSlot};
 }
 
 void appendGlyphs(std::vector<SkinSourceRect> &output,
