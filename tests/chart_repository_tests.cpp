@@ -137,6 +137,9 @@ int observedReadRows = 0;
 int observedReadVmSteps = 0;
 int observedProbeVmSteps = 0;
 std::string deniedChartReadColumn;
+std::string deniedDeleteTable;
+ChartRepository *observeRevisionAtCommit = nullptr;
+std::uint64_t revisionAtCommit = 0;
 bool interruptSelectionRead = false;
 sqlite3 *labelRefreshWriter = nullptr;
 struct PhysicalDirectoryPageObservation {
@@ -164,6 +167,10 @@ int traceStatement(unsigned mask, void *, void *statement, void *) {
   }
   const char *sql = sqlite3_sql(static_cast<sqlite3_stmt *>(statement));
   const std::string_view sqlText = sql != nullptr ? sql : "";
+  if (observeRevisionAtCommit && mask == SQLITE_TRACE_STMT &&
+      sqlText.starts_with("COMMIT")) {
+    revisionAtCommit = observeRevisionAtCommit->GetLibraryRevision();
+  }
   if (labelRefreshWriter && mask == SQLITE_TRACE_ROW &&
       sqlText.starts_with("WITH label_keys(")) {
     assert(sqlite3_exec(labelRefreshWriter,
@@ -252,6 +259,9 @@ int traceStatement(unsigned mask, void *, void *statement, void *) {
 int observeAuthorization(void *, int action, const char *first,
                          const char *second,
                          const char *, const char *) {
+  if (action == SQLITE_DELETE && first && deniedDeleteTable == first) {
+    return SQLITE_DENY;
+  }
   if (!deniedChartReadColumn.empty() && action == SQLITE_READ &&
       first != nullptr && second != nullptr &&
       std::string_view(first) == "chart_meta" &&
@@ -2895,6 +2905,85 @@ const ChartEntry *entryAtPath(const std::vector<ChartEntry> &entries,
   return it == entries.end() ? nullptr : &*it;
 }
 
+void testRemovalIsAtomicScopedAndKeepsIndependentlyRegisteredSubtrees() {
+  std::atomic<int> connections{0};
+  ScopedConnectionObserver observer(connections);
+  TempDirectory temporary;
+  const auto path = temporary.path() / "chart.db";
+  ChartRepository repository(path);
+  assert(repository.EnsureReady());
+  auto session = repository.OpenSession();
+  assert(session);
+  const auto parent = temporary.path() / "root";
+  const auto child = parent / "child";
+  const auto sibling = temporary.path() / "root-other";
+  for (const auto &root : {parent, child, sibling}) {
+    assert(session->InsertEntry(root));
+  }
+  for (const auto &root : {parent, child, child / "album", parent / "child!",
+                           sibling}) {
+    auto meta = chartMeta(root);
+    assert(session->InsertChartMeta(meta));
+  }
+  Database database = openDatabase(path);
+  for (const auto &sql : {
+           "INSERT INTO folder(path,date,adddate) SELECT folder,45,67 FROM chart_meta",
+           "INSERT INTO solid_archives(path) SELECT folder||'/solid.7z' FROM chart_meta",
+           "INSERT INTO archive_scan_cache(path) SELECT path FROM solid_archives"}) {
+    assert(execute(database.get(), sql));
+  }
+  const auto revision = repository.GetLibraryRevision();
+  auto verify = [&](int charts, int entries) {
+    for (const auto *table : {"chart_meta", "folder", "solid_archives",
+                              "archive_scan_cache"}) {
+      assert(queryInt(database.get(),
+                      (std::string("SELECT count(*) FROM ") + table).c_str()) ==
+             charts);
+    }
+    assert(queryInt(database.get(), "SELECT count(*) FROM folder WHERE adddate=67") ==
+           charts);
+    assert(session->SelectAllEntries().size() == entries);
+  };
+  deniedDeleteTable = "folder";
+  assert(!session->ClearChartMeta());
+  deniedDeleteTable.clear();
+  verify(5, 3);
+  int count = 0;
+  deniedChartReadColumn = "path";
+  assert(!session->DeleteEntryAndChartMetaInDirectory(parent, count));
+  deniedChartReadColumn.clear();
+  verify(5, 3);
+  for (const auto *table : {"archive_scan_cache", "folder", "entries",
+                            "chart_scan_checkpoint"}) {
+    deniedDeleteTable = table;
+    assert(!session->DeleteEntryAndChartMetaInDirectory(parent, count));
+    deniedDeleteTable.clear();
+    assert(count == -1);
+    verify(5, 3);
+    assert(repository.GetLibraryRevision() == revision);
+  }
+  deniedChartReadColumn = "artist";
+  observeRevisionAtCommit = &repository;
+  assert(session->DeleteEntryAndChartMetaInDirectory(parent, count));
+  observeRevisionAtCommit = nullptr;
+  deniedChartReadColumn.clear();
+  assert(revisionAtCommit == revision);
+  assert(repository.GetLibraryRevision() == revision + 1);
+  assert(count == 2);
+  verify(3, 2);
+  assert(execute(database.get(),
+                 "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 "
+                 "FROM n WHERE i<513) INSERT INTO folder(path,date,adddate) "
+                 "SELECT folder||'/sub-'||i,45,67 FROM chart_meta,n "
+                 "WHERE folder LIKE '%/child'"));
+  assert(queryInt(database.get(), "SELECT count(*) FROM folder") == 516);
+  assert(session->DeleteEntryAndChartMetaInDirectory(child, count));
+  assert(count == 2);
+  verify(1, 1);
+  assert(session->ClearChartMeta());
+  verify(0, 1);
+}
+
 void testFindBmsDownloadEntrySelectionLifecycle() {
   TempDirectory temporary;
   ChartRepository repository(temporary.path() / "chart.db");
@@ -5030,6 +5119,7 @@ int main(int argc, char **argv) {
   testLegacyIosContainerPathRebasesToCurrentDocuments();
   testIosUpdateRepairsPersistedChartPaths();
   testFindBmsDownloadEntrySelectionLifecycle();
+  testRemovalIsAtomicScopedAndKeepsIndependentlyRegisteredSubtrees();
   testFindBmsDownloadEntryRejectsIneligiblePaths();
   testFindBmsDownloadEntryMigratesLegacyAndNormalizesDuplicates();
   testEntryMutationsPreserveOriginalDatabasePathKey();

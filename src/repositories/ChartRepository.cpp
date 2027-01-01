@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <system_error>
 #include <utility>
 #include "../targets.h"
@@ -942,27 +943,6 @@ bool createArchiveScanCacheTable(sqlite3 *db) {
   return true;
 }
 
-std::vector<std::filesystem::path> selectArchiveScanCachePaths(sqlite3 *db) {
-  std::vector<std::filesystem::path> paths;
-  SqliteStatementHandle stmt;
-  int rc =
-      prepareSqliteStatement(db, "SELECT path FROM archive_scan_cache", stmt);
-  if (rc != SQLITE_OK) {
-    return paths;
-  }
-  while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
-    const auto *text =
-        reinterpret_cast<const char *>(sqlite3_column_text(stmt.get(), 0));
-    if (text == nullptr) {
-      continue;
-    }
-    std::filesystem::path path(utf8_to_path_t(text));
-    chart_storage_identity::ToAbsolutePath(path);
-    paths.push_back(path);
-  }
-  return paths;
-}
-
 bool deleteArchiveScanCache(sqlite3 *db,
                             const std::filesystem::path &archivePath) {
   const std::string pathText =
@@ -1047,26 +1027,6 @@ bool deleteChartMetaInArchive(sqlite3 *db,
   return changed;
 }
 
-std::vector<std::filesystem::path> selectSolidArchivePaths(sqlite3 *db) {
-  std::vector<std::filesystem::path> paths;
-  SqliteStatementHandle stmt;
-  int rc = prepareSqliteStatement(db, "SELECT path FROM solid_archives", stmt);
-  if (rc != SQLITE_OK) {
-    return paths;
-  }
-  while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
-    const auto *text =
-        reinterpret_cast<const char *>(sqlite3_column_text(stmt.get(), 0));
-    if (text == nullptr) {
-      continue;
-    }
-    std::filesystem::path path(utf8_to_path_t(text));
-    chart_storage_identity::ToAbsolutePath(path);
-    paths.push_back(path);
-  }
-  return paths;
-}
-
 int columnInt(sqlite3_stmt *stmt, int idx) {
   return sqlite3_column_type(stmt, idx) == SQLITE_NULL
              ? 0
@@ -1082,7 +1042,8 @@ std::string columnString(sqlite3_stmt *stmt, int idx) {
 static bool deleteChartMeta(sqlite3 *database, std::filesystem::path path);
 static int
 deleteChartMetaInDirectory(sqlite3 *database,
-                           const std::filesystem::path &directory);
+                           const std::filesystem::path &directory,
+                           const std::vector<ChartEntry> &retained, bool &changed);
 static bool
 deleteArchiveRecords(sqlite3 *database,
                      const std::filesystem::path &archivePath);
@@ -1100,8 +1061,8 @@ static std::optional<ChartEntry>
 selectPrimaryStorageEntry(sqlite3 *database);
 static bool normalizePrimaryStorageEntry(sqlite3 *database,
                                           std::vector<ChartEntry> *entries);
-static bool deleteEntry(sqlite3 *database,
-                        const std::filesystem::path &path);
+static bool deleteEntry(sqlite3 *database, const std::filesystem::path &path,
+                        bool &changed);
 static bool clearEntries(sqlite3 *database);
 
 ChartRepository::Impl::Impl(std::filesystem::path path)
@@ -1145,7 +1106,18 @@ bool ChartRepository::Session::DeleteChartMeta(std::filesystem::path path) {
 
 int ChartRepository::Session::DeleteChartMetaInDirectory(
     const std::filesystem::path &directory) {
-  return deleteChartMetaInDirectory(impl_->database(), directory);
+  auto *db = impl_->database();
+  std::string error;
+  SqliteTransactionHandle transaction(db, "BEGIN", error);
+  if (!transaction.active()) return -1;
+  bool changed = false;
+  int count = deleteChartMetaInDirectory(db, directory, {}, changed);
+  if (count < 0 || (changed && !clearChartScanCheckpoint(db)) ||
+      !transaction.commit(error)) {
+    return -1;
+  }
+  if (changed) chart_repository_detail::BumpLibraryRevision();
+  return count;
 }
 
 bool ChartRepository::Session::DeleteArchiveRecords(
@@ -1265,31 +1237,42 @@ ChartRepository::Session::SelectPrimaryStorageEntry() {
 
 bool ChartRepository::Session::DeleteEntry(
     const std::filesystem::path &path) {
-  std::string transactionError;
-  SqliteTransactionHandle transaction(impl_->database(), "BEGIN",
-                                      transactionError);
-  if (!transaction.active() || !deleteEntry(impl_->database(), path) ||
-      !normalizePrimaryStorageEntry(impl_->database(), nullptr)) {
+  auto *db = impl_->database();
+  std::string error;
+  bool changed = false;
+  SqliteTransactionHandle transaction(db, "BEGIN", error);
+  if (!transaction.active() || !deleteEntry(db, path, changed) ||
+      !normalizePrimaryStorageEntry(db, nullptr) ||
+      (changed && !clearChartScanCheckpoint(db)) || !transaction.commit(error)) {
     return false;
   }
-  return transaction.commit(transactionError);
+  if (changed) chart_repository_detail::BumpLibraryRevision();
+  return true;
 }
 
 bool ChartRepository::Session::DeleteEntryAndChartMetaInDirectory(
     const std::filesystem::path &path, int &removedChartCount) {
   removedChartCount = -1;
-  std::string transactionError;
-  SqliteTransactionHandle transaction(impl_->database(), "BEGIN",
-                                      transactionError);
-  if (!transaction.active()) {
+  auto *db = impl_->database();
+  std::string error;
+  bool changed = false;
+  SqliteTransactionHandle transaction(db, "BEGIN", error);
+  std::vector<ChartEntry> retained;
+  if (!transaction.active() || !deleteEntry(db, path, changed) ||
+      !normalizePrimaryStorageEntry(db, &retained)) {
     return false;
   }
-  removedChartCount = deleteChartMetaInDirectory(impl_->database(), path);
-  if (removedChartCount < 0 || !deleteEntry(impl_->database(), path) ||
-      !normalizePrimaryStorageEntry(impl_->database(), nullptr)) {
+#if TARGET_OS_ANDROID
+  retained.push_back({.path = fspath_to_path_t(DefaultBmsFolderPath())});
+#endif
+  const int count = deleteChartMetaInDirectory(db, path, retained, changed);
+  if (count < 0 || (changed && !clearChartScanCheckpoint(db)) ||
+      !transaction.commit(error)) {
     return false;
   }
-  return transaction.commit(transactionError);
+  removedChartCount = count;
+  if (changed) chart_repository_detail::BumpLibraryRevision();
+  return true;
 }
 
 bool ChartRepository::Session::ClearEntries() {
@@ -1531,77 +1514,83 @@ static bool deleteChartMeta(sqlite3 *db, std::filesystem::path path) {
 }
 
 static int deleteChartMetaInDirectory(
-    sqlite3 *db, const std::filesystem::path &directory) {
-  if (directory.empty()) {
-    return -1;
+    sqlite3 *db, const std::filesystem::path &directory,
+    const std::vector<ChartEntry> &retained, bool &changed) {
+  const auto root = chart_storage_identity::StoredFolderPathText(directory);
+  if (root.empty()) return -1;
+
+  constexpr char separator = std::filesystem::path::preferred_separator;
+  const auto descendants = [](std::string path) {
+    if (path.back() != separator) path += separator;
+    return path;
+  };
+  const auto prefix = descendants(root);
+  std::string upper = prefix;
+  ++upper.back(); // The prefix always ends in a path separator.
+  std::set<std::string, std::less<>> protectedRoots;
+  for (const auto &entry : retained) {
+    const auto path = chart_storage_identity::StoredFolderPathText(entry.path);
+    if (path.empty()) continue;
+    if (path == root || root.starts_with(descendants(path))) return 0;
+    if (path.starts_with(prefix)) protectedRoots.insert(path);
   }
-
-  createSolidArchiveTable(db);
-  createArchiveScanCacheTable(db);
-  createChartScanCheckpointTable(db);
-
-  std::filesystem::path targetDirectory = directory;
-  chart_storage_identity::ToAbsolutePath(targetDirectory);
-  const std::filesystem::path normalizedTarget =
-      targetDirectory.lexically_normal();
-  auto matchesTarget = [&](const std::filesystem::path &path) {
-    return path.lexically_normal() == normalizedTarget ||
-           pathIsInsideDirectory(path, targetDirectory);
+  const auto protectedPath = [&](std::string_view path) {
+    if (protectedRoots.empty()) return false;
+    for (auto end = path.find(separator, prefix.size());
+         end != std::string_view::npos; end = path.find(separator, end + 1)) {
+      if (protectedRoots.contains(path.substr(0, end))) return true;
+    }
+    return protectedRoots.contains(path);
   };
 
-  std::vector<bms_parser::ChartMeta> chartMetas;
-  chart_repository_detail::SelectAllChartMeta(db, chartMetas);
-
-  auto query = "DELETE FROM chart_meta WHERE path = @path";
-  SqliteStatementHandle stmt;
-  if (!prepareSqliteStatementLogged(
-          db, query, stmt, "preparing statement to delete charts in directory",
-          logSqlErrorText)) {
-    return -1;
-  }
-
-  int deletedCount = 0;
-  for (const auto &chartMeta : chartMetas) {
-    if (!matchesTarget(chartMeta.BmsPath)) {
-      continue;
-    }
-
-    const std::string target =
-        chart_storage_identity::StoredPathText(chartMeta.BmsPath);
-    sqlite3_reset(stmt);
-    sqlite3_clear_bindings(stmt);
-    bindSqliteText(stmt, 1, target);
-    const int rc = sqlite3_step(stmt);
-    if (rc != SQLITE_DONE) {
-      logSqlError("deleting a chart in directory", db);
+  // Walk only the indexed path interval, in bounded batches. Close each
+  // cursor before modifying its table, then resume strictly past its last key.
+  int removedCharts = 0;
+  for (const std::string table : {"chart_meta", "folder", "solid_archives",
+                                  "archive_scan_cache"}) {
+    constexpr std::size_t batchSize = 512;
+    SqliteStatementHandle read, remove;
+    if (prepareSqliteStatement(db, "SELECT path FROM " + table +
+                                    " WHERE path>?1 AND path<?2 ORDER BY path LIMIT ?3",
+                               read) != SQLITE_OK ||
+        prepareSqliteStatement(db, "DELETE FROM " + table + " WHERE path=?1",
+                               remove) != SQLITE_OK ||
+        !bindSqliteText(read.get(), 2, upper) ||
+        sqlite3_bind_int(read.get(), 3, batchSize) != SQLITE_OK) {
       return -1;
     }
-    if (sqlite3_changes(db) > 0) {
-      ++deletedCount;
-    }
+    const auto erase = [&](const std::string &key) {
+      if (sqlite3_reset(remove.get()) != SQLITE_OK ||
+          !bindSqliteText(remove.get(), 1, key) ||
+          sqlite3_step(remove.get()) != SQLITE_DONE) {
+        return false;
+      }
+      const int count = sqlite3_changes(db);
+      if (count > 0) changed = true;
+      if (table == "chart_meta") removedCharts += count;
+      return true;
+    };
+    if (!erase(root) || (root != prefix && !erase(prefix))) return -1;
+    std::vector<std::string> paths;
+    std::string cursor = prefix;
+    do {
+      paths.clear();
+      if (!bindSqliteText(read.get(), 1, cursor)) return -1;
+      int rc;
+      while ((rc = sqlite3_step(read.get())) == SQLITE_ROW) {
+        paths.push_back(sqliteColumnString(read.get(), 0));
+        if (paths.back().empty() || paths.back().find('\0') != std::string::npos) {
+          return -1;
+        }
+      }
+      if (rc != SQLITE_DONE || sqlite3_reset(read.get()) != SQLITE_OK) return -1;
+      for (const auto &path : paths) {
+        if (!protectedPath(path) && !erase(path)) return -1;
+      }
+      if (!paths.empty()) cursor = paths.back();
+    } while (paths.size() == batchSize);
   }
-
-  for (const auto &solidArchivePath : selectSolidArchivePaths(db)) {
-    if (!matchesTarget(solidArchivePath)) {
-      continue;
-    }
-    if (deleteSolidArchive(db, solidArchivePath)) {
-      ++deletedCount;
-    }
-  }
-  for (const auto &archiveCachePath : selectArchiveScanCachePaths(db)) {
-    if (!matchesTarget(archiveCachePath)) {
-      continue;
-    }
-    if (deleteArchiveScanCache(db, archiveCachePath)) {
-      ++deletedCount;
-    }
-  }
-  if (deletedCount > 0) {
-    clearChartScanCheckpoint(db);
-    chart_repository_detail::BumpLibraryRevision();
-  }
-  return deletedCount;
+  return removedCharts;
 }
 
 static bool deleteArchiveRecords(sqlite3 *db,
@@ -1646,10 +1635,13 @@ static bool deleteArchiveRecords(sqlite3 *db,
 }
 
 static bool clearChartMeta(sqlite3 *db) {
-  createFolderTableSchema(db);
-  createSolidArchiveTable(db);
-  createArchiveScanCacheTable(db);
-  createChartScanCheckpointTable(db);
+  std::string error;
+  SqliteTransactionHandle transaction(db, "BEGIN", error);
+  if (!transaction.active() || !createFolderTableSchema(db) ||
+      !createSolidArchiveTable(db) || !createArchiveScanCacheTable(db) ||
+      !createChartScanCheckpointTable(db)) {
+    return false;
+  }
 
   auto query = "DELETE FROM chart_meta";
   SqliteStatementHandle stmt;
@@ -1688,6 +1680,7 @@ static bool clearChartMeta(sqlite3 *db) {
     return false;
   }
   changed = sqlite3_changes(db) > 0 || changed;
+  if (!transaction.commit(error)) return false;
   if (changed) {
     chart_repository_detail::BumpLibraryRevision();
   }
@@ -1887,7 +1880,8 @@ struct StoredChartEntry {
   bool storedSelected = false;
 };
 
-static std::vector<StoredChartEntry> readStoredEntries(sqlite3 *db) {
+static bool readStoredEntries(sqlite3 *db,
+                              std::vector<StoredChartEntry> &entries) {
   auto query = "SELECT "
                "rowid,"
                "path,"
@@ -1897,10 +1891,10 @@ static std::vector<StoredChartEntry> readStoredEntries(sqlite3 *db) {
   SqliteStatementHandle stmt;
   if (!prepareSqliteStatementLogged(db, query, stmt, "getting all entries",
                                     logSqlErrorText)) {
-    return {};
+    return false;
   }
-  std::vector<StoredChartEntry> entries;
-  while (sqlite3_step(stmt) == SQLITE_ROW) {
+  int status;
+  while ((status = sqlite3_step(stmt)) == SQLITE_ROW) {
     StoredChartEntry stored;
     stored.storedPath = sqliteColumnString(stmt, 1);
     std::filesystem::path path(utf8_to_path_t(stored.storedPath));
@@ -1915,7 +1909,7 @@ static std::vector<StoredChartEntry> readStoredEntries(sqlite3 *db) {
 #endif
     entries.push_back(std::move(stored));
   }
-  return entries;
+  return status == SQLITE_DONE;
 }
 
 std::filesystem::path ChartRepository::DefaultBmsFolderPath() {
@@ -1952,7 +1946,8 @@ static std::optional<std::string> storedEntryPathForResolvedPath(
     sqlite3 *db, const std::filesystem::path &path,
     bool requirePrimaryStorageEligibility) {
   const auto normalizedTarget = path.lexically_normal();
-  const auto storedEntries = readStoredEntries(db);
+  std::vector<StoredChartEntry> storedEntries;
+  if (!readStoredEntries(db, storedEntries)) return std::nullopt;
   const auto target = std::find_if(
       storedEntries.begin(), storedEntries.end(),
       [&normalizedTarget, requirePrimaryStorageEligibility](const auto &stored) {
@@ -1993,7 +1988,8 @@ static bool writePrimaryStorageSelection(
 
 static bool normalizePrimaryStorageEntry(sqlite3 *db,
                                           std::vector<ChartEntry> *entries) {
-  auto storedEntries = readStoredEntries(db);
+  std::vector<StoredChartEntry> storedEntries;
+  if (!readStoredEntries(db, storedEntries)) return false;
   std::optional<std::size_t> selectedIndex;
   std::optional<std::size_t> firstEligibleIndex;
   for (std::size_t index = 0; index < storedEntries.size(); ++index) {
@@ -2108,28 +2104,26 @@ static std::vector<ChartEntry> selectEffectiveEntries(sqlite3 *db) {
   return entries;
 }
 
-static bool deleteEntry(sqlite3 *db, const std::filesystem::path &path) {
-  createChartScanCheckpointTable(db);
-  auto query = "DELETE FROM entries WHERE path = @path";
+static bool deleteEntry(sqlite3 *db, const std::filesystem::path &path,
+                        bool &changed) {
+  if (path.empty()) return false;
+  std::vector<StoredChartEntry> entries;
+  if (!readStoredEntries(db, entries)) return false;
+  const auto target = chart_storage_identity::StoredFolderPathText(path);
+  const auto found = std::find_if(entries.begin(), entries.end(),
+                                  [&](const auto &entry) {
+    return chart_storage_identity::StoredFolderPathText(entry.entry.path) ==
+           target;
+  });
+  if (found == entries.end()) return true;
   SqliteStatementHandle stmt;
-  if (!prepareSqliteStatementLogged(db, query, stmt,
-                                    "preparing statement to delete an entry",
-                                    logSqlErrorText)) {
+  if (prepareSqliteStatement(db, "DELETE FROM entries WHERE path=?", stmt) !=
+          SQLITE_OK ||
+      !bindSqliteText(stmt.get(), 1, found->storedPath) ||
+      sqlite3_step(stmt.get()) != SQLITE_DONE || sqlite3_changes(db) != 1) {
     return false;
   }
-  const std::string pathText =
-      storedEntryPathForResolvedPath(db, path, false)
-          .value_or(chart_storage_identity::StoredPathText(path));
-  bindSqliteText(stmt, 1, pathText);
-  int rc = sqlite3_step(stmt);
-  if (rc != SQLITE_DONE) {
-    logSqlError("deleting an entry", db);
-    return false;
-  }
-  if (sqlite3_changes(db) > 0) {
-    clearChartScanCheckpoint(db);
-    chart_repository_detail::BumpLibraryRevision();
-  }
+  changed = true;
   return true;
 }
 
