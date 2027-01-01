@@ -145,6 +145,7 @@ public:
   [[nodiscard]] IrOutboxMutationOutcome retry(std::int64_t rowId);
   [[nodiscard]] IrOutboxMutationOutcome retryAll(std::string_view providerId);
   [[nodiscard]] IrOutboxMutationOutcome discard(std::int64_t rowId);
+  [[nodiscard]] std::uint64_t outboxRevision() const;
   [[nodiscard]] IrOutboxCounts counts(std::string_view providerId) const;
   [[nodiscard]] std::vector<IrAttemptStatusSnapshot>
   statuses(std::string_view providerId) const;

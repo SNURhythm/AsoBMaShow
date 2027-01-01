@@ -99,9 +99,11 @@ View *SettingsScene::buildIrTab(const LayoutMetrics &metrics) {
              .empty();
   }
 
+  std::uint64_t outboxRevision = 0;
   ir::IrOutboxCounts counts;
   ir::IrReconciliationStatusSnapshot reconciliationStatus;
   if (context.irSubmissionService) {
+    outboxRevision = context.irSubmissionService->outboxRevision();
     counts = context.irSubmissionService->counts(kProviderId);
     reconciliationStatus =
         context.irSubmissionService->reconciliationStatus(kProviderId);
@@ -254,6 +256,7 @@ View *SettingsScene::buildIrTab(const LayoutMetrics &metrics) {
   const bool reconciliationCooldownActive =
       reconciliationStatus.nextAllowedAt &&
       reconciliationNow < *reconciliationStatus.nextAllowedAt;
+  (void)irSettingsModel->observeOutboxRevision(outboxRevision);
   (void)irSettingsModel->observeReconciliationRevision(
       reconciliationStatus.revision);
   (void)irSettingsModel->observeReconciliationCooldown(
@@ -605,7 +608,9 @@ void SettingsScene::refreshIrSettingsPresentation() {
       irSettingsModel->observeReconciliationRevision(status.revision);
   const bool cooldownChanged =
       irSettingsModel->observeReconciliationCooldown(cooldownActive);
-  if (revisionChanged || cooldownChanged) {
+  const bool outboxChanged = irSettingsModel->observeOutboxRevision(
+      context.irSubmissionService->outboxRevision());
+  if (revisionChanged || cooldownChanged || outboxChanged) {
     lastLayoutWidth = -1;
   }
 }

@@ -790,6 +790,22 @@ void testActionModelObservesReconciliationRevisionAndCooldownChanges() {
   ir::IrSettingsActionModel model("tachi", {.scoreReconciliation = true},
                                   initialSettings(), true, fake.dependencies());
 
+  ir::IrSettingsPresentationInput input{
+      .providerId = "tachi",
+      .capabilities = {.scoreSubmission = true, .deferredSubmission = true},
+      .counts = {.storageAvailable = true, .uploading = 1, .total = 1}};
+  REQUIRE(model.observeOutboxRevision(12));
+  REQUIRE(!model.observeOutboxRevision(12));
+  REQUIRE(!ir::makeIrSettingsPresentation(input).canRetryAll);
+  input.counts = {.storageAvailable = true, .failedPermanent = 1, .total = 1};
+  REQUIRE(model.observeOutboxRevision(13));
+  const auto failed = ir::makeIrSettingsPresentation(input);
+  REQUIRE(failed.canRetryAll && failed.canDiscard);
+  input.counts = {.storageAvailable = true, .succeeded = 1, .total = 1};
+  REQUIRE(model.observeOutboxRevision(14));
+  const auto done = ir::makeIrSettingsPresentation(input);
+  REQUIRE(!done.canRetryAll && !done.canDiscard);
+
   REQUIRE(model.observeReconciliationRevision(12));
   REQUIRE(!model.observeReconciliationRevision(12));
   REQUIRE(model.observeReconciliationRevision(13));

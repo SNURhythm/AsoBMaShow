@@ -1751,6 +1751,11 @@ IrOutboxMutationOutcome IrSubmissionService::discard(std::int64_t rowId) {
   return result;
 }
 
+std::uint64_t IrSubmissionService::outboxRevision() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->statusRevision;
+}
+
 IrOutboxCounts IrSubmissionService::counts(std::string_view providerId) const {
   std::lock_guard lock(impl_->mutex);
   const auto found = impl_->countSnapshots.find(providerId);

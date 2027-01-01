@@ -222,6 +222,13 @@ bool IrSettingsActionModel::hasCredential() const noexcept {
   return hasCredential_;
 }
 
+bool IrSettingsActionModel::observeOutboxRevision(
+    std::uint64_t revision) noexcept {
+  if (observedOutboxRevision_ == revision) return false;
+  observedOutboxRevision_ = revision;
+  return true;
+}
+
 bool IrSettingsActionModel::observeReconciliationRevision(
     std::uint64_t revision) noexcept {
   const bool changed = !hasObservedReconciliationRevision_ ||

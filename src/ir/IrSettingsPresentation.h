@@ -96,6 +96,7 @@ public:
 
   [[nodiscard]] const IrProviderSettings &settings() const noexcept;
   [[nodiscard]] bool hasCredential() const noexcept;
+  [[nodiscard]] bool observeOutboxRevision(std::uint64_t revision) noexcept;
   [[nodiscard]] bool
   observeReconciliationRevision(std::uint64_t revision) noexcept;
   [[nodiscard]] bool observeReconciliationCooldown(bool active) noexcept;
@@ -119,6 +120,7 @@ private:
   IrDriverCapabilities capabilities_;
   IrProviderSettings settings_;
   bool hasCredential_ = false;
+  std::optional<std::uint64_t> observedOutboxRevision_;
   bool hasObservedReconciliationRevision_ = false;
   std::uint64_t observedReconciliationRevision_ = 0;
   bool hasObservedReconciliationCooldown_ = false;
