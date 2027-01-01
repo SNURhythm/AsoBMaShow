@@ -11,6 +11,10 @@
 
 void MainMenuScene::buildTutorial() {
   NewcomerTutorialOptions options;
+  {
+    std::lock_guard lock(context.applicationUiStateMutex);
+    options.languagePreference = context.applicationUiState.language;
+  }
   options.showTables = !folderMetadataCache.tables.empty();
 #if TARGET_OS_ANDROID
   options.importChoices = !AndroidBuildHasManageExternalStorage();

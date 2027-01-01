@@ -15,6 +15,7 @@ enum class NewcomerTutorialStep { Language, Folder, Tables, Download, PlayOption
 struct NewcomerTutorialOptions {
   bool importChoices = false;
   bool showTables = true;
+  std::string languagePreference = "system";
 };
 
 struct NewcomerTutorialCallbacks {
@@ -39,6 +40,7 @@ public:
 
 private:
   bool handleEventsImpl(SDL_Event &event) override;
+  void onLanguageChanged() override;
   void refresh();
   void changeStep(std::size_t index);
   bool saveLanguage();
@@ -48,7 +50,9 @@ private:
   std::vector<NewcomerTutorialStep> steps_{NewcomerTutorialStep::Language,
                                           NewcomerTutorialStep::Folder};
   std::size_t index_ = 0;
-  std::string language_;
+  std::string savedLanguage_;
+  std::string requestedLanguage_;
+  bool languageSaved_ = false;
   bool importChoices_ = false;
   bool saveFailed_ = false;
   std::array<View *, 4> scrims_{};

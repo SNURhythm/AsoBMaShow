@@ -64,10 +64,9 @@ NewcomerTutorialView::NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
   if (options.showTables) steps_.push_back(NewcomerTutorialStep::Tables);
   steps_.push_back(NewcomerTutorialStep::Download);
   steps_.push_back(NewcomerTutorialStep::PlayOptions);
-  language_ = i18n::language() == i18n::Language::Korean ? "ko"
-              : i18n::language() == i18n::Language::Japanese ? "ja"
-              : i18n::language() == i18n::Language::SimplifiedChinese ? "zh-Hans"
-              : i18n::language() == i18n::Language::TraditionalChinese ? "zh-Hant" : "en";
+  savedLanguage_ = i18n::isLanguagePreference(options.languagePreference)
+                       ? options.languagePreference : "system";
+  requestedLanguage_ = savedLanguage_;
   setPositionType(YGPositionTypeAbsolute);
   setPosition(Edge::Left, 0);
   setPosition(Edge::Top, 0);
@@ -165,14 +164,20 @@ NewcomerTutorialView::NewcomerTutorialView(NewcomerTutorialCallbacks callbacks,
 }
 
 bool NewcomerTutorialView::saveLanguage() {
-  saveFailed_ = callbacks_.saveLanguage && !callbacks_.saveLanguage(language_);
+  const bool alreadySaved = languageSaved_ && requestedLanguage_ == savedLanguage_;
+  saveFailed_ = !alreadySaved && callbacks_.saveLanguage &&
+                !callbacks_.saveLanguage(requestedLanguage_);
+  if (!saveFailed_) {
+    savedLanguage_ = requestedLanguage_;
+    languageSaved_ = true;
+  }
   refresh();
   return !saveFailed_;
 }
 
 void NewcomerTutorialView::chooseLanguage(const std::string &language) {
   if (std::find(kLanguages.begin(), kLanguages.end(), language) == kLanguages.end()) return;
-  language_ = language;
+  requestedLanguage_ = language;
   saveLanguage();
 }
 
@@ -212,6 +217,11 @@ void NewcomerTutorialView::skip() {
   if (!getVisible()) return;
   if (step() == NewcomerTutorialStep::Language && !saveLanguage()) return;
   finish();
+}
+
+void NewcomerTutorialView::onLanguageChanged() {
+  BlockingOverlayView::onLanguageChanged();
+  if (step() == NewcomerTutorialStep::Language) refresh();
 }
 
 void NewcomerTutorialView::refresh() {
@@ -255,7 +265,9 @@ void NewcomerTutorialView::refresh() {
   }
   view_visibility::setLayoutVisible(languages_, language);
   for (std::size_t i = 0; i < kLanguages.size(); ++i) {
-    const bool selected = language_ == kLanguages[i];
+    const bool selected = savedLanguage_ == "system"
+                              ? i18n::languageForLocale(kLanguages[i]) == i18n::language()
+                              : savedLanguage_ == kLanguages[i];
     auto &choice = languageButtons_[i];
     choice.button->setSelected(selected);
     view_visibility::setLayoutVisible(choice.check, selected);

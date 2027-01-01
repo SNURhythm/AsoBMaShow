@@ -104,6 +104,63 @@ void testLanguagePrecedesTourAndCompletionRequiresSave() {
   require(!tour.getVisible() && completed, "Finish persists completion and dismisses tutorial");
 }
 
+void testFailedLanguageWriteAndRetry() {
+  i18n::setLanguage(i18n::Language::Korean);
+  std::string saved = "ko";
+  int attempts = 0;
+  NewcomerTutorialView tour({
+      .saveLanguage = [&](const std::string &requested) {
+        if (++attempts == 1) return false;
+        saved = requested;
+        i18n::setLanguage(i18n::resolveLanguage(saved, {}));
+        return true;
+      }}, {.languagePreference = saved});
+  const auto selected = [&](const char *id) {
+    return dynamic_cast<Button *>(tour.findViewByName(std::string("tutorialLanguage:") + id))->isSelected();
+  };
+  tour.chooseLanguage("ja");
+  require(attempts == 1 && saved == "ko" && selected("ko") && !selected("ja") &&
+              i18n::language() == i18n::Language::Korean &&
+              caption(tour, "tutorialBody") == i18n::tr("tutorial.language.body"),
+          "a failed selection keeps the saved checkmark and instructions");
+  tour.advance();
+  require(attempts == 2 && saved == "ja" && i18n::language() == i18n::Language::Japanese,
+          "Start retries the pending language choice");
+  tour.back();
+  require(selected("ja") && caption(tour, "tutorialBody") == i18n::tr("tutorial.language.body"),
+          "a successful retry updates the checkmark and instructions together");
+  tour.advance();
+  require(attempts == 2, "returning to a saved language does not write it again");
+}
+
+void testRepeatedTourPreservesLanguagePreference() {
+  for (const std::string original : {"system", "ko"}) {
+    i18n::setLanguage(i18n::Language::Korean);
+    std::string saved = original;
+    int writes = 0, completions = 0;
+    NewcomerTutorialView tour({
+        .saveLanguage = [&](const std::string &requested) { ++writes; saved = requested; return true; },
+        .complete = [&] { ++completions; return true; }}, {.languagePreference = original});
+    tour.skip();
+    require(saved == original && writes == 1 && completions == 1,
+            "Skip preserves System separately from an explicit language");
+    require(i18n::resolveLanguage(saved, {"ja"}) ==
+                (original == "system" ? i18n::Language::Japanese : i18n::Language::Korean),
+            "only System follows a new device language on restart");
+  }
+  for (bool skip : {false, true}) {
+    int writes = 0, completions = 0;
+    NewcomerTutorialView tour({
+        .saveLanguage = [&](const std::string &) { return ++writes == 1; },
+        .complete = [&] { ++completions; return true; }});
+    tour.chooseLanguage("ja");
+    if (skip) tour.skip();
+    else tour.advance();
+    require(writes == 1 && completions == (skip ? 1 : 0),
+            "Start and Skip each reuse a successfully persisted language choice");
+  }
+}
+
 void testChineseLanguageChoicesAndInitialSelection() {
   for (const auto preference : {"zh-Hans", "zh-Hant"}) {
     i18n::setLanguage(i18n::resolveLanguage(preference, {}));
@@ -113,9 +170,9 @@ void testChineseLanguageChoicesAndInitialSelection() {
           saved = value;
           i18n::setLanguage(i18n::resolveLanguage(value, {}));
           return true;
-        }});
+        }}, {.languagePreference = preference});
     tour.advance();
-    require(saved == preference, "onboarding preserves the system's Chinese variant");
+    require(saved == preference, "onboarding preserves an explicit Chinese variant");
     tour.back();
     for (const auto key : {SDLK_4, SDLK_5}) {
       SDL_Event event{};
@@ -284,6 +341,8 @@ int main() {
   init.resolution.height = 64;
   if (!bgfx::init(init)) return 1;
   testLanguagePrecedesTourAndCompletionRequiresSave();
+  testFailedLanguageWriteAndRetry();
+  testRepeatedTourPreservesLanguagePreference();
   testChineseLanguageChoicesAndInitialSelection();
   testSkipAndInputBlocking();
   testTranslatedTipsFitAndLeaveTargetsVisible();
