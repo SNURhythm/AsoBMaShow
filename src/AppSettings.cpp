@@ -5,6 +5,7 @@
 #include "scene/play/GameplayRuleset.h"
 #include "scene/play/PacemakerDisplayMode.h"
 #include "settings/NumericInput.h"
+#include "settings/BackgroundSelection.h"
 #include "settings/ScratchlessTables.h"
 #include <algorithm>
 #include <cctype>
@@ -829,6 +830,8 @@ bool AppSettings::parseLegacyCfg(std::istream &file, AppSettings &settings,
     return false;
   }
   settings.replayPreferences.renderTouchPoints = settings.touchVisualizationEnabled;
+  settings.skinBgaMode = background_selection::playbackIndex(settings);
+  settings.skinBgaExpandMode = background_selection::aspectIndex(settings.bgaDisplayMode);
   settings.sanitize();
   return true;
 }

@@ -2,6 +2,7 @@
 
 #include "VersionedJson.h"
 #include "scene/play/GameplayRuleset.h"
+#include "settings/BackgroundSelection.h"
 #include "skin/SkinTargetTraits.h"
 #include "skin/package/SkinPathPolicy.h"
 
@@ -1430,23 +1431,13 @@ AppSettings settingsFromJson(const json &document,
     // The selector value was introduced after bgaEnabled. Preserve the
     // existing profile setting's ON/OFF state rather than displaying ON for
     // profiles that already disabled BGA.
-    settings.skinBgaMode = settings.bgaEnabled ? 0 : 2;
+    settings.skinBgaMode = background_selection::playbackIndex(settings);
   }
   if (document.contains("skinBgaExpandMode")) {
     readValue(document, "skinBgaExpandMode", settings.skinBgaExpandMode,
               diagnostics);
   } else {
-    switch (settings.bgaDisplayMode) {
-    case AppSettings::BgaDisplayMode::Stretch:
-      settings.skinBgaExpandMode = 0;
-      break;
-    case AppSettings::BgaDisplayMode::NoExpand:
-      settings.skinBgaExpandMode = 2;
-      break;
-    default:
-      settings.skinBgaExpandMode = 1;
-      break;
-    }
+    settings.skinBgaExpandMode = background_selection::aspectIndex(settings.bgaDisplayMode);
   }
   readBoundedSkinString(document, "skinTargetId", settings.skinTargetId,
                         diagnostics);

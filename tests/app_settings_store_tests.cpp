@@ -1,6 +1,7 @@
 #include "../src/AppSettingsStore.h"
 #include "../src/AssistOptionUtils.h"
 #include "../src/settings/AppearanceSections.h"
+#include "../src/settings/BackgroundSelection.h"
 #include "../src/settings/ScratchlessTables.h"
 #include "../src/scene/SettingsSearch.h"
 #include "../src/i18n/Localization.h"
@@ -401,6 +402,7 @@ void testLegacyFixtureLoadsEverySetting() {
   expected.presentation().hiddenEnabled = false;
   expected.presentation().hiddenRatio = 0.1F;
   expected.skinSafetyLevel = skin::SkinSafetyLevel::Standard;
+  expected.skinBgaMode = 2;
   // The retired floating-cover UI field must not silently opt legacy users
   // into current-BPM Hi-Speed Auto Adjust.
   expected.hispeedAutoAdjust = false;
@@ -2044,6 +2046,31 @@ void testPlaybackSelectionSanitizationAndLegacyDefaults() {
          "settings without the field default start lane indicators on");
 }
 
+void testBackgroundSelectorPersistence() {
+  TempDirectory temp;
+  const auto path = temp.path() / "background.json";
+  std::string error;
+  writeFile(path, R"({"schemaVersion":8,"bgaEnabled":false,"bgaDisplayMode":2,"skinBgaMode":0,"skinBgaExpandMode":1})");
+  auto settings = AppSettingsStore::Load(path).settings;
+  settings.audioOffsetMs = 17;
+  expect(AppSettingsStore::Save(path, settings, error), error);
+  settings = AppSettingsStore::Load(path).settings;
+  expect(!settings.bgaEnabled && settings.bgaDisplayMode == AppSettings::BgaDisplayMode::Stretch &&
+             settings.skinBgaMode == 0 && settings.skinBgaExpandMode == 1 &&
+             background_selection::playbackIndex(settings) == 2 &&
+             background_selection::aspectIndex(settings.bgaDisplayMode) == 0,
+         "reading or saving another field preserves conflicting old selectors");
+  background_selection::setAspect(settings, AppSettings::BgaDisplayMode::Fill);
+  expect(settings.skinBgaMode == 0 && !settings.bgaEnabled, "aspect edit leaves playback untouched");
+  settings.bgaEnabled = true;
+  settings.skinBgaMode = 1;
+  expect(AppSettingsStore::Save(path, settings, error), error);
+  settings = AppSettingsStore::Load(path).settings;
+  expect(settings.bgaDisplayMode == AppSettings::BgaDisplayMode::Fill &&
+             settings.skinBgaMode == 1 && settings.skinBgaExpandMode == 1,
+         "AUTO and Fill retain their distinct behavior on reload");
+}
+
 void testNumericSelectionRecovery() {
   TempDirectory temp;
   const auto path = temp.path() / "controls.json";
@@ -3616,6 +3643,7 @@ int main() {
   testIrDefaultsMigrationAndOriginSanitization();
   testPlaybackSelectionSanitizationAndLegacyDefaults();
   testNumericSelectionRecovery();
+  testBackgroundSelectorPersistence();
   testAllPresentationWidths();
   testVersionFixturesAndNoRewrite();
   testMigrationRunsExactlyOnce();
