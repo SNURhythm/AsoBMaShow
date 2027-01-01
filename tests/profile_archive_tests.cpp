@@ -2809,7 +2809,16 @@ void testSupportedOlderSchemasMigrateAndPreserveRows() {
              "name IN('replays','replay_events','replay_touch_samples',"
              "'replay_lane_cover_events','course_replays',"
              "'course_replay_stages')") == 0,
-         "replay v2 migration drops all playback tables");
+         "replay v2 migration retires all active playback tables");
+  expect(scalarText(
+             paths.replaysDb,
+             "SELECT e.score || '|' || e.song_time_micros || '|' || "
+             "s.rest_micros_after_stage FROM legacy_raw_replay_events e "
+             "JOIN legacy_raw_course_replay_stages s USING(replay_id) "
+             "WHERE s.course_replay_id=2 AND e.replay_id=1") ==
+             "999999|1001|123456",
+         "import preserves the original event and course timing separately "
+         "from score summaries");
 }
 
 void testFutureDatabaseAndCorruptionAreRejected() {
