@@ -46,10 +46,41 @@ public final class AsoBMaShowDocumentsProvider extends DocumentsProvider {
     private static DocumentsLibraryChanges libraryChanges;
     private final Handler closeHandler = new Handler(Looper.getMainLooper());
 
-    static File documentsDirectory(Context context) {
-        // Match Utils::GetDocumentsPath; private app files stay outside this subtree.
-        File external = context.getExternalFilesDir(null);
-        return new File(external != null ? external : context.getFilesDir(), "Documents");
+    // The native profile manager and SQLite handles live for the app session.
+    // Never reinterpret an issued documents: ID under a different live root.
+    private static File sessionFiles;
+    private static boolean externalSession;
+    private static Object sessionFileKey;
+
+    static synchronized File filesDirectoryForSession(Context context) throws IOException {
+        if (sessionFiles == null) {
+            File external = context.getExternalFilesDir(null);
+            File container = (external != null ? external : context.getFilesDir()).getCanonicalFile();
+            BasicFileAttributes stat = Files.readAttributes(container.toPath(), BasicFileAttributes.class);
+            if (!stat.isDirectory()) throw new FileNotFoundException("Documents storage unavailable");
+            sessionFileKey = stat.fileKey();
+            externalSession = external != null;
+            sessionFiles = container;
+        }
+        return sessionFiles;
+    }
+
+    static synchronized boolean storageAvailable(Context context) {
+        try {
+            File pinned = filesDirectoryForSession(context);
+            File current = externalSession ? context.getExternalFilesDir(null) : context.getFilesDir();
+            if (current == null || !pinned.equals(current.getCanonicalFile())) return false;
+            BasicFileAttributes stat = Files.readAttributes(pinned.toPath(), BasicFileAttributes.class,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            return stat.isDirectory() && (sessionFileKey == null || sessionFileKey.equals(stat.fileKey()));
+        } catch (IOException | SecurityException error) {
+            return false;
+        }
+    }
+
+    private static File documentsDirectory(Context context) throws IOException {
+        if (!storageAvailable(context)) throw new FileNotFoundException("Documents storage disconnected");
+        return new File(filesDirectoryForSession(context), "Documents");
     }
 
     static synchronized DocumentsLibraryChanges changes(Context context) {
@@ -93,14 +124,17 @@ public final class AsoBMaShowDocumentsProvider extends DocumentsProvider {
 
     @Override public Cursor queryRoots(String[] projection) {
         MatrixCursor cursor = new MatrixCursor(projection != null ? projection : ROOT_COLUMNS);
+        cursor.setNotificationUri(getContext().getContentResolver(), DocumentsContract.buildRootsUri(AUTHORITY));
+        File directory;
+        try { directory = documentsDirectory(getContext()); }
+        catch (IOException unavailable) { return cursor; }
         cursor.newRow().add(Root.COLUMN_ROOT_ID, DocumentsPathPolicy.ROOT_ID)
                 .add(Root.COLUMN_DOCUMENT_ID, DocumentsPathPolicy.ROOT_DOCUMENT_ID)
                 .add(Root.COLUMN_TITLE, getContext().getString(R.string.app_name))
                 .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE | Root.FLAG_SUPPORTS_IS_CHILD | Root.FLAG_LOCAL_ONLY)
                 .add(Root.COLUMN_ICON, R.mipmap.ic_launcher)
-                .add(Root.COLUMN_AVAILABLE_BYTES, documentsDirectory(getContext()).getParentFile().getUsableSpace())
+                .add(Root.COLUMN_AVAILABLE_BYTES, directory.getParentFile().getUsableSpace())
                 .add(Root.COLUMN_MIME_TYPES, "*/*");
-        cursor.setNotificationUri(getContext().getContentResolver(), DocumentsContract.buildRootsUri(AUTHORITY));
         return cursor;
     }
 

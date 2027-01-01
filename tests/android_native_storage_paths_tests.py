@@ -33,6 +33,7 @@ class AndroidNativeStoragePathsTests(unittest.TestCase):
         methods += "\n" + extract(no_follow, "bool ensureDirectoryNoFollow(")
         source = r'''
 #include <cerrno>
+#include <cstdlib>
 #include <filesystem>
 #include <fcntl.h>
 #include <iostream>
@@ -103,6 +104,8 @@ int main(int argc, char **argv) {
   fs::create_directories(base / "real/files");
   fs::create_directory_symlink(base / "real", base / "alias");
   externalPath = (base / "alias/files").string();
+  const auto selected = fs::canonical(externalPath);
+  setenv("ASOBMSHOW_DOCUMENTS_CONTAINER", selected.c_str(), 1);
   internalPath = (base / "real/files").string(); // SDL canonicalizes its internal getter.
   const auto roots = defaultSkinStorageRoots();
   require(roots.visiblePackages == base / "real/files/Documents/Skins",
@@ -131,12 +134,15 @@ int main(int argc, char **argv) {
   require(GetAndroidCacheDir().empty(), "empty SDL cache path must fail closed");
   cachePath = (base / "missing/cache").string();
   require(GetAndroidCacheDir().empty(), "unresolvable cache path must fail closed");
+  fs::create_directories(base / "internal/files/Documents/profiles/same/replay");
+  fs::create_directories(selected / "Documents/profiles/same/replay");
+  internalPath = (base / "internal/files").string();
   externalPath.clear();
-  require(GetAndroidExternalFilesDir() == internalPath, "internal fallback changed");
-  internalPath.clear();
-  require(GetAndroidExternalFilesDir() == ".", "unavailable-storage fallback changed");
-  externalPath = (base / "missing/files").string();
-  require(GetAndroidExternalFilesDir() == externalPath, "canonicalization failure changed path selection");
+  require(GetAndroidExternalFilesDir() == selected, "SDL availability must not change the live profile");
+  setenv("ASOBMSHOW_DOCUMENTS_CONTAINER", internalPath.c_str(), 1);
+  externalPath = (base / "another/volume").string();
+  require(Utils::GetDocumentsPath("profiles/same/replay") == selected / "Documents/profiles/same/replay",
+          "All paths must stay together until process restart");
 }
 '''.replace("// PRODUCTION_METHODS", methods)
         with tempfile.TemporaryDirectory(prefix="android-native-storage-") as temporary:

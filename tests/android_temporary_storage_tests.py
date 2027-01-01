@@ -49,6 +49,9 @@ public class AsoBMaShowDocumentsProvider {
     public static int calls;
     public static boolean privateEnvironmentReady;
     public static IOException failure;
+    public static java.io.File filesDirectoryForSession(Application application) throws IOException {
+        return new java.io.File("/test/session/files");
+    }
     public static void initializeDocuments(Application application) throws IOException {
         calls++;
         String cache = application.getCacheDir().getAbsolutePath();
@@ -105,7 +108,7 @@ public class Os {
         self.run_scenario("documents-failure")
 
     def test_environment_failure_prevents_native_startup(self):
-        for variable in ("TMPDIR", "SQLITE_TMPDIR"):
+        for variable in ("TMPDIR", "SQLITE_TMPDIR", "ASOBMSHOW_DOCUMENTS_CONTAINER"):
             with self.subTest(variable=variable):
                 self.run_scenario(variable)
 

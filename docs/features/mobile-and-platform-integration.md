@@ -35,7 +35,14 @@ ordinary sources manually to Xcode project metadata.
 
 Android's DocumentsProvider exposes the whole user-visible Documents subtree,
 including BMS, databases, profiles, skins, and exports. It shares the native
-path: external-files/Documents, with internal-files/Documents as fallback.
+path under external-files/Documents, with internal-files/Documents as fallback.
+Application startup chooses the container for the process and passes that same
+path to native code. If the chosen external volume disappears, Files stops
+exposing the root and the Activity shuts down through SDL. Reconnecting the
+same volume restores access. A new process can select the internal fallback.
+An internal session also stays on its selected root until process restart,
+even when external storage becomes available again. Neither session merges
+profiles or substitutes replay files from another volume.
 Caches, import staging, credentials, and private skin state stay outside it.
 Provider mutations validate containment, names, root protection, and symlinks.
 BMS edits coalesce until writers close and the app resumes, then request a

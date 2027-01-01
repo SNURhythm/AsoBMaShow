@@ -225,8 +225,18 @@ public class AsoBMaShowActivity extends SDLActivity {
     private final Handler documentsRefreshHandler = new Handler(Looper.getMainLooper());
     private long documentsRefreshTask;
     private long documentsRefreshRevision;
+    private boolean requireDocumentsStorage() {
+        if (AsoBMaShowDocumentsProvider.storageAvailable(this)) return true;
+        android.widget.Toast.makeText(this, R.string.documents_disconnected, android.widget.Toast.LENGTH_LONG).show();
+        // Go through SDL shutdown so existing DBs and background jobs close
+        // against their original storage. Only a fresh process can choose a root.
+        finish();
+        return false;
+    }
+
     private final Runnable documentsRefreshPoll = new Runnable() {
         @Override public void run() {
+            if (!requireDocumentsStorage()) return;
             long delay = 1000;
             DocumentsLibraryChanges changes = AsoBMaShowDocumentsProvider.changes(AsoBMaShowActivity.this);
             try {
@@ -405,6 +415,7 @@ public class AsoBMaShowActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (!requireDocumentsStorage()) return;
         // SDL queues a windowed-style command during onCreate. Restore immersive
         // mode after that command, without its blocking native resize handshake.
         getWindow().getDecorView().post(this::restoreImmersiveMode);

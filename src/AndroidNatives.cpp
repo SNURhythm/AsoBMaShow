@@ -38,12 +38,14 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <jni.h>
 #include <limits>
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 #include <unistd.h>
@@ -1307,19 +1309,16 @@ Java_com_snurhythm_asobmashow_AsoBMaShowActivity_nativeCommitDocumentHandoff(
 }
 
 std::string GetAndroidExternalFilesDir() {
-  if (const char *external = SDL_GetAndroidExternalStoragePath();
-      external != nullptr && external[0] != '\0') {
-    // SDL returns an absolute external path, which may still contain a system
-    // alias. Resolve only this trusted container, before appending Documents.
-    std::error_code error;
-    const auto container = std::filesystem::canonical(external, error);
-    return error ? std::string(external) : container.string();
-  }
-  if (const char *internal = SDL_GetAndroidInternalStoragePath();
-      internal != nullptr && internal[0] != '\0') {
-    return internal;
-  }
-  return ".";
+  // Application publishes the exact canonical container used by Files before
+  // SDL starts. Never fall through to a different profile root on disconnect.
+  static const std::string container = [] {
+    const char *value = std::getenv("ASOBMSHOW_DOCUMENTS_CONTAINER");
+    if (value == nullptr || *value != '/') {
+      throw std::runtime_error("Android Documents storage is unavailable.");
+    }
+    return std::string(value);
+  }();
+  return container;
 }
 
 std::string GetAndroidInternalFilesDir() {

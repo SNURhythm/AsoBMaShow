@@ -15,13 +15,15 @@ import java.util.List;
 
 public final class AndroidDocumentsActivityFixture extends Context {
     private static final String SUCCESS_RESULT = "__OK__", ERROR_PREFIX = "__ERROR__:";
-    private final boolean externalAvailable;
+    private boolean externalAvailable;
+    private File internal;
     private Intent launched;
 
     AndroidDocumentsActivityFixture(File root, boolean externalAvailable) {
         super(root);
         this.externalAvailable = externalAvailable;
     }
+    @Override public File getFilesDir() { return internal == null ? super.getFilesDir() : internal; }
     @Override public File getExternalFilesDir(String type) {
         return externalAvailable ? super.getExternalFilesDir(type) : null;
     }
@@ -45,6 +47,39 @@ public final class AndroidDocumentsActivityFixture extends Context {
             Files.createSymbolicLink(base.resolve("alias"), base.resolve("real"));
             AndroidDocumentsActivityFixture activity = new AndroidDocumentsActivityFixture(
                     base.resolve("alias/package/files").toFile(), args[0].equals("external"));
+            if (args[0].startsWith("volume-")) {
+                boolean initiallyExternal = args[0].equals("volume-external");
+                activity.externalAvailable = initiallyExternal;
+                activity.internal = Files.createDirectories(base.resolve("private/files")).toFile();
+                Path internal = activity.internal.toPath();
+                String[] records = {"scores.db", "replays.db", "replay/1.brd"};
+                for (Path files : new Path[]{internal, realFiles}) {
+                    Path profile = Files.createDirectories(files.resolve("Documents/profiles/same"));
+                    Files.createDirectory(profile.resolve("replay"));
+                    for (String file : records) Files.writeString(profile.resolve(file), files.toString() + file);
+                }
+                Path expected = initiallyExternal ? realFiles : internal;
+                AsoBMaShowDocumentsProvider.initializeDocuments(activity);
+                for (boolean connected : new boolean[]{true, false, true}) {
+                    activity.externalAvailable = connected;
+                    check(AsoBMaShowDocumentsProvider.filesDirectoryForSession(activity).toPath().equals(expected),
+                            "Native and Files storage must stay fixed until restart");
+                    if (initiallyExternal && !connected) {
+                        try {
+                            AsoBMaShowDocumentsProvider.initializeDocuments(activity);
+                            throw new AssertionError("A disconnected volume resolved into a different profile");
+                        } catch (java.io.FileNotFoundException expectedFailure) { }
+                        continue;
+                    }
+                    DocumentsPathPolicy active = AsoBMaShowDocumentsProvider.initializeDocuments(activity);
+                    for (String file : records) {
+                        Path resolved = active.resolve("documents:profiles/same/" + file).toPath();
+                        check(Files.readString(resolved).equals(expected.toString() + file),
+                                "Profile or replay crossed volumes");
+                    }
+                }
+                return;
+            }
             DocumentsPathPolicy policy = AsoBMaShowDocumentsProvider.initializeDocuments(activity);
             if (args[0].equals("symlink")) {
                 Path outside = Files.createDirectory(base.resolve("outside"));

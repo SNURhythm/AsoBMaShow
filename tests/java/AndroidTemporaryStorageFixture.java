@@ -10,6 +10,8 @@ public final class AndroidTemporaryStorageFixture {
 
     private static void startNativeActivity() {
         String cache = Application.CACHE.getAbsolutePath();
+        require("/test/session/files".equals(Os.getenv("ASOBMSHOW_DOCUMENTS_CONTAINER")),
+                "The native container must be the one selected for the DocumentsProvider");
         require(cache.equals(Os.getenv("TMPDIR")),
                 "Native startup must inherit private TMPDIR from Application.onCreate");
         require(cache.equals(Os.getenv("SQLITE_TMPDIR")),
@@ -24,6 +26,7 @@ public final class AndroidTemporaryStorageFixture {
                 AsoBMaShowDocumentsProvider.failure = new java.io.IOException("documents unavailable");
             }
             if ("inherited".equals(scenario)) {
+                Os.environment.put("ASOBMSHOW_DOCUMENTS_CONTAINER", "/wrong");
                 Os.environment.put("TMPDIR", "/data/local/tmp");
                 Os.environment.put("SQLITE_TMPDIR", "/unavailable/sqlite-temp");
             }
@@ -37,7 +40,8 @@ public final class AndroidTemporaryStorageFixture {
             return;
         }
 
-        require("TMPDIR".equals(scenario) || "SQLITE_TMPDIR".equals(scenario),
+        require("TMPDIR".equals(scenario) || "SQLITE_TMPDIR".equals(scenario)
+                || "ASOBMSHOW_DOCUMENTS_CONTAINER".equals(scenario),
                 "Unknown test scenario");
         Os.failVariable = scenario;
         try {

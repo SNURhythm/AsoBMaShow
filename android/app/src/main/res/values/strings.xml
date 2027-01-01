@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AsoBMaShow</string>
+    <string name="documents_disconnected">Storage disconnected. Reconnect it and reopen the app to use this profile.</string>
 </resources>

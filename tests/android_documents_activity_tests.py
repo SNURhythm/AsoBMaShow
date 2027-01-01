@@ -158,6 +158,10 @@ class AndroidDocumentsActivityTests(unittest.TestCase):
     def test_external_alias_opens_files_and_imports_copy_and_move(self):
         self.scenario("external")
 
+    def test_same_profile_name_cannot_cross_volumes(self):
+        self.scenario("volume-external")
+        self.scenario("volume-internal")
+
     def test_symlinked_bms_directory_remains_rejected(self):
         self.scenario("symlink")
 
