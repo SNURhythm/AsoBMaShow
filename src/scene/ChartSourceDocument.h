@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../BeatorajaInteger.h"
-#include "../ChartTiming.h"
+#include "ChartViewerTiming.h"
 #include "../view/TextRange.h"
 #include <algorithm>
 #include <string_view>
@@ -147,14 +147,8 @@ inline std::vector<text_range::Range> highlights(
     return a->BeatPosition < b->BeatPosition;
   });
   const auto timeAt = [&](double beat) {
-    const auto next = std::upper_bound(timelines.begin(), timelines.end(), beat,
-        [](double value, const auto *timeline) { return value < timeline->BeatPosition; });
-    if (next == timelines.begin()) return 0LL;
-    const auto &timeline = **std::prev(next);
-    if (std::abs(beat - timeline.BeatPosition) < 1e-10) return timeline.Timing;
-    if (!(timeline.Bpm > 0)) return timeline.Timing;
-    return chart_timing::add(chart_timing::stopEnd(timeline),
-        chart_timing::rounded((beat - timeline.BeatPosition) * 240000000.0 / timeline.Bpm));
+    return chart_viewer_timing::beatToTimeMicros(
+        timelines, chart.Meta.TotalLength, position, beat);
   };
   const auto append = [&](size_t begin, size_t end) {
     if (!result.empty() && result.back().end == begin) result.back().end = end;

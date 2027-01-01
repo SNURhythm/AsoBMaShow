@@ -3,6 +3,54 @@
 #include <cassert>
 #include <memory>
 
+void testViewerTimelineBoundaries() {
+  using namespace chart_viewer_timing;
+  bms_parser::TimeLine first(8, false), second(8, false), third(8, false), last(8, false);
+  const std::vector<const bms_parser::TimeLine *> timelines{&first, &second, &third, &last};
+  first.Timing = 100;
+  first.ParsedStopDuration = 100;
+  first.BeatPosition = 0.25;
+  second.Timing = third.Timing = 300;
+  second.BeatPosition = 0.5;
+  third.BeatPosition = 0.75;
+  last.Timing = 500;
+  last.BeatPosition = 1;
+  const auto beat = [&](long long time) { return timeToBeatPosition(timelines, 900, 2, time); };
+  const auto time = [&](double position) { return beatToTimeMicros(timelines, 900, 2, position); };
+  assert(beat(-1) == 0 && beat(50) == 0.125);
+  assert(beat(100) == 0.25 && beat(150) == 0.25 && beat(200) == 0.25);
+  assert(beat(250) == 0.375 && beat(300) == 0.5 && beat(400) == 0.875);
+  assert(beat(500) == 1 && beat(700) == 1.5 && beat(901) == 2);
+  assert(time(0.25) == 100 && time(0.375) == 250);
+  assert(time(0.5) == 300 && time(0.75) == 300 && time(1.5) == 700);
+  MarkerIndex index;
+  index.reset(timelines, 900);
+  assert((index.times == std::vector<long long>{100, 300, 300, 500}) && index.endMicros == 900);
+  index.reset(Timelines(timelines).first(2), 400);
+  assert((index.times == std::vector<long long>{100, 300}) && index.endMicros == 400);
+  index.reset({}, 0);
+  assert(index.times.empty() && !index.endMicros);
+}
+
+void testRestAtMarkerBoundary() {
+  for (const std::string last : {"00", "02"}) {
+    const std::string source = "#BPM 140\n#00011:01\n#00111:010000" + last +
+        "\n#00112:00000000\n#00211:01\n";
+    bms_parser::Parser parser;
+    bms_parser::Chart *raw = nullptr;
+    std::atomic_bool cancelled = false;
+    parser.Parse(std::vector<unsigned char>(source.begin(), source.end()),
+                 &raw, false, false, cancelled);
+    std::unique_ptr<bms_parser::Chart> chart(raw);
+    assert(chart);
+    const auto ranges = chart_source::highlights(source, *chart, 3'000'000, 3'200'000);
+    assert(ranges.size() == 2);
+    assert(source.substr(ranges[0].begin, ranges[0].end - ranges[0].begin) == last);
+    assert(source.substr(ranges[1].begin, ranges[1].end - ranges[1].begin) == "00");
+    assert(chart_source::highlights(source, *chart, 2'999'999, 3'000'000).empty());
+  }
+}
+
 void testBmsonSourceUsesParsedFormat() {
   for (const std::string title : {"한글", "風"}) {
     for (const bool bom : {false, true}) {
@@ -92,6 +140,8 @@ void testRandomChoicePositionsAndEncodings() {
 }
 
 int main() {
+  testViewerTimelineBoundaries();
+  testRestAtMarkerBoundary();
   testRandomChoicePositionsAndEncodings();
   testBmsonSourceUsesParsedFormat();
   const std::string source =

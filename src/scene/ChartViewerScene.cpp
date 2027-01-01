@@ -4,6 +4,7 @@
 #include "ChartViewerScene.h"
 #include "play/StartLaneIndicatorGeometry.h"
 #include "ChartViewerNoteGeometry.h"
+#include "ChartViewerTiming.h"
 #include "ChartListenStart.h"
 #include "ChartSourceDocument.h"
 #include "ChartSourceOverlay.h"
@@ -378,7 +379,10 @@ public:
     markerGlyphTextures.clear();
     playbackActive = false;
     replayGhostEvents.clear();
+    replayMissMarkers.clear();
     rebuildLayout();
+    markerIndex.reset(orderedTimelines, chart
+        ? chart_playback_duration::ChartTimelineEndMicros(*chart) : 0);
     practiceRangeSet = false;
     if (chart == nullptr || !hadPracticeRange) {
       return;
@@ -420,7 +424,7 @@ public:
     const long long chartEnd =
         chart == nullptr
             ? std::max({0LL, range.startMicros, range.endMicros})
-            : chart_playback_duration::ChartTimelineEndMicros(*chart);
+            : markerIndex.endMicros;
     practiceRange.startMicros =
         std::clamp(practiceRange.startMicros, 0LL, std::max(0LL, chartEnd));
     practiceRange.endMicros =
@@ -449,21 +453,12 @@ public:
     if (chart == nullptr || !practiceRangeSet) {
       return false;
     }
-    std::vector<long long> timelineMicros;
-    timelineMicros.reserve(orderedTimelines.size());
-    for (const auto *timeline : orderedTimelines) {
-      if (timeline != nullptr) {
-        timelineMicros.push_back(timeline->Timing);
-      }
-    }
-    std::ranges::sort(timelineMicros);
     const auto adjacent = practice::adjacentTimelineMicros(
-        timelineMicros, getSelectedTimeMicros(), direction);
+        markerIndex.times, getSelectedTimeMicros(), direction);
     if (!adjacent) {
       return false;
     }
-    practiceRange.placeActiveMarker(
-        *adjacent, chart_playback_duration::ChartTimelineEndMicros(*chart));
+    practiceRange.placeActiveMarker(*adjacent, markerIndex.endMicros);
     playbackActive = false;
     ui::invalidate();
     if (selectionListener != nullptr) {
@@ -804,6 +799,7 @@ private:
   std::vector<MeasureLayout> measureLayouts;
   std::vector<ColumnLayout> columnLayouts;
   std::vector<const bms_parser::TimeLine *> orderedTimelines;
+  chart_viewer_timing::MarkerIndex markerIndex;
   std::vector<ReplayGhostEvent> replayGhostEvents;
   std::vector<ReplayMissMarker> replayMissMarkers;
   std::unordered_map<const bms_parser::TimeLine *, float> timelineY;
@@ -1338,8 +1334,7 @@ private:
     const long long timeMicros = beatToTimeMicros(selectedBeatPosition);
     const long long chartEnd = chart == nullptr
                                    ? std::max(0LL, timeMicros)
-                                   : chart_playback_duration::
-                                         ChartTimelineEndMicros(*chart);
+                                   : markerIndex.endMicros;
     practiceRange.placeActiveMarker(timeMicros, chartEnd);
     practiceRangeSet = true;
     playbackActive = false;
@@ -1527,124 +1522,13 @@ private:
   }
 
   double timeToBeatPosition(long long timeMicros) const {
-    if (orderedTimelines.empty()) {
-      return 0.0;
-    }
-
-    const long long clampedTime = std::max(0LL, timeMicros);
-    const auto *first = orderedTimelines.front();
-    if (clampedTime <= first->Timing) {
-      if (first->Timing <= 0 || first->BeatPosition <= 0.0) {
-        return first->BeatPosition;
-      }
-      return first->BeatPosition *
-             std::clamp(static_cast<double>(clampedTime) /
-                            static_cast<double>(first->Timing),
-                        0.0, 1.0);
-    }
-
-    for (size_t i = 1; i < orderedTimelines.size(); ++i) {
-      const auto *prev = orderedTimelines[i - 1];
-      const auto *current = orderedTimelines[i];
-      const long long stopEnd =
-          chart_timing::stopEnd(*prev);
-      if (clampedTime <= stopEnd) {
-        return prev->BeatPosition;
-      }
-      if (clampedTime <= current->Timing) {
-        const long long duration = current->Timing - stopEnd;
-        if (duration <= 0) {
-          return current->BeatPosition;
-        }
-        const double progress =
-            std::clamp(static_cast<double>(clampedTime - stopEnd) /
-                           static_cast<double>(duration),
-                       0.0, 1.0);
-        return prev->BeatPosition +
-               (current->BeatPosition - prev->BeatPosition) * progress;
-      }
-    }
-
-    const auto *last = orderedTimelines.back();
-    const long long stopEnd =
-        chart_timing::stopEnd(*last);
-    if (clampedTime <= stopEnd) {
-      return last->BeatPosition;
-    }
-
-    const long long totalLength =
-        chart != nullptr ? std::max(chart->Meta.TotalLength, last->Timing)
-                         : last->Timing;
-    if (totalLength <= stopEnd || totalBeatLength <= last->BeatPosition) {
-      return last->BeatPosition;
-    }
-    const double progress =
-        std::clamp(static_cast<double>(clampedTime - stopEnd) /
-                       static_cast<double>(totalLength - stopEnd),
-                   0.0, 1.0);
-    return last->BeatPosition +
-           (totalBeatLength - last->BeatPosition) * progress;
+    return chart_viewer_timing::timeToBeatPosition(
+        orderedTimelines, chart ? chart->Meta.TotalLength : 0, totalBeatLength, timeMicros);
   }
 
   long long beatToTimeMicros(double beatPosition) const {
-    if (orderedTimelines.empty()) {
-      return 0LL;
-    }
-
-    constexpr double epsilon = 0.000001;
-    const double clampedBeat =
-        std::clamp(beatPosition, 0.0, std::max(0.0, totalBeatLength));
-    const auto *first = orderedTimelines.front();
-    if (clampedBeat <= first->BeatPosition + epsilon) {
-      if (first->BeatPosition <= epsilon || first->Timing <= 0) {
-        return first->Timing;
-      }
-      const double progress =
-          std::clamp(clampedBeat / first->BeatPosition, 0.0, 1.0);
-      return chart_timing::rounded(static_cast<double>(first->Timing) * progress);
-    }
-
-    for (size_t i = 1; i < orderedTimelines.size(); ++i) {
-      const auto *prev = orderedTimelines[i - 1];
-      const auto *current = orderedTimelines[i];
-      if (clampedBeat <= current->BeatPosition + epsilon) {
-        if (clampedBeat <= prev->BeatPosition + epsilon) {
-          return prev->Timing;
-        }
-        const long long stopEnd =
-            chart_timing::stopEnd(*prev);
-        const double beatDistance = current->BeatPosition - prev->BeatPosition;
-        if (beatDistance <= epsilon) {
-          return current->Timing;
-        }
-        const double progress =
-            std::clamp((clampedBeat - prev->BeatPosition) / beatDistance, 0.0,
-                       1.0);
-        return chart_timing::rounded(
-            static_cast<double>(stopEnd) +
-            (static_cast<double>(current->Timing) - static_cast<double>(stopEnd)) * progress);
-      }
-    }
-
-    const auto *last = orderedTimelines.back();
-    if (clampedBeat <= last->BeatPosition + epsilon) {
-      return last->Timing;
-    }
-    const long long stopEnd =
-        chart_timing::stopEnd(*last);
-    const long long totalLength =
-        chart != nullptr ? std::max(chart->Meta.TotalLength, last->Timing)
-                         : last->Timing;
-    const double beatDistance = totalBeatLength - last->BeatPosition;
-    if (beatDistance <= epsilon || totalLength <= stopEnd) {
-      return last->Timing;
-    }
-    const double progress =
-        std::clamp((clampedBeat - last->BeatPosition) / beatDistance, 0.0,
-                   1.0);
-    return chart_timing::rounded(
-        static_cast<double>(stopEnd) +
-        (static_cast<double>(totalLength) - static_cast<double>(stopEnd)) * progress);
+    return chart_viewer_timing::beatToTimeMicros(
+        orderedTimelines, chart ? chart->Meta.TotalLength : 0, totalBeatLength, beatPosition);
   }
 
   void renderLabels(RenderContext &context) {
