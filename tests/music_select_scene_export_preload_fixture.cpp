@@ -37,6 +37,9 @@ struct Metadata {
   std::string BmsPath = "selected-bga.bms";
   bool IsDP = false;
   int LnMode = 0;
+  std::optional<unsigned int> RandomSeed;
+  std::optional<std::string> RandomPrng;
+  std::vector<int> RandomValues;
 };
 struct ChartMetaRecord {
   Metadata meta;
@@ -45,6 +48,7 @@ struct ChartMetaRecord {
   bool unavailable = false;
 };
 namespace bms_parser {
+using ChartMeta = Metadata;
 struct Chart {
   Metadata Meta;
   std::shared_ptr<int> lifetime = std::make_shared<int>(0);
@@ -83,6 +87,11 @@ struct Selections {
   }
 };
 }
+auto musicSelectAutoPlayLayout(const ChartMetaRecord &, const main_menu_profile::Selections &,
+                               const Settings &) {
+  struct Layout { std::string player2 = "NORMAL"; bool flip = false; };
+  return Layout{};
+}
 bool preparationAvailable = true;
 namespace play_options {
 struct PlayOptionReplayInfo {
@@ -96,7 +105,8 @@ std::unique_ptr<bms_parser::Chart> parseChart(
   if (!preparationAvailable) return nullptr;
   return std::make_unique<bms_parser::Chart>(bms_parser::Chart{meta});
 }
-PlayOptionReplayInfo applySelectedPlayOptions(bms_parser::Chart &, const std::string &) {
+PlayOptionReplayInfo applySelectedPlayOptions(bms_parser::Chart &, const std::string &,
+                                               const std::string &, bool) {
   return {};
 }
 bool applyPlayOptionModifier(bms_parser::Chart &, const std::string &,
@@ -135,7 +145,7 @@ namespace replay_autoplay {
 using Playback = audio::PlaybackRate;
 ReplayData BuildReplayData(bms_parser::Chart &, int, int, Playback,
                            const std::string &, int, const std::string &, int,
-                           int, bool, int, int) { return {}; }
+                           int, bool, int, int, bool) { return {}; }
 }
 namespace replay_records {
 std::string diagnosticOr(const std::string &message, const char *fallback) { return message.empty() ? fallback : message; }
@@ -205,12 +215,14 @@ struct Context {
   std::atomic_bool exportEntered = false;
   std::atomic_bool releaseExport = false;
   ReplayVideoExportResult exportResult{true, {}, "Exported"};
+  Metadata exportedMeta;
   std::function<void()> checkHandoff;
 };
 struct ReplayVideoExporter {
-  static ReplayVideoExportResult Export(Context &context, bms_parser::Chart *,
+  static ReplayVideoExportResult Export(Context &context, bms_parser::Chart *chart,
                                         const ReplayData &, ReplayVideoExportOptions) {
     context.checkHandoff();
+    context.exportedMeta = chart->Meta;
     context.visualsLoaded = false;
     context.exportEntered = true;
     while (!context.releaseExport.load()) std::this_thread::yield();
@@ -470,7 +482,7 @@ struct MusicSelectScene {
   void update(float);
   void onPause();
   ChartPreloadWorker *preloadWorker_ = nullptr;
-  std::mutex preloadMutex_;
+  mutable std::mutex preloadMutex_;
   std::unique_ptr<bms_parser::Chart> preloadedChart_;
   std::shared_ptr<int> preloadedPreviewCache_;
   std::string preloadedPath_;
@@ -509,6 +521,7 @@ struct MusicSelectScene {
       const ChartMetaRecord &, play_options::PlayOptionReplayInfo &, int &);
   void launchChartReplayExport(const ChartMetaRecord &, const ModernChartResultRecord &,
                                ReplayVideoExportOptions);
+  bms_parser::ChartMeta autoPlayMetaForSelection(const ChartMetaRecord &) const;
   void launchAutoPlayExport(const ChartMetaRecord &, ReplayVideoExportOptions);
   void applyRecordsExportResult();
 };
@@ -535,7 +548,10 @@ void runCase(bool autoplay, bool active, int outcome, bool withModal) {
   if (withModal) scene.recordsModal_ = &modal;
   ChartPreloadWorker worker(std::chrono::milliseconds(0));
   scene.preloadWorker_ = &worker;
-  const ChartMetaRecord record;
+  ChartMetaRecord record;
+  record.meta.RandomSeed = 1;
+  record.meta.RandomPrng = "library";
+  record.meta.RandomValues = {1};
   std::atomic_bool preloadEntered = false;
   std::atomic_bool preloadFinished = false;
   std::atomic_bool holdPreload = active;
@@ -547,6 +563,14 @@ void runCase(bool autoplay, bool active, int outcome, bool withModal) {
       scene.context.visualsLoaded = true;
       scene.preloadedChart_ = std::make_unique<bms_parser::Chart>(
           bms_parser::Chart{requested.meta});
+      auto &meta = scene.preloadedChart_->Meta;
+      meta.RandomSeed = 77;
+      meta.RandomPrng = "prepared";
+      meta.RandomValues = {2, 3};
+      if (autoplay && !scene.context.releaseExport.load()) {
+        if (outcome == 1) scene.preloadedPath_ = "stale.bms";
+        if (outcome == 2) meta.BmsPath = "stale.bms";
+      }
     }
     preloadFinished = true;
   });
@@ -571,6 +595,17 @@ void runCase(bool autoplay, bool active, int outcome, bool withModal) {
   expect(preview.plays == 0, "export must suppress preview requests");
   if (outcome != 3) {
     while (!scene.context.exportEntered.load()) std::this_thread::yield();
+    if (autoplay) {
+      const auto &meta = scene.context.exportedMeta;
+      if (!active && outcome == 0) {
+        expect(meta.RandomSeed == 77 && meta.RandomPrng == "prepared" &&
+                   meta.RandomValues == std::vector<int>{2, 3},
+               "autoplay export must reuse the completed matching preview branch");
+      } else {
+        expect(!meta.RandomSeed && !meta.RandomPrng && meta.RandomValues.empty(),
+               "absent, unfinished or stale previews must allow a new branch");
+      }
+    }
   } else {
     scene.recordsExportJob_.cancelAndWait();
   }

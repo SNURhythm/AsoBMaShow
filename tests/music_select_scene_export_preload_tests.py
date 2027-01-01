@@ -18,6 +18,7 @@ def export_preload_fixture(source=None):
         "void MusicSelectScene::refreshRepositoryRevisions()",
         "bool MusicSelectScene::beginRecordsExport(",
         "void MusicSelectScene::launchChartReplayExport(",
+        "bms_parser::ChartMeta MusicSelectScene::autoPlayMetaForSelection(",
         "void MusicSelectScene::launchAutoPlayExport(",
         "void MusicSelectScene::applyRecordsExportResult()",
         "void MusicSelectScene::continueDirectoryRestore()",

@@ -376,6 +376,25 @@ void MusicSelectScene::recallCourseResult(
       }, i18n::tr("music_select.records.saved_course_result_failed_recalled.message"));
 }
 
+bms_parser::ChartMeta MusicSelectScene::autoPlayMetaForSelection(
+    const ChartMetaRecord &record) const {
+  // Capture the preview's exact RANDOM branch before stopping the preload
+  // worker. Library metadata alone does not select a branch.
+  auto meta = record.meta;
+  meta.RandomSeed.reset();
+  meta.RandomPrng.reset();
+  meta.RandomValues.clear();
+  std::lock_guard<std::mutex> lock(preloadMutex_);
+  if (preloadedChart_ &&
+      fspath_to_path_t(preloadedPath_) == fspath_to_path_t(meta.BmsPath) &&
+      fspath_to_path_t(preloadedChart_->Meta.BmsPath) == fspath_to_path_t(meta.BmsPath)) {
+    meta.RandomSeed = preloadedChart_->Meta.RandomSeed;
+    meta.RandomPrng = preloadedChart_->Meta.RandomPrng;
+    meta.RandomValues = preloadedChart_->Meta.RandomValues;
+  }
+  return meta;
+}
+
 void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
   if (record.courseStart || record.unavailable || record.solidArchive ||
       record.meta.BmsPath.empty() || !beginRecordsOperation(false)) return;
@@ -393,21 +412,7 @@ void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record) {
   const audio::PlaybackRate playback{.percent = context.settings.selectedPlaybackRatePercent,
                                      .mode = context.settings.selectedPlaybackMode};
   const bool clubMode = context.settings.gameplayClubModeEnabled;
-  auto meta = record.meta;
-  meta.RandomSeed.reset();
-  meta.RandomPrng.reset();
-  meta.RandomValues.clear();
-  {
-    // Snapshot before startRecordsWork clears the preloaded chart.
-    std::lock_guard<std::mutex> lock(preloadMutex_);
-    if (preloadedChart_ &&
-        fspath_to_path_t(preloadedPath_) == fspath_to_path_t(meta.BmsPath) &&
-        fspath_to_path_t(preloadedChart_->Meta.BmsPath) == fspath_to_path_t(meta.BmsPath)) {
-      meta.RandomSeed = preloadedChart_->Meta.RandomSeed;
-      meta.RandomPrng = preloadedChart_->Meta.RandomPrng;
-      meta.RandomValues = preloadedChart_->Meta.RandomValues;
-    }
-  }
+  auto meta = autoPlayMetaForSelection(record);
   startRecordsWork([this, meta = std::move(meta), selections, layout, table, playback, clubMode](std::shared_ptr<std::atomic_bool> cancelled) {
     auto chart = play_options::parseChart(meta, *cancelled, "autoplay");
     if (cancelled->load()) return;
@@ -535,6 +540,7 @@ void MusicSelectScene::launchCourseReplayExport(
 
 void MusicSelectScene::launchAutoPlayExport(const ChartMetaRecord &record,
                                             ReplayVideoExportOptions options) {
+  auto meta = autoPlayMetaForSelection(record);
   if (!beginRecordsExport(i18n::tr("music_select.records.exporting_replay.label"))) {
     return;
   }
@@ -549,11 +555,10 @@ void MusicSelectScene::launchAutoPlayExport(const ChartMetaRecord &record,
       .mode = context.settings.selectedPlaybackMode};
   const bool clubMode = context.settings.gameplayClubModeEnabled;
   recordsExportJob_.start(std::move(options),
-      [this, record, selections, layout, playback, clubMode](
+      [this, meta = std::move(meta), selections, layout, playback, clubMode](
           const ReplayVideoExportOptions &options,
           std::atomic_bool &cancelled) -> ReplayVideoExportResult {
-        auto chart = play_options::parseChart(record.meta, cancelled,
-                                              "autoplay export");
+        auto chart = play_options::parseChart(meta, cancelled, "autoplay export");
         if (!chart || cancelled) {
           return {.success = false, .message = i18n::tr("music_select.records.autoplay_export_failed.message")};
         }

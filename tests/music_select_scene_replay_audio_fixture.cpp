@@ -27,6 +27,7 @@ struct FixtureMeta {
 };
 auto fspath_to_path_t(const std::filesystem::path &path) { return path; }
 namespace bms_parser {
+using ChartMeta = FixtureMeta;
 struct Chart {
   FixtureMeta Meta;
   inline static int alive = 0;
@@ -322,7 +323,7 @@ struct MusicSelectScene {
   bool launching_ = false;
   bool sceneActive_ = true, failed_ = false;
   int preloadStops = 0;
-  std::mutex preloadMutex_;
+  mutable std::mutex preloadMutex_;
   std::filesystem::path preloadedPath_;
   std::unique_ptr<bms_parser::Chart> preloadedChart_;
   Bars bars_;
@@ -376,6 +377,7 @@ struct MusicSelectScene {
   void launchSelectedReplay(int);
   void launchChartReplay(const ChartMetaRecord &, const ModernChartResultRecord &, bool = false);
   void launchCourseReplay(const ChartMetaRecord &, const ModernCourseResultRecord &);
+  bms_parser::ChartMeta autoPlayMetaForSelection(const ChartMetaRecord &) const;
   void launchAutoPlay(const ChartMetaRecord &);
   auto watchAutoPlay() {
     return [this](const ChartMetaRecord &record) AUTOPLAY_CALLBACK;

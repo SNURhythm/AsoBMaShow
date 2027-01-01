@@ -227,6 +227,7 @@ private:
                          const ModernChartResultRecord &);
   void launchCourseReplay(const ChartMetaRecord &,
                           const ModernCourseResultRecord &);
+  bms_parser::ChartMeta autoPlayMetaForSelection(const ChartMetaRecord &) const;
   void launchAutoPlay(const ChartMetaRecord &);
   bool beginRecordsExport(const std::string &title);
   void launchChartReplayExport(const ChartMetaRecord &,
