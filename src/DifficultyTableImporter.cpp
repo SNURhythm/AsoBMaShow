@@ -1,6 +1,7 @@
 #include "DifficultyTableImporter.h"
 
 #include "BmsMetadataText.h"
+#include "CanonicalDigest.h"
 #include "RelativeUrl.h"
 #include "path.h"
 #include "targets.h"
@@ -311,27 +312,21 @@ std::string resolveUrl(std::string_view baseUrl, std::string_view link,
   return {};
 }
 
+bool looksLikeTableLink(std::string_view value) {
+  return value.find('/') != std::string_view::npos ||
+         value.find(".html") != std::string_view::npos ||
+         value.find(".json") != std::string_view::npos;
+}
+
 std::string jsonUrlAt(const json &object, const char *key) {
   const std::string value = trimCopy(jsonStringAt(object, key));
-  if (startsWithAsciiCaseInsensitive(value, "http://") ||
-      startsWithAsciiCaseInsensitive(value, "https://") ||
-      value.starts_with("//") || value.starts_with("/")) {
-    return value;
-  }
-  if (value.find('/') != std::string::npos ||
-      value.find(".html") != std::string::npos ||
-      value.find(".json") != std::string::npos) {
-    return value;
-  }
-  return "";
+  return looksLikeTableLink(value) ? value : "";
 }
 
 bool looksLikeDifficultyTableListItem(const json &item) {
   if (item.is_string()) {
     const std::string url = trimCopy(item.get<std::string>());
-    return startsWithAsciiCaseInsensitive(url, "http://") ||
-           startsWithAsciiCaseInsensitive(url, "https://") ||
-           url.starts_with("//") || url.starts_with("/");
+    return looksLikeTableLink(url);
   }
   if (!item.is_object() || item.contains("md5") || item.contains("sha256")) {
     return false;
@@ -833,7 +828,7 @@ std::optional<difficulty_table::Document> difficulty_table::Parse(
   json data;
   try {
     header = json::parse(headerJson);
-    data = dataJson.empty() ? json::array() : json::parse(dataJson);
+    data = json::parse(dataJson);
   } catch (const std::exception &error) {
     errorMessage =
         std::string("Failed to parse difficulty table JSON: ") + error.what();
@@ -863,16 +858,23 @@ std::optional<difficulty_table::Document> difficulty_table::Parse(
       charts = &(*chartsIt);
     }
   }
-  if (charts != nullptr) {
-    for (const auto &chartValue : *charts) {
-      if (!chartValue.is_object()) {
-        continue;
-      }
-      auto chart = readChartItem(chartValue, "");
-      if (!chart.md5.empty() || !chart.sha256.empty()) {
-        document.charts.push_back(std::move(chart));
-      }
+  if (!charts || (data.is_object() && data.contains("error"))) {
+    errorMessage = "Difficulty table data must contain a chart array";
+    return std::nullopt;
+  }
+  for (const auto &chartValue : *charts) {
+    if (!chartValue.is_object()) continue;
+    auto chart = readChartItem(chartValue, "");
+    if (canonical_digest::isCanonicalLowerHex(chart.md5, 32) ||
+        canonical_digest::isCanonicalLowerHex(chart.sha256, 64)) {
+      document.charts.push_back(std::move(chart));
     }
+  }
+  // An explicit empty array can clear a table or accompany a course-only
+  // header. A nonempty malformed response must never erase the old table.
+  if (!charts->empty() && document.charts.empty()) {
+    errorMessage = "Difficulty table data has no usable chart hashes";
+    return std::nullopt;
   }
 
   if (!document.levelOrder.empty()) {
@@ -1122,7 +1124,8 @@ bool DifficultyTableImporter::ImportFromUrl(
 
       const auto markSkipped = [&](const DifficultyTableListEntry &table,
                                    const std::string &reason) {
-        ++skipped;
+        if (reason.empty()) ++skipped;
+        else ++failed;
         ++completed;
         if (firstError.empty() && !reason.empty()) {
           firstError = reason;
@@ -1217,7 +1220,7 @@ bool DifficultyTableImporter::ImportFromUrl(
         }
       }
 
-      if (imported > 0 || skipped > 0) {
+      if (imported > 0 || (skipped > 0 && failed == 0)) {
         if (errorMessage != nullptr) {
           *errorMessage = "Imported " + std::to_string(imported) +
                           ", skipped " + std::to_string(skipped) + " of " +

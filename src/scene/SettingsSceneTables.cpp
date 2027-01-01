@@ -389,7 +389,8 @@ void SettingsScene::addDifficultyTableFromUrl() {
     };
     DifficultyTableImporter importer;
     const bool imported = importer.ImportFromUrl(
-        *session, url, &errorMessage, progressCallback);
+        *session, url, &errorMessage, progressCallback,
+        [token] { return !token.stop_requested(); });
 
     if (token.stop_requested()) {
       return;
@@ -433,8 +434,9 @@ void SettingsScene::updateDifficultyTableFromSource(int tableId) {
 
     std::string errorMessage;
     DifficultyTableImporter importer;
-    const bool updated =
-        importer.UpdateFromSourceUrl(*session, tableId, &errorMessage);
+    const bool updated = importer.UpdateFromSourceUrl(
+        *session, tableId, &errorMessage,
+        [token] { return !token.stop_requested(); });
 
     if (token.stop_requested()) {
       return;

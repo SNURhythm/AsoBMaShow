@@ -567,6 +567,73 @@ void testTableRejectsInsecureDataUrl() {
           "Difficulty table links must use HTTP or HTTPS");
 }
 
+void testInvalidRefreshPreservesTheWholeTableAndCourseOnlyDataWorks() {
+  Fixture fixture;
+  TempDirectory temporary;
+  const auto path = temporary.path() / "chart.db";
+  ChartRepository repository(path);
+  assert(repository.EnsureReady());
+  auto session = repository.OpenSession();
+  assert(session);
+  bool stop = false;
+  bool cancelOnData = false;
+  DifficultyTableImporter importer(
+      [&](const std::string &url, std::string *) -> std::optional<std::string> {
+        if (url == fixture.sourceUrl) return fixture.headerJson;
+        if (cancelOnData) stop = true;
+        return fixture.dataJson;
+      });
+  assert(importer.ImportFromUrl(*session, fixture.sourceUrl));
+  const auto id = session->SelectDifficultyTables().front().id;
+  const auto before = snapshotDifficultyTables(path);
+  for (const auto *invalid : {"", "null", R"({"error":"unavailable"})",
+                              R"({"charts":false})", R"([{"title":"no hash"}])",
+                              R"([{"sha256":"invalid"}])"}) {
+    fixture.dataJson = invalid;
+    assert(!importer.UpdateFromSourceUrl(*session, id));
+    assert(snapshotDifficultyTables(path) == before);
+  }
+  fixture.dataJson = "[]";
+  cancelOnData = true;
+  assert(!importer.UpdateFromSourceUrl(*session, id, nullptr, [&] { return !stop; }));
+  assert(snapshotDifficultyTables(path) == before);
+  cancelOnData = false;
+  assert(importer.UpdateFromSourceUrl(*session, id));
+  assert(session->SelectDifficultyTables().front().chartCount == 0);
+  assert(session->SelectDifficultyCourseDefinitions().size() == 1);
+}
+
+void testRelativeListEntriesAndMixedFailures() {
+  Fixture fixture;
+  TempDirectory temporary;
+  ChartRepository repository(temporary.path() / "chart.db");
+  assert(repository.EnsureReady());
+  auto session = repository.OpenSession();
+  assert(session);
+  const std::string listUrl = "https://example.test/table/list.json";
+  std::string list = R"(["header.json"])";
+  DifficultyTableImporter importer(
+      [&](const std::string &url, std::string *) -> std::optional<std::string> {
+        if (url == listUrl) return list;
+        if (url == fixture.sourceUrl) return fixture.headerJson;
+        if (url == "https://example.test/table/data.json") return fixture.dataJson;
+        return std::nullopt;
+      });
+  std::string summary;
+  assert(importer.ImportFromUrl(*session, listUrl, &summary));
+  assert(summary == "Imported 1, skipped 0 of 1 tables.");
+  list = R"(["header.json",{"name":"Test","url":"header.json"},"https://example.test/table/header.json"])";
+  assert(importer.ImportFromUrl(*session, listUrl, &summary));
+  assert(summary == "Imported 0, skipped 1 of 1 tables.");
+  list = R"(["header.json","missing.json"])";
+  assert(!importer.ImportFromUrl(*session, listUrl, &summary));
+  assert(summary.find("missing.json") != std::string::npos);
+  list = R"(["list.json"])";
+  assert(!importer.ImportFromUrl(*session, listUrl, &summary));
+  assert(summary.find("recursive") != std::string::npos);
+  assert(session->SelectDifficultyTables().size() == 1);
+}
+
 void testCheckpointInterruptsAnUpdateBetweenDownloadStages() {
   const Fixture fixture;
   TempDirectory temporary;
@@ -840,6 +907,8 @@ void testCompletedOnlineRevisionPreventsBundledRestoration() {
 }
 
 int main() {
+  testInvalidRefreshPreservesTheWholeTableAndCourseOnlyDataWorks();
+  testRelativeListEntriesAndMixedFailures();
   testEventTableWithEmptySymbolImportsAndUpdates();
   testGenocideLegacyUrlsImportAndUpdateMirrorTables();
   testLegacyHtmlDiscoversUtf8TableAndRejectsInvalidJson();
