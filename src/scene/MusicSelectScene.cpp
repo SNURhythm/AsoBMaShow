@@ -483,6 +483,7 @@ void MusicSelectScene::init() {
         auto chart = play_options::parseChart(request.meta, cancelled,
                                               "music-select preload");
         if (!chart || cancelled.load(std::memory_order_relaxed) ||
+            (request.meta.SHA256.size() == 64 && chart->Meta.SHA256 != request.meta.SHA256) ||
             preloadWorker_->superseded(
                 fspath_to_utf8(request.meta.BmsPath))) {
           return;
@@ -502,13 +503,16 @@ void MusicSelectScene::init() {
         }
         std::lock_guard<std::mutex> lock(preloadMutex_);
         if (cancelled.load(std::memory_order_acquire) ||
-            fspath_to_path_t(preloadedPath_) !=
-            fspath_to_path_t(request.meta.BmsPath)) {
+            preloadedRevision_ != context.chartRepository.GetLibraryRevision() ||
+            preloadedHash_ != request.meta.SHA256 ||
+            preloadedPath_ != request.meta.BmsPath ||
+            chart->Meta.BmsPath != request.meta.BmsPath) {
           return;  // selection moved on
         }
         preloadedPreviewCache_ = std::move(previewCache);
         preloadedChart_ = std::move(chart);
       });
+  startPreloadForSelection();
   tasksDialog_ = std::make_unique<TasksModal>(modalLayer_, [this] {
         if (context.chartLibraryTasks && context.chartLibraryTasks->snapshot().activeCount > 0)
           context.chartLibraryScanFlushRequested.fetch_add(1, std::memory_order_release);
@@ -2135,10 +2139,14 @@ bool MusicSelectScene::playChartPreview(
   // and its native PCM, rather than parsing/decoding a second copy of the chart.
   try {
     while (!cancelled->load(std::memory_order_acquire) && !stop.stop_requested()) {
+      // The worker retires a request only after publishing its result. Read
+      // status first so completion between the two checks is never missed.
+      const bool loading = preloadWorker_ && preloadWorker_->isRequesting(fspath_to_utf8(path));
       std::shared_ptr<audio::PagedPreviewSource> source;
       {
         std::lock_guard lock(preloadMutex_);
-        if (preloadedChart_ && preloadedChart_->Meta.BmsPath == path) {
+        if (preloadedChart_ && preloadedChart_->Meta.BmsPath == path &&
+            preloadedRevision_ == context.chartRepository.GetLibraryRevision()) {
           const auto micros = highlight ? audio::FindChartPreviewHighlightMicros(*preloadedChart_) : 0;
           const auto frame = static_cast<std::uint64_t>(micros / 1'000'000) * audio::kPreviewSampleRate +
               static_cast<std::uint64_t>(micros % 1'000'000) * audio::kPreviewSampleRate / 1'000'000;
@@ -2159,7 +2167,7 @@ bool MusicSelectScene::playChartPreview(
         if (!started) SDL_Log("Chart preview failed: %s", error.c_str());
         return started;
       }
-      if (!preloadWorker_ || !preloadWorker_->isRequesting(fspath_to_utf8(path))) return false;
+      if (!loading) return false;
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
   } catch (const std::exception &error) {
@@ -2183,6 +2191,17 @@ void MusicSelectScene::cancelBrowsingPreload() {
   preloadedPath_.clear();
 }
 
+bool MusicSelectScene::canReusePreloadLocked(const ChartMetaRecord &record) const {
+  // The parser computes the hash from the actual bytes. Older rows without
+  // a known SHA-256 must take the normal fresh-parse path on launch.
+  return preloadedChart_ && record.meta.SHA256.size() == 64 &&
+         preloadedChart_->Meta.SHA256 == record.meta.SHA256 &&
+         preloadedPath_ == record.meta.BmsPath &&
+         preloadedChart_->Meta.BmsPath == record.meta.BmsPath &&
+         preloadedRevision_ == libraryRevision_ &&
+         preloadedRevision_ == context.chartRepository.GetLibraryRevision();
+}
+
 void MusicSelectScene::startPreloadForSelection() {
   if (context.storageMaintenanceActive) return;
   if (!sceneActive_ || context.appInBackground.load(std::memory_order_acquire) ||
@@ -2201,26 +2220,27 @@ void MusicSelectScene::startPreloadForSelection() {
     cancelBrowsingPreload();
     return;
   }
-  const auto record = *selected.chart;
+  const auto &record = *selected.chart;
+  bool replaced = false;
   {
-    std::lock_guard<std::mutex> lock(preloadMutex_);
-    if (fspath_to_path_t(preloadedPath_) ==
-            fspath_to_path_t(record.meta.BmsPath) &&
-        preloadedChart_ != nullptr &&
-        fspath_to_path_t(preloadedChart_->Meta.BmsPath) ==
-            fspath_to_path_t(record.meta.BmsPath)) {
-      return;  // this exact chart is already preloaded
-    }
-    // Selection changed to a different chart. Invalidate the stale result
-    // immediately so reuse can never pair a previously-loaded chart with the
-    // current selection.
+    std::lock_guard lock(preloadMutex_);
+    if (canReusePreloadLocked(record)) return;
+    replaced = preloadedPath_ == record.meta.BmsPath &&
+               (preloadedHash_ != record.meta.SHA256 || preloadedRevision_ != libraryRevision_);
+    // Cancel before changing the publication key. An old worker must never
+    // publish under a new revision even when only the audio files changed.
+    if (replaced && preloadWorker_) preloadWorker_->cancel();
     preloadedChart_.reset();
     preloadedPreviewCache_.reset();
     preloadedPath_ = record.meta.BmsPath;
+    preloadedHash_ = record.meta.SHA256;
+    preloadedRevision_ = libraryRevision_;
   }
-  if (preloadWorker_ != nullptr) {
-    preloadWorker_->request(record);
+  if (replaced) {
+    previewController_.reset();
+    if (previewAudio_) previewAudio_->switchTo(std::nullopt);
   }
+  if (preloadWorker_) preloadWorker_->request(record, false, libraryRevision_);
 }
 
 void MusicSelectScene::stopPreloadWorker() {
@@ -2314,27 +2334,40 @@ void MusicSelectScene::tryCompletePendingPreloadLaunch() {
   if (!launching_ || !pendingLaunch_.has_value()) {
     return;
   }
-  const PendingPreloadLaunch pending = std::move(*pendingLaunch_);
-  pendingLaunch_.reset();
-  const auto &record = pending.record;
+  const auto &record = pendingLaunch_->record;
+  if (pendingLaunch_->revision != context.chartRepository.GetLibraryRevision()) {
+    pendingLaunch_.reset();
+    cancelBrowsingPreload();
+    resetFailedLaunch(launchGeneration_);
+    return;
+  }
+  const bool loading = preloadWorker_ &&
+      preloadWorker_->promoteIfRequested(record, pendingLaunch_->revision);
   play_options::PlayOptionReplayInfo preloadedPlayInfo;
   int preloadedLnMode = 0;
   auto preparedChart =
       takePreloadedChart(record, preloadedPlayInfo, preloadedLnMode);
+  if (!preparedChart && loading) return;
+  const auto pending = std::move(*pendingLaunch_);
+  pendingLaunch_.reset();
   if (!preparedChart) {
-    // If the worker is still loading this chart, keep waiting (the decide
-    // overlay stays up) instead of re-entering launchSelected, which would
-    // begin a fresh startup session every frame.
-    if (preloadWorker_ != nullptr &&
-        preloadWorker_->isRequesting(fspath_to_utf8(record.meta.BmsPath))) {
-      pendingLaunch_ = pending;
-      return;
-    }
-    // The preload worker finished without publishing this chart (parse
-    // failure, superseded, or cancelled). Fall back to the launch thread so
-    // the launch is not dropped silently.
+    // An asynchronous folder restore may have replaced the selected row.
+    // Retry only the original song, otherwise unwind Decide and its audio.
     launching_ = false;
-    launchSelected(pending.autoplay, pending.practice);
+    const auto view = bars_.readView();
+    if (view.selectedIndex < view.rowCount() && !selectorInputBlocked() &&
+        !context.storageMaintenanceActive && !context.appInBackground.load()) {
+      const auto &row = view.rowAt(view.selectedIndex);
+      if (row.kind == skin::MusicSelectBarKind::Song && row.chart &&
+          !row.chart->unavailable && !row.chart->solidArchive &&
+          row.chart->meta.BmsPath == pending.record.meta.BmsPath &&
+          row.chart->meta.SHA256 == pending.record.meta.SHA256 &&
+          pending.revision == libraryRevision_) {
+        launchSelected(pending.autoplay, pending.practice);
+        return;
+      }
+    }
+    resetFailedLaunch(launchGeneration_);
     return;
   }
   // Stop the preload worker before gameplay starts so it cannot keep touching
@@ -2382,16 +2415,7 @@ std::unique_ptr<bms_parser::Chart> MusicSelectScene::takePreloadedChart(
   std::unique_ptr<bms_parser::Chart> cached;
   {
     std::lock_guard<std::mutex> lock(preloadMutex_);
-    // The optimistic preloadedPath_ is set as soon as a selection changes;
-    // only reuse when the actual loaded chart matches the requested one so a
-    // stale preload can never pair the wrong chart/audio with this selection.
-    if (preloadedChart_ == nullptr ||
-        fspath_to_path_t(preloadedPath_) !=
-            fspath_to_path_t(record.meta.BmsPath) ||
-        fspath_to_path_t(preloadedChart_->Meta.BmsPath) !=
-            fspath_to_path_t(record.meta.BmsPath)) {
-      return nullptr;
-    }
+    if (!canReusePreloadLocked(record)) return nullptr;
     cached = std::move(preloadedChart_);
     preloadedPath_.clear();
   }
@@ -2531,6 +2555,10 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
       .mode = context.settings.selectedPlaybackMode};
   const bool clubMode = context.settings.gameplayClubModeEnabled;
 
+  const bool loading = !randomSelect && !launching_ && preloadWorker_ &&
+      record.meta.SHA256.size() == 64 &&
+      libraryRevision_ == context.chartRepository.GetLibraryRevision() &&
+      preloadWorker_->promoteIfRequested(record, libraryRevision_);
   // Reuse the background-preloaded chart (parse + jukebox already done) so
   // Start is near-instant for a chart the user had selected while browsing.
   play_options::PlayOptionReplayInfo preloadedPlayInfo;
@@ -2573,10 +2601,9 @@ void MusicSelectScene::launchSelected(bool autoplay, bool practice) {
   // loading this exact chart: keep it running (don't re-do the parse + jukebox
   // load) and launch from its result when it lands. The decide overlay stays
   // up while the load completes.
-  if (!randomSelect && !launching_ && preloadWorker_ != nullptr &&
-      preloadWorker_->isRequesting(fspath_to_utf8(record.meta.BmsPath))) {
+  if (loading) {
     launching_ = true;
-    pendingLaunch_ = PendingPreloadLaunch{record, autoplay, practice};
+    pendingLaunch_ = PendingPreloadLaunch{record, autoplay, practice, libraryRevision_};
     return;
   }
 

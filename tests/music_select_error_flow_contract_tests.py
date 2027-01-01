@@ -262,6 +262,7 @@ int main() {
             "void MusicSelectScene::launchCourseReplay(\n    const ChartMetaRecord &record",
             "void MusicSelectScene::launchSelectedReplay(int slot)",
             "void MusicSelectScene::launchChartReplay(",
+            "bool MusicSelectScene::canReusePreloadLocked(",
             "bms_parser::ChartMeta MusicSelectScene::autoPlayMetaForSelection(",
             "void MusicSelectScene::launchAutoPlay(const ChartMetaRecord &record)",
             "bool MusicSelectScene::beginRecordsOperation(",

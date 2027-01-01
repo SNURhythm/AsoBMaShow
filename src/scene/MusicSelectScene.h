@@ -150,6 +150,7 @@ private:
   void launchSelectedDirectoryAutoplay();
   void startPreloadForSelection();
   void cancelBrowsingPreload();
+  [[nodiscard]] bool canReusePreloadLocked(const ChartMetaRecord &) const;
   void stopPreloadWorker();
   void suspendForDecide();
   void showDecideOverlay(const ChartMetaRecord &record, bool autoplay,
@@ -315,6 +316,8 @@ private:
   std::unique_ptr<bms_parser::Chart> preloadedChart_;
   std::shared_ptr<audio::DecodedAssetCache> preloadedPreviewCache_;
   std::filesystem::path preloadedPath_;
+  std::string preloadedHash_;
+  std::uint64_t preloadedRevision_ = 0;
   // When Start is pressed while the preload worker is still loading the same
   // chart, keep the worker running and launch from its result instead of
   // stopping it and re-doing parse + jukebox from scratch.
@@ -322,6 +325,7 @@ private:
     ChartMetaRecord record;
     bool autoplay = false;
     bool practice = false;
+    std::uint64_t revision = 0;
   };
   std::optional<PendingPreloadLaunch> pendingLaunch_;
   MusicSelectSearchHistory searchHistory_;

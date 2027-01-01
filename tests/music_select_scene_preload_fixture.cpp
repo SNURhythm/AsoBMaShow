@@ -1,6 +1,7 @@
 #include <atomic>
 #include <cassert>
 #include <memory>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <filesystem>
@@ -16,8 +17,8 @@ struct DecodedAssetCache {
 };
 }
 
-struct Chart { struct { std::filesystem::path BmsPath; } Meta; };
-struct ChartMetaRecord { struct Meta { std::string BmsPath; } meta; };
+struct Chart { struct { std::filesystem::path BmsPath; std::string SHA256; } Meta; };
+struct ChartMetaRecord { struct Meta { std::string BmsPath; std::string SHA256; } meta; };
 std::string fspath_to_utf8(const std::string &path) { return path; }
 std::string fspath_to_utf8(const std::filesystem::path &path) { return path.string(); }
 void SDL_Log(const char *, ...) {}
@@ -27,6 +28,7 @@ std::unique_ptr<Chart> parseChart(const ChartMetaRecord::Meta &meta, std::atomic
                                 const char *) {
   auto chart = std::make_unique<Chart>();
   chart->Meta.BmsPath = meta.BmsPath;
+  chart->Meta.SHA256 = std::string(64, 'a');
   return chart;
 }
 }
@@ -34,7 +36,12 @@ struct Worker {
   std::atomic_bool requesting{false};
   std::atomic_int checks{0};
   bool superseded(const std::string &) { return false; }
-  bool isRequesting(const std::string &) { ++checks; return requesting; }
+  std::function<void()> beforeCheck;
+  bool isRequesting(const std::string &) {
+    ++checks;
+    if (beforeCheck) beforeCheck();
+    return requesting;
+  }
 };
 namespace audio {
 constexpr int kPreviewSampleRate = 44100;
@@ -70,6 +77,10 @@ struct Jukebox {
 struct Scene {
   struct Context {
     Jukebox jukebox;
+    struct {
+      unsigned revision = 0;
+      unsigned GetLibraryRevision() const { return revision; }
+    } chartRepository;
     struct Settings {
       struct AudioVideo {
         struct Audio {
@@ -89,12 +100,14 @@ struct Scene {
   Worker *preloadWorker_ = &worker;
   std::mutex preloadMutex_;
   std::string preloadedPath_ = "chart.bms";
+  std::string preloadedHash_ = std::string(64, 'a');
+  unsigned preloadedRevision_ = 0;
   std::unique_ptr<Chart> preloadedChart_;
   std::shared_ptr<audio::DecodedAssetCache> preloadedPreviewCache_;
   void preload() {
     auto callback = PRELOAD_CALLBACK;
     std::atomic_bool cancelled = false;
-    callback(ChartMetaRecord{{preloadedPath_}}, cancelled);
+    callback(ChartMetaRecord{{preloadedPath_, preloadedHash_}}, cancelled);
   }
 };
 int main() {
@@ -103,6 +116,14 @@ int main() {
   scene.preload();
   assert(!scene.preloadedChart_ && "failed audio staging must not publish a reusable chart");
   scene.context.jukebox.success = true;
+  scene.preloadedHash_.assign(64, 'b');
+  scene.preload();
+  assert(!scene.preloadedChart_ && "unexpected bytes at the same path cannot publish");
+  scene.preloadedHash_.assign(64, 'a');
+  ++scene.context.chartRepository.revision;
+  scene.preload();
+  assert(!scene.preloadedChart_ && "stale media revision cannot publish");
+  ++scene.preloadedRevision_;
   scene.preload();
   assert(scene.preloadedChart_ && "successful audio staging remains reusable");
   assert(scene.preloadedPreviewCache_ && !scene.context.jukebox.cache &&
@@ -117,6 +138,11 @@ int main() {
   assert(scene.playChartPreview("chart.bms", false, cancel, {}));
   assert(scene.chartPreviewPlayer_.playing->first == 0 && !scene.chartPreviewPlayer_.faded);
   assert(!scene.playChartPreview("other.bms", true, cancel, {}));
+  scene.preloadedChart_.reset();
+  scene.worker.beforeCheck = [&] { scene.preload(); };
+  assert(scene.playChartPreview("chart.bms", true, cancel, {}) &&
+         "a publication racing the status check must play without a default BGM fallback");
+  scene.worker.beforeCheck = {};
   scene.preloadedChart_.reset();
   scene.worker.requesting = true;
   const auto starts = scene.chartPreviewPlayer_.starts;

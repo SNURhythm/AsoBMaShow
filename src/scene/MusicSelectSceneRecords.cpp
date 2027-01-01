@@ -385,9 +385,7 @@ bms_parser::ChartMeta MusicSelectScene::autoPlayMetaForSelection(
   meta.RandomPrng.reset();
   meta.RandomValues.clear();
   std::lock_guard<std::mutex> lock(preloadMutex_);
-  if (preloadedChart_ &&
-      fspath_to_path_t(preloadedPath_) == fspath_to_path_t(meta.BmsPath) &&
-      fspath_to_path_t(preloadedChart_->Meta.BmsPath) == fspath_to_path_t(meta.BmsPath)) {
+  if (canReusePreloadLocked(record)) {
     meta.RandomSeed = preloadedChart_->Meta.RandomSeed;
     meta.RandomPrng = preloadedChart_->Meta.RandomPrng;
     meta.RandomValues = preloadedChart_->Meta.RandomValues;

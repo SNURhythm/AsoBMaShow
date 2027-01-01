@@ -20,6 +20,7 @@
 void SDL_Log(const char *, ...) {}
 struct FixtureMeta {
   std::filesystem::path BmsPath = "chart.bms";
+  std::string SHA256 = std::string(64, 'a');
   bool IsDP = true;
   std::optional<unsigned> RandomSeed;
   std::optional<std::string> RandomPrng;
@@ -313,6 +314,7 @@ struct MusicSelectScene {
       struct { std::set<int> selectedSkinEntries{6}; } skin;
       const auto &presentation() const { return *this; }
     } settings;
+    struct { unsigned GetLibraryRevision() const { return 0; } } chartRepository;
     ReplayRepository replayRepository;
     Jukebox jukebox;
     SceneManager *sceneManager;
@@ -325,6 +327,8 @@ struct MusicSelectScene {
   int preloadStops = 0;
   mutable std::mutex preloadMutex_;
   std::filesystem::path preloadedPath_;
+  unsigned preloadedRevision_ = 0, libraryRevision_ = 0;
+  bool canReusePreloadLocked(const ChartMetaRecord &) const;
   std::unique_ptr<bms_parser::Chart> preloadedChart_;
   Bars bars_;
   RecordsModal modal;

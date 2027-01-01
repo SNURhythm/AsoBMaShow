@@ -20,6 +20,7 @@ inline bool browserHasInputFocus() { return browserFocused; }
 #include <mutex>
 #include <new>
 #include <optional>
+#include <semaphore>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -42,11 +43,20 @@ struct Metadata {
   std::optional<std::string> RandomPrng;
   std::vector<int> RandomValues;
 };
+struct MetadataCopyCounter {
+  static inline std::atomic<int> copies = 0;
+  MetadataCopyCounter() = default;
+  MetadataCopyCounter(const MetadataCopyCounter &) { ++copies; }
+  MetadataCopyCounter &operator=(const MetadataCopyCounter &) { ++copies; return *this; }
+  MetadataCopyCounter(MetadataCopyCounter &&) = default;
+  MetadataCopyCounter &operator=(MetadataCopyCounter &&) = default;
+};
 struct ChartMetaRecord {
   Metadata meta;
   bool solidArchive = false;
   bool unzipAll = false;
   bool unavailable = false;
+  MetadataCopyCounter counter;
 };
 namespace bms_parser {
 using ChartMeta = Metadata;
@@ -414,7 +424,8 @@ struct MusicSelectScene {
   void search(const std::string &) {}
   void launchCourse(const Bar &, bool) {}
   void showDecideOverlay(const ChartMetaRecord &, bool) {}
-  void hideDecideOverlay() {}
+  int overlayDismissals = 0;
+  void hideDecideOverlay() { ++overlayDismissals; }
   void syncToolbar() {}
   void refreshToolbarAvailability() {}
   void configureSoundServices() {}
@@ -436,7 +447,7 @@ struct MusicSelectScene {
   std::atomic_bool launchCancelled_ = false;
   std::jthread launchThread_;
   std::optional<int> folderStatusRowsRevision_;
-  struct PendingPreloadLaunch { ChartMetaRecord record; bool autoplay, practice; };
+  struct PendingPreloadLaunch { ChartMetaRecord record; bool autoplay, practice; std::uint64_t revision = 0; };
   std::optional<PendingPreloadLaunch> pendingLaunch_;
   std::vector<MusicSelectBarId> restoreDirectories_;
   std::vector<MusicSelectBar> restoreDirectoryBars_;
@@ -487,7 +498,9 @@ struct MusicSelectScene {
   mutable std::mutex preloadMutex_;
   std::unique_ptr<bms_parser::Chart> preloadedChart_;
   std::shared_ptr<int> preloadedPreviewCache_;
-  std::string preloadedPath_;
+  std::string preloadedPath_, preloadedHash_;
+  std::uint64_t preloadedRevision_ = 0;
+  bool canReusePreloadLocked(const ChartMetaRecord &) const;
   Modal *recordsModal_ = nullptr;
   replay::ReplayExportJob recordsExportJob_;
   ReplayRecordTask recordsTask_;
@@ -694,6 +707,38 @@ void testExportStartupFailureRestoresRecords() {
   }
 }
 
+void testSamePathPreloadIdentity() {
+  for (int version : {0, 1, 2, 3}) {
+    MusicSelectScene scene;
+    Preview preview;
+    scene.previewAudio_ = &preview;
+    scene.startPreloadForSelection();
+    auto &record = *scene.bars_.rows.front().chart;
+    scene.preloadedChart_ = std::make_unique<bms_parser::Chart>();
+    scene.preloadedChart_->Meta.RandomSeed = 77;
+    scene.preloadedPreviewCache_ = std::make_shared<int>();
+    if (version == 1) record.meta.SHA256.assign(64, 'b');
+    if (version == 2) ++scene.context.chartRepository.revision;
+    if (version == 3) {
+      record.meta.SHA256.clear();
+      scene.preloadedChart_->Meta.SHA256.clear();
+    }
+    const auto exported = scene.autoPlayMetaForSelection(record);
+    expect(exported.RandomSeed.has_value() == (version == 0),
+           "autoplay exports must not reuse stale RANDOM branches");
+    play_options::PlayOptionReplayInfo playInfo;
+    int lnMode = 0;
+    const auto chart = scene.takePreloadedChart(record, playInfo, lnMode);
+    expect(bool(chart) == (version == 0),
+           "a changed hash, media revision, or legacy unknown hash requires fresh preparation");
+    if (version == 0) continue;
+    scene.libraryRevision_ = scene.context.chartRepository.GetLibraryRevision();
+    scene.startPreloadForSelection();
+    expect(!scene.preloadedPreviewCache_ && !scene.preloadedChart_ && preview.plays == 1,
+           "a replaced song retires both the cached chart and the active preview");
+  }
+}
+
 void testRetireBrowsingPreload() {
   using namespace std::chrono_literals;
   for (int action : {0, 1, 2, 3, 4}) {
@@ -731,6 +776,7 @@ void testRetireBrowsingPreload() {
 
 int main() {
   testRetireBrowsingPreload();
+  testSamePathPreloadIdentity();
   testExportStartupFailureRestoresRecords();
   for (bool autoplay : {false, true}) {
     for (bool active : {false, true}) {

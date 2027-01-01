@@ -20,6 +20,7 @@ def export_preload_fixture(source=None):
         "void MusicSelectScene::refreshRepositoryRevisions()",
         "bool MusicSelectScene::beginRecordsExport(",
         "void MusicSelectScene::launchChartReplayExport(",
+        "bool MusicSelectScene::canReusePreloadLocked(",
         "bms_parser::ChartMeta MusicSelectScene::autoPlayMetaForSelection(",
         "void MusicSelectScene::launchAutoPlayExport(",
         "void MusicSelectScene::applyRecordsExportResult()",
@@ -94,6 +95,56 @@ int main() {
                 method = "#define ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS 1\n" + method + "\n#undef ASOBMASHOW_ENABLE_LUA_GAMEPLAY_SKINS\n"
             methods.append(method)
         fixture = fixture[:fixture.index("int main() {")] + "\n".join(methods) + r'''
+void runPendingStartCases() {
+  using namespace std::chrono_literals;
+  for (int completion : {0, 1, 2}) {
+    MusicSelectScene scene;
+    SceneManager manager;
+    scene.context.sceneManager = &manager;
+    manager.pause = [&] { scene.onPause(); };
+    Preview preview;
+    scene.previewAudio_ = &preview;
+    std::binary_semaphore entered{0}, finish{0}, retired{0};
+    std::atomic_int parses = 0;
+    ChartPreloadWorker worker(5s);
+    scene.preloadWorker_ = &worker;
+    worker.configure([&](const ChartMetaRecord &record, std::atomic_bool &) {
+      ++parses;
+      entered.release();
+      finish.acquire();
+      if (completion != 1) {
+        std::lock_guard lock(scene.preloadMutex_);
+        scene.preloadedChart_ = std::make_unique<bms_parser::Chart>(bms_parser::Chart{record.meta});
+      }
+      retired.release();
+    });
+    scene.startPreloadForSelection();
+    scene.launchSelected(false, false);
+    expect(entered.try_acquire_for(1s), "Start bypasses the five-second browsing debounce");
+    const int copies = MetadataCopyCounter::copies;
+    for (int frame = 0; frame < 120; ++frame) scene.tryCompletePendingPreloadLaunch();
+    expect(scene.pendingLaunch_ && copies == MetadataCopyCounter::copies,
+           "waiting 120 frames must not copy pending metadata");
+    if (completion == 1) {
+      scene.bars_.rows.front().kind = skin::MusicSelectBarKind::Folder;
+      scene.bars_.rows.front().chart.reset();
+    }
+    if (completion == 2) ++scene.context.chartRepository.revision;
+    finish.release();
+    expect(retired.try_acquire_for(2s), "preload finishes");
+    worker.stop();
+    scene.tryCompletePendingPreloadLaunch();
+    expect(parses == 1 && !scene.pendingLaunch_ && !scene.launchThread_.joinable(),
+           "completed preload neither reparses nor launches another row");
+    expect(manager.launches == (completion == 0 ? 1 : 0),
+           "only the original unchanged chart can launch");
+    if (completion != 0) {
+      expect(!scene.launching_ && scene.overlayDismissals == 1 && !preview.suppressed,
+             "failure during restore or revision change must dismiss Decide and resume music");
+    }
+  }
+}
+
 void runVolumeCases() {
   for (int channel : {17, 18, 19}) {
     for (int mode : {0, 1, 2, 3, 4, 5}) {
@@ -221,6 +272,7 @@ int main() {
   }
   runRandomSelectCase(false, false, "action:random-select", true);
   runVolumeCases();
+  runPendingStartCases();
   {
     MusicSelectScene loading;
     PublishedActions batch;
@@ -308,7 +360,7 @@ int main() {
   scene.pendingLaunch_ = MusicSelectScene::PendingPreloadLaunch{ChartMetaRecord{}, true, false};
   scene.launching_ = true;
   scene.hashDirectoryOpen = true;
-  ++scene.context.chartRepository.revision;
+  ++scene.context.scoreRepository.revision;
   scene.update(0);
   expect(manager.gameplay != nullptr, "pending preload must enter gameplay");
   expect(manager.gameplay && !manager.gameplay->doublePlayFlip,
