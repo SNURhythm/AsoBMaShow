@@ -451,14 +451,14 @@ struct Fixture {
             .profileSnapshots = owner,
             .commits = commits,
             .clientId = commits.createClient(),
-            .requestRescan = [&] { ++rescanRequests; },
+            .requestRescan = [&] { ++rescanRequests; return !rejectLifecycleRequests; },
             .cancelRescan = [&] { ++rescanCancellations; },
             .rescanProgress = [&] {
               if (failRescanProgress) throw std::runtime_error("injected progress failure");
               return rescanProgress;
             },
             .requestRevalidation =
-                [&](const SkinEntryId &) { ++revalidationRequests; },
+                [&](const SkinEntryId &) { ++revalidationRequests; return !rejectLifecycleRequests; },
             .catalogSnapshot =
                 [&] {
                   ++catalogSnapshotCalls;
@@ -515,6 +515,7 @@ struct Fixture {
   PlatformDirectoryImportRequest lastFolderRequest;
   bool holdFolderCopy = false;
   int rescanRequests = 0;
+  bool rejectLifecycleRequests = false;
   int rescanCancellations = 0;
   SkinRescanProgress rescanProgress;
   bool failRescanProgress = false;
@@ -655,6 +656,13 @@ void testInvalidImportsKeepTheirOwnDiagnostics() {
                     : row.diagnostics.empty(),
              "only the broken entry carries the import diagnostic");
     }
+    if (!mixed && !snapshot.entries.empty()) {
+      expect(controller->requestRevalidation(snapshot.entries.front().entry).accepted &&
+                 fixture.rescanRequests == 1 && fixture.revalidationRequests == 0 &&
+                 !fixture.owner.snapshot(fixture.profileA).settings.selected7KeyEntry,
+             "an unavailable installation is scanned without selecting it");
+      controller->cancelRescan();
+    }
   }
 }
 
@@ -769,6 +777,15 @@ void testArchiveFolderSelectionAndDurableLayoutFlow() {
                                  GameplaySkinSettingsState::Ready;
                     }),
          "selection commits through the durable profile owner");
+  expect(controller->requestRevalidation(entry).accepted &&
+             fixture.revalidationRequests == 1 && fixture.rescanRequests == 0,
+         "an active selection gets targeted validation");
+  fixture.rejectLifecycleRequests = true;
+  expect(!controller->requestRevalidation(entry).accepted &&
+             !controller->requestRescan().accepted &&
+             controller->snapshot().state == GameplaySkinSettingsState::Ready,
+         "the controller reports when validation or scan admission fails");
+  fixture.rejectLifecycleRequests = false;
 
   const auto enabled = controller->setCompatibilityEnabled(true);
   expect(enabled.accepted && enabled.asynchronous,
@@ -1932,8 +1949,9 @@ void testLifecycleCallbacksCustomViewportAndRemoval() {
   expect(fixture.rescanCancellations == 1 &&
              controller->snapshot().state == GameplaySkinSettingsState::Ready &&
              controller->requestRevalidation(entry).accepted &&
-             fixture.revalidationRequests == 1,
-         "cancelling a rescan returns to regular lifecycle actions");
+             fixture.revalidationRequests == 0 && fixture.rescanRequests == 2,
+         "an unselected entry can be scanned without activating it");
+  controller->cancelRescan();
 
   const ViewportSettings excessiveCustom{.mode = ViewportMode::Custom,
                                          .customBase =

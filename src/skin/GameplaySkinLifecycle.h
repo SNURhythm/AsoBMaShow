@@ -104,10 +104,10 @@ public:
 
   void startAfterProfileInitialization(SkinProfileId, PresentationOrientation = PresentationOrientation::Landscape);
   void profileChanged(SkinProfileId, PresentationOrientation = PresentationOrientation::Landscape);
-  void requestRescan(SkinRescanReason);
+  bool requestRescan(SkinRescanReason);
   void cancelRescan() noexcept;
   [[nodiscard]] SkinRescanProgress rescanProgress() const noexcept;
-  void requestRevalidation(const SkinEntryId &);
+  bool requestRevalidation(const SkinEntryId &);
   GameplayViewportPersistenceResult
   requestViewportReset(const PlaySkinSessionIdentity &, ViewportSettings);
   void poll();

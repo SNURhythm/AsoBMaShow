@@ -90,10 +90,10 @@ struct GameplaySkinSettingsControllerDependencies {
   ISkinProfileSnapshotProvider &profileSnapshots;
   SkinCommitCoordinator &commits;
   SkinActivationClientId clientId;
-  std::function<void()> requestRescan;
+  std::function<bool()> requestRescan;
   std::function<void()> cancelRescan;
   std::function<SkinRescanProgress()> rescanProgress;
-  std::function<void(const SkinEntryId &)> requestRevalidation;
+  std::function<bool(const SkinEntryId &)> requestRevalidation;
   std::function<std::shared_ptr<const SkinPackageCatalogSnapshot>()>
       catalogSnapshot;
   std::function<platform_document_handoff::PlatformDocumentHandoffOperation()>

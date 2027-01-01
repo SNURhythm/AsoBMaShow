@@ -1162,10 +1162,9 @@ void GameplaySkinSettingsController::cancelPreparedImport() noexcept {
 ControllerActionResult GameplaySkinSettingsController::requestRescan() {
   if (impl_->closed || impl_->hasControllerOperation() ||
       !impl_->dependencies.requestRescan || !impl_->dependencies.cancelRescan ||
-      !impl_->dependencies.rescanProgress) {
+      !impl_->dependencies.rescanProgress || !impl_->dependencies.requestRescan()) {
     return rejected(i18n::message("settings.skins.rescan_unavailable.message"));
   }
-  impl_->dependencies.requestRescan();
   impl_->phase = Impl::Phase::Rescanning;
   impl_->projected.hasPackageProgress = false;
   impl_->projected.progress = {};
@@ -1181,11 +1180,26 @@ ControllerActionResult GameplaySkinSettingsController::requestRescan() {
 
 ControllerActionResult
 GameplaySkinSettingsController::requestRevalidation(const SkinEntryId &entry) {
-  if (impl_->closed || impl_->hasControllerOperation() ||
-      !impl_->dependencies.requestRevalidation) {
+  if (impl_->closed || impl_->hasControllerOperation()) {
     return rejected(i18n::message("settings.skins.revalidation_unavailable.message"));
   }
-  impl_->dependencies.requestRevalidation(entry);
+  const auto snapshot = impl_->catalog();
+  const auto *row = impl_->findCatalogEntry(entry, snapshot);
+  if (!row) {
+    return rejected(i18n::message("settings.skins.revalidation_unavailable.message"));
+  }
+  // Activation validates only the settings for a current selection. A
+  // repaired or unselected source needs rediscovery without selecting it.
+  if (!selectableGameplaySkinType(row) ||
+      std::ranges::none_of(impl_->projected.selectedSkinEntries, [&](const auto &item) {
+        return item.second == entry;
+      })) {
+    return requestRescan();
+  }
+  if (!impl_->dependencies.requestRevalidation ||
+      !impl_->dependencies.requestRevalidation(entry)) {
+    return rejected(i18n::message("settings.skins.revalidation_unavailable.message"));
+  }
   return accepted(i18n::message("settings.skins.revalidation_requested.message"));
 }
 

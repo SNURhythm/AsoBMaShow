@@ -1157,11 +1157,13 @@ void GameplaySkinLifecycle::profileChanged(SkinProfileId profile, PresentationOr
   impl_->queueMissingActivations();
 }
 
-void GameplaySkinLifecycle::requestRescan(SkinRescanReason) {
-  if (!impl_->stopped && impl_->initialized) {
+bool GameplaySkinLifecycle::requestRescan(SkinRescanReason) {
+  if (!impl_->stopped && impl_->initialized && impl_->deps.beginProfileInventory) {
     impl_->rescanRequested = true;
     impl_->rescanProgress.phase = SkinRescanProgressPhase::LoadingProfileInventory;
+    return true;
   }
+  return false;
 }
 
 void GameplaySkinLifecycle::cancelRescan() noexcept {
@@ -1194,21 +1196,24 @@ SkinRescanProgress GameplaySkinLifecycle::rescanProgress() const noexcept {
   return progress;
 }
 
-void GameplaySkinLifecycle::requestRevalidation(const SkinEntryId &entry) {
+bool GameplaySkinLifecycle::requestRevalidation(const SkinEntryId &entry) {
   if (impl_->stopped || !impl_->initialized || !impl_->activeProfile ||
-      !impl_->deps.snapshotProfile) {
-    return;
+      !impl_->deps.snapshotProfile || !impl_->deps.submitPrepareActivation) {
+    return false;
   }
+  bool queued = false;
   try {
     const auto base = impl_->deps.snapshotProfile(*impl_->activeProfile, impl_->activeOrientation);
     for (const auto &[target, selected] : base.settings.selectedSkinEntries) {
       if (selected == entry) {
         impl_->pendingRevalidations.push_back(
             {.base = base, .entry = entry, .targetSkinType = target});
+        queued = true;
       }
     }
   } catch (...) {
   }
+  return queued;
 }
 
 GameplayViewportPersistenceResult GameplaySkinLifecycle::requestViewportReset(

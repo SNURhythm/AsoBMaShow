@@ -162,10 +162,9 @@ void SettingsScene::ensureGameplaySkinSettingsController() {
             .clientId = clientId,
             .requestRescan =
                 [this]() {
-                  if (context.gameplaySkinLifecycle != nullptr) {
-                    context.gameplaySkinLifecycle->requestRescan(
-                        skin::SkinRescanReason::Explicit);
-                  }
+                  return context.gameplaySkinLifecycle &&
+                         context.gameplaySkinLifecycle->requestRescan(
+                             skin::SkinRescanReason::Explicit);
                 },
             .cancelRescan =
                 [this]() {
@@ -181,9 +180,8 @@ void SettingsScene::ensureGameplaySkinSettingsController() {
                 },
             .requestRevalidation =
                 [this](const skin::SkinEntryId &entry) {
-                  if (context.gameplaySkinLifecycle != nullptr) {
-                    context.gameplaySkinLifecycle->requestRevalidation(entry);
-                  }
+                  return context.gameplaySkinLifecycle &&
+                         context.gameplaySkinLifecycle->requestRevalidation(entry);
                 },
             .catalogSnapshot =
                 [this]() {

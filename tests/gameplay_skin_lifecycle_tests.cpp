@@ -495,7 +495,12 @@ public:
 void testStartupUsesRecoveredCatalogWithoutRescan() {
   LifecycleFake fake;
   GameplaySkinLifecycle lifecycle(fake.dependencies());
+  require(!lifecycle.requestRevalidation(fake.entry) &&
+              !lifecycle.requestRescan(SkinRescanReason::Explicit),
+          "inactive lifecycle declines validation and rescan requests");
   lifecycle.startAfterProfileInitialization(fake.profile);
+  require(!lifecycle.requestRevalidation(SkinEntryId{}),
+          "unselected entries do not enqueue activation work");
   require(lifecycle.acquireForNextChart().has_value() &&
               std::ranges::none_of(fake.operationEvents,
                                    [](std::string_view event) {
