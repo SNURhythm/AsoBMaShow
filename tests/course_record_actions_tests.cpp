@@ -452,6 +452,9 @@ void testHistoricalPartialCoursePreservesDisplayedBadPoints() {
       repository, fixture.result.attemptId, fixture.selection(), true, cancelled);
   require(prepared.session != nullptr, "historical course prepares");
   auto &session = *prepared.session;
+  require(!session.completedResults[0].recalledBadPoints &&
+              !session.completedResults[1].recalledBadPoints,
+          "historical stage BP remains absent even when the state needs a passed-note count");
   require(session.resultPassedNotes() == 15,
           "historical partial course keeps BP zero instead of adding five unplayed notes");
   require(session.completedResults[0].state.stagePassedNotes == 5 &&
@@ -501,6 +504,9 @@ void testExactPartialCourseIncludesFailedStageRemainderInBadPoints() {
       repository, fixture.result.attemptId, fixture.selection(), true, cancelled);
   require(prepared.session && prepared.session->resultPassedNotes() == 7,
           "exact partial course retains seven passed notes for BP nine: one BAD, three remaining, five unplayed");
+  require(prepared.session->completedResults[0].recalledBadPoints == 0 &&
+              prepared.session->completedResults[1].recalledBadPoints == 4,
+          "stage BP retains exact zero and the failure remainder");
   require(prepared.session->completedResults[1].state.stagePassedNotes == 2,
           "the failed stage retains its two consumed note identities");
 }

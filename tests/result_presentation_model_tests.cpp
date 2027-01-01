@@ -278,7 +278,7 @@ ir::IrRemoteScore remoteScore() {
 void testCourseStageDetailsPreservePerChartFacts() {
   CoursePlaySession session;
   bms_parser::ChartMeta first{.Title = "First", .TotalNotes = 10};
-  bms_parser::ChartMeta second{.Title = "Second", .TotalNotes = 20};
+  bms_parser::ChartMeta second{.Title = "Second", .TotalNotes = 5};
   session.entries = {{first}, {second}, {{.Title = "Unplayed"}}};
   RhythmState state(nullptr, false);
   state.judgeCount[PGreat] = 4;
@@ -286,11 +286,14 @@ void testCourseStageDetailsPreservePerChartFacts() {
   state.maxCombo = 5;
   state.currentGauge = 72.5F;
   state.gaugeHistory = {100.0F, 72.5F};
+  state.stagePassedNotes = first.TotalNotes;
   session.completedResults.emplace_back(first, state);
-  state.judgeCount[PGreat] = 10;
   state.judgeCount[Great] = 0;
   state.currentGauge = 0.0F;
   state.gaugeHistory = {72.5F, 0.0F};
+  state.stagePassedNotes = 2;
+  state.judgeCount[PGreat] = 1;
+  state.judgeCount[Bad] = 1;
   session.completedResults.emplace_back(second, state);
   const auto stages = makeCourseStagePresentations(session);
   expect(stages.size() == 3 && stages[0].title == "First" &&
@@ -304,6 +307,18 @@ void testCourseStageDetailsPreservePerChartFacts() {
              stages[0].result->gaugeSeries.front().points.back() == 72.5F &&
              stages[1].result->gaugeSeries.front().points.back() == 0.0F,
          "each chart uses its own EX achievement and gauge, including failure");
+  expect(stages[0].result->badPoints == 0 && stages[1].result->badPoints == 4,
+         "a failed stage includes its three unplayed notes, excluding later stages");
+  session.modernCourseResultBrowsing = true;
+  const auto old = makeCourseStagePresentations(session);
+  expect(!old[1].result->badPoints && old[1].observedMisses == 1 &&
+             old[1].result->historicalBadPointsUnavailable,
+         "historical BP cannot be recovered from observed misses");
+  session.completedResults[1].recalledBadPoints = 4;
+  session.completedResults[1].state.stagePassedNotes = second.TotalNotes;
+  const auto restored = makeCourseStagePresentations(session);
+  expect(restored[1].result->badPoints == 4 && !restored[1].observedMisses,
+         "saved stage BP takes precedence over any display fallback");
 }
 
 void testLocalNormalParity() {

@@ -3,6 +3,7 @@
 #include "../i18n/Localization.h"
 #include "ResultPresentationModel.h"
 
+#include "../ResultBadPoints.h"
 #include "../ResultContracts.h"
 #include "../CoursePlaySession.h"
 #include "../ScoreRankUtils.h"
@@ -582,9 +583,18 @@ makeCourseStagePresentations(const CoursePlaySession &session) {
       // Combo carries across charts in a course; it is not a stage-only record.
       stage.result->maxCombo.reset();
       stage.result->comboComparison.reset();
-      stage.result->badPoints = countFor(completed.state, Bad) +
-                                countFor(completed.state, Poor) +
-                                countFor(completed.state, Kpoor);
+      const int bad = countFor(completed.state, Bad);
+      const int poor = countFor(completed.state, Poor);
+      const int kPoor = countFor(completed.state, Kpoor);
+      if (session.modernCourseResultBrowsing) {
+        stage.result->badPoints = completed.recalledBadPoints;
+        stage.result->historicalBadPointsUnavailable = !completed.recalledBadPoints;
+      } else {
+        stage.result->badPoints = result_bad_points::forStage(
+            bad, poor, kPoor, completed.meta.TotalNotes, completed.state.stagePassedNotes);
+      }
+      if (!stage.result->badPoints)
+        stage.observedMisses = result_bad_points::forStage(bad, poor, kPoor, 0, 0);
     }
     stages.push_back(std::move(stage));
   }

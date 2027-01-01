@@ -129,6 +129,7 @@ PreparedCourseResult prepareCourseResult(
             : replay_result::BuildSkinGameplayChartGraphState(*stage.chart, stage.state);
       }
       session->completedResults.emplace_back(std::move(meta), stage.state, std::move(graph));
+      session->completedResults.back().recalledBadPoints = stage.result.score.badPoints;
       session->ownedResultBrowseCharts.push_back(stage.chart);
       session->stageProvenance[index] = stage.result.score.provenance;
       session->modernCourseChartPaths.push_back(stage.chart->Meta.BmsPath);

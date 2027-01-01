@@ -10165,6 +10165,20 @@ void testResultBridgeComparesExactBadPointsForRecordFlags() {
   state.judgeCount[Bad] = 1;
   state.stagePassedNotes = 10;
   bms_parser::ChartMeta meta{.KeyMode = 7, .TotalNotes = 100};
+  const ResultPresentationModel historical{.historicalBadPointsUnavailable = true};
+  ResultSkinStateBridge restored({
+      .state = &state,
+      .meta = &meta,
+      .courseResult = true,
+      .courseMode = true,
+      .previousBest = ResultPreviousBestData{.badPoints = 92},
+      .presentation = &historical,
+  }, 1, 0);
+  expect(!restored.integerProperty({76}, {}).supported &&
+             !restored.integerProperty({177}, {}).supported &&
+             !restored.booleanProperty({332}).value &&
+             restored.integerProperty({427}, {}).value == 1,
+         "a historical aggregate exposes observed misses without inventing BP");
   struct Case {
     int previous;
     bool updated;

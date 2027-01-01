@@ -1,4 +1,5 @@
 #include "ModernResult.h"
+#include "ResultBadPoints.h"
 #include "ResultClearLamp.h"
 
 #include "BmsMetadataText.h"
@@ -209,13 +210,8 @@ bool validateResultFacts(const ChartScoreWrite &score, int keyMode,
     diagnostic = "chart result outcome facts are invalid or inconsistent";
     return false;
   }
-  if (score.badPoints &&
-      (*score.badPoints < 0 ||
-       static_cast<std::int64_t>(*score.badPoints) <
-           static_cast<std::int64_t>(score.bad) + score.poor + score.kPoor ||
-       static_cast<std::int64_t>(*score.badPoints) >
-           static_cast<std::int64_t>(score.bad) + score.poor + score.kPoor +
-               score.maxScore / 2)) {
+  if (score.badPoints && !result_bad_points::passedNotes(
+          score.bad, score.poor, score.kPoor, score.maxScore / 2, *score.badPoints)) {
     diagnostic = "chart result BP is inconsistent with passed notes";
     return false;
   }
@@ -331,10 +327,9 @@ ChartScoreWrite captureChartScoreWrite(const bms_parser::ChartMeta &meta,
   const int maximumScore =
       meta.TotalNotes > 0 && derivedMaximum ? *derivedMaximum : -1;
   const int clearType = state.completedClearTypeRank(meta.TotalNotes, provenance.playback);
-  const std::int64_t badPoints =
-      static_cast<std::int64_t>(judgementCount(state, Bad)) +
-      judgementCount(state, Poor) + judgementCount(state, Kpoor) +
-      meta.TotalNotes - state.stagePassedNotes;
+  const auto badPoints = result_bad_points::forStage(
+      judgementCount(state, Bad), judgementCount(state, Poor),
+      judgementCount(state, Kpoor), meta.TotalNotes, state.stagePassedNotes);
   return {
       .chartPath =
           Utils::GetStoragePathUtf8RelativeToDocuments(meta.BmsPath, "BMS/"),
@@ -358,8 +353,7 @@ ChartScoreWrite captureChartScoreWrite(const bms_parser::ChartMeta &meta,
       .finalGauge = state.currentGauge,
       .clearType = clearType,
       .provenance = provenance,
-      .badPoints = badPoints >= 0 && badPoints <= std::numeric_limits<int>::max()
-                       ? static_cast<int>(badPoints) : -1,
+      .badPoints = badPoints.value_or(-1),
   };
 }
 

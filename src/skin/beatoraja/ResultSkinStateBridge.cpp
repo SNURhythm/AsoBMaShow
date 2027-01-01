@@ -8,6 +8,7 @@
 #include "GameplaySkinBuiltinCatalog.h"
 
 #include "../../LongNoteModeUtils.h"
+#include "../../ResultBadPoints.h"
 #include "../../ResultPresentationUtils.h"
 #include "../../scene/play/PlayfieldChartVisualModel.h"
 #include "../../scene/ResultPresentationModel.h"
@@ -62,19 +63,16 @@ std::optional<GaugeType> resultGaugeType(const ResultSkinData &data) {
 
 std::optional<int> resultBadPoints(const ResultSkinData &data,
                                     std::optional<int> maximum) {
+  if (data.presentation && data.presentation->historicalBadPointsUnavailable) return std::nullopt;
   if (data.presentation && !data.state) return data.presentation->badPoints;
   if (!data.state) return std::nullopt;
-  std::int64_t value = 0;
-  for (const auto judgement : {Bad, Poor, Kpoor}) {
+  const auto count = [&](Judgement judgement) {
     const auto found = data.state->judgeCount.find(judgement);
-    if (found != data.state->judgeCount.end()) value += found->second;
-  }
-  const auto notes = data.meta ? std::optional<int>(data.meta->TotalNotes)
-                               : (maximum ? std::optional<int>(*maximum / 2)
-                                          : std::nullopt);
-  if (notes) value += static_cast<std::int64_t>(*notes) - data.state->stagePassedNotes;
-  return value >= 0 && value <= std::numeric_limits<int>::max()
-             ? std::optional<int>(static_cast<int>(value)) : std::nullopt;
+    return found == data.state->judgeCount.end() ? 0 : found->second;
+  };
+  const auto passed = data.state->stagePassedNotes;
+  const auto notes = data.meta ? data.meta->TotalNotes : (maximum ? *maximum / 2 : passed);
+  return result_bad_points::forStage(count(Bad), count(Poor), count(Kpoor), notes, passed);
 }
 
 std::optional<int> resultNextRank(int score, int maximum) {

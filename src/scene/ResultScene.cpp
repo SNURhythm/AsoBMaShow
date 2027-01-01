@@ -22,6 +22,7 @@
 #include "../repositories/ReplayRepository.h"
 #include "../replay/CourseReplayConsumer.h"
 #include "../replay/ReplayOption.h"
+#include "../ResultBadPoints.h"
 #include "../ResultImageExporter.h"
 #include "../ResultShareText.h"
 #if TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR
@@ -162,12 +163,8 @@ std::optional<int> rankingBadPoints(const RhythmState &state, int totalNotes) {
     const auto it = state.judgeCount.find(judgement);
     return it == state.judgeCount.end() ? 0 : it->second;
   };
-  const auto observed = ir::calculateIrBadPoints(count(Bad), count(Poor), count(Kpoor));
-  if (!observed) return std::nullopt;
-  const std::int64_t result = static_cast<std::int64_t>(*observed) +
-                              totalNotes - state.stagePassedNotes;
-  return result >= 0 && result <= std::numeric_limits<int>::max()
-             ? std::optional<int>(static_cast<int>(result)) : std::nullopt;
+  return result_bad_points::forStage(
+      count(Bad), count(Poor), count(Kpoor), totalNotes, state.stagePassedNotes);
 }
 
 void drawResultGaugeGraphPrimitive(
@@ -1155,6 +1152,14 @@ void ResultScene::rebuildLocalPresentation(
        .previousLampBest = local->previousLampBest,
        .pacemaker = pacemakerDataForCurrentResult(),
        .timingAnalytics = std::move(analyticsModel)});
+  if (const auto &session = local->courseOptions.session;
+      session && session->modernCourseResultBrowsing) {
+    const auto index = session->currentIndex;
+    local->presentation.historicalBadPointsUnavailable = isCourseFinalResult()
+        ? session->recalledResultPassedNotes.has_value()
+        : index >= session->completedResults.size() ||
+              !session->completedResults[index].recalledBadPoints;
+  }
 }
 
 bool ResultScene::persistModernCourseResult() {
@@ -3010,8 +3015,10 @@ void ResultScene::showCourseDetails() {
       std::ostringstream gauge;
       gauge << std::fixed << std::setprecision(1)
             << result.finalGauge.value_or(0.0F);
+      const auto bp = result.badPoints ? std::to_string(*result.badPoints)
+          : stage.observedMisses ? "≥" + std::to_string(*stage.observedMisses) : "—";
       row->addView(label(
-          "BP " + std::to_string(result.badPoints.value_or(0)) +
+          "BP " + bp +
               "  ·  " + result.gaugeType.value_or("GAUGE") + " " + gauge.str() + "%",
           18, app_theme::textSecondary()));
       if (!result.gaugeSeries.empty()) {

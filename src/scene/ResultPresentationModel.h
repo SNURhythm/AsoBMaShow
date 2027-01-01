@@ -99,6 +99,7 @@ struct ResultPresentationModel {
   std::vector<ResultGaugeSeries> gaugeSeries;
   std::optional<practice::ResultModel> timingAnalytics;
   bool readOnlyIrUploaded = false;
+  bool historicalBadPointsUnavailable = false;
 };
 
 [[nodiscard]] bool hasGradeCard(const ResultPresentationModel &model) noexcept;
@@ -126,6 +127,7 @@ struct ResultCourseStagePresentation {
   std::string title;
   // An unplayed chart has no score or gauge, rather than a fabricated zero.
   std::optional<ResultPresentationModel> result;
+  std::optional<int> observedMisses;
 };
 
 [[nodiscard]] std::vector<ResultCourseStagePresentation>

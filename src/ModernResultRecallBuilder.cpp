@@ -2,6 +2,7 @@
 
 #include "BmsMetadataText.h"
 #include "PlayOptionUtils.h"
+#include "ResultBadPoints.h"
 #include "ResultContracts.h"
 #include "ReplayClearMarkUtils.h"
 #include "repositories/ChartStorageIdentity.h"
@@ -199,12 +200,13 @@ RhythmState resultStateFrom(
   state.combo = 0;
   state.maxCombo = score.maxCombo;
   state.comboBreak = score.comboBreak;
-  // Old results retain their originally displayed BP; fresh captures restore
-  // the passed-note count, including PMS nonvanishing BAD judgments.
+  // Preserve the historical fallback only for state reconstruction. A missing
+  // BP remains missing on the saved score and in course presentation.
+  const auto totalNotes = score.maxScore / 2;
   state.stagePassedNotes = score.badPoints
-      ? static_cast<int>(static_cast<std::int64_t>(score.bad) + score.poor +
-                         score.kPoor + score.maxScore / 2 - *score.badPoints)
-      : score.maxScore / 2;
+      ? result_bad_points::passedNotes(score.bad, score.poor, score.kPoor,
+                                      totalNotes, *score.badPoints).value_or(totalNotes)
+      : totalNotes;
 
   state.gaugeType = adoptedGaugeType;
   state.currentGauge = score.finalGauge;

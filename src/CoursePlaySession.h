@@ -299,6 +299,10 @@ struct CoursePlayChartResult {
   std::optional<long long> skinAverageJudgeMicros;
   std::vector<int> skinTimingDistribution;
 
+  // Browsing only. Historical results can lack BP even when state has a
+  // fallback passed-note count for graph and denominator reconstruction.
+  std::optional<int> recalledBadPoints;
+
   CoursePlayChartResult(const bms_parser::ChartMeta &meta,
                         const RhythmState &state,
                         SkinGameplayGraphState gameplayGraph = {})
