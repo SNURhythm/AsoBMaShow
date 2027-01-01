@@ -352,15 +352,15 @@ void SettingsScene::renderPreview() {
           previewElapsedMicros, previewChart->Meta.PlayLength, *timing);
   }
   syncPreviewInputLayout();
-  syncPreviewTouchLayout();
 }
 
 void SettingsScene::syncPreviewTouchLayout() {
   if (!previewInputHandler || !previewPresentation) return;
-  auto layout = previewPresentation->touchLayout();
-  if (layout.lanes.empty() && layout.laneRegions.empty()) return;
   const auto revision = previewPresentation->touchLayoutRevision();
   if (previewTouchRouter && previewTouchLayoutRevision == revision) return;
+  auto layout = previewPresentation->touchLayout();
+  if (layout.lanes.empty() && layout.laneRegions.empty()) return;
+  previewInputHandler->setTouchLaneOrder(layout.lanes);
   previewTouchLayoutRevision = revision;
   const auto now = static_cast<std::int64_t>(SDL_GetTicks()) * 1000;
   if (previewTouchRouter) {
@@ -619,8 +619,11 @@ void SettingsScene::syncPreviewInputLayout() {
   }
   previewInputHandler->setPlayAreaWidth(
       context.settings.playAreaWidthForKeyMode(previewKeyMode));
-  previewInputHandler->setTouchLaneOrder(
-      (previewPresentation ? previewPresentation.get() : previewRenderer)->touchLayout().lanes);
+  if (previewPresentation) {
+    syncPreviewTouchLayout();
+  } else {
+    previewInputHandler->setTouchLaneOrder(previewRenderer->touchLayout().lanes);
+  }
 }
 
 bool SettingsScene::handlePreviewLaneCoverEvent(SDL_Event &event, bool capturedOnly) {
@@ -705,6 +708,12 @@ void SettingsScene::cancelPreviewLaneCoverDrag() {
 }
 
 void SettingsScene::forwardPreviewInputEvent(SDL_Event &event) {
+  if (previewPresentation && (event.type == SDL_EVENT_FINGER_DOWN ||
+                              event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)) {
+    // A resize can arrive before the next render publishes its geometry.
+    previewPresentation->refreshGeometry();
+    syncPreviewInputLayout();
+  }
   if (handlePreviewLaneCoverEvent(event)) return;
   if (previewInputHandler == nullptr) {
     return;

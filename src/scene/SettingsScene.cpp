@@ -275,7 +275,6 @@ void SettingsScene::update(float dt) {
   if (previewActive) {
     ensurePreviewRenderer();
     ensurePreviewInputHandler();
-    syncPreviewInputLayout();
     advancePreviewPlayback(dt);
   }
   applyPendingDifficultyTableUpdates();
