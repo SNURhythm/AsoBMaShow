@@ -413,6 +413,20 @@ long long VideoPlayer::getDurationMicros() const {
   return 0;
 }
 
+bool VideoPlayer::hasPendingPresentation() const {
+  if (!isPlaying || decodeSuspended || !formatContext || videoStreamIndex < 0) return false;
+  if (softwareFallbackRequested) return true;
+  std::unique_lock lock(bufferMutex, std::try_to_lock);
+  if (!lock.owns_lock()) return true;
+  if (bufferSize == 0) return !isEOF;
+  // A paused clock cannot make a future frame due. Empty queues still need
+  // polling until a worker supplies a frame or confirms EOF for this seek.
+  const auto pts = frameBuffer[bufferHead]->pts;
+  const double next = (pts - startPTS) *
+      av_q2d(formatContext->streams[videoStreamIndex]->time_base);
+  return (stopwatch->elapsedMicros() - startTime) / 1000000.0 >= next;
+}
+
 void VideoPlayer::update() {
   if (!isPlaying)
     return;
@@ -709,7 +723,6 @@ void VideoPlayer::play() {
   }
   isPlaying = true;
   isPaused = false;
-  isEOF = false;
   eofCV.notify_all();
 }
 
@@ -720,7 +733,6 @@ void VideoPlayer::playFrom(int64_t micro) {
   lastFramePTS = static_cast<double>(micro) / 1000000.0;
   isPlaying = true;
   isPaused = false;
-  isEOF = false;
   eofCV.notify_all();
 }
 
@@ -872,6 +884,7 @@ void VideoPlayer::seek(int64_t micro) {
   {
     // Pair seek publication with the EOF wait, just as shutdown does.
     std::lock_guard<std::mutex> lock(eofMutex);
+    isEOF = false;
     decodeGeneration.fetch_add(1, std::memory_order_release);
   }
   freeSpace.notify_all();
@@ -884,7 +897,6 @@ void VideoPlayer::seek(int64_t micro) {
 
   // Notify predecoding thread to continue from the new position
   SDL_Log("Seeked to %" PRId64 " microseconds", micro);
-  isEOF = false;
   eofCV.notify_all();
 }
 
@@ -1036,8 +1048,9 @@ void VideoPlayer::predecodeFrames() {
       continue;
     }
     if (action == video::VideoDecodeAction::Finished) {
-      isEOF = true;
       std::unique_lock<std::mutex> lock(eofMutex);
+      if (decodeGeneration.load(std::memory_order_acquire) != observedGeneration) continue;
+      isEOF = true;
       eofCV.wait(lock, [this, observedGeneration] {
         return !predecodingActive.load(std::memory_order_acquire) ||
                decodeGeneration.load(std::memory_order_acquire) !=

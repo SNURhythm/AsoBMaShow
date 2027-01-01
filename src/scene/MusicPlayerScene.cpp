@@ -703,7 +703,8 @@ bool MusicPlayerScene::needsContinuousPresentation() const {
   // Paused opens/seeks can finish decoding after the input-triggered frame.
   // Jukebox promotes those frames during rendering, without a completion wake.
   return context.musicPlayer.PlaybackState().playing ||
-         (videoFullscreenActive && videoVisualsLoaded);
+         (videoFullscreenActive && videoVisualsLoaded &&
+          (videoSeekPending || context.jukebox.hasPendingVideoPresentation()));
 }
 
 void MusicPlayerScene::update(float) {
@@ -862,6 +863,7 @@ void MusicPlayerScene::cleanupScene() {
   activeVideoSeekTouchId = -1;
   videoFullscreenActive = false;
   videoVisualsLoaded = false;
+  videoSeekPending = false;
   videoShowingArtwork = false;
   videoRestoresVisualsEnabled = false;
   videoControlsVisible = false;
@@ -4019,6 +4021,7 @@ void MusicPlayerScene::seekRelative(long long deltaMicros) {
   }
   std::string status;
   if (context.musicPlayer.Seek(target, status)) {
+    videoSeekPending = videoFullscreenActive;
     setStatus("");
   } else {
     setStatus(status);
@@ -4276,6 +4279,7 @@ void MusicPlayerScene::seekToFraction(float fraction) {
                              static_cast<double>(fraction));
   std::string status;
   if (context.musicPlayer.Seek(target, status)) {
+    videoSeekPending = videoFullscreenActive;
     setSeekFillFraction(seekProgressFill, fraction);
     setSeekFillFraction(videoProgressFill, fraction);
   } else if (!status.empty()) {
@@ -4481,19 +4485,19 @@ bool MusicPlayerScene::loadVideoVisualsForTrack(const MusicTrack &track,
     return false;
   }
 
-  hideVideoArtwork();
-  context.jukebox.loadVisuals(*chart, cancelled);
-  if (cancelled.load()) {
+  if (!context.jukebox.loadVisuals(*chart, cancelled) || cancelled.load()) {
     context.jukebox.unloadVisuals();
     videoChart.reset();
     videoVisualsLoaded = false;
     showVideoArtwork(track);
     if (showStatusMessage) {
-      setStatus(i18n::tr("music_player.video_cancelled.message"));
+      setStatus(i18n::tr(cancelled.load() ? "music_player.video_cancelled.message"
+                                          : "music_player.could_not_play_video.message"));
     }
     return false;
   }
 
+  hideVideoArtwork();
   videoChart = std::move(chart);
   videoVisualsLoaded = true;
   if (showStatusMessage) {
@@ -4510,6 +4514,7 @@ void MusicPlayerScene::exitVideoFullscreen() {
 
   videoFullscreenActive = false;
   videoVisualsLoaded = false;
+  videoSeekPending = false;
   videoShowingArtwork = false;
   videoTrackId.clear();
   videoChart.reset();
@@ -4556,7 +4561,8 @@ void MusicPlayerScene::updateVideoFullscreen() {
   const auto playback = context.musicPlayer.PlaybackState();
   const long long position = playback.loaded ? playback.positionMicros : 0;
   if (videoVisualsLoaded) {
-    context.jukebox.seekVisualsToSongTime(position);
+    context.jukebox.seekVisualsToSongTime(position, videoSeekPending);
+    videoSeekPending = false;
   } else if (videoShowingArtwork) {
     layoutVideoArtwork();
   }

@@ -201,7 +201,8 @@ public:
   prepareGameplayAudioFromPreview(bms_parser::Chart &chart,
                                   std::atomic_bool &isCancelled);
   bool hasLoadedResources() const;
-  void loadVisuals(bms_parser::Chart &chart, std::atomic_bool &isCancelled);
+  // Reports whether any scheduled base or layer resource was actually loaded.
+  bool loadVisuals(bms_parser::Chart &chart, std::atomic_bool &isCancelled);
   void unloadVisuals();
   // Requires all scene preparation workers to have stopped.
   audio::playback::BackendOperationResult discardLoadedMedia(
@@ -216,6 +217,7 @@ public:
   void appendScheduledAudioEvents(
       std::span<const ScheduledAudioEvent> events);
   void seekVisualsToSongTime(long long rawSongMicros);
+  void seekVisualsToSongTime(long long rawSongMicros, bool discontinuity);
   void renderVisualsAt(long long micro);
   // Register generated PCM while playback is stopped, for direct or chart-timed keysounds.
   bool loadGeneratedKeySound(int wav, const path_t &path, std::vector<short> pcm,
@@ -232,6 +234,7 @@ public:
   void render();
   bool hasActiveVisuals() const;
   bool hasActiveVideoVisuals() const;
+  bool hasPendingVideoPresentation() const;
   long long getScheduledAudioEndMicros();
   long long getScheduledVisualEndMicros();
   std::vector<std::filesystem::path> activeMaterializedVideoPaths() const;
@@ -412,7 +415,8 @@ private:
   bool activateVisualAtLocked(int visualId, long long elapsedMicros);
   void catchUpVisualsAtTimelineMicrosLocked(long long bgaTimelineMicros);
   void restoreVisualsAtTimelineMicrosLocked(long long bgaTimelineMicros);
-  void advanceVisualsAtTimelineMicros(long long bgaTimelineMicros);
+  void advanceVisualsAtTimelineMicros(long long bgaTimelineMicros,
+                                       bool externalClock = false, bool discontinuity = false);
   bool renderImage(ImageData &image, int viewId,
                    std::optional<float> directBrightness = std::nullopt);
   struct PinnedGameplayBgaSurface {
@@ -457,6 +461,16 @@ private:
   std::unordered_set<int> gameplayBgaLayerImageIds;
   bool gameplayBgaBlackTransparent = true;
   BgaPoorSequenceSchedule poorBgaSequences;
+  struct MissVideoTrigger {
+    int id;
+    long long start;
+    std::uint64_t serial;
+    std::uint64_t epoch;
+    bool operator==(const MissVideoTrigger &) const = default;
+  };
+  std::optional<MissVideoTrigger> activeMissVideo; // guarded by preparedBgaFrameMutex
+  long long baseClipStart = 0;
+  long long layerClipStart = 0;
   size_t bmpCursor = 0;
   size_t bmpLayerCursor = 0;
   long long lastVisualTimelineMicros = -1;

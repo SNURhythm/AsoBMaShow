@@ -10,7 +10,8 @@ struct Presentation {
   PresentationMode activeMode() const { return mode; }
 };
 struct Jukebox {
-  bool paused = true, visuals = false, video = false;
+  bool paused = true, visuals = false, video = false, pending = true;
+  bool hasPendingVideoPresentation() const { return visuals && video && pending; }
   bool isPaused() const { return paused; }
   bool hasActiveVisuals() const { return visuals; }
   bool hasActiveVideoVisuals() const { return visuals && video; }
@@ -50,7 +51,7 @@ struct GamePlayScene : Scene {
 };
 struct MusicPlayerScene : Scene {
   Context context;
-  bool videoFullscreenActive = false, videoVisualsLoaded = false;
+  bool videoFullscreenActive = false, videoVisualsLoaded = false, videoSeekPending = false;
   bool needsContinuousPresentation() const override;
 };
 struct MainMenuScene : Scene {
@@ -148,6 +149,9 @@ int main() {
   music.videoFullscreenActive = true;
   assert(!menu.needsContinuousPresentation()); // Artwork-only fallback can idle.
   music.videoVisualsLoaded = true;
+  music.context.jukebox.visuals = true;
+  assert(!menu.needsContinuousPresentation()); // An image needs no decoder polling.
+  music.context.jukebox.video = true;
 
   // Opening or seeking can render before the asynchronous decoder supplies its
   // frame. No View mutation or completion signal wakes this later upload.
@@ -159,6 +163,17 @@ int main() {
     assert(schedule.shouldRender(eventTime + 8, menu.needsContinuousPresentation()));
     schedule.didPresent(ui::revisions(), {}, eventTime + 8); // Promote decoded frame.
   }
+  music.context.jukebox.pending = false;
+  int maintenanceFrames = 0;
+  for (unsigned ms = 109; ms < 10'109; ms += 8) {
+    if (schedule.shouldRender(ms, menu.needsContinuousPresentation())) {
+      schedule.didPresent(ui::revisions(), {}, ms);
+      ++maintenanceFrames;
+    }
+  }
+  assert(maintenanceFrames <= 10); // one-second resource maintenance only
+  music.videoSeekPending = true;
+  assert(menu.needsContinuousPresentation());
   music.videoFullscreenActive = false;
   assert(!menu.needsContinuousPresentation());
   music.videoVisualsLoaded = false;
@@ -174,6 +189,8 @@ int main() {
   ui::PresentationSchedule eofSchedule;
   eofSchedule.didPresent(ui::revisions(), {}, 0); // EOF seek rendered before decode completed.
   assert(eofSchedule.shouldRender(8, menu.needsContinuousPresentation()));
+  menu.context.jukebox.pending = false;
+  assert(!menu.needsContinuousPresentation());
   menu.context.jukebox.visuals = false;
   assert(!eofSchedule.shouldRender(8, menu.needsContinuousPresentation()));
 

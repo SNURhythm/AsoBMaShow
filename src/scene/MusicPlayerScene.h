@@ -371,6 +371,7 @@ private:
   SDL_FingerID activeVideoSeekTouchId = -1;
   bool videoFullscreenActive = false;
   bool videoVisualsLoaded = false;
+  bool videoSeekPending = false;
   bool videoShowingArtwork = false;
   bool videoPreviousVisualsEnabled = true;
   bool videoRestoresVisualsEnabled = false;

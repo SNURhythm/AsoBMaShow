@@ -1117,13 +1117,33 @@ PreparedGameplayBgaFrame Jukebox::prepareVisualFrameAt(
   advanceVisualsAtTimelineMicros(bgaTimeMicros);
   frame.contentEpoch = bgaContentEpoch.load(std::memory_order_acquire);
   std::optional<std::span<const int>> poorFrames;
-  if (const auto poorIndex = SelectBgaPoorSequenceIndexAt(
-          poorBgaSequences, bgaTimeMicros);
-      poorIndex.has_value()) {
+  const auto poorIndex = SelectBgaPoorSequenceIndexAt(poorBgaSequences, bgaTimeMicros);
+  if (poorIndex.has_value()) {
     poorFrames = std::span<const int>(poorBgaSequences[*poorIndex].frames);
   }
   const auto missSelection =
       SelectGameplayBgaMissComposition(poorFrames, missState, bgaTimeMicros);
+  std::optional<MissVideoTrigger> trigger;
+  if (missSelection.resourceId && poorIndex) {
+    const auto id = *missSelection.resourceId;
+    std::lock_guard positionLock(seekLock);
+    // The base and layer clocks continue underneath a miss. Reusing their
+    // decoder must never rewind the normal presentation.
+    if (id != currentBga.load() && id != currentBmpLayer.load()) {
+      const auto &sequence = poorBgaSequences[*poorIndex];
+      const auto count = sequence.frames.size();
+      const auto index = *missState.frameIndexAt(bgaTimeMicros, count);
+      const auto offset = count <= 1 ? 0LL : static_cast<long long>(
+          (index * static_cast<std::uint64_t>(missState.durationMicros) + count - 2) /
+          (count - 1));
+      const auto start = std::max(sequence.startMicros, missState.startedBgaMicros + offset);
+      trigger = MissVideoTrigger{id, start, missState.triggerSerial, frame.contentEpoch};
+      if (activeMissVideo != trigger) {
+        activateVisualAt(id, rendering::bga_view, bgaTimeMicros - start);
+      }
+    }
+  }
+  activeMissVideo = trigger;
   std::unordered_set<int> updatedVideoIds;
   if (missSelection.composition == GameplayBgaComposition::MissOnly) {
     frame.composition = GameplayBgaComposition::MissOnly;
@@ -1780,6 +1800,18 @@ bool Jukebox::hasActiveVideoVisuals() const {
   return false;
 }
 
+bool Jukebox::hasPendingVideoPresentation() const {
+  if (!hasActiveVisuals()) return false;
+  std::unique_lock lock(videoPlayerTableMutex, std::try_to_lock);
+  if (!lock.owns_lock()) return true;
+  for (const int id : {currentBga.load(), currentBmpLayer.load()}) {
+    const auto video = videoPlayerTable.find(id);
+    if (video != videoPlayerTable.end() && video->second &&
+        video->second->hasPendingPresentation()) return true;
+  }
+  return false;
+}
+
 long long Jukebox::getScheduledAudioEndMicros() {
   long long endMicros = 0;
   for (const auto &event : audioList) {
@@ -1905,6 +1937,9 @@ void Jukebox::setVisualsEnabled(bool enabled) {
     return;
   }
 
+  std::lock_guard positionLock(seekLock);
+  lastVisualTimelineMicros = -1;
+  bmpCursor = bmpLayerCursor = 0;
   currentBga.store(-1, std::memory_order_relaxed);
   currentBmpLayer.store(-1, std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(videoPlayerTableMutex);
@@ -3374,7 +3409,7 @@ void Jukebox::scheduleVisuals(bms_parser::Chart &chart,
   }
 }
 
-void Jukebox::loadVisuals(bms_parser::Chart &chart,
+bool Jukebox::loadVisuals(bms_parser::Chart &chart,
                           std::atomic_bool &isCancelled) {
   isPlaying = false;
   schedulerActive = false;
@@ -3385,7 +3420,7 @@ void Jukebox::loadVisuals(bms_parser::Chart &chart,
   clearVisualResources();
   scheduleVisuals(chart, isCancelled);
   if (isCancelled || !visualsEnabled.load(std::memory_order_relaxed)) {
-    return;
+    return false;
   }
   // The parser publishes every defined channel-06 frame into the canonical
   // BMP table. Preserve the existing preload contract rather than deriving a
@@ -3395,6 +3430,13 @@ void Jukebox::loadVisuals(bms_parser::Chart &chart,
   if (!isCancelled) {
     reconcileVisualResources(chart, visualAssets, isCancelled);
   }
+  if (isCancelled) return false;
+  std::scoped_lock lock(videoPlayerTableMutex, imageTableMutex);
+  const auto loaded = [this](const auto &event) {
+    return videoPlayerTable.contains(event.second) || imageTable.contains(event.second);
+  };
+  return std::any_of(bmpList.begin(), bmpList.end(), loaded) ||
+         std::any_of(bmpLayerList.begin(), bmpLayerList.end(), loaded);
 }
 
 audio::playback::BackendOperationResult Jukebox::discardLoadedMedia(
@@ -3874,6 +3916,8 @@ void Jukebox::catchUpVisualsAtTimelineMicrosLocked(long long bgaTimelineMicros) 
       if (tableLocked ? activateVisualAtLocked(target.second, elapsedMicros)
                       : activateVisualAt(target.second, rendering::bga_view,
                                          elapsedMicros)) {
+        baseClipStart = target.first;
+        if (target.second == currentBmpLayer.load()) layerClipStart = target.first;
         currentBga.store(target.second, std::memory_order_relaxed);
       }
       ++bmpCursor;
@@ -3885,6 +3929,8 @@ void Jukebox::catchUpVisualsAtTimelineMicrosLocked(long long bgaTimelineMicros) 
       if (tableLocked ? activateVisualAtLocked(target.second, elapsedMicros)
                       : activateVisualAt(target.second, rendering::bga_layer_view,
                                          elapsedMicros)) {
+        layerClipStart = target.first;
+        if (target.second == currentBga.load()) baseClipStart = target.first;
         currentBmpLayer.store(target.second, std::memory_order_relaxed);
       }
       ++bmpLayerCursor;
@@ -3935,8 +3981,14 @@ void Jukebox::restoreVisualsAtTimelineMicrosLocked(
   lastVisualTimelineMicros = bgaTimelineMicros;
 }
 
-void Jukebox::advanceVisualsAtTimelineMicros(long long bgaTimelineMicros) {
+void Jukebox::advanceVisualsAtTimelineMicros(long long bgaTimelineMicros,
+                                             bool externalClock, bool discontinuity) {
   std::lock_guard<std::mutex> lock(seekLock);
+  // Native transport also seeks independently of the in-app scrubber. Large
+  // jumps exceed the three-frame decode queue even on low-frame-rate clips.
+  const bool forwardSeek = externalClock && lastVisualTimelineMicros >= 0 &&
+      bgaTimelineMicros > lastVisualTimelineMicros &&
+      (discontinuity || bgaTimelineMicros - lastVisualTimelineMicros >= 250'000);
   if (lastVisualTimelineMicros < 0 ||
       bgaTimelineMicros < lastVisualTimelineMicros) {
     bgaContentEpoch.store(rendering::nextContentIdentity(), std::memory_order_release);
@@ -3952,16 +4004,35 @@ void Jukebox::advanceVisualsAtTimelineMicros(long long bgaTimelineMicros) {
 
   stopwatch->seek(bgaTimelineMicros);
   catchUpVisualsAtTimelineMicrosLocked(bgaTimelineMicros);
+  if (forwardSeek) {
+    const auto base = currentBga.load();
+    const auto layer = currentBmpLayer.load();
+    std::lock_guard videoLock(videoPlayerTableMutex);
+    // An event consumed by catch-up has already positioned its clip. Preserve
+    // the exact command order even if one of those decoder seeks failed.
+    if (base != -1 && baseClipStart <= lastVisualTimelineMicros &&
+        videoPlayerTable.contains(base)) {
+      activateVisualAtLocked(base, bgaTimelineMicros - baseClipStart);
+    }
+    if (layer != -1 && layer != base && layerClipStart <= lastVisualTimelineMicros &&
+        videoPlayerTable.contains(layer)) {
+      activateVisualAtLocked(layer, bgaTimelineMicros - layerClipStart);
+    }
+  }
   lastVisualTimelineMicros = bgaTimelineMicros;
 }
 
 void Jukebox::seekVisualsToSongTime(long long rawSongMicros) {
+  seekVisualsToSongTime(rawSongMicros, false);
+}
+
+void Jukebox::seekVisualsToSongTime(long long rawSongMicros, bool discontinuity) {
   invalidatePreparedBgaPlans();
   if (!visualsEnabled.load(std::memory_order_relaxed) ||
       visualsSuspended.load(std::memory_order_acquire)) {
     return;
   }
-  advanceVisualsAtTimelineMicros(getBgaTimelineMicros(rawSongMicros));
+  advanceVisualsAtTimelineMicros(getBgaTimelineMicros(rawSongMicros), true, discontinuity);
 }
 
 void Jukebox::renderVisualsAt(long long micro) {
@@ -4124,29 +4195,10 @@ void Jukebox::runVisualScheduler() {
           visualsEnabled.load(std::memory_order_relaxed) &&
           !visualsSuspended.load(std::memory_order_acquire);
       if (shouldAdvanceVisuals) {
-        while (bmpCursor < bmpList.size()) {
-          auto &target = bmpList[bmpCursor];
-          if (bgaPositionMicro < target.first) {
-            break;
-          }
-          if (activateVisualAt(target.second, rendering::bga_view, 0)) {
-            currentBga.store(target.second, std::memory_order_relaxed);
-          }
-          bmpCursor++;
-        }
+        catchUpVisualsAtTimelineMicrosLocked(bgaPositionMicro);
         if (bmpCursor < bmpList.size()) {
           scheduleNextWake(
               getRawSongMicrosForBgaTarget(bmpList[bmpCursor].first));
-        }
-        while (bmpLayerCursor < bmpLayerList.size()) {
-          auto &target = bmpLayerList[bmpLayerCursor];
-          if (bgaPositionMicro < target.first) {
-            break;
-          }
-          if (activateVisualAt(target.second, rendering::bga_layer_view, 0)) {
-            currentBmpLayer.store(target.second, std::memory_order_relaxed);
-          }
-          bmpLayerCursor++;
         }
         if (bmpLayerCursor < bmpLayerList.size()) {
           scheduleNextWake(getRawSongMicrosForBgaTarget(

@@ -77,6 +77,7 @@ public:
   bool loadVideo(const std::string &videoPath, std::atomic<bool> &isCancelled,
                  const LoadLimits &limits);
   void update();
+  [[nodiscard]] bool hasPendingPresentation() const;
   void render(bgfx::ViewId viewId, float viewX, float viewY, float viewWidth,
               float viewHeight) const;
   [[nodiscard]] bool renderComplete(bgfx::ViewId viewId, float viewX,
@@ -139,7 +140,7 @@ private:
   static constexpr std::size_t maxRecyclePoolSize = 2;
   std::atomic<size_t> bufferSize = 0;
   std::condition_variable freeSpace;
-  std::mutex bufferMutex; // Protect ring buffer operations
+  mutable std::mutex bufferMutex; // Protect ring buffer operations
 
   long long startTime;       // Start time for playback
   double lastFramePTS = 0.0; // Last decoded frame's PTS for synchronization

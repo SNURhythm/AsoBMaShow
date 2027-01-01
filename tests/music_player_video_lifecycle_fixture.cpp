@@ -190,6 +190,7 @@ public:
               displayedArtworkPath, displayedVideoArtworkPath, displayedQueueName;
   bool seekMouseDown = false, videoSeekMouseDown = false;
   SDL_FingerID activeSeekTouchId = -1, activeVideoSeekTouchId = -1;
+  bool videoSeekPending = false;
   bool videoFullscreenActive = false, videoVisualsLoaded = false,
        videoShowingArtwork = false, videoRestoresVisualsEnabled = false,
        videoPreviousVisualsEnabled = true, videoControlsVisible = false,

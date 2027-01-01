@@ -9146,10 +9146,9 @@ bool MainMenuScene::needsContinuousPresentation() const {
   if (const auto *scene = activeUtilityTab()) {
     return scene->needsContinuousPresentation();
   }
-  // EOF can seek the video after audio stops. Decoded frames are promoted by
-  // rendering, so keep the selected video active even after that final seek.
+  // Promote the late frame from a final seek, then let the static preview idle.
   return (context.jukebox.hasActiveVisuals() && previewPlayer_.GetState().playing) ||
-         context.jukebox.hasActiveVideoVisuals();
+         context.jukebox.hasPendingVideoPresentation();
 }
 
 void MainMenuScene::update(float dt) {

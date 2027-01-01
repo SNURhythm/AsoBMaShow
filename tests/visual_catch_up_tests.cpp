@@ -471,6 +471,80 @@ void testTimelineEdges(const std::filesystem::path &clip) {
   std::cout << "timeline edges: zero/single, missing/image, shared ID, backward/rapid, eager readiness\n";
 }
 
+void testMissAndExternalClock(const std::filesystem::path &clip) {
+  for (const bool shared : {false, true}) {
+    Stopwatch stopwatch;
+    Jukebox jukebox(&stopwatch, std::make_unique<TestFactory>());
+    fixture::Session session;
+    bms_parser::Chart chart;
+    chart.Meta.Folder = clip.parent_path();
+    chart.ReferencedBmpTable.emplace(1, clip.filename().string());
+    chart.ReferencedBmpTable.emplace(2, "absent.mp4");
+    appendEvent(chart, 0, shared ? 1 : 2, -1);
+    chart.Measures[0]->TimeLines[0]->BgaPoor = bms_parser::BgaPoorSequence{{1}};
+    std::atomic_bool cancelled = false;
+    require(jukebox.loadVisuals(chart, cancelled) == shared,
+            "a miss resource alone cannot make missing music video playable");
+    fixture::awaitWorkers(1);
+    std::uint64_t serial = 0;
+    auto miss = [&](long long now, long long start) {
+      auto frame = jukebox.prepareVisualFrameAt(++serial, now,
+          {.active = true, .startedBgaMicros = start});
+      require(frame.miss && frame.miss->mediaKind == GameplayBgaMediaKind::Video,
+              "miss-only selection must reach the movie");
+      jukebox.finalizePrepared(frame);
+    };
+    miss(200'000, 100'000);
+    const auto *player = seekEvents().at(0).player;
+    fixture::releaseWorkers();
+    expectUpload(player, shared ? 200'000 : 100'000, 0,
+                 [&] { miss(200'000, 100'000); });
+    miss(250'000, 100'000);
+    miss(300'000, 300'000);
+    if (shared) expectSeeks({200'000});
+    else expectSeeks({100'000, 0});
+  }
+
+  Stopwatch stopwatch;
+  Jukebox jukebox(&stopwatch, std::make_unique<TestFactory>());
+  fixture::Session session;
+  bms_parser::Chart chart;
+  chart.Meta.Folder = clip.parent_path();
+  chart.ReferencedBmpTable.emplace(1, clip.filename().string());
+  appendEvent(chart, 0, 99, -1);
+  appendEvent(chart, 100'000, 1, -1);
+  std::atomic_bool cancelled = false;
+  require(jukebox.loadVisuals(chart, cancelled), "a late valid base is sufficient");
+  fixture::awaitWorkers(1);
+  jukebox.seekVisualsToSongTime(100'000);
+  const auto *player = seekEvents().at(0).player;
+  require(jukebox.hasPendingVideoPresentation(), "a late first frame needs presentation");
+  fixture::releaseWorkers();
+  expectUpload(player, 0, 0, [&] { jukebox.render(); });
+  const auto after = fixture::events().size();
+  jukebox.seekVisualsToSongTime(1'010'000);
+  jukebox.seekVisualsToSongTime(1'010'000);
+  expectSeeks({0, 910'000});
+  expectUpload(player, 900'000, after, [&] { jukebox.render(); });
+  fixture::awaitBoundary(player, fixture::Boundary::EofWait, after);
+  require(!jukebox.hasPendingVideoPresentation(), "paused future frames can idle");
+  const auto explicitSeek = fixture::events().size();
+  jukebox.seekVisualsToSongTime(1'050'000, true);
+  expectSeeks({0, 910'000, 950'000});
+  expectUpload(player, 950'000, after, [&] { jukebox.render(); });
+  fixture::awaitBoundary(player, fixture::Boundary::EofWait, explicitSeek);
+  require(!jukebox.hasPendingVideoPresentation(), "last frame settled at EOF");
+  jukebox.setVisualsSuspended(true);
+  jukebox.setVisualsEnabled(false);
+  jukebox.setVisualsEnabled(true);
+  jukebox.seekVisualsToSongTime(1'060'000);
+  require(!jukebox.hasActiveVisuals(), "enable does not undo application suspension");
+  jukebox.setVisualsSuspended(false);
+  jukebox.seekVisualsToSongTime(1'070'000);
+  require(jukebox.hasActiveVisuals(), "re-enable restores without rewinding");
+  expectSeeks({0, 910'000, 950'000, 970'000});
+}
+
 void testGameplayPreparationPreservesPreview(const std::filesystem::path &clip) {
   Stopwatch stopwatch;
   Jukebox jukebox(&stopwatch, std::make_unique<TestFactory>());
@@ -669,6 +743,7 @@ int main(int argc, char **argv) {
     testSuspensionSurvivesRelease(argv[1]);
     testAdmissionRecheckedUnderVideoMutex(argv[1]);
     testTimelineEdges(argv[1]);
+    testMissAndExternalClock(argv[1]);
     testEofAndShutdown(argv[1]);
   } catch (const std::exception &error) {
     std::cerr << "visual_catch_up_tests: " << error.what() << '\n';
