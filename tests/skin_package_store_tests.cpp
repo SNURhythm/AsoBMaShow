@@ -6,6 +6,8 @@
 #include "FileChecksum.h"
 #include "support/ReadOnlyTreeCleanup.h"
 
+#include <nlohmann/json.hpp>
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1179,6 +1181,97 @@ void testRemovalJournalRecoversOldAndNewGenerations() {
            "removal recovery installs the matching exact catalog bytes");
     expect(!fs::exists(roots.privateCatalog / "removal-journal.json"),
            "successful removal recovery consumes its journal exactly once");
+  }
+}
+
+void testLiveJournalRecoveryWithoutRevisionCopies() {
+  for (const bool otherPackage : {false, true}) {
+    for (int phase = 0; phase <= 2; ++phase) {
+      TempDirectory temp;
+      auto roots = rootsBelow(temp.root());
+      roots.liveSources = true;
+      const auto visible = roots.visiblePackages / "FixtureSkin";
+      const auto retained = roots.visiblePackages.parent_path() /
+                            ".skin-removal-staging/remove-17/FixtureSkin";
+      writeOldTree(phase == 0 ? visible : retained);
+      auto before = nlohmann::json::parse(catalogDocument(7, kOldTreeDigest));
+      auto after = nlohmann::json::parse(emptyCatalogDocument(8));
+      if (otherPackage) {
+        writeNewTree(roots.visiblePackages / "Other");
+        auto other = nlohmann::json::parse(catalogDocument(8, kNewTreeDigest));
+        auto &package = other["packages"][0];
+        package["directoryName"] = "Other";
+        package["collisionKey"] = "other";
+        auto &entry = other["entries"][0];
+        entry["entry"]["package"] = package;
+        entry["entry"]["collisionKey"] = "other/play/play7.luaskin";
+        for (auto *catalog : {&before, &after}) {
+          (*catalog)["packages"].push_back(package);
+          (*catalog)["entries"].push_back(entry);
+        }
+      }
+      const auto original = before.dump();
+      const auto removed = after.dump();
+      const auto &expected = phase == 2 ? removed : original;
+      writeText(roots.privateCatalog / "catalog.json", expected);
+      writeText(roots.privateCatalog / ".removal-staging/remove-17-new.json", removed);
+      writeText(roots.privateCatalog / ".removal-backups/remove-17-old.json", original);
+      writeText(roots.privateCatalog / "removal-journal.json",
+                removalJournalDocument(file_checksum::sha256(original),
+                                       file_checksum::sha256(removed)));
+      for (int restart = 0; restart < 2; ++restart) {
+        SkinPackageCatalog catalog(roots.privateCatalog);
+        FakeProfileSnapshots profiles;
+        NoAliases aliases;
+        SkinPackageStore store(roots, catalog, aliases, profiles);
+        expect(store.recoverBeforeServiceStart().disposition ==
+                       SkinRecoveryDisposition::Recovered &&
+                   (phase == 2 ? !fs::exists(visible) : treeIsOld(visible)) &&
+                   readText(roots.privateCatalog / "catalog.json") == expected &&
+                   (!otherPackage || treeIsNew(roots.visiblePackages / "Other")) &&
+                   !fs::exists(roots.privateCatalog / "removal-journal.json") &&
+                   !fs::exists(roots.privateRevisions),
+               "live removal recovers at each boundary without revision copies");
+      }
+    }
+  }
+  for (const bool replace : {false, true}) {
+    for (const bool published : {false, true}) {
+      TempDirectory temp;
+      auto roots = rootsBelow(temp.root());
+      roots.liveSources = true;
+      const auto visible = roots.visiblePackages / "FixtureSkin";
+      const auto original = replace ? catalogDocument(7, kOldTreeDigest)
+                                    : emptyCatalogDocument();
+      const auto token = replace ? "op-17" : "create-17";
+      if (replace) {
+        writeOldTree(roots.visiblePackages.parent_path() /
+                     ".skin-publication-backups/op-17/FixtureSkin");
+      }
+      writeNewTree(published ? visible : roots.visiblePackages /
+                                          (std::string("import-") + token));
+      writeText(roots.privateCatalog / "catalog.json", original);
+      writeText(roots.privateCatalog / ".publication-staging" /
+                    (std::string(token) + "-new.json"), catalogDocument(8, kNewTreeDigest));
+      writeText(roots.privateCatalog / "publication-journal.json",
+                replace ? journalDocument("visible-parent-synced")
+                        : createJournalDocument("visible-parent-synced",
+                                                file_checksum::sha256(original)));
+      for (int restart = 0; restart < 2; ++restart) {
+        SkinPackageCatalog catalog(roots.privateCatalog);
+        FakeProfileSnapshots profiles;
+        NoAliases aliases;
+        SkinPackageStore store(roots, catalog, aliases, profiles);
+        expect(store.recoverBeforeServiceStart().disposition ==
+                       SkinRecoveryDisposition::Recovered &&
+                   (published ? treeIsNew(visible)
+                              : replace ? treeIsOld(visible) : !fs::exists(visible)) &&
+                   catalog.snapshot()->catalogGeneration == (published ? 8 : 7) &&
+                   !fs::exists(roots.privateCatalog / "publication-journal.json") &&
+                   !fs::exists(roots.privateRevisions),
+               "live publication uses the verified installed or retained directory");
+      }
+    }
   }
 }
 
@@ -3097,6 +3190,7 @@ int main(int argc, char **argv) {
   testRecoveryRejectsOverlappingBootstrapOwnership();
   testMalformedAndOversizedCatalogFailBootstrap();
   testRemovalJournalRecoversOldAndNewGenerations();
+  testLiveJournalRecoveryWithoutRevisionCopies();
   testRemovalRecoveryRetainsIntentWhenOwnedCleanupCannotFinish();
   testStableRevisionRestoresCorruptedTransactionCopies();
   testIntentOnlyRecoveryNeedsNoUnjournaledCatalogArtifacts();

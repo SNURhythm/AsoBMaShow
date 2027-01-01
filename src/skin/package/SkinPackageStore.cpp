@@ -2388,6 +2388,12 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
           decoded.sourceGeneration != expectedSourceGeneration) {
         return std::nullopt;
       }
+      // Live installations have no private revision trees. Verify the
+      // transaction's installed / retained directories below. Other live
+      // packages, just like normal startup, are checked on activation.
+      if (roots_.liveSources) {
+        return candidate;
+      }
       std::set<std::string, std::less<>> verified;
       for (const SkinCatalogEntrySnapshot &entry : decoded.entries) {
         const auto key = revisionKey(entry.entry.package, entry.revisionDigest);
@@ -2448,7 +2454,7 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
                             SkinSnapshotSourceRootPin::RetainedByCaller) &&
           retainedCapability->matchesIssuedIdentity();
       const bool oldRevisionValid =
-          treeDigestMatches(oldRevision, journal->package,
+          !roots_.liveSources && treeDigestMatches(oldRevision, journal->package,
                             journal->oldRevisionDigest, roots_, aliases_);
       std::error_code visibleError;
       const auto visibleStatus = fs::symlink_status(visible, visibleError);
@@ -2546,7 +2552,7 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
           catalogBackup, roots_.privateCatalog / ".recovery-quarantine",
           journal->operationId, "removal-catalog-backup");
       const bool oldRevisionStagingClean =
-          oldRevisionStaging.empty() ||
+          roots_.liveSources || oldRevisionStaging.empty() ||
           quarantineTree(oldRevisionStaging,
                          roots_.privateRevisions / ".recovery-quarantine",
                          journal->operationId, "removal-revision-staging");
@@ -2657,10 +2663,13 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
                          : RetainedTreeCapability::issue(oldVisible);
     auto backupCapability = RetainedTreeCapability::issue(visibleBackup);
     auto stagingCapability = RetainedTreeCapability::issue(visibleStaging);
-    auto newRevisionCapability = RetainedTreeCapability::issue(newRevision);
+    auto newRevisionCapability = roots_.liveSources
+                                     ? std::optional<RetainedTreeCapability>{}
+                                     : RetainedTreeCapability::issue(newRevision);
     if (!visibleCapability ||
         (!sameVisibleEntry && !distinctOldVisibleCapability) ||
-        !backupCapability || !stagingCapability || !newRevisionCapability) {
+        !backupCapability || !stagingCapability ||
+        (!roots_.liveSources && !newRevisionCapability)) {
       result.diagnostics.push_back(storeDiagnostic(
           "skin_package_recovery_capability_failed",
           "skin package recovery could not retain exact tree identities"));
@@ -2697,14 +2706,14 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
                           journal->newTreeDigest, roots_, aliases_,
                           SkinSnapshotSourceRootPin::RetainedByCaller) &&
         stagingCapability->matchesIssuedIdentity();
-    const bool newRevisionValid =
-        newRevisionCapability->existed() &&
+    const bool newRevisionValid = roots_.liveSources ||
+        (newRevisionCapability->existed() &&
         treeDigestMatches(newRevision, journal->package,
                           journal->newRevisionDigest, roots_, aliases_,
                           SkinSnapshotSourceRootPin::RetainedByCaller) &&
-        newRevisionCapability->matchesIssuedIdentity();
+        newRevisionCapability->matchesIssuedIdentity());
     const bool oldRevisionValid =
-        journal->oldPresent &&
+        !roots_.liveSources && journal->oldPresent &&
         treeDigestMatches(oldRevision, journal->package,
                           journal->oldRevisionDigest, roots_, aliases_);
     std::error_code visibleStatusError;
@@ -2897,10 +2906,10 @@ SkinRecoveryResult SkinPackageStore::recoverBeforeServiceStart() {
             : quarantineTree(visibleBackup, visibleQuarantine,
                              journal->operationId, "visible-backup");
     const bool revisionStagingCleaned =
-        quarantineTree(revisionStaging, revisionQuarantine,
+        roots_.liveSources || quarantineTree(revisionStaging, revisionQuarantine,
                        journal->operationId, "revision-staging");
     const bool oldRevisionStagingCleaned =
-        oldRevisionStaging.empty() ||
+        roots_.liveSources || oldRevisionStaging.empty() ||
         quarantineTree(oldRevisionStaging, revisionQuarantine,
                        journal->operationId, "old-revision-staging");
     const bool catalogStagingCleaned =
